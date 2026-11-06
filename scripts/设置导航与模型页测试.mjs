@@ -94,7 +94,9 @@ check("支持显式 url 与多形态响应", () => {
   assert.match(server, /explicitUrl/);
   assert.match(server, /Array\.isArray\(body\?\.models\)/);
   assert.match(server, /Array\.isArray\(body\) \? body/);
-  assert.match(server, /sourceUrl: target/);
+  assert.match(server, /fetchModelCatalog/);
+  assert.match(server, /urls: explicit \? \[explicit\] : undefined/);
+  assert.match(server, /sourceUrl: fetchedUrl \|\| target/);
 });
 
 console.log("▶ 样式");

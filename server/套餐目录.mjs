@@ -1,4 +1,5 @@
 import { readModelsConfig, writeModelsConfig, readCredentials, writeCredentials, ensureConfigDirectory } from "./Pi配置管理.mjs";
+import { fetchModelCatalog } from "./模型目录拉取.mjs";
 
 /**
  * 内置套餐预设：订阅制/套餐制模型供应商的一键接入目录。
@@ -51,10 +52,19 @@ export function listPlans() {
 export async function fetchPlanModels(planId) {
   const preset = presetOf(planId);
   if (!preset) throw new Error("未知套餐");
-  const url = `${String(preset.baseUrl).replace(/\/+$/, "")}/models`;
-  const res = await fetch(url, { signal: AbortSignal.timeout(12000) });
-  if (!res.ok) throw new Error(`模型目录请求失败 HTTP ${res.status}`);
-  const body = await res.json();
+  // 走规聚网络适配器：设置面板里配置的代理/直连模式在这里才生效。
+  // Node 原生 fetch 既不读 Windows 系统代理，也读不到规聚的网络设置，本机系统代理开着时直连必然失败。
+  const providerId = planProviderId(planId);
+  const cred = readCredentials() || {};
+  const savedKey = String(cred[providerId]?.key || "").trim();
+  const { response, body, tried } = await fetchModelCatalog({
+    baseUrl: preset.baseUrl,
+    apiKey: savedKey,
+    api: preset.api,
+    requireKey: false,
+    timeoutMs: 12000,
+  });
+  if (!response.ok) throw new Error(`模型目录请求失败 HTTP ${response.status}（已尝试 ${tried.join("、")}）`);
   const list = Array.isArray(body?.data) ? body.data : [];
   return list.map((m) => ({ id: String(m.id || ""), name: String(m.name || m.id || "") })).filter((m) => m.id);
 }

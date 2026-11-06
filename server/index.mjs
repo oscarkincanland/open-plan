@@ -53,7 +53,7 @@ import { nativeCapabilities, openWithDefaultApp, pickFiles, pickFolder, revealIn
 import { DIFF_LIMITS, diffFileContents } from "./文件差异.mjs";
 import * as browserModule from "./内置浏览器.mjs";
 import { PI_PACKAGE_VERSION, piRuntimeManager } from "./Pi运行时管理.mjs";
-import { createPiNetworkAdapter } from "./Pi网络代理.mjs";
+import { fetchModelCatalog } from "./模型目录拉取.mjs";
 import { listMcpServers, saveMcpServer, updateMcpServer, deleteMcpServer, testMcpServer, closeMcpConnections } from "./mcp管理.mjs";
 import { listPiExtensions, addPiExtension, updatePiExtension, checkPiExtension, deletePiExtension } from "./pi扩展管理.mjs";
 import { readGoal, setGoal as setSessionGoalRecord, actOnGoal, clearGoal, goalPromptContext } from "./goal.mjs";
@@ -1828,72 +1828,68 @@ function normalizeFetchedModelList(body) {
 }
 
 app.post("/api/agent/model-configs/fetch-models", async (req, res) => {
-  const { provider, baseUrl, apiKey, url: explicitUrl } = req.body || {};
-  let target = String(explicitUrl || "").trim();
+  const { provider, baseUrl, apiKey, url: explicitUrl, api: explicitApi } = req.body || {};
+  let url = String(baseUrl || "").trim().replace(/\/+$/, "");
   let key = String(apiKey || "").trim();
-  if (!target) {
-    let url = String(baseUrl || "").trim().replace(/\/+$/, "");
-    if (!url && provider) {
-      const config = readModelsConfig() || {};
-      const entry = config.providers?.[provider];
-      url = String(entry?.baseUrl || "").trim().replace(/\/+$/, "");
+  let api = String(explicitApi || "").trim();
+  const explicit = String(explicitUrl || "").trim();
+  // 凭据回落：带了 provider 就复用已保存的 Key、协议与地址。
+  // 前端在「地址已填、Key 用存档」的组合下会同时传 baseUrl 和 provider，
+  // 只在 url 为空时才查凭据，会让这条路径永远提示「缺少 API Key」。
+  if (provider) {
+    const config = readModelsConfig() || {};
+    const entry = config.providers?.[provider];
+    if (!url) url = String(entry?.baseUrl || "").trim().replace(/\/+$/, "");
+    if (!api) api = String(entry?.api || "").trim();
+    if (!key) {
       const auth = listAuth() || {};
       key = String(auth[provider]?.key || auth[provider]?.apiKey || auth[provider]?.token || "").trim();
     }
-    target = `${url}/models`;
   }
+  const target = explicit || url;
   if (!/^https?:\/\//i.test(target)) return res.status(400).json({ ok: false, error: "接口地址必须以 http:// 或 https:// 开头", code: "MODELS_FETCH_INVALID_URL" });
-  const adapter = createPiNetworkAdapter();
+  let catalog;
   try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 15000);
-    let response;
-    try {
-      response = await adapter.fetch(target, {
-        // 目录接口可能公开（无需 Key）；有 Key 时才带 Authorization，避免把空 Bearer 发给公开端点。
-        headers: key
-          ? { Authorization: `Bearer ${key}`, "Content-Type": "application/json" }
-          : { "Content-Type": "application/json" },
-        signal: controller.signal,
-      });
-    } catch (error) {
-      clearTimeout(timer);
-      const message = String(error?.oawNetwork?.message || error?.message || error).slice(0, 300);
-      const code = error?.oawNetwork?.code || "MODELS_FETCH_NETWORK";
-      return res.status(502).json({ ok: false, error: message, code });
-    }
-    clearTimeout(timer);
-    const body = await response.json().catch(() => null);
-    if (!response.ok) {
-      const message = String(body?.error?.message || body?.message || body?.detail || `HTTP ${response.status}`).slice(0, 300);
-      return res.status(502).json({
-        ok: false,
-        error: `接口返回 ${response.status}：${message}`,
-        code: response.status === 401 || response.status === 403 ? "MODELS_FETCH_AUTH" : "MODELS_FETCH_FAILED",
-      });
-    }
-    const entries = normalizeFetchedModelList(body);
-    if (!entries.length) return res.status(422).json({ ok: false, error: "接口未返回模型列表（支持 data[] / models[] / 数组）", code: "MODELS_FETCH_EMPTY" });
-    const unique = entries.map((item) => item.id);
-    // 拉到的模型 ID 去 Pi 内置目录里对一遍：对上的直接带出上下文窗口 / 图片 / 思考能力，
-    // 前端就不用一个个手填（对不上的仍可手填）。
-    const models = entries.map(({ id, name }) => {
-      const known = findBuiltinModel(id);
-      return {
-        id,
-        name: known?.name || name || id,
-        contextWindow: known?.contextWindow || null,
-        vision: known ? known.vision : null,
-        reasoning: known ? known.reasoning : null,
-        matchedProvider: known?.provider || null,
-      };
+    // 目录路径按协议给候选（/models 与 /v1/models 依次尝试）；显式 url 则只请求该地址。
+    // 请求走规聚网络适配器，设置面板里的代理/直连模式才会生效。
+    catalog = await fetchModelCatalog({
+      baseUrl: target,
+      urls: explicit ? [explicit] : undefined,
+      apiKey: key,
+      api,
+      requireKey: false,
     });
-    res.json({ ok: true, models, ids: unique, count: unique.length, matched: models.filter((model) => model.matchedProvider).length, sourceUrl: target, fetchedAt: new Date().toISOString() });
   } catch (error) {
-    res.status(500).json({ ok: false, error: String(error?.message || error).slice(0, 300), code: "MODELS_FETCH_UNEXPECTED" });
-  } finally {
-    adapter.close();
+    const message = String(error?.oawNetwork?.message || error?.message || error).slice(0, 300);
+    const code = error?.oawNetwork?.code || "MODELS_FETCH_NETWORK";
+    return res.status(502).json({ ok: false, error: message, code });
   }
+  const { response, body, tried, url: fetchedUrl } = catalog;
+  if (!response?.ok) {
+    const message = String(body?.error?.message || body?.message || body?.detail || `HTTP ${response?.status || 0}`).slice(0, 300);
+    return res.status(502).json({
+      ok: false,
+      error: `接口返回 ${response?.status || 0}：${message}${tried?.length ? `（已尝试 ${tried.join("、")}）` : ""}`,
+      code: response?.status === 401 || response?.status === 403 ? "MODELS_FETCH_AUTH" : "MODELS_FETCH_FAILED",
+    });
+  }
+  const entries = normalizeFetchedModelList(body);
+  if (!entries.length) return res.status(422).json({ ok: false, error: "接口未返回模型列表（支持 data[] / models[] / 数组）", code: "MODELS_FETCH_EMPTY" });
+  const unique = entries.map((item) => item.id);
+  // 拉到的模型 ID 去 Pi 内置目录里对一遍：对上的直接带出上下文窗口 / 图片 / 思考能力，
+  // 前端就不用一个个手填（对不上的仍可手填）。
+  const models = entries.map(({ id, name }) => {
+    const known = findBuiltinModel(id);
+    return {
+      id,
+      name: known?.name || name || id,
+      contextWindow: known?.contextWindow || null,
+      vision: known ? known.vision : null,
+      reasoning: known ? known.reasoning : null,
+      matchedProvider: known?.provider || null,
+    };
+  });
+  res.json({ ok: true, models, ids: unique, count: unique.length, matched: models.filter((model) => model.matchedProvider).length, sourceUrl: fetchedUrl || target, fetchedAt: new Date().toISOString() });
 });
 
 // ---------- Pi 内置供应商目录（一键添加） ----------
