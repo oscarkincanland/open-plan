@@ -1436,8 +1436,8 @@ export function finishRun(id, { status = "completed", error = null, summary = ""
       run.events.push({ seq: validateSeq, type: "artifacts_validated", data: validateData, at: validatedAt });
       appendEvent({ clientId: run.clientId, threadId: run.threadId, runId: run.id, type: "artifacts_validated", data: validateData });
     }
-    // 完成语义：显式声明（complete_task）优先；否则由上层传入的兼容推断结果。
-    // 完成声明绑定 runId：跨 Run 的旧声明不可串入本轮。
+    // 完成语义：显式完成声明已移除，按 Run 终态推断；历史声明事件仅用于回放。
+    // 兼容传入的 completion 仍绑定 runId：跨 Run 的旧声明不可串入本轮。
     if (completion && typeof completion === "object") run.completion = { ...completion, runId: run.id };
     // 收尾发布失败的警告写进结论卡：状态可以保 completed（交付文件已在盘上），但必须让用户看到原因。
     if (run.publishError && run.completion && typeof run.completion === "object") {

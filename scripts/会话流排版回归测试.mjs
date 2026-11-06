@@ -51,6 +51,12 @@ await test("结论与详细展开合并为一段连续正文", () => {
   assert.match(chatPanel, /\[summaryParts\.conclusion, summaryParts\.detail\]\.filter\(Boolean\)\.join\("\\n\\n"\)/);
 });
 
+await test("终稿优先，仅终稿缺失时回退完成摘要", () => {
+  assert.match(chatPanel, /const timelineSummaryText = String\(timelineCompletion\?\.summary \|\| ""\)\.trim\(\);/);
+  assert.match(chatPanel, /const timelineSummarySource = timelineFinalText \|\| timelineSummaryText;/);
+  assert.match(chatPanel, /showTimelineSummary = timelinePath && !streaming && \(finalTextIsSummary \|\| Boolean\(timelineSummarySource\)\);/);
+});
+
 await test("正文是页面主体：14px / 1.75 / --text", () => {
   assert.match(styles, /\.sum-body \.markdown-body \{[^}]*?font-size: 14px;[^}]*?line-height: 1\.75;[^}]*?color: var\(--text\)/);
 });

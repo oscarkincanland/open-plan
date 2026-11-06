@@ -301,6 +301,11 @@ test("显式完成声明已移除：结论回到模型终稿（原生收尾）",
   assert.match(执行句柄源, /inferCompletion\(\{ runStatus, artifacts, validations, finalText:/);
   assert.doesNotMatch(执行句柄源, /pendingCompletion/, "不再有显式声明优先分支");
 });
+test("收尾禁止反问：提示词同时禁止 ask_user 与普通文本追问", () => {
+  assert.match(agent源, /收尾禁止反问/);
+  assert.match(agent源, /不要用 `ask_user`，也不要用普通文本问/);
+  assert.match(agent源, /有后续建议，直接在最终答复里写出来/);
+});
 test("推断摘要优先取模型终稿（会话列表不退化成通用文案）", () => {
   const completion = inferCompletion({ runStatus: "completed", artifacts: 2, finalText: "# 结论\n已完成 **两处** 修改\n- 甲\n- 乙" });
   assert.equal(completion.source, "inferred");
