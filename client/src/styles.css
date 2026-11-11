@@ -896,6 +896,9 @@ select::placeholder, input::placeholder, textarea::placeholder { color: var(--mu
 .chat-history-skeleton-row.is-user { align-items: flex-end; background: color-mix(in srgb, var(--user-bg) 22%, transparent); }
 .chat-history-skeleton-row .oaw-skeleton-block { height: 10px; }
 .chat-empty { color: var(--muted); text-align: center; padding: 40px 0; font-size: 13px; }
+/* Work 空态顶部少留白：小窗口下标题+步骤+建议卡片+提示一共 450px 左右，
+   40px 顶距会让最后一行提示正好被输入区裁掉（2026-11-11 实拍"挤在一起"）。 */
+.chat-empty.mode-agent { padding: 20px 0 14px; }
 .vision-hint { padding: 4px 12px; font-size: 11px; color: var(--warning); background: #2a2410; border-bottom: 1px solid var(--border); flex-shrink: 0; }
 /* messages */
 .msg { display: flex; gap: 0; }
@@ -2215,7 +2218,10 @@ html[data-marquee-style="static"] .message-process-fold.run-activity-fold.is-liv
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  max-width: 420px;
+  /* 窄输入框里不能把工具条顶出去：允许收缩 + 文本省略（2026-11-11 实拍溢出到框外）。 */
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: min(320px, 100%);
   padding: 1px 8px;
   border: 1px solid color-mix(in srgb, var(--warning) 45%, var(--border));
   border-radius: 999px;
@@ -2224,7 +2230,8 @@ html[data-marquee-style="static"] .message-process-fold.run-activity-fold.is-liv
   color: var(--warning);
   line-height: 1.5;
 }
-.model-fallback-chip > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.model-fallback-chip > span { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.model-fallback-chip > button { flex: 0 0 auto; white-space: nowrap; }
 .execution-flow-dot { width: 6px; height: 6px; flex: 0 0 auto; border-radius: 50%; background: var(--warning); }
 .execution-flow-item.success .execution-flow-dot { background: var(--success); }
 /* 部分完成/受阻/取消：客观降级态用 warning，不用 success 色 */
@@ -7477,8 +7484,8 @@ button.msg-reference-chip:hover { background: color-mix(in srgb, var(--accent) 1
    当前位置的横杠加长变亮，悬停时再亮一档（点击仍可定位到该条消息）。 */
 .chat-timeline.beads {
   position: absolute;
-  left: 3px;
-  right: auto;
+  left: auto;
+  right: 2px;
   top: 0;
   bottom: 0;
   width: 26px;
@@ -7487,15 +7494,15 @@ button.msg-reference-chip:hover { background: color-mix(in srgb, var(--accent) 1
 }
 .timeline-bead {
   position: absolute;
-  left: 0;
-  right: auto;
+  left: auto;
+  right: 0;
   transform: translateY(-50%);
   width: 26px;
   height: 16px;
   display: flex;
   align-items: center;
-  justify-content: flex-start;
-  padding-left: 4px;
+  justify-content: flex-end;
+  padding-right: 4px;
   pointer-events: auto;
   cursor: pointer;
 }
@@ -7516,8 +7523,8 @@ button.msg-reference-chip:hover { background: color-mix(in srgb, var(--accent) 1
 .timeline-bead.anchored .bead-dot { width: 20px; background: var(--accent); }
 .timeline-popup {
   position: absolute;
-  left: 28px;
-  right: auto;
+  left: auto;
+  right: 28px;
   width: 292px;
   transform: translateY(-50%);
   display: flex;
@@ -9481,6 +9488,8 @@ button.msg-reference-chip:hover { background: color-mix(in srgb, var(--accent) 1
 }
 @media (max-height: 470px) {
   .center-chat-slot .busy-input-mode { display: none; }
+  /* 2026-11-11-005：忙时提示行已被卡内 token 行里的投递控件替代，极矮窗口只收起该控件。 */
+  .center-chat-slot .composer-token-bar .busy-delivery { display: none; }
 }
 .center-chat-slot .chat-input-row { align-items: flex-end; }
 .center-chat-slot .chat-input textarea {
@@ -10835,7 +10844,13 @@ button.msg-reference-chip:hover { background: color-mix(in srgb, var(--accent) 1
 [data-motion-level="calm"] .msg-streaming-label,
 [data-motion-level="calm"] .avatar.agent-avatar.is-streaming,
 [data-motion-level="calm"] .session-item .session-indicator,
-[data-motion-level="calm"] .project-session-open > i { animation: none; }
+[data-motion-level="calm"] .project-session-open > i,
+/* Agent 编辑中呼吸/发光（2026-11-11-009）：克制档落定为静态描边（--map-accent 色保留） */
+[data-motion-level="calm"] .canvas-tab.agent-editing,
+[data-motion-level="calm"] .canvas-tab-agent,
+[data-motion-level="calm"] .oaw-canvas-deck-agent,
+[data-motion-level="calm"] .oaw-canvas-board.agent-editing .oaw-canvas-board-scale,
+[data-motion-level="calm"] .oaw-canvas-status.agent-live { animation: none; }
 
 /* 关闭动效：静态颜色标识 */
 [data-motion-level="off"] .execution-flow-live i,
@@ -10949,6 +10964,30 @@ button.msg-reference-chip:hover { background: color-mix(in srgb, var(--accent) 1
 }
 .chat-empty-example:hover { color: var(--text); border-color: var(--accent); background: var(--accent-soft, var(--selected)); }
 .chat-empty-example:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+/* 智能体建议（Work 空态）：描述较长，旧样式沿用胶囊按钮 → 每个占 3–4 行、整屏被挤满，
+   输入区一出现就像"卡片和输入框叠在一起"（2026-11-11 实拍）。改为两列卡片 + 两行截断。 */
+.chat-empty-examples:has(.welcome-agent-suggestion) {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: stretch;
+  max-width: 680px;
+  margin-inline: auto;
+  text-align: left;
+}
+@media (max-width: 720px) {
+  .chat-empty-examples:has(.welcome-agent-suggestion) { grid-template-columns: minmax(0, 1fr); }
+}
+.welcome-agent-suggestion {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  text-align: left;
+  border-radius: var(--radius-md, 10px);
+  padding: 8px 11px;
+  line-height: 1.55;
+  max-width: 100%;
+}
 .chat-empty .hint { max-width: 620px; margin: 0 auto; line-height: 1.7; }
 .chat-empty-project-note { margin-top: 10px; color: var(--dim); font-size: 11px; }
 
@@ -10992,6 +11031,128 @@ button.msg-reference-chip:hover { background: color-mix(in srgb, var(--accent) 1
 .chat-target-chip button:focus-visible { outline: 2px solid var(--accent); outline-offset: 0; border-radius: 3px; }
 .chat-target-write { margin-left: auto; color: var(--dim); }
 .chat-target-write.auto { color: var(--warning); }
+
+/* ===== 输入区 token 行（计划 2026-11-11-005）=====
+   图片 / 附件 / 引用统一渲染成只读小 tab：图标 + 短名 + ×，完整路径只进 title。
+   忙碌时同一行右侧是「新输入投递方式」控件（替代原「当前任务中新输入」三按钮整行条）。 */
+.composer-token-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  min-height: 22px;
+  margin-bottom: 6px;
+}
+.composer-token {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 220px;
+  height: 22px;
+  padding: 0 3px 0 6px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--panel2-bg);
+  color: var(--text);
+  font-size: 11px;
+  line-height: 1;
+  white-space: nowrap;
+  overflow: hidden;
+}
+.composer-token.reference { border-color: color-mix(in srgb, var(--accent) 42%, var(--border)); background: color-mix(in srgb, var(--accent) 8%, var(--panel2-bg)); }
+.composer-token.image { padding-left: 4px; }
+.composer-token .icon { flex: 0 0 auto; color: var(--muted); }
+.composer-token.reference .icon { color: var(--accent); }
+.composer-token-thumb {
+  width: 18px;
+  height: 18px;
+  object-fit: cover;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--border);
+  flex: 0 0 auto;
+}
+.composer-token-label {
+  min-width: 0;
+  max-width: 132px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text);
+  font-size: 11px;
+}
+button.composer-token-label { border: 0; background: transparent; padding: 0; cursor: pointer; font: inherit; font-size: 11px; text-align: left; }
+button.composer-token-label:hover { color: var(--accent); text-decoration: underline; }
+.composer-token-meta { flex: 0 0 auto; color: var(--muted); font-size: 10px; }
+.composer-token-remove {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  margin-left: 1px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+.composer-token-remove:hover { color: var(--error); background: var(--selected); }
+.composer-token-spacer { flex: 1 1 8px; min-width: 0; }
+
+/* 投递方式：折叠成一个 chip，向上弹出三选一 */
+.busy-delivery { position: relative; flex: 0 0 auto; }
+.busy-delivery-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 22px;
+  padding: 0 5px;
+  border: 1px solid color-mix(in srgb, var(--accent) 40%, var(--border));
+  border-radius: var(--radius-md);
+  background: var(--panel2-bg);
+  color: var(--muted);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+.busy-delivery-trigger:hover,
+.busy-delivery.open .busy-delivery-trigger { color: var(--accent); border-color: var(--accent); background: var(--selected); }
+.busy-delivery-trigger:disabled { opacity: .5; cursor: not-allowed; }
+.busy-delivery-chevron { opacity: .7; }
+.busy-delivery-menu {
+  position: absolute;
+  bottom: calc(100% + 6px);
+  right: 0;
+  z-index: 90;
+  width: min(240px, calc(100vw - 28px));
+  padding: 5px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--panel-bg);
+  box-shadow: 0 12px 28px color-mix(in srgb, var(--pure-black) 26%, transparent);
+}
+.busy-delivery-menu button {
+  display: grid;
+  grid-template-columns: 16px 1fr;
+  align-items: start;
+  gap: 7px;
+  width: 100%;
+  padding: 6px 7px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  text-align: left;
+  font: inherit;
+}
+.busy-delivery-menu button:hover { background: var(--selected); color: var(--text); }
+.busy-delivery-menu button.on { color: var(--accent); }
+.busy-delivery-menu button span { display: flex; flex-direction: column; min-width: 0; }
+.busy-delivery-menu button strong { font-size: 11px; font-weight: 600; }
+.busy-delivery-menu button small { margin-top: 2px; color: var(--dim); font-size: 10px; line-height: 1.4; }
 
 /* 发送按钮：一次按下反馈，不做循环动画 */
 .send-btn, .pending-send-btn, .stop-btn { transition: transform .1s ease, background .12s ease, color .12s ease; }
@@ -11855,6 +12016,66 @@ button.run-result-chip:hover { border-color: var(--accent); color: var(--accent)
   background: color-mix(in srgb, var(--error) 10%, transparent);
 }
 
+/* ── Agent 编辑中（2026-11-11-004 §3.5 / 2026-11-11-009 强化整合） ──
+   agent 正在编辑画布的三处联动标识：画布标签（发光呼吸）、画板（蓝色发光）、
+   顶栏状态 pill。整段置于统一动效闸门之前：持续动画宿主必须先于闸门定义，
+   scripts/动效治理测试.mjs 按此校验。发光色沿用 --map-accent 既有令牌。 */
+.canvas-tab.agent-editing {
+  border-color: var(--map-accent);
+  animation: oaw-agent-tab-glow 1.6s ease-in-out infinite;
+}
+.canvas-tab-agent,
+.oaw-canvas-deck-agent {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--map-accent);
+  flex: 0 0 auto;
+  animation: oaw-agent-pulse 1.6s ease-in-out infinite;
+}
+.oaw-canvas-deck-agent { position: absolute; top: 3px; right: 3px; flex: initial; }
+.oaw-canvas-deck-item.agent-editing .oaw-canvas-deck-thumb { border-color: var(--map-accent); }
+.oaw-canvas-deck-item.agent-editing .oaw-canvas-deck-index { color: var(--map-accent); }
+.oaw-canvas-board.agent-editing .oaw-canvas-board-scale {
+  outline: 2px solid var(--map-accent);
+  outline-offset: 2px;
+  border-color: var(--map-accent);
+  animation: oaw-agent-glow 1.6s ease-in-out infinite;
+}
+.oaw-canvas-board.agent-editing .oaw-canvas-board-head { color: var(--map-accent); }
+.oaw-canvas-status.agent-live {
+  color: var(--map-accent);
+  background: color-mix(in srgb, var(--map-accent) 12%, var(--surface));
+  border: 1px solid color-mix(in srgb, var(--map-accent) 40%, transparent);
+  animation: oaw-agent-glow 1.6s ease-in-out infinite;
+}
+@keyframes oaw-agent-pulse {
+  0%, 100% { opacity: 0.45; transform: scale(0.9); }
+  50% { opacity: 1; transform: scale(1.15); }
+}
+@keyframes oaw-agent-glow {
+  0%, 100% { box-shadow: 0 0 10px 2px rgba(74, 144, 217, 0.35); }
+  50% { box-shadow: 0 0 18px 6px rgba(74, 144, 217, 0.55); }
+}
+@keyframes oaw-agent-tab-glow {
+  0%, 100% { box-shadow: 0 0 4px 0 rgba(74, 144, 217, 0.25); }
+  50% { box-shadow: 0 0 10px 2px rgba(74, 144, 217, 0.5); }
+}
+/* 全览浮层加载骨架（2026-11-11-004 引入，2026-11-11-009 补登记）：
+   持续动画宿主按治理规则先于闸门定义。 */
+.oaw-canvas-strip-skeleton {
+  position: absolute;
+  inset: 4px;
+  border-radius: var(--radius-xs);
+  background: linear-gradient(100deg, transparent 30%, color-mix(in srgb, var(--border) 70%, transparent) 50%, transparent 70%);
+  background-size: 200% 100%;
+  animation: oaw-strip-shimmer 1.2s linear infinite;
+}
+@keyframes oaw-strip-shimmer {
+  from { background-position: 180% 0; }
+  to { background-position: -80% 0; }
+}
+
 /* ==========================================================================
    P3 · 统一动效闸门与一次性反馈（动效治理）
    命中条件（二者任一，属性写在 <html> 上）：
@@ -11892,7 +12113,13 @@ button.run-result-chip:hover { border-color: var(--accent); color: var(--accent)
   .icon-loading,
   .task-orb.running .task-orb-ring,
   .marquee-inner,
-  .marquee-text
+  .marquee-text,
+  .canvas-tab.agent-editing,
+  .canvas-tab-agent,
+  .oaw-canvas-deck-agent,
+  .oaw-canvas-board.agent-editing .oaw-canvas-board-scale,
+  .oaw-canvas-status.agent-live,
+  .oaw-canvas-strip-skeleton
 ) { animation: none !important; }
 :is([data-reduce-motion="1"], [data-motion-level="off"]) .thinking-process-inline.is-streaming .thinking-text::after,
 :is([data-reduce-motion="1"], [data-motion-level="off"]) .message-process-fold.run-activity-fold.is-live > summary::after { animation: none !important; }
@@ -13345,6 +13572,8 @@ button.run-result-chip:hover { border-color: var(--accent); color: var(--accent)
   flex: 0 0 auto;
 }
 
+/* ── Agent 编辑中样式已整合至统一动效闸门之前（2026-11-11-009） ── */
+
 .canvas-body-team {
   flex: 1;
   min-height: 0;
@@ -13972,6 +14201,117 @@ button.run-result-chip:hover { border-color: var(--accent); color: var(--accent)
   background: var(--oaw-canvas-paper);
 }
 .oaw-canvas-board.active .oaw-canvas-board-scale { border-color: var(--accent); }
+/* ── Agent 编辑中画板样式已整合至统一动效闸门之前（2026-11-11-009） ── */
+
+/* ── 画板缩略条增量（2026-11-11-004 §3.6；同日去重合并入 oaw-canvas-deck 条） ── */
+.oaw-canvas-deck-toggle {
+  flex: 0 0 auto;
+  align-self: center;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+.oaw-canvas-deck-toggle:hover { color: var(--text); background: var(--surface); }
+.oaw-canvas-deck.collapsed .oaw-canvas-deck-toggle svg { transform: rotate(180deg); }
+.oaw-canvas-deck.collapsed .oaw-canvas-deck-item { display: none; }
+/* Agent 编辑中板条样式已整合至统一动效闸门之前（2026-11-11-009） */
+
+/* ── 缩略色块（全览浮层卡片复用；类名沿用 strip 前缀以减少迁移面） ── */
+.oaw-canvas-strip-thumb {
+  position: relative;
+  display: block;
+  width: 100%;
+  aspect-ratio: 16 / 10;
+  overflow: hidden;
+  border-radius: var(--radius-xs);
+  background: var(--oaw-canvas-paper, white);
+}
+.oaw-canvas-strip-block { position: absolute; border-radius: 1px; opacity: 0.72; background: var(--muted); }
+.oaw-canvas-strip-block.text { height: 2px; min-height: 2px; }
+/* .oaw-canvas-strip-skeleton 骨架样式已整合至统一动效闸门之前（2026-11-11-009） */
+
+/* ── 全览浮层（2026-11-11-004 §3.6）：网格总览 ── */
+.oaw-canvas-overview-mask {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-modal);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 32px;
+  background: color-mix(in srgb, var(--body-bg) 62%, transparent);
+}
+.oaw-canvas-overview {
+  display: flex;
+  flex-direction: column;
+  max-width: min(920px, 92vw);
+  max-height: min(640px, 84vh);
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--panel-bg);
+  box-shadow: 0 12px 48px rgba(0, 0, 0, 0.35);
+}
+.oaw-canvas-overview-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 0 auto;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--border);
+  color: var(--text);
+}
+.oaw-canvas-overview-sub { color: var(--muted); font-size: var(--font-xs); }
+.oaw-canvas-overview-head .btn-xs:first-of-type { margin-left: auto; }
+.oaw-canvas-overview-body { flex: 1; min-height: 0; overflow: auto; padding: 12px 14px 16px; }
+.oaw-canvas-overview-section + .oaw-canvas-overview-section { margin-top: 14px; }
+.oaw-canvas-overview-section-name {
+  margin-bottom: 8px;
+  color: var(--muted);
+  font-size: var(--font-xs);
+  font-weight: 600;
+}
+.oaw-canvas-overview-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+  gap: 10px;
+}
+.oaw-canvas-overview-card {
+  padding: 6px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--panel2-bg);
+  cursor: pointer;
+  font: inherit;
+  text-align: left;
+}
+.oaw-canvas-overview-card:hover { border-color: color-mix(in srgb, var(--map-accent) 45%, var(--border)); }
+.oaw-canvas-overview-card.active { border-color: var(--map-accent); box-shadow: 0 0 0 1px var(--map-accent); }
+.oaw-canvas-overview-label {
+  display: flex;
+  gap: 6px;
+  align-items: baseline;
+  margin-top: 6px;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.oaw-canvas-overview-label b { flex: 0 0 auto; color: var(--text); font-size: var(--font-xs); font-weight: 600; }
+.oaw-canvas-overview-card.active .oaw-canvas-overview-label b { color: var(--map-accent); }
+.oaw-canvas-overview-label span {
+  overflow: hidden;
+  color: var(--muted);
+  font-size: var(--font-xs);
+  text-overflow: ellipsis;
+}
+.oaw-canvas-overview-empty { padding: 24px; color: var(--muted); font-size: var(--font-xs); text-align: center; }
 .oaw-canvas-board-paper,
 .oaw-canvas-export-page {
   --oaw-canvas-paper: white;

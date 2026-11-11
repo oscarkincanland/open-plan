@@ -32,7 +32,7 @@ import { attachRunTimingMeta, finishRunTiming, mergeClientTiming, latencySummary
 import { appendEvent, eventStoreInfo, getReadCursor, listEvents, markReadCursor, subscribeEvents } from "./事件存储.mjs";
 import { createTaskEnvelope, normalizeTaskMode, planTaskCapabilities, stripAutoContextPrefix } from "./task.mjs";
 import { workspaceTrustSummary, setWorkspaceTrust } from "./项目信任.mjs";
-import { runtimeFlagsSnapshot, RUNTIME_FLAGS } from "./运行开关.mjs";
+import { runtimeFlagsSnapshot, RUNTIME_FLAGS, flagSource, RUNTIME_FLAGS_FILE } from "./运行开关.mjs";
 import { readCadDocument, CAD_ENTITY_LIMIT } from "./CAD解析.mjs";
 import { summarizeRunUsage, exportObservabilityJson } from "./观测导出.mjs";
 import { listPlans, writePlan } from "./计划文件.mjs";
@@ -87,6 +87,7 @@ import {
   writeDefaultModel,
 } from "./Pi配置管理.mjs";
 import * as planCatalog from "./套餐目录.mjs";
+import { normalizeModelId } from "./模型标识.mjs";
 import { builtinProviderDetail, builtinProviderList, buildBuiltinImport, findBuiltinModel, invalidateMergedCatalog } from "./供应商目录.mjs";
 import { fetchModelsDevCatalog, readModelsDevCache, writeModelsDevCache } from "./模型目录dev.mjs";
 
@@ -384,6 +385,9 @@ app.get("/api/status", (req, res) => {
     native: nativeCapabilities(),
     // 评审 R8：优化项 feature flag 快照统一经 /api/status 下发（前端据此决定面板可见性）。
     runtimeFlags: runtimeFlagsSnapshot(),
+    // 开关来源（env / file / default）与持久化文件路径：排查"为什么这次是关的"时一眼可见。
+    runtimeFlagSources: { creativeCanvas: flagSource("OAW_CREATIVE_CANVAS") },
+    runtimeFlagsFile: RUNTIME_FLAGS_FILE,
     // 是否有等待用户操作的系统选择器（前端可据此显示"等待选择/取消等待"）
     picker: activePickerInfo(),
     service: {
@@ -1797,8 +1801,10 @@ function validateModelConfigInput(input = {}) {
   const models = Array.isArray(input.models) ? input.models : [];
   if (!models.length) throw new Error("至少配置一个模型");
   const normalizedModels = models.slice(0, 100).map((item) => {
-    const id = String(item?.id || "").trim();
-    if (!/^[^/\\\s]{1,160}$/.test(id)) throw new Error("模型 ID 不能为空，且不能包含斜线或空格");
+    // 2026-11-11-003：允许斜线（Command Code 的 deepseek/...、Qwen/...），
+    // 只拒绝空白、反斜线与路径穿越；运行时会按第一个斜线切分 provider。
+    const id = normalizeModelId(item?.id);
+    if (!id) throw new Error("模型 ID 不能为空，且不能包含空格、反斜线或路径穿越");
     const contextWindow = Number(item?.contextWindow);
     return {
       id,
@@ -1872,12 +1878,22 @@ app.post("/api/agent/model-configs", async (req, res) => {
     if (input.models.some((model) => !model.contextWindow)) {
       try {
         const catalog = await agentManager.listModelCatalog();
-        const known = new Map((catalog.models || []).map((m) => [String(m.id).split("/").pop(), Number(m.contextWindow || m.contextLength || 0)]));
+        const known = new Map();
+        for (const item of catalog.models || []) {
+          const window = Number(item.contextWindow || item.contextLength || 0);
+          if (window <= 0) continue;
+          const fullId = String(item.id || "");
+          if (!fullId) continue;
+          known.set(fullId, window);
+          const bareId = fullId.split("/").pop();
+          if (bareId && !known.has(bareId)) known.set(bareId, window);
+        }
         for (const model of input.models) {
-          if (!model.contextWindow && known.has(String(model.id).split("/").pop())) {
-            const window = known.get(String(model.id).split("/").pop());
-            if (window > 0) model.contextWindow = window;
-          }
+          if (model.contextWindow) continue;
+          const fullId = String(model.id);
+          // 先按完整 ID（provider/model）匹配；带斜线的模型 ID 再回退到最后一段。
+          const window = known.get(fullId) || known.get(fullId.split("/").pop()) || 0;
+          if (window > 0) model.contextWindow = window;
         }
       } catch {}
     }
@@ -2205,13 +2221,15 @@ app.post("/api/agent/custom-provider", (req, res) => {
   const provider = String(req.body?.provider || "").trim();
   const baseUrl = String(req.body?.baseUrl || "").trim().replace(/\/+$/, "");
   const api = String(req.body?.api || "openai-completions").trim();
-  const modelId = String(req.body?.modelId || "").trim();
-  const modelName = String(req.body?.modelName || modelId).trim() || modelId;
+  const modelIdInput = String(req.body?.modelId || "").trim();
+  const modelName = String(req.body?.modelName || modelIdInput).trim() || modelIdInput;
   const allowedApis = new Set(["openai-completions", "anthropic-messages", "openai-codex-responses"]);
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]{1,63}$/.test(provider)) return res.status(400).json({ ok: false, error: "供应商 ID 需为 2-64 位英文、数字、点、下划线或短横线", code: "CUSTOM_PROVIDER_INVALID" });
   if (!/^https?:\/\//i.test(baseUrl)) return res.status(400).json({ ok: false, error: "接口地址必须以 http:// 或 https:// 开头", code: "CUSTOM_BASE_URL_INVALID" });
   if (!allowedApis.has(api)) return res.status(400).json({ ok: false, error: "暂只支持 OpenAI Completions、Anthropic Messages 或 OpenAI Responses", code: "CUSTOM_API_INVALID" });
-  if (!/^[^/\\\s]{1,160}$/.test(modelId)) return res.status(400).json({ ok: false, error: "模型 ID 不能为空，且不能包含斜线或空格", code: "CUSTOM_MODEL_INVALID" });
+  // 2026-11-11-003：与 /api/agent/model-configs 共用斜线规则，避免两条保存路径行为不一致。
+  const modelId = normalizeModelId(modelIdInput);
+  if (!modelId) return res.status(400).json({ ok: false, error: "模型 ID 不能为空，且不能包含空格、反斜线或路径穿越", code: "CUSTOM_MODEL_INVALID" });
   try {
     const config = readModelsConfig() || {};
     const providers = config.providers && typeof config.providers === "object" ? config.providers : {};
@@ -6318,38 +6336,17 @@ app.post("/api/map/report", async (req, res) => {
 // 专用浏览器会话（map-export|batch，独立实例不干扰用户面板）→ 打开 /?export=map 导出视图
 // → 视口设为目标尺寸 → 轮询就绪 → PNG 截图 / printToPDF → 产物落工作区 地图导出/{批次}/。
 const mapExportBatches = new Map(); // batchId → {id, status, plan, summary?, error?, createdAt, finishedAt?}
-let mapExportActiveBatch = null; // 同一浏览器会话串行复用：同一时刻只允许一个批次在跑
 let mapExportSeq = 0;
-
-function buildExportViewUrl(job) {
-  const qs = new URLSearchParams({ export: "map", project: job.project, title: job.title });
-  if (job.layers?.length) qs.set("layers", job.layers.join(","));
-  return `http://127.0.0.1:${PORT}/?${qs.toString()}`;
-}
-
-async function executeExportJob(job, workspace) {
-  const browser = await import("./内置浏览器.mjs");
-  const key = browser.browserSessionKey("map-export", "batch");
-  await browser.browserOpen(key, buildExportViewUrl(job));
-  await browser.browserResize(key, job.width, job.height);
-  await browser.browserWaitForExpression(key, "window.__OAW_EXPORT_READY === true", { timeoutMs: 45000 });
-  const pageError = await browser.browserEvaluateValue(key, "window.__OAW_EXPORT_ERROR || ''").catch(() => "");
-  if (pageError) throw new Error(`导出视图异常：${pageError}`);
-  const capture = job.format === "pdf"
-    ? await browser.browserPrintToPdf(key)
-    : await browser.browserScreenshot(key, { format: "png" });
-  const outDir = path.join(workspace, "地图导出");
-  fs.mkdirSync(outDir, { recursive: true });
-  const target = path.join(outDir, job.fileName);
-  if (!target.startsWith(path.resolve(workspace))) throw new Error("导出产物路径越界");
-  fs.writeFileSync(target, Buffer.from(capture.base64 || "", "base64"));
-  return { file: target, bytes: Buffer.byteLength(capture.base64 || "", "base64") };
-}
+// 执行器与单飞闸门抽取为 server/地图导出执行器.mjs（2026-11-11-004 §3.2）：G7 与 agent `map_export` 共用。
 
 app.post("/api/map/export/batch", async (req, res) => {
   if (!RUNTIME_FLAGS.mapExport) return res.status(404).json({ error: "not found" });
-  if (mapExportActiveBatch) {
-    return res.status(409).json({ ok: false, error: `已有导出批次在执行（${mapExportActiveBatch}），请等待完成后再发起` });
+  const 地图导出执行器 = await import("./地图导出执行器.mjs");
+  // 整个批次持有导出槽位（与原单飞变量语义一致：占用 → 响应 → 队列结束释放），闸门在执行器模块内。
+  const slotOwner = `batch-${Date.now()}`;
+  if (!地图导出执行器.tryAcquireExportSlot(slotOwner)) {
+    const owner = 地图导出执行器.currentExportOwner();
+    return res.status(409).json({ ok: false, error: `已有导出批次在执行（${owner}），请等待完成后再发起` });
   }
   const workspace = normalizeWorkspace(String(req.body?.workspace || "")) || getWorkspace();
   const 批量导出 = await import("./批量导出.mjs");
@@ -6360,7 +6357,10 @@ app.post("/api/map/export/batch", async (req, res) => {
     formats: req.body?.formats,
     title: req.body?.title,
   });
-  if (plan.errors.length) return res.status(400).json({ ok: false, errors: plan.errors });
+  if (plan.errors.length) {
+    地图导出执行器.releaseExportSlot(slotOwner);
+    return res.status(400).json({ ok: false, errors: plan.errors });
+  }
   const batchId = `batch-${Date.now()}-${++mapExportSeq}`;
   const batch = {
     id: batchId,
@@ -6372,9 +6372,8 @@ app.post("/api/map/export/batch", async (req, res) => {
     createdAt: new Date().toISOString(),
   };
   mapExportBatches.set(batchId, batch);
-  mapExportActiveBatch = batchId;
   // 后台串行执行（不阻塞响应）；进度实时写回 batch.summary 供轮询。
-  批量导出.runExportQueue(plan.jobs, (job) => executeExportJob(job, workspace), {
+  批量导出.runExportQueue(plan.jobs, (job) => 地图导出执行器.executeExportJob(job, { workspace, port: PORT }), {
     onProgress: (snapshot) => { batch.summary = snapshot; },
   })
     .then((summary) => {
@@ -6387,7 +6386,7 @@ app.post("/api/map/export/batch", async (req, res) => {
       batch.error = String(e?.message || e);
       batch.finishedAt = new Date().toISOString();
     })
-    .finally(() => { if (mapExportActiveBatch === batchId) mapExportActiveBatch = null; });
+    .finally(() => { 地图导出执行器.releaseExportSlot(slotOwner); });
   res.json({
     ok: true,
     batchId,

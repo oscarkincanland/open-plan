@@ -43,7 +43,7 @@ export function modelCatalogUrls(baseUrl, api = "") {
  * @param {number} [options.timeoutMs] 单次请求超时
  * @returns {Promise<{response: Response, body: any, tried: string[], url: string}>}
  */
-export async function fetchModelCatalog({ baseUrl, urls: explicitUrls, apiKey = "", api = "", requireKey = true, timeoutMs = 15000 } = {}) {
+export async function fetchModelCatalog({ baseUrl, urls: explicitUrls, apiKey = "", api = "", requireKey = true, timeoutMs = 15000, fetchImpl = null } = {}) {
   const urls = Array.isArray(explicitUrls) && explicitUrls.length
     ? explicitUrls.map((item) => String(item || "").trim()).filter(Boolean)
     : modelCatalogUrls(baseUrl, api);
@@ -52,7 +52,10 @@ export async function fetchModelCatalog({ baseUrl, urls: explicitUrls, apiKey = 
   if (requireKey && !key) throw new Error("缺少 API Key：请先保存凭据，或临时填写 Key");
 
   // 网络设置来自规聚自己的配置（设置面板里保存的代理/直连模式），不是系统代理。
-  const adapter = createPiNetworkAdapter(loadNetworkSettings({ dir: AGENT_DIR }));
+  // fetchImpl 仅供测试注入（避免测试打桩 globalThis.fetch 时仍走 undici 适配器）；
+  // 生产调用不传，保持走规则代理/直连适配器。
+  const adapter = typeof fetchImpl === "function" ? null : createPiNetworkAdapter(loadNetworkSettings({ dir: AGENT_DIR }));
+  const doFetch = typeof fetchImpl === "function" ? fetchImpl : adapter.fetch;
   try {
     const tried = [];
     let response = null;
@@ -63,7 +66,7 @@ export async function fetchModelCatalog({ baseUrl, urls: explicitUrls, apiKey = 
       try {
         const headers = { Accept: "application/json", "Content-Type": "application/json" };
         if (key) headers.Authorization = `Bearer ${key}`;
-        response = await adapter.fetch(url, { headers, signal: controller.signal });
+        response = await doFetch(url, { headers, signal: controller.signal });
       } finally {
         clearTimeout(timer);
       }
@@ -73,7 +76,7 @@ export async function fetchModelCatalog({ baseUrl, urls: explicitUrls, apiKey = 
     const body = await response.json().catch(() => null);
     return { response, body, tried, url: tried[tried.length - 1] || "" };
   } finally {
-    adapter.close();
+    adapter?.close?.();
   }
 }
 
