@@ -7,6 +7,10 @@ import { fileURLToPath } from "node:url";
 import { listWorkspace, searchWorkspace, filePath, safeName, WORKSPACE_DIR, CLIENT_DIST, OFFICECLI, AGENT_DIR, getWorkspace, setWorkspace, normalizeWorkspace, resolvePath, PROJECT_DIR, listFileRoots, addFileRoot, removeFileRoot, resolveExternalPath, getHiddenWorkspaces, hideWorkspace, isInside } from "./workspace.mjs";
 import { computeChatWindowStart } from "./会话窗口.mjs";
 import { listSkillCatalog } from "./技能目录.mjs";
+import { parseRequires, probeSkillDeps } from "./技能依赖.mjs";
+import { startSkillDepsInstall, cancelSkillDepsInstall, skillInstallJob, uninstallSkillDeps } from "./技能安装.mjs";
+import { listActiveInteractions, getInteraction, settleInteraction, assumeInteraction, expireStaleInteractions, migrateLegacyAsks } from "./交互中枢.mjs";
+import { teamMetricsSnapshot } from "./团队指标.mjs";
 import { ACTIVE_SESSION_STATUSES, archiveHeaderPatch, shouldIncludeArchived, sortArchivedSessions } from "./会话归档.mjs";
 import { initializeWorkspace } from "./工作区初始化.mjs";
 import { RUNTIME_CONSTITUTION_VERSION } from "./智能体运行宪法.mjs";
@@ -22,7 +26,7 @@ import * as cambodiaOD from "./柬埔寨OD.mjs";
 import { createDemoAnalysis } from "./地图演示.mjs";
 import * as mapAnalysis from "./map-analysis.mjs";
 import { parseReferences, resolveReferences, readReference, contextSummary } from "./context.mjs";
-import { beginRun, recordRunEvent, updateRunStep, finishRun, getRun, listRuns, listRunSummaries, runSummaryView, rollbackRun, recoverActiveRuns, requestRunCancellation, filterRunChanges, listRunArtifacts, listPendingCancellations, clearPendingCancellation, awaitBeforeBlobs, flushPendingRunSaves, startOwnerHeartbeat, stopOwnerHeartbeat, setRunLifecycleInvalidator } from "./runs.mjs";
+import { beginRun, recordRunEvent, updateRunStep, finishRun, getRun, listRuns, listRunSummaries, runSummaryView, materializeSkippedOf, rollbackRun, recoverActiveRuns, requestRunCancellation, filterRunChanges, listRunArtifacts, listPendingCancellations, clearPendingCancellation, awaitBeforeBlobs, flushPendingRunSaves, startOwnerHeartbeat, stopOwnerHeartbeat, setRunLifecycleInvalidator } from "./runs.mjs";
 import { markInterruptedJobs } from "./后台任务.mjs";
 import { attachRunTimingMeta, finishRunTiming, mergeClientTiming, latencySummary, recentLatencySamples, STAGE_KEYS } from "./首字延迟.mjs";
 import { appendEvent, eventStoreInfo, getReadCursor, listEvents, markReadCursor, subscribeEvents } from "./事件存储.mjs";
@@ -87,7 +91,8 @@ import { builtinProviderDetail, builtinProviderList, buildBuiltinImport, findBui
 import { fetchModelsDevCatalog, readModelsDevCache, writeModelsDevCache } from "./模型目录dev.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "package.json"), "utf8"));
+// 容错读取 package.json：历史文件可能带 UTF-8 BOM，JSON.parse 会直接抛错（导致服务无法启动）。
+const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "package.json"), "utf8").replace(/^\uFEFF/, ""));
 const app = express();
 // P1-1 统一执行句柄：把事件广播、诊断落盘与会话键注入句柄，
 // 句柄因此不必反向依赖 index.mjs（避免模块环）。
@@ -724,8 +729,23 @@ app.get(/^\/api\/map\/data\/([^/]+)\/style\.json$/, (req, res) => {
   }
 });
 
-// 静态文件（style.json / 矢量瓦片 / 图层数据）
-app.use("/api/map/data", express.static(map.STATIC_ROOT));
+// 静态文件（矢量瓦片 / 图层数据）：白名单路由。
+// 安全约束：STATIC_ROOT 指向整个 maps/ 目录，直接 express.static 会把
+// settings.local.json（明文地图服务 Key）、operations.jsonl、map.baseline.json、
+// agent/reports 等内部文件一并暴露给同源页面。这里只放行可公开的地图资源。
+const MAP_DATA_ALLOW = /^\/(?:[A-Za-z0-9][A-Za-z0-9_-]{0,63})\/(?:tiles\/[A-Za-z0-9_-]+\/[^{}]+|layers\/[^/]+\.(?:geojson|json))$/;
+app.use("/api/map/data", (req, res, next) => {
+  const pathname = decodeURIComponent(String(req.path || "").split("?")[0]);
+  if (!MAP_DATA_ALLOW.test(pathname)) {
+    return res.status(404).json({ error: "map data not found" });
+  }
+  return express.static(map.STATIC_ROOT, {
+    // 只读静态资源，禁止目录列表与隐藏文件。
+    dotfiles: "deny",
+    fallthrough: false,
+    index: false,
+  })(req, res, next);
+});
 // 缺失的地图资源必须明确返回 404，不能继续落入 SPA 首页回退。
 app.use("/api/map/data", (_req, res) => res.status(404).json({ error: "map data not found" }));
 
@@ -768,20 +788,116 @@ app.get("/api/map/project/:name/tree", (req, res) => {
   res.json(tree);
 });
 
+// ---------- 地图草稿层（2026-11-07 新流程）----------
+// 草稿 = Agent 生成、等待用户确认固化的点/线/面图层；只写 agent/drafts，不落正式库。
+const MAP_DRAFT_ERROR_STATUS = {
+  MAP_PROJECT_NOT_FOUND: 404,
+  MAP_DRAFT_NOT_FOUND: 404,
+  MAP_DRAFT_INVALID: 400,
+  MAP_DRAFT_CONFLICT: 409,
+  MAP_DRAFT_TOO_LARGE: 413,
+  MAP_GEOJSON_EMPTY: 400,
+  MAP_GEOJSON_INVALID: 400,
+  MAP_GEOJSON_TOO_LARGE: 413,
+  MAP_GEOMETRY_UNSUPPORTED: 400,
+  MAP_GEOMETRY_MIXED: 400,
+  MAP_GEOMETRY_MISMATCH: 400,
+  MAP_LAYER_INVALID: 400,
+  MAP_LAYER_LOCKED: 409,
+  MAP_SHARED_DENIED: 403,
+  MAP_CONFIRM_REQUIRED: 409,
+  MAP_FIXATE_FAILED: 500,
+  GEO_OUT_OF_RANGE: 400,
+  DATA_INTEGRITY_FAILED: 400,
+};
+function mapDraftError(res, error) {
+  const code = String(error?.code || "MAP_DRAFT_FAILED");
+  const status = MAP_DRAFT_ERROR_STATUS[code] || 500;
+  res.status(status).json({ ok: false, error: String(error?.message || error), code });
+}
+
+app.get("/api/map/project/:name/drafts", (req, res) => {
+  if (!map.projectDir(req.params.name)) return res.status(400).json({ ok: false, error: "项目名不合法", code: "MAP_PROJECT_INVALID" });
+  res.json({ ok: true, drafts: map.listDrafts(req.params.name) });
+});
+
+app.get("/api/map/project/:name/drafts/:id", (req, res) => {
+  const draft = map.readDraft(req.params.name, req.params.id);
+  if (!draft) return res.status(404).json({ ok: false, error: "草稿不存在", code: "MAP_DRAFT_NOT_FOUND" });
+  res.json({ ok: true, draft });
+});
+
+app.post("/api/map/project/:name/drafts", (req, res) => {
+  try {
+    const draft = map.createDraft(req.params.name, {
+      ...(req.body || {}),
+      actor: "user",
+      provenance: { source: "ui", demo: false, ...(req.body?.provenance || {}) },
+    });
+    res.status(201).json({ ok: true, draft: map.draftSummary(draft) });
+  } catch (error) {
+    mapDraftError(res, error);
+  }
+});
+
+app.patch("/api/map/project/:name/drafts/:id", (req, res) => {
+  try {
+    const draft = map.updateDraft(req.params.name, req.params.id, { ...(req.body || {}), actor: "user" });
+    res.json({ ok: true, draft: map.draftSummary(draft) });
+  } catch (error) {
+    mapDraftError(res, error);
+  }
+});
+
+app.delete("/api/map/project/:name/drafts/:id", (req, res) => {
+  const result = map.deleteDraft(req.params.name, req.params.id, { actor: "user", reason: "user" });
+  if (!result.ok) return res.status(404).json(result);
+  res.json(result);
+});
+
+app.post("/api/map/project/:name/drafts/cleanup", (req, res) => {
+  const result = map.cleanupDrafts(req.params.name, { maxAgeMs: Number(req.body?.maxAgeMs) || undefined });
+  res.json({ ok: true, ...result });
+});
+
+// 固化：破坏性正式写入，必须带 confirmed:true（防止脚本/误调用直接落盘）。
+app.post("/api/map/project/:name/drafts/:id/confirm", async (req, res) => {
+  if (req.body?.confirmed !== true) {
+    return res.status(409).json({ ok: false, error: "固化需要用户显式确认（confirmed:true）", code: "MAP_CONFIRM_REQUIRED" });
+  }
+  try {
+    const result = await map.confirmDraft(req.params.name, req.params.id, {
+      layerId: String(req.body?.layerId || ""),
+      layerName: String(req.body?.name || ""),
+      group: String(req.body?.group || ""),
+      visible: req.body?.visible !== false,
+      actor: "user",
+      confirmedBy: "user",
+    });
+    res.json(result);
+  } catch (error) {
+    mapDraftError(res, error);
+  }
+});
+
 app.patch("/api/map/project/:name/layer/:layerId", (req, res) => {
   const result = map.updateLayerMeta(req.params.name, req.params.layerId, req.body || {});
   if (!result) return res.status(404).json({ error: "layer not found" });
   res.json(result);
 });
 
-app.post("/api/map/project/:name/layer/:layerId/export", (req, res) => {
+// 单层导出：前端（图层属性对话框）用 GET 下载，旧调用方可能用 POST；两者共用同一处理。
+// 仅导出磁盘上真实存在的 GeoJSON 数据文件，不返回任意路径内容。
+function exportLayerHandler(req, res) {
   const geojson = map.getLayer(req.params.name, req.params.layerId);
-  if (!geojson) return res.status(404).json({ error: "layer not found" });
+  if (!geojson) return res.status(404).json({ error: "layer not found", code: "MAP_LAYER_NOT_FOUND" });
   const safeId = String(req.params.layerId || "").replace(/[^a-zA-Z0-9_-]/g, "");
   res.setHeader("Content-Type", "application/geo+json; charset=utf-8");
   res.setHeader("Content-Disposition", `attachment; filename="${encodeURIComponent(safeId)}.geojson"`);
   res.send(JSON.stringify(geojson));
-});
+}
+app.get("/api/map/project/:name/layer/:layerId/export", exportLayerHandler);
+app.post("/api/map/project/:name/layer/:layerId/export", exportLayerHandler);
 
 app.post("/api/map/project/:name/layer/:layerId/replace", async (req, res) => {
   try {
@@ -2083,6 +2199,8 @@ app.post("/api/agent/model", async (req, res) => {
 });
 
 // 保存 OpenAI/Anthropic 兼容的自定义供应商模型配置；API Key 仍单独存入凭据文件。
+// legacy（2026-11-11-002）：工作台前端已统一走 /api/agent/model-configs（支持任意 provider 与多模型），
+// 此接口保留仅用于外部脚本兼容，不再新增前端调用。
 app.post("/api/agent/custom-provider", (req, res) => {
   const provider = String(req.body?.provider || "").trim();
   const baseUrl = String(req.body?.baseUrl || "").trim().replace(/\/+$/, "");
@@ -2316,7 +2434,17 @@ let sessionsListCache = { at: 0, payload: null };
 function invalidateSessionsListCache() {
   sessionsListCache = { at: 0, payload: null };
 }
-const SESSION_LIST_FIELDS = new Set(["label", "pinned", "frozen", "freezeReason", "archived", "archivedAt", "projectId", "cwd", "parentSessionId", "agentId", "threadId"]);
+const SESSION_LIST_FIELDS = new Set(["label", "pinned", "frozen", "freezeReason", "archived", "archivedAt", "projectId", "cwd", "parentSessionId", "agentId", "threadId", "mapProject", "creativeCanvas"]);
+
+// 任务中心/徽标热缓存（计划 007 块 D）：`/api/runs?fields=summary` 过去每次都要解析
+// 全部 Run JSON（本机实测 412 个 Run / 146MB，单次 1–4s），而任务中心开着时每 3s 轮询一次，
+// 多窗口叠加会直接把事件循环拖慢，客户端表现为“读取列表失败，已保留上一次可用数据”。
+// 这里按查询参数缓存 1.5s：同一轮询周期内多窗口只算一次，Run 生命周期变化立即失效。
+const RUNS_SUMMARY_CACHE_MS = Math.max(300, Number.parseInt(process.env.OAW_RUNS_SUMMARY_CACHE_MS || "1500", 10) || 1500);
+const runsSummaryCache = new Map();
+function invalidateRunsSummaryCache() {
+  runsSummaryCache.clear();
+}
 const sessionHeaderCache = new Map();
 const sessionMetaCache = new Map();
 const persistedSessionMeta = new Map();
@@ -2326,7 +2454,7 @@ let sessionMetaFlushTimer = null;
 
 // Run 开始/结束/取消时由 runs.mjs 反向回调：会话列表 runStatus 即时变化，
 // 这里失效热缓存，否则侧栏与项目卡的多任务运行动画要等 5s TTL（2026-11-03-001 P0-3）。
-setRunLifecycleInvalidator(() => invalidateSessionsListCache());
+setRunLifecycleInvalidator(() => { invalidateSessionsListCache(); invalidateRunsSummaryCache(); });
 
 
 function loadPersistedSessionMeta() {
@@ -2763,14 +2891,28 @@ function scanSkills(workspace = getWorkspace()) {
     workspace,
   })
     .filter((item) => path.basename(item.path) === "SKILL.md")
-    .map((item) => ({
-      name: item.name,
-      description: item.description,
-      path: path.dirname(item.path),
-      source: item.source.includes(".agents") ? "agents" : item.source.includes(".pi") ? "pi" : "pi-agent",
-      category: classifySkill(item.name, item.description),
-      scope: item.sourceScope,
-    }))
+    .map((item) => {
+      const requires = parseRequires(item.requiresText || "", item.installText || "");
+      // D1：声明式依赖状态（declared 模式只做平台/解释器探测，不逐包导入，保证 /api/skills 轻量）。
+      let depsStatus = "ready";
+      if (requires) {
+        try {
+          depsStatus = probeSkillDeps({ skill: item, workspace, mode: "declared" }).status;
+        } catch { depsStatus = "unknown"; }
+      }
+      return {
+        name: item.name,
+        description: item.description,
+        descriptionComplete: item.descriptionComplete !== false,
+        aliases: item.aliases || [],
+        path: path.dirname(item.path),
+        source: item.source.includes(".agents") ? "agents" : item.source.includes(".pi") ? "pi" : "pi-agent",
+        category: classifySkill(item.name, item.description),
+        scope: item.sourceScope,
+        requires,
+        depsStatus,
+      };
+    })
     .sort((left, right) => left.name.localeCompare(right.name));
 }
 
@@ -2813,6 +2955,77 @@ function preflightSkills({ workflowId = null, requestedSkills = [], skills = sca
 // GET /api/skills - 列出所有 skills
 app.get("/api/skills", (_req, res) => {
   res.json({ skills: scanSkills() });
+});
+
+// ---- 技能依赖（D1，计划 2026-11-08-001 §9）----
+// 只读预检：ready / degraded / blocked + 原因；安装只能由用户显式确认触发。
+function resolveSkillRequestContext(req) {
+  const workspace = String(req.body?.workspace || req.query?.workspace || getWorkspace());
+  const list = scanSkills(workspace);
+  const key = String(req.params?.name || "").trim().toLowerCase();
+  const skill = list.find((item) => item.name.toLowerCase() === key
+    || (Array.isArray(item.aliases) && item.aliases.some((alias) => String(alias).toLowerCase() === key))) || null;
+  return { workspace, skill };
+}
+
+app.get("/api/skills/:name/deps", (req, res) => {
+  const { workspace, skill } = resolveSkillRequestContext(req);
+  if (!skill) return res.status(404).json({ error: "未找到该技能" });
+  try {
+    const deps = probeSkillDeps({ skill, workspace, mode: "full" });
+    return res.json({ skill: skill.name, workspace, deps });
+  } catch (error) {
+    return res.status(500).json({ error: String(error?.message || error) });
+  }
+});
+
+app.get("/api/skills/deps/jobs/:jobId", (req, res) => {
+  const job = skillInstallJob(req.params.jobId);
+  if (!job) return res.status(404).json({ error: "安装任务不存在或已结束" });
+  res.json({ job });
+});
+
+app.post("/api/skills/:name/deps/install", (req, res) => {
+  const { workspace, skill } = resolveSkillRequestContext(req);
+  if (!skill) return res.status(404).json({ error: "未找到该技能" });
+  if (!RUNTIME_FLAGS.skillDeps) {
+    return res.status(403).json({
+      error: "技能依赖安装未开启（需服务端设置 OAW_SKILL_DEPS=1）",
+      code: "SKILL_DEPS_DISABLED",
+    });
+  }
+  if (req.body?.confirm !== true) {
+    return res.status(409).json({
+      error: "安装依赖需要用户显式确认",
+      code: "SKILL_DEPS_CONFIRM_REQUIRED",
+      requires: skill.requires || null,
+      target: `.oaw/skill-deps/${skill.name}`,
+    });
+  }
+  const started = startSkillDepsInstall({
+    skill,
+    workspace,
+    runId: String(req.body?.runId || ""),
+    threadId: String(req.body?.threadId || ""),
+    mirror: String(req.body?.mirror || process.env.OAW_SKILL_DEPS_MIRROR || ""),
+  });
+  if (!started.ok) return res.status(started.code === "SKILL_DEPS_NONE" ? 400 : 500).json(started);
+  return res.json({ jobId: started.jobId, dir: started.dir, workspace });
+});
+
+app.post("/api/skills/:name/deps/cancel", (req, res) => {
+  const result = cancelSkillDepsInstall(String(req.body?.jobId || ""));
+  res.status(result.ok ? 200 : 404).json(result);
+});
+
+app.post("/api/skills/:name/deps/uninstall", (req, res) => {
+  const { workspace, skill } = resolveSkillRequestContext(req);
+  if (!skill) return res.status(404).json({ error: "未找到该技能" });
+  if (!RUNTIME_FLAGS.skillDeps) {
+    return res.status(403).json({ error: "技能依赖安装未开启（需服务端设置 OAW_SKILL_DEPS=1）", code: "SKILL_DEPS_DISABLED" });
+  }
+  const result = uninstallSkillDeps({ workspace, name: skill.name, confirm: req.body?.confirm === true });
+  res.status(result.ok ? 200 : 409).json(result);
 });
 
 // POST /api/skills/preflight - 在 Agent 调用前检查工作流依赖和 SKILL.md 可读性
@@ -3321,6 +3534,8 @@ function buildSessionMeta(f, h, text, { truncated = false } = {}) {
     // 地图会话绑定：项目名 + 视口（只存白名单字段，供初始页小地图与切回恢复）
     mapProject: typeof h.mapProject === "string" ? h.mapProject : "",
     mapView: h.mapView && typeof h.mapView === "object" ? h.mapView : null,
+    // 创作画布会话绑定（2026-11-09）：只存 slug，画布内容仍以工作区文件为事实来源。
+    creativeCanvas: typeof h.creativeCanvas === "string" ? h.creativeCanvas : "",
     created: h.created || "",
     title,
     hasUserMessage,
@@ -3420,6 +3635,16 @@ app.get("/api/runs", (req, res) => {
     ? String(req.query.includeEvents)
     : "latest";
   const includeEvents = summaryOnly ? "none" : requestedEvents;
+  // 摘要视图按查询参数热缓存：任务中心 3s 轮询、多窗口并发时不再重复解析全部 Run。
+  const summaryCacheKey = summaryOnly ? JSON.stringify([
+    String(req.query.thread || ""), String(req.query.session || ""), cwd,
+    String(req.query.projectId || ""), String(req.query.status || ""),
+    String(req.query.mode || ""), String(req.query.query || ""), parseInt(req.query.limit, 10) || 50,
+  ]) : "";
+  if (summaryCacheKey) {
+    const hit = runsSummaryCache.get(summaryCacheKey);
+    if (hit && Date.now() - hit.at <= RUNS_SUMMARY_CACHE_MS) return res.json(hit.payload);
+  }
   const runs = listRuns({
     threadId: String(req.query.thread || ""),
     sessionId: String(req.query.session || ""),
@@ -3431,7 +3656,16 @@ app.get("/api/runs", (req, res) => {
     limit: parseInt(req.query.limit, 10) || 50,
     includeEvents,
   });
-  res.json({ runs: summaryOnly ? runs.map(runSummaryView) : runs });
+  const payload = summaryOnly
+    ? { runs: runs.map(runSummaryView) }
+    // 非摘要视图（会话恢复/轮询带事件）同样补上未落盘清单，口径与详情/终态事件一致。
+    : { runs: runs.map((run) => ({ ...run, materializeSkipped: materializeSkippedOf(run) })) };
+  if (summaryCacheKey) {
+    // 简单上限保护：查询组合通常只有几种，超限整体清空即可。
+    if (runsSummaryCache.size > 32) runsSummaryCache.clear();
+    runsSummaryCache.set(summaryCacheKey, { at: Date.now(), payload });
+  }
+  res.json(payload);
 });
 
 // 根级持久事件流：跨所有 thread 订阅当前 client 的可恢复状态事件。
@@ -3513,7 +3747,8 @@ app.post("/api/agent/events/read", (req, res) => {
 app.get("/api/runs/:id", (req, res) => {
   const run = getRun(req.params.id);
   if (!run) return res.status(404).json({ error: "run not found" });
-  res.json({ run });
+  // 计划 007 块 B：详情也带“未落盘文件”，历史回放时才提示得到（原始事件仍保留在 run.events）。
+  res.json({ run: { ...run, materializeSkipped: materializeSkippedOf(run) } });
 });
 
 app.get("/api/runs/:id/workflow-journal", (req, res) => {
@@ -3941,6 +4176,33 @@ app.get("/api/workspace/pick/state", (_req, res) => {
   res.json({ picker: activePickerInfo() });
 });
 
+// POST /api/workspace/create - 在已存在的父目录下新建一层文件夹作为新工作区。
+// 边界：只允许绝对路径、父目录必须已存在、目标不能已存在（recursive=false 保证只建一层），
+// 不做递归批量创建、不删除任何内容；创建成功后复用同一套可写探针。
+app.post("/api/workspace/create", (req, res) => {
+  try {
+    const raw = String(req.body?.path || "").trim();
+    if (!raw) return res.status(400).json({ ok: false, error: "path required" });
+    if (!path.isAbsolute(raw)) return res.status(400).json({ ok: false, error: "需要绝对路径", code: "PATH_NOT_ABSOLUTE" });
+    const target = path.resolve(raw);
+    if (fs.existsSync(target)) return res.status(400).json({ ok: false, error: "该文件夹已存在，可直接打开", code: "WORKSPACE_EXISTS" });
+    const parent = path.dirname(target);
+    if (!fs.existsSync(parent) || !fs.statSync(parent).isDirectory()) {
+      return res.status(400).json({ ok: false, error: "上级目录不存在，请先创建上级目录", code: "PARENT_MISSING" });
+    }
+    fs.mkdirSync(target, { recursive: false });
+    const workspace = normalizeWorkspace(target);
+    if (!workspace) return res.status(500).json({ ok: false, error: "文件夹已创建但校验失败" });
+    const write = evaluateWorkspaceWrite(workspace);
+    if (write.status !== "passed") {
+      return res.json({ ok: false, workspace, code: write.code || "WORKSPACE_WRITE_UNAVAILABLE", error: write.message || "文件夹已创建，但当前服务进程没有写权限", writeAccess: write });
+    }
+    res.json({ ok: true, workspace, writeAccess: write });
+  } catch (error) {
+    res.status(500).json({ ok: false, error: `创建文件夹失败：${error?.message || error}` });
+  }
+});
+
 // POST /api/workspace/validate - 验证自定义路径是否可作为工作区
 app.post("/api/workspace/validate", async (req, res) => {
   const { path: dir } = req.body || {};
@@ -4114,6 +4376,7 @@ app.get("/api/sessions", (req, res) => {
           branchPurpose: meta.branchPurpose,
           mapProject: meta.mapProject || "",
           mapView: meta.mapView || null,
+          creativeCanvas: meta.creativeCanvas || "",
           fileName: f.fileName,
           title,
           runStatus: latestRun?.status || "idle",
@@ -4612,6 +4875,27 @@ app.post("/api/sessions/:id/map-context", (req, res) => {
   res.json({ ok: true, mapProject: result.header.mapProject || "", mapView: result.header.mapView || {} });
 });
 
+// 创作画布会话绑定（2026-11-09）：持久化当前创作画布 slug，切回会话时可恢复。
+// 只存 slug；画布内容以工作区 designs/<slug>/project/canvas.json 为事实来源。
+app.post("/api/sessions/:id/canvas-context", (req, res) => {
+  if (!RUNTIME_FLAGS.creativeCanvas) return res.status(404).json({ ok: false, error: "not found" });
+  const raw = String(req.body?.creativeCanvas || "").trim();
+  if (raw && !/^[\p{L}\p{N}][\p{L}\p{N}_-]{0,63}$/u.test(raw)) {
+    return res.status(400).json({ ok: false, error: "非法画布 slug", code: "CANVAS_INVALID" });
+  }
+  if (raw) {
+    const session = readSessionHeader(findSessionFile(req.params.id) || {});
+    const ws = normalizeWorkspace(String(session?.cwd || "")) || getWorkspace();
+    if (!fs.existsSync(path.join(ws, "designs", raw, "project", "canvas.json"))) {
+      return res.status(400).json({ ok: false, error: "创作画布不存在", code: "CANVAS_NOT_FOUND" });
+    }
+  }
+  const result = updateSessionHeader(req.params.id, { creativeCanvas: raw });
+  if (!result.ok) return res.status(result.status || 400).json({ ok: false, error: result.error || "not found" });
+  invalidateSessionsListCache();
+  res.json({ ok: true, creativeCanvas: result.header.creativeCanvas || "" });
+});
+
 app.post("/api/sessions/:id/freeze", (req, res) => {
   const frozen = req.body?.frozen !== false;
   const found = findSessionFile(req.params.id);
@@ -4745,6 +5029,135 @@ app.post("/api/agent/answer", (req, res) => {
   const result = 执行句柄.响应交互(client, answerText, { thread });
   if (!result.ok) return res.status(404).json({ error: "no pending question" });
   res.json(result);
+});
+
+// ---------- 人机协作中枢（D2，计划 2026-11-08-001 §11） ----------
+// 统一列出 clarify/confirm/review/approval；settle 仍走既有执行句柄续跑，本接口只做统一入口与状态落库。
+let interactionsMigrated = false;
+const ensureInteractionsMigrated = () => {
+  if (interactionsMigrated) return;
+  interactionsMigrated = true;
+  try { expireStaleInteractions(); } catch {}
+  try {
+    const legacyFile = path.join(PROJECT_DIR, ".oaw", "pending-asks.json");
+    if (fs.existsSync(legacyFile)) migrateLegacyAsks(JSON.parse(fs.readFileSync(legacyFile, "utf8")));
+  } catch {}
+};
+app.get("/api/interactions", (req, res) => {
+  ensureInteractionsMigrated();
+  const clientId = String(req.query.client || "");
+  const threadId = String(req.query.thread || "");
+  const asks = listActiveInteractions({ clientId, threadId });
+  // D2：审批并入统一展示（只读投影，结算仍走 /api/agent/approval，保留安全语义）。
+  const approvals = listPendingApprovals()
+    .filter((item) => !clientId || item.clientId === clientId || !item.clientId)
+    .filter((item) => !threadId || item.threadId === threadId)
+    .map((item) => ({
+      interactionId: `itx_ap_${item.id}`,
+      kind: "approval",
+      status: "open",
+      priority: 30,
+      clientId: item.clientId || "",
+      threadId: item.threadId || "",
+      runId: item.runId || null,
+      payload: {
+        tool: item.tool || "",
+        input: item.input || "",
+        action: item.policyDecision?.action || "ask",
+        approvalId: item.id,
+      },
+      owner: null,
+      assumption: "",
+      answer: null,
+      values: null,
+      createdAt: item.createdAt || null,
+      updatedAt: item.createdAt || null,
+      expiresAt: null,
+      settledAt: null,
+      settledReason: null,
+      legacy: { source: "pending-approvals", id: item.id },
+    }));
+  res.json({ interactions: [...approvals, ...asks] });
+});
+app.get("/api/metrics/summary", (_req, res) => {
+  try {
+    const skills = scanSkills(getWorkspace());
+    const active = listActiveInteractions();
+    const byKind = {};
+    for (const item of active) byKind[item.kind] = (byKind[item.kind] || 0) + 1;
+    res.json({
+      generatedAt: new Date().toISOString(),
+      interactions: { open: active.length, byKind },
+      skills: {
+        total: skills.length,
+        withRequires: skills.filter((item) => item.requires).length,
+        blocked: skills.filter((item) => item.depsStatus === "blocked").length,
+        degraded: skills.filter((item) => item.depsStatus === "degraded").length,
+        descriptionIncomplete: skills.filter((item) => item.descriptionComplete === false).length,
+      },
+      flags: {
+        skillDeps: RUNTIME_FLAGS.skillDeps,
+        interactionHub: RUNTIME_FLAGS.interactionHub,
+        composerUnified: RUNTIME_FLAGS.composerUnified,
+        writingOneShot: RUNTIME_FLAGS.writingOneShot,
+        writingLeanContext: RUNTIME_FLAGS.writingLeanContext,
+        askAssumption: RUNTIME_FLAGS.askAssumption,
+        writingBudget: RUNTIME_FLAGS.writingBudget,
+        teamSuggest: RUNTIME_FLAGS.teamSuggest,
+        teamGuard: RUNTIME_FLAGS.teamGuard,
+        teamRequiredEntry: RUNTIME_FLAGS.teamRequiredEntry,
+      },
+      // 2026-11-09（计划 2026-11-09-001）：团队建议/创建/来源/阻断/空团队指标
+      teams: teamMetricsSnapshot(),
+    });
+  } catch (error) {
+    res.status(500).json({ error: String(error?.message || error) });
+  }
+});
+app.post("/api/interactions/:id/settle", (req, res) => {
+  ensureInteractionsMigrated();
+  const record = getInteraction(req.params.id);
+  if (!record) return res.status(404).json({ error: "interaction not found" });
+  const { answer, values, skip, assumption } = req.body || {};
+  const client = record.clientId;
+  if (!client) return res.status(400).json({ error: "interaction has no client" });
+  let result = null;
+  let answerText = String(answer ?? "").trim();
+  if (skip === true) {
+    result = 执行句柄.跳过问答(client, { thread: record.threadId });
+  } else {
+    if (!answerText && values && typeof values === "object") {
+      answerText = Object.entries(values)
+        .map(([key, value]) => `${key}: ${Array.isArray(value) ? value.join("、") : value ?? ""}`)
+        .join("\n")
+        .trim();
+    }
+    if (!answerText) return res.status(400).json({ error: "answer or values required" });
+    result = 执行句柄.响应交互(client, answerText, { thread: record.threadId });
+  }
+  if (!result?.ok) return res.status(409).json({ error: "交互已失效或 Agent 不再等待", detail: result });
+  const settled = settleInteraction(record.interactionId, {
+    reason: skip === true ? "skipped" : "answered",
+    answer: answerText || null,
+    values: values && typeof values === "object" ? values : null,
+    assumption: String(assumption || ""),
+  });
+  res.json({ ok: true, interaction: settled.interaction });
+});
+app.post("/api/interactions/:id/assume", (req, res) => {
+  const outcome = assumeInteraction(req.params.id, req.body?.assumption || "");
+  if (outcome.ok) {
+    try {
+      appendEvent({
+        clientId: outcome.interaction.clientId,
+        threadId: outcome.interaction.threadId,
+        runId: outcome.interaction.runId,
+        type: "interaction_assumption",
+        data: { interactionId: req.params.id, assumption: req.body?.assumption || "" },
+      });
+    } catch {}
+  }
+  res.status(outcome.ok ? 200 : 400).json(outcome);
 });
 
 // P1-1：统一执行句柄的只读自述（可用性三态 + 能力清单）。
@@ -6000,6 +6413,571 @@ app.get("/api/map/export/batch", (req, res) => {
     createdAt: batch.createdAt,
     finishedAt: batch.finishedAt || "",
   });
+});
+
+// ---------- 创作画布（计划 2026-11-09-003，flag OAW_CREATIVE_CANVAS，默认关） ----------
+// 数据以工作区 designs/<slug>/project/ 为事实来源；本段只做路由、校验、任务队列与错误映射，
+// 文件读写/序列化/导出全部在 server/创作画布.mjs 与 server/创作画布导出.mjs。
+const canvasExportJobs = new Map(); // jobId → { id, slug, format, status, files, error, createdAt, finishedAt }
+let canvasExportSeq = 0;
+
+function canvasFeature(res) {
+  return res.status(404).json({ ok: false, error: "not found" });
+}
+
+function canvasError(res, error) {
+  const code = String(error?.code || "");
+  const message = String(error?.message || error || "创作画布操作失败");
+  if (["CANVAS_NOT_FOUND", "CANVAS_HISTORY_NOT_FOUND", "CANVAS_VERSION_NOT_FOUND", "CANVAS_PAGE_NOT_FOUND"].includes(code)) {
+    return res.status(404).json({ ok: false, error: message, code });
+  }
+  if (code === "CANVAS_REV_CONFLICT" || code === "CANVAS_BUSY") return res.status(409).json({ ok: false, error: message, code });
+  if (["CANVAS_PATH_DENIED", "CANVAS_INVALID", "CANVAS_LIMIT", "CANVAS_UNSUPPORTED"].includes(code)) {
+    return res.status(400).json({ ok: false, error: message, code });
+  }
+  return res.status(500).json({ ok: false, error: message, code });
+}
+
+function canvasWorkspaceFrom(req) {
+  return normalizeWorkspace(String(req.body?.workspace || req.query?.workspace || "")) || getWorkspace();
+}
+
+/** HTTP 写路径统一广播：App 的 /api/agent/events 全局流按 slug/boardPath 增量刷新。 */
+function canvasEvent(type, data) {
+  try {
+    appendEvent({ type, data });
+  } catch {
+    // 事件失败不影响已成功的文件写入；页面可手动刷新兜底。
+  }
+}
+
+app.get("/api/canvas/list", async (req, res) => {
+  if (!RUNTIME_FLAGS.creativeCanvas) return canvasFeature(res);
+  try {
+    const cvs = await import("./创作画布.mjs");
+    res.json({ ok: true, ...cvs.listCanvases(canvasWorkspaceFrom(req)) });
+  } catch (e) { canvasError(res, e); }
+});
+
+// ---- 画布模板（2026-11-10）：字面量路由必须注册在 /api/canvas/:slug 之前 ----
+app.get("/api/canvas/templates", async (req, res) => {
+  if (!RUNTIME_FLAGS.creativeCanvas) return canvasFeature(res);
+  try {
+    const cvs = await import("./创作画布.mjs");
+    res.json({ ok: true, ...cvs.listCanvasTemplates(canvasWorkspaceFrom(req)) });
+  } catch (e) { canvasError(res, e); }
+});
+
+app.post("/api/canvas/templates/import", async (req, res) => {
+  if (!RUNTIME_FLAGS.creativeCanvas) return canvasFeature(res);
+  try {
+    const cvs = await import("./创作画布.mjs");
+    const saved = cvs.importCanvasTemplate(canvasWorkspaceFrom(req), {
+      sourcePath: req.body?.sourcePath,
+      slug: req.body?.slug,
+      title: req.body?.title,
+      description: req.body?.description,
+      actor: "ui",
+    });
+    res.json({ ok: true, ...saved });
+  } catch (e) { canvasError(res, e); }
+});
+
+app.delete("/api/canvas/templates/:slug", async (req, res) => {
+  if (!RUNTIME_FLAGS.creativeCanvas) return canvasFeature(res);
+  if (req.body?.confirmed !== true && req.query?.confirmed !== "true") {
+    return res.status(409).json({ ok: false, error: "删除模板需要 confirmed:true", code: "CANVAS_CONFIRM_REQUIRED" });
+  }
+  try {
+    const cvs = await import("./创作画布.mjs");
+    const deleted = cvs.deleteCanvasTemplate(canvasWorkspaceFrom(req), req.params.slug, { confirmed: true, actor: "ui" });
+    res.json({ ok: true, ...deleted });
+  } catch (e) { canvasError(res, e); }
+});
+
+app.post("/api/canvas/:slug/save-as-template", async (req, res) => {
+  if (!RUNTIME_FLAGS.creativeCanvas) return canvasFeature(res);
+  try {
+    const cvs = await import("./创作画布.mjs");
+    const saved = cvs.saveCanvasAsTemplate(canvasWorkspaceFrom(req), req.params.slug, {
+      templateSlug: req.body?.templateSlug,
+      title: req.body?.title,
+      description: req.body?.description,
+      actor: "ui",
+    });
+    res.json({ ok: true, ...saved });
+  } catch (e) { canvasError(res, e); }
+});
+
+app.get("/api/canvas/exports/:jobId", (req, res) => {
+  if (!RUNTIME_FLAGS.creativeCanvas) return canvasFeature(res);
+  const job = canvasExportJobs.get(String(req.params.jobId || ""));
+  if (!job) return res.status(404).json({ ok: false, error: "导出任务不存在或服务已重启" });
+  res.json({ ok: true, ...job });
+});
+
+app.post("/api/canvas", async (req, res) => {
+  if (!RUNTIME_FLAGS.creativeCanvas) return canvasFeature(res);
+  try {
+    const cvs = await import("./创作画布.mjs");
+    const created = cvs.createCanvas(canvasWorkspaceFrom(req), {
+      slug: req.body?.slug,
+      title: req.body?.title,
+      kind: req.body?.kind === "deck" ? "deck" : "board",
+      template: req.body?.template,
+      templateSlug: req.body?.templateSlug,
+      actor: "ui",
+    });
+    canvasEvent("canvas_created", {
+      slug: created.slug,
+      title: created.title,
+      kind: created.kind,
+      workspace: canvasWorkspaceFrom(req),
+      actor: "ui",
+    });
+    canvasEvent("canvas_changed", {
+      slug: created.slug,
+      action: "create_canvas",
+      scope: "canvas",
+      boardPath: "",
+      changedPaths: ["canvas.json"],
+      revision: created.rev,
+      actor: "ui",
+      workspace: canvasWorkspaceFrom(req),
+    });
+    // 前端按 `{ canvas: { slug, title } }` 取新建结果（其余字段保留）。
+    res.json({ ok: true, ...created, canvas: { slug: created.slug, title: created.title || req.body?.title || created.slug, path: created.path } });
+  } catch (e) { canvasError(res, e); }
+});
+
+// 创作画布素材受控读取：只允许 project/ 内的图片/字体/样式/脚本等文件。
+// 渲染端用 `<img src>` / `url(...)` 引用，不执行页面脚本；SVG 另加 CSP 防外链。
+const CANVAS_ASSET_MIME = new Map(Object.entries({
+  png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", webp: "image/webp", gif: "image/gif",
+  avif: "image/avif", svg: "image/svg+xml", ico: "image/x-icon",
+  woff2: "font/woff2", woff: "font/woff", ttf: "font/ttf", otf: "font/otf",
+  css: "text/css; charset=utf-8", js: "text/javascript; charset=utf-8",
+  json: "application/json; charset=utf-8", mp4: "video/mp4", webm: "video/webm",
+}));
+
+app.get("/api/canvas/:slug/asset", async (req, res) => {
+  if (!RUNTIME_FLAGS.creativeCanvas) return canvasFeature(res);
+  try {
+    const slug = String(req.params.slug || "");
+    if (!/^[\p{L}\p{N}][\p{L}\p{N}_-]{0,63}$/u.test(slug)) {
+      return res.status(400).json({ ok: false, error: "非法画布 slug", code: "CANVAS_INVALID" });
+    }
+    const workspace = canvasWorkspaceFrom(req);
+    const projectDir = path.join(workspace, "designs", slug, "project");
+    const rel = String(req.query.path || "").replace(/\\/g, "/").replace(/^\/+/, "");
+    if (!rel || rel.includes("..") || path.isAbsolute(rel) || /^[a-zA-Z]:/.test(rel)) {
+      return res.status(400).json({ ok: false, error: "素材路径非法", code: "CANVAS_PATH_DENIED" });
+    }
+    const target = path.resolve(projectDir, rel);
+    if (!isInside(projectDir, target)) {
+      return res.status(400).json({ ok: false, error: "素材路径越界", code: "CANVAS_PATH_DENIED" });
+    }
+    const mime = CANVAS_ASSET_MIME.get(path.extname(target).slice(1).toLowerCase()) || "";
+    if (!mime) return res.status(400).json({ ok: false, error: "不支持的素材类型", code: "CANVAS_INVALID" });
+    if (!fs.existsSync(target) || !fs.statSync(target).isFile()) {
+      return res.status(404).json({ ok: false, error: "素材不存在", code: "CANVAS_NOT_FOUND" });
+    }
+    res.setHeader("Content-Type", mime);
+    res.setHeader("Cache-Control", "no-store");
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    // SVG/字体等按受控资源返回：禁止外链与脚本，避免素材成为 XSS 入口。
+    res.setHeader("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:");
+    fs.createReadStream(target).pipe(res);
+  } catch (e) { canvasError(res, e); }
+});
+
+app.get("/api/canvas/:slug", async (req, res) => {
+  if (!RUNTIME_FLAGS.creativeCanvas) return canvasFeature(res);
+  try {
+    const cvs = await import("./创作画布.mjs");
+    res.json({ ok: true, ...cvs.readCanvas(canvasWorkspaceFrom(req), req.params.slug) });
+  } catch (e) { canvasError(res, e); }
+});
+
+app.patch("/api/canvas/:slug", async (req, res) => {
+  if (!RUNTIME_FLAGS.creativeCanvas) return canvasFeature(res);
+  try {
+    const cvs = await import("./创作画布.mjs");
+    const updated = cvs.updateCanvas(canvasWorkspaceFrom(req), req.params.slug, { ...(req.body?.patch || req.body || {}), actor: "ui" });
+    canvasEvent("canvas_changed", {
+      slug: req.params.slug,
+      action: "update_canvas",
+      scope: "canvas",
+      boardPath: "",
+      changedPaths: ["canvas.json"],
+      revision: Number(updated?.rev) || 0,
+      actor: "ui",
+      workspace: canvasWorkspaceFrom(req),
+    });
+    res.json({ ok: true, ...updated });
+  } catch (e) { canvasError(res, e); }
+});
+
+app.delete("/api/canvas/:slug", async (req, res) => {
+  if (!RUNTIME_FLAGS.creativeCanvas) return canvasFeature(res);
+  if (req.body?.confirmed !== true) {
+    return res.status(409).json({ ok: false, error: "删除创作画布需要 confirmed:true", code: "CANVAS_CONFIRM_REQUIRED" });
+  }
+  try {
+    const cvs = await import("./创作画布.mjs");
+    const deleted = cvs.deleteCanvas(canvasWorkspaceFrom(req), req.params.slug, { confirmed: true, actor: "ui" });
+    canvasEvent("canvas_changed", {
+      slug: req.params.slug,
+      action: "delete_canvas",
+      scope: "list",
+      boardPath: "",
+      changedPaths: [],
+      revision: 0,
+      actor: "ui",
+      workspace: canvasWorkspaceFrom(req),
+    });
+    res.json({ ok: true, ...deleted });
+  } catch (e) { canvasError(res, e); }
+});
+
+app.get("/api/canvas/:slug/board", async (req, res) => {
+  if (!RUNTIME_FLAGS.creativeCanvas) return canvasFeature(res);
+  try {
+    const cvs = await import("./创作画布.mjs");
+    res.json({ ok: true, ...cvs.readBoard(canvasWorkspaceFrom(req), req.params.slug, String(req.query.path || "")) });
+  } catch (e) { canvasError(res, e); }
+});
+
+app.put("/api/canvas/:slug/board", async (req, res) => {
+  if (!RUNTIME_FLAGS.creativeCanvas) return canvasFeature(res);
+  try {
+    const cvs = await import("./创作画布.mjs");
+    const boardPath = String(req.body?.path || req.query?.path || "");
+    const saved = cvs.writeBoard(canvasWorkspaceFrom(req), req.params.slug, boardPath, req.body?.board || {}, {
+      expectedRev: Number.isFinite(Number(req.body?.expectedRev)) ? Number(req.body.expectedRev) : undefined,
+      actor: "ui",
+    });
+    canvasEvent("canvas_changed", {
+      slug: req.params.slug,
+      action: saved.created ? "add_board" : "patch_board",
+      scope: "board",
+      boardPath: saved.path,
+      changedPaths: [saved.path, ...(saved.created ? ["canvas.json"] : [])],
+      revision: Number(saved.rev) || 0,
+      actor: "ui",
+      workspace: canvasWorkspaceFrom(req),
+    });
+    res.json({ ok: true, ...saved });
+  } catch (e) { canvasError(res, e); }
+});
+
+// 新建画板（画布内“子画布”）：空画布也能从 UI 直接创建。
+app.post("/api/canvas/:slug/board", async (req, res) => {
+  if (!RUNTIME_FLAGS.creativeCanvas) return canvasFeature(res);
+  try {
+    const cvs = await import("./创作画布.mjs");
+    const created = cvs.createBoard(canvasWorkspaceFrom(req), req.params.slug, {
+      path: req.body?.path,
+      title: req.body?.title,
+      template: req.body?.template,
+      page: req.body?.page,
+      layout: req.body?.layout,
+      role: req.body?.role,
+      actor: "ui",
+    });
+    canvasEvent("canvas_changed", {
+      slug: req.params.slug,
+      action: "add_board",
+      scope: "board",
+      boardPath: created.boardPath,
+      pageId: created.page || "",
+      changedPaths: [created.boardPath, "canvas.json"],
+      revision: Number(created.rev) || 0,
+      actor: "ui",
+      workspace: canvasWorkspaceFrom(req),
+    });
+    res.json({ ok: true, ...created });
+  } catch (e) { canvasError(res, e); }
+});
+
+app.post("/api/canvas/:slug/board/duplicate", async (req, res) => {
+  if (!RUNTIME_FLAGS.creativeCanvas) return canvasFeature(res);
+  try {
+    const cvs = await import("./创作画布.mjs");
+    const copied = cvs.duplicateBoard(canvasWorkspaceFrom(req), req.params.slug, String(req.body?.path || req.body?.board || ""), {
+      path: req.body?.newPath,
+      title: req.body?.title,
+      page: req.body?.page,
+      actor: "ui",
+    });
+    canvasEvent("canvas_changed", {
+      slug: req.params.slug,
+      action: "duplicate_board",
+      scope: "board",
+      boardPath: copied.boardPath,
+      pageId: copied.page || "",
+      changedPaths: [copied.boardPath, "canvas.json"],
+      revision: Number(copied.rev) || 0,
+      actor: "ui",
+      workspace: canvasWorkspaceFrom(req),
+    });
+    res.json({ ok: true, ...copied });
+  } catch (e) { canvasError(res, e); }
+});
+
+app.delete("/api/canvas/:slug/board", async (req, res) => {
+  if (!RUNTIME_FLAGS.creativeCanvas) return canvasFeature(res);
+  if (req.body?.confirmed !== true) {
+    return res.status(409).json({ ok: false, error: "删除画板需要 confirmed:true", code: "CANVAS_CONFIRM_REQUIRED" });
+  }
+  try {
+    const cvs = await import("./创作画布.mjs");
+    const boardPath = String(req.body?.path || req.query?.path || "");
+    const deleted = cvs.deleteBoard(canvasWorkspaceFrom(req), req.params.slug, boardPath, { confirmed: true, actor: "ui" });
+    canvasEvent("canvas_changed", {
+      slug: req.params.slug,
+      action: "delete_board",
+      scope: "board",
+      boardPath: deleted.boardPath,
+      changedPaths: [deleted.boardPath, "canvas.json"],
+      revision: Number(deleted.rev) || 0,
+      actor: "ui",
+      workspace: canvasWorkspaceFrom(req),
+    });
+    res.json({ ok: true, ...deleted });
+  } catch (e) { canvasError(res, e); }
+});
+
+// 页管理：新建/重命名/排序/删除（删除页时把板移动到 moveTo 或第一页）。
+app.patch("/api/canvas/:slug/pages", async (req, res) => {
+  if (!RUNTIME_FLAGS.creativeCanvas) return canvasFeature(res);
+  try {
+    const cvs = await import("./创作画布.mjs");
+    const updated = cvs.updatePages(canvasWorkspaceFrom(req), req.params.slug, {
+      pages: req.body?.pages,
+      moveTo: req.body?.moveTo,
+      expectedRev: Number.isFinite(Number(req.body?.expectedRev)) ? Number(req.body.expectedRev) : undefined,
+      actor: "ui",
+    });
+    canvasEvent("canvas_changed", {
+      slug: req.params.slug,
+      action: "update_pages",
+      scope: "canvas",
+      boardPath: "",
+      changedPaths: ["canvas.json"],
+      revision: Number(updated?.rev) || 0,
+      actor: "ui",
+      workspace: canvasWorkspaceFrom(req),
+    });
+    res.json({ ok: true, ...updated });
+  } catch (e) { canvasError(res, e); }
+});
+
+app.get("/api/canvas/:slug/operations", async (req, res) => {
+  if (!RUNTIME_FLAGS.creativeCanvas) return canvasFeature(res);
+  try {
+    const cvs = await import("./创作画布.mjs");
+    res.json({ ok: true, items: cvs.listOperations(canvasWorkspaceFrom(req), req.params.slug, { limit: req.query?.limit }) });
+  } catch (e) { canvasError(res, e); }
+});
+
+// 版本历史：scope=canvas 返回画布级版本时间线；scope=board 保留旧板级快照（兼容）。
+app.get("/api/canvas/:slug/history", async (req, res) => {
+  if (!RUNTIME_FLAGS.creativeCanvas) return canvasFeature(res);
+  try {
+    const cvs = await import("./创作画布.mjs");
+    const scope = String(req.query.scope || "board") === "canvas" ? "canvas" : "board";
+    if (scope === "canvas") {
+      res.json({ ok: true, scope, ...cvs.listCanvasVersions(canvasWorkspaceFrom(req), req.params.slug, { limit: req.query?.limit }) });
+      return;
+    }
+    res.json({
+      ok: true,
+      scope,
+      ...cvs.listCanvasHistory(canvasWorkspaceFrom(req), req.params.slug, {
+        boardPath: String(req.query.board || ""),
+        scope,
+      }),
+    });
+  } catch (e) { canvasError(res, e); }
+});
+
+app.get("/api/canvas/:slug/history/diff", async (req, res) => {
+  if (!RUNTIME_FLAGS.creativeCanvas) return canvasFeature(res);
+  try {
+    const cvs = await import("./创作画布.mjs");
+    const diff = cvs.diffCanvasVersions(canvasWorkspaceFrom(req), req.params.slug, {
+      from: Number(req.query.from) || 1,
+      to: req.query.to === undefined || req.query.to === "" ? null : Number(req.query.to),
+    });
+    res.json({ ok: true, ...diff });
+  } catch (e) { canvasError(res, e); }
+});
+
+app.get("/api/canvas/:slug/history/:n", async (req, res) => {
+  if (!RUNTIME_FLAGS.creativeCanvas) return canvasFeature(res);
+  try {
+    const cvs = await import("./创作画布.mjs");
+    res.json({ ok: true, ...cvs.readCanvasVersion(canvasWorkspaceFrom(req), req.params.slug, Number(req.params.n)) });
+  } catch (e) { canvasError(res, e); }
+});
+
+app.post("/api/canvas/:slug/history/restore", async (req, res) => {
+  if (!RUNTIME_FLAGS.creativeCanvas) return canvasFeature(res);
+  try {
+    const cvs = await import("./创作画布.mjs");
+    if (req.body?.version !== undefined) {
+      const restored = cvs.restoreCanvasVersion(canvasWorkspaceFrom(req), req.params.slug, {
+        version: Number(req.body.version),
+        paths: Array.isArray(req.body?.paths) ? req.body.paths : null,
+        actor: "ui",
+      });
+      canvasEvent("canvas_changed", {
+        slug: req.params.slug,
+        action: "restore_version",
+        scope: "canvas",
+        boardPath: "",
+        changedPaths: Array.isArray(req.body?.paths) ? req.body.paths.map(String) : [],
+        revision: 0,
+        actor: "ui",
+        workspace: canvasWorkspaceFrom(req),
+      });
+      res.json({ ok: true, ...restored });
+      return;
+    }
+    const restored = cvs.restoreBoardHistory(canvasWorkspaceFrom(req), req.params.slug, {
+      boardPath: String(req.body?.board || req.body?.path || ""),
+      id: String(req.body?.id || ""),
+      expectedRev: Number.isFinite(Number(req.body?.expectedRev)) ? Number(req.body.expectedRev) : null,
+      actor: "ui",
+    });
+    canvasEvent("canvas_changed", {
+      slug: req.params.slug,
+      action: "restore_board",
+      scope: "board",
+      boardPath: restored.path,
+      changedPaths: [restored.path],
+      revision: Number(restored.rev) || 0,
+      actor: "ui",
+      workspace: canvasWorkspaceFrom(req),
+    });
+    res.json({ ok: true, ...restored });
+  } catch (e) { canvasError(res, e); }
+});
+
+// 导入兼容画布：slug 可选（省略时由源目录名/标题生成），故单独一条无 slug 路由。
+app.post("/api/canvas/import", async (req, res) => {
+  if (!RUNTIME_FLAGS.creativeCanvas) return canvasFeature(res);
+  try {
+    const cvs = await import("./创作画布.mjs");
+    const imported = cvs.importCanvas(canvasWorkspaceFrom(req), {
+      sourcePath: req.body?.sourcePath,
+      slug: req.body?.slug,
+      title: req.body?.title,
+      actor: "ui",
+    });
+    canvasEvent("canvas_created", {
+      slug: imported.slug,
+      title: imported.title,
+      kind: imported.compatible ? "board" : "board",
+      workspace: canvasWorkspaceFrom(req),
+      actor: "ui",
+    });
+    canvasEvent("canvas_changed", {
+      slug: imported.slug,
+      action: "import",
+      scope: "canvas",
+      boardPath: "",
+      changedPaths: ["canvas.json"],
+      revision: 1,
+      actor: "ui",
+      workspace: canvasWorkspaceFrom(req),
+    });
+    res.json({
+      ok: true,
+      ...imported,
+      canvas: { slug: imported.slug, title: imported.title, path: imported.path },
+    });
+  } catch (e) { canvasError(res, e); }
+});
+
+app.post("/api/canvas/:slug/import", async (req, res) => {
+  if (!RUNTIME_FLAGS.creativeCanvas) return canvasFeature(res);
+  try {
+    const cvs = await import("./创作画布.mjs");
+    const imported = cvs.importCanvas(canvasWorkspaceFrom(req), {
+      sourcePath: req.body?.sourcePath,
+      slug: req.body?.slug || req.params.slug,
+      title: req.body?.title,
+      actor: "ui",
+    });
+    canvasEvent("canvas_created", {
+      slug: imported.slug,
+      title: imported.title,
+      kind: "board",
+      workspace: canvasWorkspaceFrom(req),
+      actor: "ui",
+    });
+    canvasEvent("canvas_changed", {
+      slug: imported.slug,
+      action: "import",
+      scope: "canvas",
+      boardPath: "",
+      changedPaths: ["canvas.json"],
+      revision: 1,
+      actor: "ui",
+      workspace: canvasWorkspaceFrom(req),
+    });
+    res.json({
+      ok: true,
+      ...imported,
+      canvas: { slug: imported.slug, title: imported.title, path: imported.path },
+    });
+  } catch (e) { canvasError(res, e); }
+});
+
+app.post("/api/canvas/:slug/export", async (req, res) => {
+  if (!RUNTIME_FLAGS.creativeCanvas) return canvasFeature(res);
+  const workspace = canvasWorkspaceFrom(req);
+  const slug = String(req.params.slug || "");
+  try {
+    const cvs = await import("./创作画布.mjs");
+    const format = String(req.body?.format || "png").toLowerCase();
+    const boards = Array.isArray(req.body?.boards) ? req.body.boards.map(String) : undefined;
+    const plan = cvs.planExport(workspace, slug, { format, boards });
+    if (plan.errors?.length) {
+      return res.status(400).json({ ok: false, error: plan.errors.join("；"), code: "CANVAS_INVALID", errors: plan.errors });
+    }
+    const jobId = `canvas-export-${++canvasExportSeq}-${Date.now().toString(36)}`;
+    const job = { id: jobId, slug, format, status: "running", files: [], error: "", createdAt: new Date().toISOString(), finishedAt: "" };
+    canvasExportJobs.set(jobId, job);
+    while (canvasExportJobs.size > 40) {
+      const oldest = canvasExportJobs.keys().next().value;
+      if (!oldest) break;
+      canvasExportJobs.delete(oldest);
+    }
+    // 后台执行：同一画布串行由模块内写锁/导出队列保证；HTTP 只返回任务号。
+    void cvs.runExport(workspace, slug, { format, boards, outputName: req.body?.outputName, jobId })
+      .then((result) => {
+        job.status = "completed";
+        job.files = result?.files || [];
+        job.finishedAt = new Date().toISOString();
+        canvasEvent("canvas_exported", {
+          slug,
+          format,
+          files: job.files,
+          jobId: result?.jobId || jobId,
+          workspace,
+          actor: "ui",
+        });
+      })
+      .catch((e) => {
+        job.status = "failed";
+        job.error = String(e?.message || e);
+        job.finishedAt = new Date().toISOString();
+      });
+    res.json({ ok: true, jobId, slug, format, status: "running" });
+  } catch (e) { canvasError(res, e); }
 });
 
 // ---------- GIS G5-v1：OD 通勤分析模板（flag OAW_MAP_TEMPLATES，默认关） ----------

@@ -4,6 +4,11 @@ import { fileToBase64, listModels, setAgentModel, compactAgentContext, getApprov
 import MarkdownBody from "./MarkdownBody.jsx";
 import 提及菜单 from "./提及菜单.jsx";
 import { detectMentionTrigger, filterAgentsForMention, buildMentionPrefix } from "./提及逻辑.js";
+// 输入区统一面板（D3，ADR-0029，默认关）：共享引用解析器 + 单一候选面板 + 引用 chip 三态。
+// 关闭时以下模块不参与任何渲染/请求，旧四触发器路径与基线完全一致。
+import { lintReferenceMarkers, parseAgentMentions, parseReferenceMarkers as parseUnifiedReferenceMarkers, REFERENCE_KIND_META, referenceChipLabel, referenceStatusTone, removeReferenceMarker, stripReferenceMarkers } from "../引用标记.js";
+import Composer from "./输入区/Composer.jsx";
+import { applyComposerPick, resolveComposerKey, useComposerState } from "./输入区/useComposerState.js";
 import 欢迎卡片 from "./欢迎卡片.jsx";
 import { ATTACHMENT_SIZE_LIMIT, ATTACHMENT_ALLOWED_EXT, mediaKindFor, formatBytes } from "./媒体工具.js";
 import { clipboardImageFiles, imageDedupeKey, imageContentKey, imageFileName, limitImages, compressImage, compressionSummary } from "../图片处理.js";
@@ -38,13 +43,31 @@ import RunChangesCard from "./会话流/RunChangesCard.jsx";
 import { TypewriterText } from "./会话流/useTypewriter.jsx";
 import 跑马灯文本 from "./跑马灯文本.jsx";
 import { assignTimelineTurns, buildRunTimeline, describeRunFold, splitCompletionSummary, summarizeTimeline } from "../会话流投影.js";
+import { BROWSER_STEP_VERBS, browserStepHost } from "../浏览器动作.js";
 import { applyToolMetadata, toolPresentationOf } from "../工具展示.js";
 import { reduceTeamEvent, teamFromEvents } from "../团队投影.js";
 import { stripAnswerPrefill, stripToolMarkup, hasToolMarkup } from "../工具标签清洗.js";
+// 人机协作中枢（D2，ADR-0026，默认关）：交互坞 / 卡片 / 纯函数模型。
+import InteractionDock from "./交互/InteractionDock.jsx";
+import InteractionCard from "./交互/InteractionCard.jsx";
+import { isActiveInteraction, mergeInteractionEvent, normalizeInteraction, normalizeInteractions, sortInteractions } from "./交互/交互模型.js";
 
-// O-P3：浏览器"写操作类"工具白名单 —— 只有这些会拉起内置浏览器侧栏；
-// browser_close / browser_tabs / browser_snapshot / browser_screenshot 等查看或收尾动作不拉起。
-const BROWSER_PANEL_OPEN_TOOLS = new Set(["browser_open", "browser_click", "browser_type", "browser_press", "browser_scroll"]);
+// 浏览器活动统一拉起面板（用户要求实时看到访问了哪些站点）；browser_close 是收尾动作，不拉起。
+// 用户本轮手关后由 App 的 browserAutoOpenBlockedRef 拦住，不会反复弹开。
+
+/** canvas_* 工具活动：从工具入参里取 slug/board，供画布工具条按画布/板显示“正在编辑”。 */
+function canvasToolMeta(data) {
+  const raw = data?.input;
+  let input = raw;
+  if (typeof raw === "string") {
+    try { input = JSON.parse(raw); } catch { input = null; }
+  }
+  return {
+    slug: String(input?.slug || data?.slug || ""),
+    boardPath: String(input?.board || data?.boardPath || ""),
+    action: String(input?.action || data?.action || ""),
+  };
+}
 
 // 错误边界包装器
 class ErrorBoundary extends React.Component {
@@ -86,6 +109,29 @@ const newId = () => `m${++msgSeq}`;
 const MODEL_KEY = "oaw_model";
 const MODE_KEY = "oaw_chat_mode";
 const THINKING_KEY = "oaw_thinking_level";
+const THINKING_MIGRATION_KEY = "oaw_thinking_level_v3";
+// 2026-11-07：默认推理档位改为「高」。此前默认 default（跟随模型），
+// 对规划分析类问题深度不够；用户可在工具栏显式改回。
+const DEFAULT_THINKING_EFFORT = "high";
+
+/**
+ * 读取初始推理档位。
+ * 老版本把「跟随默认」写成 default，无法区分"用户主动选了跟随默认"和"从未设置"。
+ * 这里做一次性迁移（带标记键）：历史遗留的 default 视为未设置，改为「高」；
+ * 迁移后用户再显式选「跟随默认」会被正常保留。
+ */
+function readInitialThinkingEffort() {
+  let saved = "";
+  try { saved = localStorage.getItem(THINKING_KEY) || ""; } catch {}
+  const valid = THINKING_OPTIONS.some((item) => item.id === saved);
+  const migrated = (() => { try { return localStorage.getItem(THINKING_MIGRATION_KEY) === "1"; } catch { return true; } })();
+  if (valid && !(saved === "default" && !migrated)) return saved;
+  try {
+    localStorage.setItem(THINKING_KEY, DEFAULT_THINKING_EFFORT);
+    localStorage.setItem(THINKING_MIGRATION_KEY, "1");
+  } catch {}
+  return DEFAULT_THINKING_EFFORT;
+}
 const APPROVAL_MODE_KEY = "oaw_approval_mode";
 const DEFAULT_CONTEXT_WINDOW = 128000;
 // 与服务端 Pi 压缩策略保持一致（server/Pi运行时管理.mjs 的 PI_COMPACTION_POLICY）：
@@ -105,7 +151,8 @@ const COMPOSER_COMMANDS = [
   { insert: "/chat", label: "切换到 Chat", hint: "只读检索知识库、Skills 和工作区资料" },
   { insert: "/agent", label: "切换到 Agent", hint: "执行任务、调用工具并生成产物" },
   { insert: "/review", label: "切换到 Review", hint: "按规范审查材料，先生成报告和副本" },
-  { insert: "/help", label: "查看输入帮助", hint: "显示 /、@、#、& 的使用方式" },
+  { insert: "/team ", label: "团队模式", hint: "本轮要求必须使用专家团队（Work/Review，先建 ≥2 个任务）" },
+  { insert: "/help", label: "查看输入帮助", hint: "显示 /、@、#、& 与 /team 的使用方式" },
 ];
 const THINKING_OPTIONS = [
   { id: "default", label: "跟随默认", shortLabel: "默认", desc: "沿用当前模型/项目默认的思考档位" },
@@ -604,13 +651,13 @@ function referenceId(kind, target) {
 function parseReferenceMarkers(text = "") {
   const refs = [];
   const seen = new Set();
-  const add = (kind, target, source) => {
+  const add = (kind, target, source, range) => {
     const value = String(target || "").trim();
     if (!value) return;
     const id = referenceId(kind, value);
     if (seen.has(id)) return;
     seen.add(id);
-    refs.push({ id, kind, target: value, source });
+    refs.push({ id, kind, target: value, source, ...(range ? { range } : {}) });
   };
   for (const m of String(text).matchAll(/@知识库目录\[([^\]]+)\]/g)) add("knowledge_dir", m[1], m[0]);
   for (const m of String(text).matchAll(/@知识库\[([^\]]+)\]/g)) add("knowledge", m[1], m[0]);
@@ -618,9 +665,14 @@ function parseReferenceMarkers(text = "") {
   for (const m of String(text).matchAll(/@模板\[([^\]]+)\]/g)) add("template", m[1], m[0]);
   for (const m of String(text).matchAll(/@文件\[([^\]]+)\]/g)) add("file", m[1], m[0]);
   for (const m of String(text).matchAll(/&会话\[([^\]]+)\]/g)) add("session", m[1], m[0]);
+  for (const m of String(text).matchAll(/@画布\[([^\]]+)\]/g)) {
+    const raw = String(m[1] || "");
+    const element = raw.match(/^(.*?)#element=([A-Za-z0-9_-]{1,64})$/);
+    add("canvas", element ? element[1] : raw, m[0], element ? { element: element[2] } : undefined);
+  }
   for (const m of String(text).matchAll(/(^|[\s(])@([^\s@，。！？\]}]+)/g)) {
     const target = m[2].replace(/[),;。！？]+$/, "");
-    if (/^(?:文件|知识库|模板|模板目录|智能体)\[/.test(target)) continue;
+    if (/^(?:文件|知识库|知识库目录|模板|模板目录|技能|插件|会话|智能体|画布)\[/.test(target)) continue;
     if (target.includes("/") || target.includes("\\") || /\.(docx|xlsx|pptx|pdf|csv|json|md|markdown|txt|html|htm)$/i.test(target)) add("file", target, `@${target}`);
   }
   return refs;
@@ -657,7 +709,7 @@ export function extractSessionLinks(messages = []) {
   return [...seen.values()];
 }
 
-export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "", project = null, mapProject = null, frozen = false, agentReady = true, onFileChanged, onMapAction, currentDoc, mapContext, models: modelsProp, defaultModel, selectedModel = "", onModelChange, onAgentEnd, onRunFinished, onOpenRunChanges, onOpenRunArtifacts, historyMessages, historyThreadId = null, historyWindow = null, historyHydrating = false, sessionId = "", onLoadOlderHistory, onReloadHistory, onLinksChange, onNewSession, onOpenFile, referenceFiles = [], sessions = [], unreadByThread = {}, onSelectSession, onSessionChange, onRefreshSessions = () => {}, onDeleteSession, onBatchDeleteSession, onArchiveSession, onBatchArchiveSession, onForkSession, onPinSession, onFreezeSession, embedded = false, compact = false, forcedMode = null, initialReferences = [], contextText = "", panelTitle = "Open Plan", onPromoteToAgent, onModeChange, onPhaseChange, onBrowserActivity, onOpenSubagent, onSubagentUpdate, sessionAgentId = "", onTeamChange, onOpenSettings }, ref) {
+export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "", project = null, mapProject = null, frozen = false, agentReady = true, onFileChanged, onMapAction, onDraftChanged, onCanvasChanged, onCanvasActivity, currentDoc, mapContext, models: modelsProp, defaultModel, onModelChange, onAgentEnd, onRunFinished, onOpenRunChanges, onOpenRunArtifacts, historyMessages, historyThreadId = null, historyWindow = null, historyHydrating = false, sessionId = "", onLoadOlderHistory, onReloadHistory, onLinksChange, onNewSession, onOpenFile, referenceFiles = [], sessions = [], unreadByThread = {}, onSelectSession, onSessionChange, onRefreshSessions = () => {}, onDeleteSession, onBatchDeleteSession, onArchiveSession, onBatchArchiveSession, onForkSession, onPinSession, onFreezeSession, embedded = false, compact = false, forcedMode = null, initialReferences = [], contextText = "", panelTitle = "Open Plan", onPromoteToAgent, onModeChange, onPhaseChange, onBrowserActivity, onOpenSubagent, onSubagentUpdate, sessionAgentId = "", onTeamChange, onOpenSettings, onOpenModelSettings }, ref) {
   const [messages, setMessages] = useState(() => loadEmbeddedMessages(threadId, embedded));
   // 供非渲染事件（重试复用气泡、终态清理）同步读取最新消息，避免依赖异步 state。
   const messagesRef = useRef([]);
@@ -715,6 +767,29 @@ export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "
       return next;
     });
   }, [threadId]);
+  // ===== 输入区统一面板（D3，ADR-0029）=====
+  // flag("composerUnified") 默认关；关闭时 unified 恒为空、不发起 /api/skills 等请求，行为=基线。
+  const [composerUnified, setComposerUnified] = useState(false);
+  const composerUnifiedRef = useRef(false);
+  composerUnifiedRef.current = composerUnified;
+  useEffect(() => {
+    let active = true;
+    const apply = () => { if (active) setComposerUnified(flag("composerUnified") === true); };
+    apply();
+    flagsReady.then(apply).catch(() => {});
+    return () => { active = false; };
+  }, []);
+  // `#` 组技能来源改为 /api/skills（全量已装技能），首次打开带加载态（审查 C-03/C-08）。
+  const [skillCatalog, setSkillCatalog] = useState([]);
+  const [skillCatalogLoading, setSkillCatalogLoading] = useState(false);
+  const skillCatalogLoadedRef = useRef(false);
+  // 引用组的 知识库 / 模板 候选：首次切到引用组时懒加载，失败降级为空列表（不影响其它组）。
+  const [kbReferenceItems, setKbReferenceItems] = useState([]);
+  const [templateReferenceItems, setTemplateReferenceItems] = useState([]);
+  const [referenceSourceLoading, setReferenceSourceLoading] = useState(false);
+  const referenceSourceLoadedRef = useRef(false);
+  // 发送前未识别标记的提示条（不静默降级为普通文字）。
+  const [composerNotice, setComposerNotice] = useState(null);
   // v0.13.0：切换会话时读取该会话的长期目标（不存在则隐藏 GoalBar）。
   const refreshGoal = useCallback(async () => {
     if (!sessionId) { setGoal(null); return null; }
@@ -772,6 +847,11 @@ export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "
   const [model, setModel] = useState("");
   const [modelVision, setModelVision] = useState(false);
   const [modelMsg, setModelMsg] = useState("");
+  // 计划 007 块 C：模型自动变化（通道回退 / 其他窗口切换）必须是持久提示并给“切回”入口——
+  // 旧实现 4 秒后消失，用户会误以为“模型自己变了”。
+  const [modelFallbackNotice, setModelFallbackNotice] = useState(null); // { from, to, kind: "fallback" | "external" }
+  // 本窗口主动切换的时间与目标：用于区分“我点的”与“别处改的”，避免把自己的切换也报成异常。
+  const localModelSwitchRef = useRef({ at: 0, target: "" });
   // 阶段 4.4：最近一次地图可视化（来自 map_action 事件）。用于结果区提示
   // "已在地图上显示（临时，未保存）"——临时层不落盘，Run 的 artifacts 为空，
   // 用户会问"我刚画的那层呢"。这里只做展示与引导保存，不改事件链路。
@@ -790,10 +870,7 @@ export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "
     return forcedMode ? normalizeUiMode(forcedMode) : normalizeUiMode(saved);
   }); // Chat 只读检索 / Agent 完整执行与产出
   const [lastPrompt, setLastPrompt] = useState(null);
-  const [effort, setEffort] = useState(() => {
-    const saved = localStorage.getItem(THINKING_KEY);
-    return THINKING_OPTIONS.some((item) => item.id === saved) ? saved : "default";
-  }); // Pi 标准推理档位：default/off/minimal/low/medium/high/xhigh/max
+  const [effort, setEffort] = useState(readInitialThinkingEffort); // Pi 标准推理档位：default/off/minimal/low/medium/high/xhigh/max
   const [modelOpen, setModelOpen] = useState(false); // 模型选择浮层
   // 模型弹层曾用 right:0 贴着窄触发器向左伸，在 1440px 三栏布局下被
   // .center-chat-slot 的 overflow:hidden 裁掉左侧（交接文档问题 2）。改为
@@ -809,6 +886,12 @@ export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "
   const [allModelsOpen, setAllModelsOpen] = useState(false);
   // 供应商过滤（2026-11-03）：弹层顶部供应商条显式切换，默认「全部」。
   const [modelProviderFilter, setModelProviderFilter] = useState("all");
+  // 2026-11-11-002 D3：模型浮层的“管理/添加模型与供应商”入口；优先走专用回调，退化到设置入口。
+  const openModelSettings = (mode = "manage") => {
+    setModelOpen(false);
+    if (onOpenModelSettings) onOpenModelSettings(mode);
+    else onOpenSettings?.("providers");
+  };
   // 目标上下文里的当前文件可以按轮移除：移除只影响本轮的 [当前打开文件] 注入，
   // 不改变真正打开的文件，也不代表授权写入。
   const [contextFileDismissed, setContextFileDismissed] = useState(false);
@@ -1039,6 +1122,10 @@ export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "
   const onTeamChangeRef = useRef(onTeamChange);
   onTeamChangeRef.current = onTeamChange;
   const teamHydrateKeyRef = useRef("");
+  // 2026-11-09（计划 2026-11-09-001）：/team 团队模式 + “建议未采纳”收尾提示。
+  const [teamRequired, setTeamRequired] = useState(false);
+  const teamSuggestedRunRef = useRef("");
+  const teamStartedRunRef = useRef("");
   const emitTeam = useCallback((next, source = "event") => {
     teamRef.current = next || null;
     try { onTeamChangeRef.current?.(next || null, { source }); } catch {}
@@ -1060,6 +1147,63 @@ export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "
   const replayBufferRef = useRef([]);
   const replayProbedThreadsRef = useRef(new Set());
   const [replayFlagsTick, setReplayFlagsTick] = useState(0); // 开关快照就绪后重跑一次探测
+  // 人机协作中枢（D2，ADR-0026，默认关）：{ interactions, interactionReceipts } 只做服务端事实的投影。
+  // 开关关闭时以下状态恒为空、不发起任何请求，行为与基线完全一致。
+  const [interactionHub, setInteractionHub] = useState(false);
+  const [interactions, setInteractions] = useState([]);
+  const [interactionReceipts, setInteractionReceipts] = useState([]);
+  const [interactionBusyId, setInteractionBusyId] = useState("");
+  const interactionHubRef = useRef(false);
+  interactionHubRef.current = interactionHub;
+  const interactionBusyRef = useRef(false);
+  const interactionFetchRef = useRef(0);
+  const refreshInteractionsRef = useRef(null);
+  // 读取运行开关：mount 时 /api/status 可能未返回，flagsReady 到达后补一次；关闭时保持基线行为。
+  useEffect(() => {
+    let active = true;
+    const apply = () => { if (active) setInteractionHub(flag("interactionHub") === true); };
+    apply();
+    flagsReady.then(apply).catch(() => {});
+    return () => { active = false; };
+  }, []);
+  // 交互列表对账：进入会话/切线程/开关打开/SSE 重连时用 GET /api/interactions 重建，
+  // 刷新或切换会话不丢、不重复（服务端列表是活动交互的唯一事实源）。
+  const refreshInteractions = useCallback(async () => {
+    if (!interactionHubRef.current) return;
+    const fetchToken = ++interactionFetchRef.current;
+    const query = `client=${encodeURIComponent(clientId || "")}&thread=${encodeURIComponent(threadId || "")}`;
+    try {
+      const response = await fetch(`/api/interactions?${query}`, { cache: "no-store" });
+      if (!response.ok || fetchToken !== interactionFetchRef.current) return;
+      const data = await response.json().catch(() => ({}));
+      if (fetchToken !== interactionFetchRef.current) return;
+      setInteractions(sortInteractions(normalizeInteractions(Array.isArray(data?.interactions) ? data.interactions : [])));
+    } catch {}
+  }, [clientId, threadId]);
+  refreshInteractionsRef.current = refreshInteractions;
+  useEffect(() => {
+    interactionFetchRef.current += 1;
+    // 空列表时返回原引用，避免开关关闭的基线路径多一次无意义渲染。
+    setInteractions((previous) => (previous.length ? [] : previous));
+    setInteractionReceipts((previous) => (previous.length ? [] : previous));
+    if (!interactionHub) return;
+    void refreshInteractions();
+  }, [interactionHub, refreshInteractions]);
+  // hub 开启后清理历史水合/恢复补进来的旧 pending ask 卡：未决交互只由交互坞/卡片渲染，避免双渲染。
+  // 已决（answered/expired）的历史 ask 回执保留，历史回放不受影响。
+  useEffect(() => {
+    if (!interactionHub) return;
+    setMessages((list) => {
+      let changed = false;
+      const next = list.map((message) => {
+        const blocks = message.blocks || [];
+        if (!blocks.some((block) => block?.type === "ask" && !block.answer && !block.expired)) return message;
+        changed = true;
+        return { ...message, blocks: blocks.filter((block) => !(block?.type === "ask" && !block.answer && !block.expired)) };
+      });
+      return changed ? next : list;
+    });
+  }, [interactionHub]);
   // ChatPanel 本身持续挂载时，按 thread 保存界面状态，切换子对话不会把原对话的流式内容丢掉。
   const threadCacheRef = useRef(new Map());
   const previousThreadRef = useRef(threadId);
@@ -1108,13 +1252,14 @@ export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "
     () => THINKING_OPTIONS.filter((item) => thinkingAvailable(item.id)),
     [thinkingAvailable],
   );
-  useEffect(() => {
-    if (!thinkingAvailable(effort)) {
-      setEffort("default");
-      try { localStorage.setItem(THINKING_KEY, "default"); } catch {}
-    }
+  // 有效档位 = 用户偏好能被当前模型支持就用它，否则按 高 → 标准 → 跟随默认 降级。
+  // 降级结果不写回 localStorage（2026-11-07）：之前会把降级结果持久化，从支持 high 的
+  // 模型切到只支持 off 的模型（如 Claude Haiku 5.5）再切回来，用户的「高」被永久改掉。
+  const effectiveEffort = useMemo(() => {
+    if (thinkingAvailable(effort)) return effort;
+    return ["high", "medium", "default"].find((id) => thinkingAvailable(id)) || "default";
   }, [effort, thinkingAvailable]);
-  const selectedEffort = availableThinkingOptions.find((item) => item.id === effort) || availableThinkingOptions[0] || THINKING_OPTIONS[0];
+  const selectedEffort = availableThinkingOptions.find((item) => item.id === effectiveEffort) || availableThinkingOptions[0] || THINKING_OPTIONS[0];
   const selectedEffortIndex = Math.max(0, availableThinkingOptions.findIndex((item) => item.id === selectedEffort.id));
   const selectedContextWindow = Number(selectedModelInfo?.contextWindow) || DEFAULT_CONTEXT_WINDOW;
   const selectedUsage = usageDetails(runState.usage);
@@ -1249,16 +1394,6 @@ export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "
   }, [composerMenu, referenceFiles, sessions, project, mcpServers]);
 
   useEffect(() => {
-    if (composerMenu?.symbol !== "#" || mcpServers.length) return undefined;
-    let cancelled = false;
-    fetch("/api/integrations/mcp/servers")
-      .then((res) => (res.ok ? res.json() : { servers: [] }))
-      .then((data) => { if (!cancelled) setMcpServers(Array.isArray(data?.servers) ? data.servers : []); })
-      .catch(() => {});
-    return () => { cancelled = true; };
-  }, [composerMenu, mcpServers.length]);
-
-  useEffect(() => {
     if (composerItems.length === 0) setComposerIndex(0);
     else setComposerIndex((index) => Math.min(index, composerItems.length - 1));
   }, [composerItems]);
@@ -1274,6 +1409,116 @@ export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "
     updateInput((value) => value.slice(0, composerMenu.start) + item.insert + " " + value.slice(value.length));
     setComposerMenu(null);
     requestAnimationFrame(() => textareaRef.current?.focus());
+  };
+
+  // ===== 统一面板（flag 开）：单一面板四组，关闭时 hook 恒为空 =====
+  const unifiedComposer = useComposerState({
+    enabled: composerUnified,
+    commands: COMPOSER_COMMANDS,
+    files: referenceFiles,
+    skills: skillCatalog,
+    plugins: mcpServers.map((server) => ({ name: String(server?.name || server?.id || "").trim() })).filter((item) => item.name),
+    sessions,
+    agents,
+    knowledge: kbReferenceItems,
+    templates: templateReferenceItems,
+  });
+
+  // 旧 `#` 菜单与统一面板的「技能与插件」组共用同一份 MCP 列表（按需拉取一次）。
+  // 必须放在 unifiedComposer 声明之后：依赖数组会在 render 期求值，提前引用会触发 TDZ。
+  useEffect(() => {
+    const wantPlugins = composerUnified ? unifiedComposer.menu?.group === "skill" : composerMenu?.symbol === "#";
+    if (!wantPlugins || mcpServers.length) return undefined;
+    let cancelled = false;
+    fetch("/api/integrations/mcp/servers")
+      .then((res) => (res.ok ? res.json() : { servers: [] }))
+      .then((data) => { if (!cancelled) setMcpServers(Array.isArray(data?.servers) ? data.servers : []); })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [composerMenu, composerUnified, unifiedComposer.menu?.group, mcpServers.length]);
+
+  // `#` 技能候选：首次打开「技能与插件」组时读 /api/skills（不再只读 project.settings.skills）。
+  useEffect(() => {
+    if (!composerUnified || unifiedComposer.menu?.group !== "skill" || skillCatalogLoadedRef.current) return undefined;
+    let cancelled = false;
+    setSkillCatalogLoading(true);
+    fetch("/api/skills", { cache: "no-store" })
+      .then((response) => (response.ok ? response.json() : { skills: [] }))
+      .then((data) => { if (!cancelled) setSkillCatalog(Array.isArray(data?.skills) ? data.skills.filter((item) => item?.name) : []); })
+      .catch(() => {})
+      .finally(() => { skillCatalogLoadedRef.current = true; if (!cancelled) setSkillCatalogLoading(false); });
+    return () => { cancelled = true; };
+  }, [composerUnified, unifiedComposer.menu?.group]);
+
+  // 引用组的知识库 / 模板候选：首次切到引用组时懒加载（各请求失败各自降级为空）。
+  useEffect(() => {
+    if (!composerUnified || unifiedComposer.menu?.group !== "reference" || referenceSourceLoadedRef.current) return undefined;
+    let cancelled = false;
+    referenceSourceLoadedRef.current = true;
+    setReferenceSourceLoading(true);
+    const loadKnowledge = fetch("/api/kb/status", { cache: "no-store" })
+      .then((response) => (response.ok ? response.json() : { roots: [] }))
+      .then(async (status) => {
+        const roots = Array.isArray(status?.roots) ? status.roots.slice(0, 3) : [];
+        const trees = await Promise.all(roots.map((root) => fetch(`/api/kb/tree?root=${encodeURIComponent(root.index ?? 0)}`, { cache: "no-store" })
+          .then((response) => (response.ok ? response.json() : {}))
+          .catch(() => ({}))));
+        const items = [];
+        for (const tree of trees) {
+          for (const dir of tree?.dirs || []) items.push({ kind: "knowledge_dir", target: String(dir.path || dir.name || ""), label: String(dir.name || dir.path || "") });
+          for (const file of tree?.files || []) items.push({ kind: "knowledge", target: String(file.relPath || file.name || ""), label: String(file.title || file.name || file.relPath || "") });
+        }
+        return items.filter((item) => item.target);
+      })
+      .catch(() => []);
+    const loadTemplates = fetch("/api/templates", { cache: "no-store" })
+      .then((response) => (response.ok ? response.json() : { items: [] }))
+      .then((data) => (Array.isArray(data?.items) ? data.items : [])
+        .map((item) => ({
+          kind: "template",
+          target: String(item.relPath || item.path || item.name || ""),
+          label: String(item.name || item.title || item.relPath || ""),
+        }))
+        .filter((item) => item.target))
+      .catch(() => []);
+    Promise.all([loadKnowledge, loadTemplates])
+      .then(([knowledge, templates]) => {
+        if (cancelled) return;
+        setKbReferenceItems(knowledge.slice(0, 40));
+        setTemplateReferenceItems(templates.slice(0, 40));
+      })
+      .finally(() => { if (!cancelled) setReferenceSourceLoading(false); });
+    return () => { cancelled = true; };
+  }, [composerUnified, unifiedComposer.menu?.group]);
+
+  // 统一面板选中：`/` 命令选中即执行（复用 send() 的命令分支，命令不进消息流）；
+  // 其余项把触发区间替换为引用标记，由 input→references 的同步 effect 生成 chip。
+  const pickUnifiedComposerItem = (item) => {
+    if (!item) return;
+    const menu = unifiedComposer.menu;
+    unifiedComposer.close();
+    if (item.execute === "command") {
+      const command = String(item.command || item.insert || "").trim();
+      if (!command) return;
+      // /goal 仍需参数：插入文本，发送时走既有 goal 命令分支（参数浮层按计划简化为插入）。
+      if (/^\/goal$/i.test(command)) {
+        updateInput((value) => applyComposerPick(value, menu, "/goal"));
+        requestAnimationFrame(() => textareaRef.current?.focus());
+        return;
+      }
+      // 命令分支在 send() 内执行并 clearInput()，不会新增用户消息。
+      void send(command);
+      return;
+    }
+    updateInput((value) => applyComposerPick(value, menu, item.insert));
+    requestAnimationFrame(() => textareaRef.current?.focus());
+  };
+
+  // chip 删除 → 同步删除 textarea 标记（双向同步；文本删除 → chip 由解析 effect 回收）。
+  const removeUnifiedReference = (ref) => {
+    if (!ref) return;
+    setReferences((previous) => previous.filter((item) => item.id !== ref.id));
+    updateInput((value) => removeReferenceMarker(value, ref));
   };
 
   useEffect(() => {
@@ -1334,13 +1579,15 @@ export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "
   }, [embedded, messages, threadId]);
 
   useEffect(() => {
-    const found = parseReferenceMarkers(input);
-    if (!found.length) return;
+    // 统一面板（flag 开）用共享解析器，补齐 #技能/#插件/#文件 等类型；关闭时走基线解析器。
+    // 统一模式即使没有任何标记也继续过滤（删文本/删标记边界时同步移除 chip），基线保持原提前返回。
+    const found = composerUnified ? parseUnifiedReferenceMarkers(input) : parseReferenceMarkers(input);
+    if (!found.length && !composerUnified) return;
     setReferences((prev) => {
       const merged = [...found, ...prev.filter((r) => input.includes(r.source || `@${r.target}`))];
       return merged.filter((r, i, arr) => arr.findIndex((x) => x.id === r.id) === i);
     });
-  }, [input]);
+  }, [input, composerUnified]);
 
   // 组件卸载时标记
   useEffect(() => {
@@ -1502,7 +1749,7 @@ export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "
       agentEventAtRef.current = 0;
       agentErrorRef.current = false;
     }
-  }, [historyMessages]);
+  }, [historyMessages, historyThreadId, threadId]);
 
   // 待答问题恢复（服务端 SSE 握手指发之外的第二道保险）：
   // 历史水合会整体替换 messages，如果 ask_user 实时事件先到会被覆盖；
@@ -1510,6 +1757,11 @@ export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "
   useEffect(() => {
     if (!threadId || !clientId) return undefined;
     if (!historyMessages || historyThreadId !== threadId) return undefined;
+    // 人机协作中枢开启：待处理交互由 GET /api/interactions 统一恢复，不再补旧 ask 卡（避免双渲染）。
+    if (interactionHubRef.current) {
+      refreshInteractionsRef.current?.();
+      return undefined;
+    }
     let cancelled = false;
     const timer = window.setTimeout(async () => {
       try {
@@ -1601,8 +1853,14 @@ export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "
       busy,
       editMode,
       team: teamRef.current,
+      // 模型随会话缓存：切回时立刻显示该会话自己的模型，不等 connected 握手纠正。
+      model,
     });
     const cached = threadCacheRef.current.get(threadId);
+    if (cached?.model) {
+      setModel(cached.model);
+      applyModelForSession(cached.model);
+    }
     // 团队跟随会话：优先用历史 Run 事件重建；否则回到该 thread 的本地缓存。
     const hydratedTeam = teamFromEvents((hydratedRun?.events || []).filter((event) => String(event?.type || "").startsWith("team_")));
     emitTeam(hydratingHistory ? hydratedTeam : (cached?.team || null), "hydrate");
@@ -1649,11 +1907,11 @@ export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "
     // 这样既不丢草稿，也不会把 A 的内容带到 B。
     if (input) writeDraft(previous, input);
     setInput(readDraft(threadId));
-    if (!hydratingHistory) {
-      setLastPrompt(null);
-      setAgentPhase("");
-      agentEventAtRef.current = 0;
-    }
+    // 切会话必须清掉上一个会话的「当前动作」与上一轮提示：它们不随会话缓存，
+    // 残留会把 A 的执行阶段（如「调用工具：read」）显示在 B 上，看起来 B 也在跑。
+    setLastPrompt(null);
+    setAgentPhase("");
+    agentEventAtRef.current = 0;
     agentErrorRef.current = false;
     systemEventKeysRef.current.clear();
     // 记录目标会话的阅读位置：等 messages 水合完成后由下面的 layout effect 恢复。
@@ -1751,7 +2009,7 @@ export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "
       requestAnimationFrame(() => textareaRef.current?.focus());
     },
     insertText(text) {
-      const found = parseReferenceMarkers(text);
+      const found = composerUnifiedRef.current ? parseUnifiedReferenceMarkers(text) : parseReferenceMarkers(text);
       if (found.length) setReferences((prev) => [...prev, ...found.filter((r) => !prev.some((p) => p.id === r.id))]);
       updateInput((v) => {
         const sep = v && !v.endsWith(" ") ? " " : "";
@@ -2082,22 +2340,46 @@ export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "
       setModels(nextModels);
       if (d.counts) setModelCounts(d.counts);
       const saved = localStorage.getItem(MODEL_KEY);
-      const preferred = saved || d.default || "";
+      // 会话自己的模型优先（thread 缓存），其次才是全局"上次使用"；否则切回会话
+      // 会先把别的会话的模型显示出来，再由 connected 纠正（用户看到的模型跳变）。
+      const cachedModel = threadCacheRef.current.get(threadId)?.model || "";
+      // 计划 006 D2：会话模型 sessionStorage 缓存优先于全局偏好——刷新后本会话模型不丢，
+      // 也不会被（可能来自其他窗口的）全局偏好覆盖。
+      const storedThreadModel = readThreadModelCache()[threadId] || "";
+      const preferred = cachedModel || storedThreadModel || saved || d.default || "";
       const cur = nextModels.some((m) => m.id === preferred) ? preferred : (nextModels[0]?.id || "");
       setModel(cur);
-      applyModel(cur, nextModels);
-      onModelChange?.(cur);
+      // 只做显示层初始化，不写全局偏好、不回推 onModelChange：
+      // 这里每次切会话都会跑，回推会把「上一个会话的模型」推给当前会话。
+      applyModelForSession(cur, nextModels);
       // 初始化只读取本地偏好，不主动触发 provider 初始化。真正发送时由服务端
       // 在同一个 admission 链路同步模型，避免页面加载/切换会话与 Agent 运行竞态。
     })();
     return () => { cancelled = true; };
-  }, [modelsProp, defaultModel, clientId, threadId, onModelChange]);
+  }, [modelsProp, defaultModel, clientId, threadId]);
 
-  // 设置面板与输入框共用同一个当前模型；真正切换仍沿用原有 Pi/Agent API。
-  useEffect(() => {
-    if (!selectedModel || selectedModel === model || !models.some((item) => item.id === selectedModel)) return;
-    void changeModel(selectedModel);
-  }, [selectedModel, model, models]);
+  // 2026-11-10-005 模型切换修复：删除旧的"selectedModel ≠ model 时自动 changeModel"回切 effect。
+  // 旧 effect 会把全局偏好（oaw_model，localStorage 跨窗口共享）强推给会话 runtime：
+  //   · 恢复会话上报模型 → 被全局偏好回切（"刚恢复就变模型"）；
+  //   · 服务端运行中回退（agent_model_fallback）→ 被再次切回不可用模型 → 循环；
+  //   · 同浏览器另一窗口切模型 → 本窗口刷新后会被动跟随（跨窗口污染）。
+  // 现在的语义（计划 006 D1）：oaw_model 只作"新会话默认模型"（见下方初始化 preferred 链），
+  // 会话级切换只由用户在模型选择器显式点选（changeModel）触发；
+  // 会话上报/回退只经 applyModelForSession 对齐显示，不再反向驱动切换。
+
+  // 会话模型缓存（计划 006 D2）：sessionStorage 按浏览上下文隔离——刷新后恢复会话模型，
+  // 又不跨窗口共享（避免全局偏好式的跨窗口污染）。
+  const readThreadModelCache = useCallback(() => {
+    try { return JSON.parse(sessionStorage.getItem("oaw_thread_model_v1") || "{}") || {}; } catch { return {}; }
+  }, []);
+  const writeThreadModel = useCallback((tid, id) => {
+    if (!tid || !id) return;
+    try {
+      const map = readThreadModelCache();
+      map[tid] = id;
+      sessionStorage.setItem("oaw_thread_model_v1", JSON.stringify(map));
+    } catch {}
+  }, [readThreadModelCache]);
 
   function applyModel(id, list) {
     const m = (list || models).find((x) => x.id === id);
@@ -2105,12 +2387,28 @@ export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "
     localStorage.setItem(MODEL_KEY, id);
   }
 
+  // 2026-11-06 会话隔离：服务端/会话上报的模型只属于「这个 thread 的运行时」，
+  // 只能更新本地显示，绝不能写全局偏好（MODEL_KEY）或 App 级 selectedModel——
+  // 否则切到另一个会话时会把它的模型反向推给当前会话（用户看到的「模型自动切换」）。
+  // 2026-11-10-005：同时写入会话模型缓存（sessionStorage），刷新后本会话模型不丢。
+  function applyModelForSession(id, list) {
+    const m = (list || models).find((x) => x.id === id);
+    setModelVision(!!m?.vision);
+    writeThreadModel(threadId, id);
+  }
+
   const changeModel = async (id) => {
     setModel(id);
+    // 用户显式切换即视为已处理提示，避免横幅长期占用头部。
+    setModelFallbackNotice(null);
+    localModelSwitchRef.current = { at: Date.now(), target: id };
     applyModel(id);
     onModelChange?.(id);
     rememberModel(id);
     setModelMsg("切换中...");
+    // 计划 006 D3：成功提示短时；回退/失败提示持久显示（不再 setTimeout 清除），
+    // 用户此前 2.5s 内没注意到"已回退到默认模型"就会误以为切换不生效。
+    let persistentMsg = "";
     try {
       const result = await setAgentModel(clientId, id, threadId);
       // 运行中切换：服务端把切换排队到本轮结束（本轮仍由旧模型跑完），
@@ -2123,14 +2421,17 @@ export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "
       setPendingModel("");
       if (result?.model && result.model !== id) {
         setModel(result.model);
-        applyModel(result.model);
-        onModelChange?.(result.model);
+        applyModelForSession(result.model);
+        // 不回推 onModelChange：回退是本会话事实，不能改全局偏好（与 model_switched 分支同语义）。
         rememberModel(result.model);
-        setModelMsg(`连接失败，已切换到 ${result.model}`);
-      } else setModelMsg("ok");
+        persistentMsg = `连接失败，已回退到 ${result.model}（目标 ${id} 不可用）`;
+      } else {
+        setModelMsg("ok");
+        setTimeout(() => setModelMsg(""), 2500);
+      }
     }
-    catch (e) { setModelMsg("失败: " + e.message); }
-    setTimeout(() => setModelMsg(""), 2500);
+    catch (e) { persistentMsg = `切换失败: ${e.message}（仍在用原模型）`; }
+    if (persistentMsg) setModelMsg(persistentMsg);
   };
 
   // SSE 连接
@@ -2535,6 +2836,9 @@ export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "
         at: envelope.at,
       });
       if (nextTeam !== teamRef.current) emitTeam(nextTeam);
+      // 2026-11-09：记录“本轮建议/是否建队”，用于 Run 收尾提示（不进入过程流）。
+      if (type === "team_suggested") teamSuggestedRunRef.current = String(data?.runId || eventRunId || "");
+      if (type === "team_started") teamStartedRunRef.current = String(data?.runId || eventRunId || "");
     }
     if (type !== "connected") agentEventAtRef.current = Date.now();
     // 首字延迟：首个 SSE 事件、首个正文增量分别打点（方案 §3.5）。
@@ -2625,9 +2929,12 @@ case "runtime_connecting":
       case "connected":
         runtimeConnectingEventRef.current = null;
         setConnected(true);
+        // 断线重连可能错过 interaction_* 事件：用服务端列表补一次对账（关闭时是 no-op）。
+        if (interactionHubRef.current) refreshInteractionsRef.current?.();
         if (data.model && data.model !== model) {
+          // 只同步本会话显示：这是服务端该 thread 运行时的真实模型，不是全局偏好。
           setModel(data.model);
-          applyModel(data.model);
+          applyModelForSession(data.model);
           if (data.modelFallbackFrom) {
             setModelMsg(`旧模型连接失败，已恢复到 ${data.model}`);
             window.setTimeout(() => setModelMsg(""), 3600);
@@ -2882,6 +3189,7 @@ case "runtime_connecting":
       // 工具调用开始：推入新 tool block（按 toolCallId 去重，重放不产生重复卡片）
       case "tool_start":
         if (data.name === "run_subagent") break;
+        if (String(data.name || "").startsWith("canvas_")) onCanvasActivity?.({ active: true, tool: data.name, ...canvasToolMeta(data) });
         // 历史 hydrate 已包含同一 toolCallId（回放的旧事件）：只更新那一块，不再新建，
         // 避免把旧工具追加到新内容后面造成错位/重复。
         if (findToolBlockOwner(data.toolCallId)) break;
@@ -2891,11 +3199,12 @@ case "runtime_connecting":
         // 否则同一句话会被工具卡切成两截（前半句在工具卡前，后半句在工具卡后）。
         if (aid) flushTextReveal(aid);
         setAgentPhase(`调用工具：${data.name || "处理中"}`);
-        // 浏览器"写操作类"工具开始执行时通知外层展开内置浏览器侧栏（O-P3 判定修正：
-        // browser_close / browser_tabs / browser_snapshot 等查看或收尾动作不再把面板拉起）。
+        // 浏览器活动统一通知外层拉起内置浏览器侧栏（2026-11-09：仅 browser_close 除外）：
+        // 用户要实时看到 Agent 访问了哪些站点，snapshot/back 等只读浏览同样需要面板。
         // 这条通知替代了原先 App 常驻的 /api/browser/stream（只用它判断"浏览器活跃"），
         // 少一条长连接就少占一个同源连接槽位。
-        if (BROWSER_PANEL_OPEN_TOOLS.has(String(data.name || ""))) onBrowserActivity?.();
+        const browserToolName = String(data.name || "");
+        if (browserToolName.startsWith("browser_") && browserToolName !== "browser_close") onBrowserActivity?.();
         if (aid) {
           if (streamBufRef.current) flushNow(aid);
           patch(aid, (m) => {
@@ -2939,6 +3248,7 @@ case "runtime_connecting":
       // 工具结束：标记完成；找不到对应 start（历史被截断/重连丢失）时创建恢复卡片
       case "tool_end":
         if (data.name === "run_subagent") break;
+        if (String(data.name || "").startsWith("canvas_")) onCanvasActivity?.({ active: false, tool: data.name, ...canvasToolMeta(data) });
         flushToolOutput();
         {
           // 先跨消息找同一 toolCallId 的卡片：hydrate 快照里已有该工具时，
@@ -2990,8 +3300,57 @@ case "runtime_connecting":
           });
         }
         break;
+      // 人机协作中枢（D2）：interaction_* 统一驱动交互列表；旧 ask_user/审批事件保留（回放兼容）。
+      case "interaction_open":
+      case "interaction_settled":
+      case "interaction_expired":
+      case "interaction_assumption": {
+        if (!interactionHubRef.current) break;
+        const interactionId = String(data?.interactionId || "");
+        if (type === "interaction_open") {
+          // 事件只带最小载荷；补一次 GET 拿到 question/options/fields/previewFile。
+          setInteractions((list) => sortInteractions(mergeInteractionEvent(list, { type, data })));
+          refreshInteractionsRef.current?.();
+        } else if (type === "interaction_settled" || type === "interaction_expired") {
+          // 已决：从待处理列表移除，收一行回执（含假设时提供"改一下"入口）。
+          setInteractions((list) => list.filter((item) => item.interactionId !== interactionId));
+          const receipt = normalizeInteraction({
+            ...data,
+            status: type === "interaction_expired" ? (data?.assumed ? "settled" : "expired") : (data?.reason === "cancelled" ? "cancelled" : "settled"),
+            settledReason: data?.reason || (data?.assumed ? "assumed" : "expired"),
+          });
+          if (receipt.interactionId) {
+            setInteractionReceipts((list) => [...list.filter((item) => item.interactionId !== receipt.interactionId), receipt].slice(-6));
+          }
+        } else if (interactionId) {
+          setInteractions((list) => sortInteractions(mergeInteractionEvent(list, { type, data })));
+          setInteractionReceipts((list) => list.map((item) => (item.interactionId === interactionId ? { ...item, assumption: String(data?.assumption || "") } : item)));
+        }
+        break;
+      }
       // agent 主动提问（ask_user 工具）：追加问题卡片，用户回答后 agent 继续
       case "ask_user": {
+        // 人机协作中枢开启：不插入旧 ask 块（避免与 InteractionCard 双渲染），
+        // 只保留草稿预览打开、等待态与 busy；交互详情由 interaction_* + /api/interactions 驱动。
+        if (interactionHubRef.current) {
+          const hubAskId = data.askId || `${data.runId || "ask"}:${data.question || ""}`;
+          if (liveAskIdsRef.current.has(hubAskId)) break;
+          liveAskIdsRef.current.add(hubAskId);
+          if (!aid) aid = ensureAssistant();
+          if (aid) {
+            // 提问卡会插到文本之前，先把打字机缓冲里未落定的文字并回上一段文本块。
+            flushTextReveal(aid);
+            if (streamBufRef.current) flushNow(aid);
+            setBusy(true);
+            setAgentPhase("等待你的回答");
+            if (data.previewFile) {
+              try { onOpenFile?.(data.previewFile); } catch {}
+            }
+            setRunState((s) => ({ ...s, status: "waiting_user", runId: data.runId || s.runId || null }));
+            refreshInteractionsRef.current?.();
+          }
+          break;
+        }
         const askId = data.askId || `${data.runId || "ask"}:${data.question || ""}`;
         // 服务端握手指发与客户端对账可能同时到达：同线程内按 askId 只渲染一次。
         // 切线程时清空该集合，保证重新进入会话还能恢复提问卡。
@@ -3183,8 +3542,10 @@ case "runtime_connecting":
       case "agent_model_fallback":
         if (data.to) {
           setModel(data.to);
-          applyModel(data.to);
+          applyModelForSession(data.to);
           setAgentPhase("切换备用模型");
+          // 持久提示：记录 from→to，供头部横幅展示并可一键切回。
+          setModelFallbackNotice({ from: String(data.from || ""), to: String(data.to || ""), kind: "fallback" });
           pushSystem(data.message || `模型连接失败，已切换到 ${data.to}`, `agent_model_fallback:${data.from || "unknown"}:${data.to}`);
         }
         break;
@@ -3201,18 +3562,31 @@ case "runtime_connecting":
         }
         if (data.effective === "failed") {
           setPendingModel("");
-          setModelMsg(`模型切换失败：${data.message || to || "未知原因"}`);
-          setTimeout(() => setModelMsg(""), 6000);
+          // 计划 006 D3：失败提示持久显示（不再 6s 自动消失），直到用户下次显式操作。
+          setModelMsg(`模型切换失败：${data.message || to || "未知原因"}（仍在用原模型）`);
           break;
         }
         if (to) {
           setModel(to);
-          applyModel(to);
+          applyModelForSession(to);
           rememberModel(to);
-          onModelChange?.(to);
+          // 不再 onModelChange：通道回退/自动切换属于本会话事实，不能改全局偏好。
         }
         setPendingModel("");
-        setModelMsg(data.reason === "fallback" ? `通道回退为 ${to}` : `已切换为 ${to}`);
+        if (data.reason === "fallback") {
+          // 计划 007 块 C：回退提示不再自动消失，改为持久横幅 + 一键切回。
+          setModelFallbackNotice({ from: String(data.from || ""), to, kind: "fallback" });
+          setModelMsg(`通道回退为 ${to}`);
+          break;
+        }
+        // 非本窗口发起的切换（其他标签页/窗口的模型选择同步过来）也要留痕：
+        // 否则用户只会看到“模型自己变了”。
+        {
+          const local = localModelSwitchRef.current;
+          const fromSelf = local.target === to && Date.now() - local.at < 8000;
+          if (!fromSelf) setModelFallbackNotice({ from: String(data.from || ""), to, kind: "external" });
+        }
+        setModelMsg(`已切换为 ${to}`);
         setTimeout(() => setModelMsg(""), 4000);
         break;
       }
@@ -3422,6 +3796,8 @@ case "runtime_connecting":
         setConnectionNotice(null);
         flushToolOutput();
         expireOpenAsks();
+        // 中断后服务端会取消活动交互，补一次对账清掉残留交互坞条目（关闭时是 no-op）。
+        if (interactionHubRef.current) refreshInteractionsRef.current?.();
         finalizeStopped();
         break;
       case "file_changed":
@@ -3436,6 +3812,14 @@ case "runtime_connecting":
           });
         }
         if (data.files?.length) onFileChanged(data.files);
+        break;
+      case "map_draft_changed":
+        // 草稿层只用于地图面板实时刷新；对话流不逐条播报，避免噪音。
+        onDraftChanged?.(data);
+        break;
+      case "canvas_changed":
+        // 创作画布：统一由 App 的 /api/agent/events 全局流按 slug/boardPath 增量刷新，
+        // 这里不再转发，避免同一事件触发两次重读。
         break;
       case "map_action":
         if (data && acceptSystemEvent(`map_action:${data.id || "analysis"}:${data.updatedAt || JSON.stringify(data.stats || {})}`)) {
@@ -3470,6 +3854,17 @@ case "runtime_connecting":
         break;
       case "run_finished":
         flushToolOutput();
+        // 一轮结束：交互应已结算或随 Run 取消，补一次对账清理残留（关闭时是 no-op）。
+        if (interactionHubRef.current) refreshInteractionsRef.current?.();
+        // 2026-11-09：系统建议了专家团队但本轮未建队 → 收尾处给一句可操作提示（不在过程流里打扰）。
+        {
+          const suggestedRunId = teamSuggestedRunRef.current;
+          if (suggestedRunId && teamStartedRunRef.current !== suggestedRunId) {
+            pushSystem("本轮系统建议使用专家团队，但未创建团队；如需要团队协作，可在下一条消息加 /team 指定（Work/Review）。", "team-suggest-skipped");
+          }
+          teamSuggestedRunRef.current = "";
+          teamStartedRunRef.current = "";
+        }
         // 同一个 Run 的 run_finished 只处理一次。重连回放/迟到帧不得再次触发
         // 自动打开、队列冲刷或文本补齐，否则任务结束后界面会被“重新收尾”一次。
         {
@@ -3766,8 +4161,38 @@ case "runtime_connecting":
       const proceed = await askConfirm(`当前模型「${model || "未选择"}」不支持图片输入，继续发送可能失败。是否仍然发送？`);
       if (!proceed) return;
     }
-    const rawText = String(source.rawText ?? overrideText ?? input).trim();
+    let rawText = String(source.rawText ?? overrideText ?? input).trim();
+    // 2026-11-09（/team）：Team 只需要在 Work/Review；命令可单独开启，也可 /team 任务 直接带任务。
+    let teamRequiredForSend = teamRequired;
+    if (!options.payload && /^\/team(?:\s|$)/i.test(rawText)) {
+      const rest = rawText.replace(/^\/team(?:\s|$)/i, "").trim();
+      clearInput();
+      setComposerMenu(null);
+      if (selectedEditMode === "chat") {
+        pushSystem("专家团队只在 Work/Review 可用；请先切换到 Work 再使用 /team。", "team-mode-rejected");
+        return;
+      }
+      if (!flag("teamRequiredEntry")) {
+        pushSystem("团队模式入口已关闭（服务端 OAW_TEAM_REQUIRED_ENTRY=0）。", "team-mode-disabled");
+        return;
+      }
+      teamRequiredForSend = true;
+      setTeamRequired(true);
+      if (!rest) {
+        pushSystem("已开启团队模式：本轮要求必须使用专家团队（先建 ≥2 个可认领任务，再创建队友）。", "team-mode-on");
+        return;
+      }
+      rawText = rest;
+    }
     if (!rawText && sourceImages.length === 0 && sourceAttachments.length === 0) return;
+    // 失败兜底（D3）：统一面板开启时，发送前扫描无法识别的标记并明示，不静默降级为普通文字。
+    if (composerUnified && !options.payload) {
+      const lint = lintReferenceMarkers(rawText);
+      setComposerNotice(lint.ok ? null : {
+        tone: "warning",
+        text: `有 ${lint.issues.length} 个引用无法识别：${lint.issues.slice(0, 3).map((item) => `${item.marker}（${item.message}）`).join("、")}${lint.issues.length > 3 ? " 等" : ""}；将按普通文本发送，可先移除再发送。`,
+      });
+    }
     if (!options.payload && /^\/goal(?:\s|$)/i.test(rawText)) {
       clearInput();
       setComposerMenu(null);
@@ -3785,7 +4210,7 @@ case "runtime_connecting":
         pushSystem("已切换到 " + (mode === "chat" ? "Chat（只读检索）" : mode === "review" ? "Review（审查与安全副本）" : "Work（执行与产出）") + "。");
         return;
       }
-      pushSystem("输入帮助：/goal 设置长期目标；/compact 压缩上下文；/new 新建会话；/chat、/agent 或 /review 切换模式；@ 选择文件；& 选择历史会话。", "composer-help");
+      pushSystem("输入帮助：/goal 设置长期目标；/compact 压缩上下文；/new 新建会话；/chat、/agent 或 /review 切换模式；/team 开启团队模式（Work/Review）；@ 选择文件；& 选择历史会话。", "composer-help");
       return;
     }
     const text = rawText || (sourceImages.length ? "（图片消息）" : "（附件消息）");
@@ -3797,7 +4222,8 @@ case "runtime_connecting":
     const allAttachments = [...contextAttachments, ...sourceAttachments];
     const imgs = allImages.map((i) => ({ mediaType: i.mediaType, data: i.data }));
     const atts = allAttachments.map((a) => ({ name: a.name, mediaType: a.mediaType, data: a.data }));
-    const sendReferences = [...sourceReferences, ...parseReferenceMarkers(text)].filter((r, i, arr) => arr.findIndex((x) => x.id === r.id) === i);
+    const markerReferences = composerUnified ? parseUnifiedReferenceMarkers(text) : parseReferenceMarkers(text);
+    const sendReferences = [...sourceReferences, ...markerReferences].filter((r, i, arr) => arr.findIndex((x) => x.id === r.id) === i);
 
     // 当前任务执行中：默认排队，另一种选择是只保存为下一轮上下文，不再隐式 steer 打断当前回复。
     // 但“当前有提问待答”是例外：本地队列要等 run_finished 才发，而 run 正卡在 ask 上，
@@ -3863,7 +4289,8 @@ case "runtime_connecting":
     // 但真正打开的文件和后续轮次不受影响。
     const selectedCurrentDoc = source.currentDoc ?? (contextFileDismissed ? null : currentDoc);
     const selectedEditMode = normalizeUiMode(forcedMode || source.editMode || editMode);
-    const selectedEffort = source.effort ?? effort;
+    // 发送用「有效档位」：当前模型不支持用户偏好时按降级档执行，而不是把不支持的档位发下去。
+    const selectedEffort = source.effort ?? effectiveEffort;
     if (selectedEditMode === "review" && !selectedCurrentDoc && !sendReferences.some((item) => item?.kind === "file") && !allAttachments.length) {
       setModelMsg("Review 需要先打开、@ 引用或上传一份材料");
       window.setTimeout(() => setModelMsg(""), 3200);
@@ -4015,6 +4442,7 @@ case "runtime_connecting":
              currentFile: selectedCurrentDoc || null,
             references: sendReferences,
             workflowId: text.match(/@工作流\[([^\]]+)\]/)?.[1] || null,
+            teamIntent: teamRequiredForSend ? "required" : "auto",
           },
         }),
       });
@@ -4022,7 +4450,7 @@ case "runtime_connecting":
       const d = await res.json().catch(() => ({}));
       if (d.model && d.model !== model) {
         setModel(d.model);
-        applyModel(d.model);
+        applyModelForSession(d.model);
         if (d.modelFallbackFrom) {
           setModelMsg(`旧模型连接失败，已恢复到 ${d.model}`);
           window.setTimeout(() => setModelMsg(""), 3600);
@@ -4031,6 +4459,7 @@ case "runtime_connecting":
       // 上报 pi 会话 id（App 持久化，刷新后恢复当前对话）
       if (d.sessionId) onSessionChange?.(d.sessionId);
       if (d.accepted) {
+        if (teamRequiredForSend) setTeamRequired(false);
         if (d.queued) setAgentPhase(`已排队（第 ${d.queuePosition || 1} 项）`);
         else if (!agentEventAtRef.current) {
           setAgentPhase("已接收，等待模型首个事件");
@@ -4327,6 +4756,68 @@ case "runtime_connecting":
     pushSystem("已将当前地图视图加入待注入上下文。", `map_context:${mapContext.updatedAt || text}`);
   };
 
+  // 人机协作中枢（D2）：统一结算/假设入口。开关关闭时不会渲染交互坞/卡片，因此不会被调用。
+  const settleHubInteraction = useCallback(async (target, payload = {}) => {
+    const id = String(target?.interactionId || "");
+    if (!id || interactionBusyRef.current) return { ok: false, ignored: true };
+    interactionBusyRef.current = true;
+    setInteractionBusyId(id);
+    try {
+      const response = await fetch(`/api/interactions/${encodeURIComponent(id)}/settle`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload && typeof payload === "object" ? payload : {}),
+      });
+      const result = await response.json().catch(() => ({}));
+      if (response.status === 409) {
+        // 服务端已结算/已超时：从列表移除并提示，避免留下点得动却必然 409 的死卡片。
+        setInteractions((list) => list.filter((item) => item.interactionId !== id));
+        notifyError("该交互已失效（可能已超时或已在别处处理）");
+        return { ok: false, expired: true };
+      }
+      if (!response.ok) {
+        notifyError(result?.error || `交互提交失败（${response.status}）`);
+        return { ok: false };
+      }
+      setInteractions((list) => list.filter((item) => item.interactionId !== id));
+      if (result?.interaction) {
+        const receipt = normalizeInteraction(result.interaction);
+        setInteractionReceipts((list) => [...list.filter((item) => item.interactionId !== receipt.interactionId), receipt].slice(-6));
+      }
+      return { ok: true, interaction: result?.interaction || null };
+    } catch (error) {
+      notifyError(`交互提交失败：${error?.message || "网络错误"}`);
+      return { ok: false };
+    } finally {
+      interactionBusyRef.current = false;
+      setInteractionBusyId("");
+    }
+  }, []);
+  const assumeHubInteraction = useCallback(async (target, assumption) => {
+    const id = String(target?.interactionId || "");
+    const text = String(assumption || "").trim();
+    if (!id || !text) return { ok: false };
+    try {
+      const response = await fetch(`/api/interactions/${encodeURIComponent(id)}/assume`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ assumption: text }),
+      });
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        notifyError(result?.error || "假设更新失败");
+        return { ok: false };
+      }
+      const patchAssumption = (list) => list.map((item) => (item.interactionId === id ? { ...item, assumption: text } : item));
+      setInteractions(patchAssumption);
+      setInteractionReceipts(patchAssumption);
+      return { ok: true };
+    } catch (error) {
+      notifyError(`假设更新失败：${error?.message || "网络错误"}`);
+      return { ok: false };
+    }
+  }, []);
+
   // 消息列表把这些操作作为稳定回调传入 memo 子项；否则每个 SSE 事件都会
   // 生成一组新函数，抵消长历史消息的 memo 优化。
   const handleMessageAskAnswered = useCallback((messageId, blockId, answer) => {
@@ -4473,16 +4964,26 @@ case "runtime_connecting":
     }
   }, [messages]);
   useEffect(() => {
-    if (scrollTimerRef.current) clearTimeout(scrollTimerRef.current);
+    // 2026-11-07：跟底滚动不能被"高频 token"饿死。
+    // 旧实现每次 messages 变化都 clearTimeout + 重新 60ms，流式打字每 ~16ms 就改一次
+    // messages → 定时器永远等不到触发 → 表现为"有时跟、有时不跟"。
+    // 改为：已有排队就复用，不再重置；定时器自己触发一次后清位。
+    if (!followLatestRef.current) return;
+    if (scrollTimerRef.current) return;
     scrollTimerRef.current = setTimeout(() => {
+      scrollTimerRef.current = null;
       const el = bodyRef.current;
       if (!el || !followLatestRef.current) return;
       // 用用户滚动时记录的跟随意图，而不是在流式内容增高后重新判断距离。
       // 否则回复变长就会让滚动距离超过阈值，后续 token 留在视口外。
       el.scrollTo({ top: el.scrollHeight, behavior: "auto" });
     }, 60);
-   return () => { if (scrollTimerRef.current) clearTimeout(scrollTimerRef.current); };
   }, [messages]);
+  // 卸载时清掉排队中的跟底定时器（effect 本身不再每次清理，见上）。
+  useEffect(() => () => {
+    if (scrollTimerRef.current) clearTimeout(scrollTimerRef.current);
+    scrollTimerRef.current = null;
+  }, []);
 
   useEffect(() => {
     const textarea = textareaRef.current;
@@ -4548,6 +5049,32 @@ case "runtime_connecting":
     pending.scrollIntoView({ behavior: motionScrollBehavior(), block: "center" });
     requestAnimationFrame(() => pending.querySelector(".ask-input")?.focus?.());
   }, []);
+  // 人机协作中枢：优先滚到消息流内的交互卡片；卡片尚未渲染时聚焦交互坞内对应条目。
+  const locateHubInteraction = useCallback((target) => {
+    const id = String(target?.interactionId || "");
+    if (!id) return;
+    const container = bodyRef.current;
+    const card = container
+      ? Array.from(container.querySelectorAll("[data-interaction-id]")).find((node) => node.getAttribute("data-interaction-id") === id)
+      : null;
+    if (card) {
+      card.scrollIntoView({ behavior: motionScrollBehavior(), block: "center" });
+      requestAnimationFrame(() => card.querySelector("input, select, textarea, button")?.focus?.());
+      return;
+    }
+    const dockItem = Array.from(document.querySelectorAll(".interaction-item")).find((node) => node.getAttribute("data-interaction-id") === id);
+    dockItem?.scrollIntoView?.({ behavior: motionScrollBehavior(), block: "nearest" });
+    dockItem?.focus?.();
+  }, []);
+  // 活动交互（消息流卡片 + 交互坞摘要共用同一份排序后的投影）。
+  const interactionCards = useMemo(
+    () => (interactionHub ? sortInteractions(normalizeInteractions(interactions).filter(isActiveInteraction)) : []),
+    [interactionHub, interactions],
+  );
+  const interactionReceiptViews = useMemo(
+    () => (interactionHub ? interactionReceipts.slice(-3) : []),
+    [interactionHub, interactionReceipts],
+  );
   // 新审批到达时只在用户本来就跟在底部时自动定位，避免把正在回看历史的用户拽走。
   const locatedApprovalRef = useRef("");
   useEffect(() => {
@@ -4903,10 +5430,32 @@ case "runtime_connecting":
                     <span>模型切换为 <b>{modelDisplayName(roundModel)}</b></span>
                   </div>
                 )}
-                <MemoMessage m={m} index={visibleStart + firstIndex} prevRole={visibleMessages[firstIndex - 1]?.role} model={roundModel || model} clientId={clientId} threadId={threadId} sessionId={sessionId} isLastAssistant={m?.role === "assistant" && m.id === lastAssistantVisibleId} versionSwitching={versionSwitching} onOpenFile={onOpenFile} onMemoryApprove={handleMemoryApprove} onMemoryReject={handleMemoryReject} onRollbackRun={handleRollbackRun} onOpenRunChanges={onOpenRunChanges} onOpenRunArtifacts={onOpenRunArtifacts} onOpenSubagent={onOpenSubagent} onAskAnswered={handleMessageAskAnswered} onAskExpired={markAskExpired} onResend={handleMessageResend} onEditMessage={handleEditMessage} onForkMessage={handleForkMessage} onRegenerate={handleRegenerateMessage} onSwitchVersion={handleSwitchVersion} onToggleTool={toggleToolExpanded} expandedToolIds={expandedToolIds} runSummary={runSummary} executionFlow={executionFlow} onOpenSettings={onOpenSettings} />
+                <MemoMessage m={m} index={visibleStart + firstIndex} prevRole={visibleMessages[firstIndex - 1]?.role} model={roundModel || model} clientId={clientId} threadId={threadId} sessionId={sessionId} isLastAssistant={m?.role === "assistant" && m.id === lastAssistantVisibleId} versionSwitching={versionSwitching} onOpenFile={onOpenFile} onMemoryApprove={handleMemoryApprove} onMemoryReject={handleMemoryReject} onRollbackRun={handleRollbackRun} onOpenRunChanges={onOpenRunChanges} onOpenRunArtifacts={onOpenRunArtifacts} onOpenSubagent={onOpenSubagent} onAskAnswered={handleMessageAskAnswered} onAskExpired={markAskExpired} onResend={handleMessageResend} onEditMessage={handleEditMessage} onForkMessage={handleForkMessage} onRegenerate={handleRegenerateMessage} onSwitchVersion={handleSwitchVersion} onToggleTool={toggleToolExpanded} expandedToolIds={expandedToolIds} runSummary={runSummary} executionFlow={executionFlow} onOpenSettings={onOpenSettings} unifiedComposer={composerUnified} />
               </React.Fragment>
             );
            }); })()}
+          {/* 人机协作中枢：未决交互卡常驻折叠体外（ADR 0014），已决交互收一行回执。开关关闭时不渲染、不占位。 */}
+          {interactionHub && (interactionCards.length > 0 || interactionReceiptViews.length > 0) && (
+            <div className="interaction-card-list" aria-label="人机协作交互">
+              {interactionCards.map((item) => (
+                <InteractionCard
+                  key={item.interactionId}
+                  interaction={item}
+                  busy={Boolean(interactionBusyId)}
+                  onSettle={settleHubInteraction}
+                  onAssume={assumeHubInteraction}
+                  onOpenFile={onOpenFile}
+                />
+              ))}
+              {interactionReceiptViews.map((item) => (
+                <InteractionCard
+                  key={`receipt:${item.interactionId}`}
+                  interaction={item}
+                  onAssume={assumeHubInteraction}
+                />
+              ))}
+            </div>
+          )}
           </div>
           {showScrollToBottom && (
             <button type="button" className="chat-scroll-latest" onClick={scrollToLatest} title="回到底部" aria-label={unreadBelow > 0 ? `回到底部，${unreadBelow} 条未读` : "回到底部"}>
@@ -4953,7 +5502,16 @@ case "runtime_connecting":
             ))}
           </div>
         )}
-        {references.length > 0 && (
+        {teamRequired && (
+          <div className="reference-bar team-mode-bar" aria-label="团队模式">
+            <span className="reference-bar-label">团队模式</span>
+            <span className="reference-chip team-mode-chip" title="本轮要求必须使用专家团队（先建 ≥2 个任务）">
+              必须使用专家团队
+              <button type="button" onClick={() => setTeamRequired(false)} aria-label="取消团队模式">×</button>
+            </span>
+          </div>
+        )}
+        {!composerUnified && references.length > 0 && (
           <div className="reference-bar" aria-label="本轮引用">
             <span className="reference-bar-label">引用</span>
             {references.map((ref) => (
@@ -5063,6 +5621,16 @@ case "runtime_connecting":
             onAnswered={(blockId, answer) => handleMessageAskAnswered(pendingAsk?.messageId, blockId, answer)}
             onExpired={(blockId) => markAskExpired(pendingAsk?.messageId, blockId)}
           />
+          {/* 人机协作中枢交互坞：输入栏上方、PendingActionBar 附近；无交互不占位。 */}
+          {interactionHub && (
+            <InteractionDock
+              interactions={interactionCards}
+              busy={Boolean(interactionBusyId)}
+              onSettle={settleHubInteraction}
+              onAssume={assumeHubInteraction}
+              onLocate={locateHubInteraction}
+            />
+          )}
           {runState.capabilityPlan?.hint?.code === "MODE_SWITCH_REQUIRED" && (
             <div className="pending-action-bar mode-switch-hint" role="status" aria-live="polite">
               <span className="pending-action-label">{runState.capabilityPlan.hint.message}</span>
@@ -5071,8 +5639,28 @@ case "runtime_connecting":
               </span>
             </div>
           )}
+          {/* 统一输入区（D3，flag 开）：未识别标记提示 + 引用 chip 条 + 唯一候选面板。
+              flag 关闭时整块不渲染，旧 composer-suggestions / 提及菜单路径保持基线行为。 */}
+          {composerUnified && (
+            <Composer
+              menu={unifiedComposer.menu}
+              items={unifiedComposer.items}
+              counts={unifiedComposer.counts}
+              activeIndex={unifiedComposer.activeIndex}
+              loading={{ reference: referenceSourceLoading, skill: skillCatalogLoading }}
+              onGroupChange={unifiedComposer.switchGroup}
+              onPick={pickUnifiedComposerItem}
+              onHover={unifiedComposer.setActiveIndex}
+              onClose={unifiedComposer.close}
+              references={references}
+              agentMentions={parseAgentMentions(input)}
+              onRemoveReference={removeUnifiedReference}
+              notice={composerNotice}
+              onDismissNotice={() => setComposerNotice(null)}
+            />
+          )}
           <div className="chat-input-row">
-            {composerMenu && composerItems.length > 0 && (
+            {!composerUnified && composerMenu && composerItems.length > 0 && (
               <div className="composer-suggestions" role="listbox" aria-label="输入建议">
                 {composerItems.map((item, index) => (
                   <button
@@ -5090,7 +5678,7 @@ case "runtime_connecting":
                 ))}
               </div>
             )}
-            {mentionState && mentionFiltered.length > 0 && (
+            {!composerUnified && mentionState && mentionFiltered.length > 0 && (
               <提及菜单
                 agents={mentionFiltered}
                 query=""
@@ -5105,6 +5693,25 @@ case "runtime_connecting":
               disabled={frozen || !agentReady}
               placeholder={!agentReady ? "正在恢复会话，请稍候…" : frozen ? "会话已冻结，可新建分支继续分析" : busy ? "输入后可排队执行，或仅注入下一轮上下文…" : "输入消息…"}
               onKeyDown={(e) => {
+                if (composerUnified) {
+                  // 统一键盘分发（ADR-0029 §4.7）：composition 期间全部放行；
+                  // 面板打开时 ↑↓/Tab/Enter/Esc/1–9 只作用于面板；面板关闭时 Enter 发送。
+                  const decision = resolveComposerKey({
+                    key: e.key,
+                    shiftKey: e.shiftKey,
+                    composition: e.nativeEvent?.isComposing === true || e.keyCode === 229,
+                    menuOpen: Boolean(unifiedComposer.menu),
+                    itemCount: unifiedComposer.items.length,
+                    activeIndex: unifiedComposer.activeIndex,
+                  });
+                  if (decision.action === "move") { e.preventDefault(); unifiedComposer.moveActive(decision.delta); return; }
+                  if (decision.action === "switch-group") { e.preventDefault(); unifiedComposer.switchGroupBy(decision.delta); return; }
+                  if (decision.action === "pick") { e.preventDefault(); pickUnifiedComposerItem(unifiedComposer.currentItem(decision.index)); return; }
+                  // Esc 只关一层：面板打开时只关面板（stopPropagation 避免顺带关掉「+」菜单）。
+                  if (decision.action === "close") { e.preventDefault(); e.stopPropagation(); unifiedComposer.close(); return; }
+                  if (decision.action === "send") { e.preventDefault(); send(); return; }
+                  return;
+                }
                 if (mentionState && mentionFiltered.length && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
                   e.preventDefault();
                   setMentionIndex((index) => (index + (e.key === "ArrowDown" ? 1 : -1) + mentionFiltered.length) % mentionFiltered.length);
@@ -5140,7 +5747,12 @@ case "runtime_connecting":
                   send();
                 }
               }}
-              onCompositionEnd={() => {}}
+              onCompositionEnd={(e) => {
+                if (!composerUnified) return;
+                // IME 组合结束后再重算触发（避免拼音中间态误开面板，审查 C-10）。
+                const target = e.currentTarget;
+                unifiedComposer.openFromText(target.value, target.selectionStart ?? target.value.length);
+              }}
               onPaste={(e) => {
                 handleClipboardPaste(e);
               }}
@@ -5149,6 +5761,13 @@ case "runtime_connecting":
               onChange={(e) => {
                 const value = e.target.value;
                 updateInput(value);
+                if (composerUnified) {
+                  // 单一面板：旧 composer-suggestions 与独立提及弹层一律短路（ADR-0029 §4.1）。
+                  setComposerMenu(null);
+                  setMentionState(null);
+                  unifiedComposer.openFromText(value, e.target.selectionStart ?? value.length);
+                  return;
+                }
                 setComposerMenu(composerTrigger(value));
                 // v0.13.7：@ 智能体提及检测（@@ 转义不触发；与 / 斜杠菜单互不干扰）
                 setMentionState(detectMentionTrigger(value, e.target.selectionStart ?? value.length));
@@ -5286,7 +5905,8 @@ case "runtime_connecting":
                   <ModelProviderMark model={selectedModelInfo} size={16} />
                   <span className="model-control-current">
                     <strong>{modelDisplayName(selectedModelInfo)}</strong>
-                    <small>{selectedProviderMeta.label} · {selectedEffort.shortLabel}</small>
+                    {/* 计划 006 D3：回退/失败提示常驻到副标题，用户一眼看到实际生效模型 */}
+                    <small>{modelMsg || `${selectedProviderMeta.label} · ${selectedEffort.shortLabel}`}</small>
                   </span>
                   <Icon name="chevronDown" size={12} />
                 </button>
@@ -5388,7 +6008,20 @@ case "runtime_connecting":
                           )}
                         </>
                       )}
-                      {modelQ.trim() && !modelGroups.length && <div className="ct-pop-empty">没有匹配的模型</div>}
+                      {modelQ.trim() && !modelGroups.length && (
+                        <div className="ct-pop-empty">
+                          没有匹配的模型
+                          <button type="button" className="ct-pop-add-model" onClick={() => openModelSettings("new")}>+ 添加模型 / 供应商</button>
+                        </div>
+                      )}
+                    </div>
+                    <div className="model-pop-footer">
+                      <button type="button" className="ct-pop-refresh" onClick={() => openModelSettings("manage")}>
+                        <Icon name="gear" size={12} /> 管理模型与供应商
+                      </button>
+                      <button type="button" className="ct-pop-refresh" onClick={() => openModelSettings("new")}>
+                        <Icon name="plus" size={12} /> 添加供应商
+                      </button>
                     </div>
                     <div className="model-thinking-control">
                       <div className="model-thinking-head"><span><Icon name="info" size={12} /> 思考深度</span><strong>{selectedEffort.label}</strong></div>
@@ -5429,6 +6062,22 @@ case "runtime_connecting":
               </提示气泡>
             </div>
             {modelMsg && <span className={`model-msg${pendingModel ? " pending" : ""}`} title={pendingModel ? `已排队：本轮结束后切换为 ${pendingModel}` : undefined}>{modelMsg}</span>}
+            {modelFallbackNotice?.to && (
+              <span
+                className="model-fallback-chip"
+                role="status"
+                title={modelFallbackNotice.kind === "fallback"
+                  ? "上游连接失败时服务端会自动切到备用模型；这条提示会一直保留，直到你切换模型或关闭"
+                  : "本会话的模型被本窗口以外的操作切换了（例如另一个标签页/窗口修改了模型偏好）；这条提示会一直保留，直到你切换模型或关闭"}
+              >
+                <Icon name="warning" size={11} />
+                <span>{modelFallbackNotice.kind === "fallback" ? "通道回退为" : "模型被切换为"} {modelFallbackNotice.to}</span>
+                {modelFallbackNotice.from && modelFallbackNotice.from !== modelFallbackNotice.to && (
+                  <button type="button" className="btn-link" onClick={() => changeModel(modelFallbackNotice.from)}>切回 {modelFallbackNotice.from}</button>
+                )}
+                <button type="button" className="btn-link" aria-label="关闭模型变化提示" onClick={() => setModelFallbackNotice(null)}>知道了</button>
+              </span>
+            )}
           </div>
           </div>
         </div>
@@ -5476,10 +6125,12 @@ function normalizeThinkingText(value) {
     .trim();
 }
 
-function SafeMarkdown({ text, onOpenFile, artifacts }) {
+function SafeMarkdown({ text, onOpenFile, artifacts, numberSections = false }) {
   const [showRaw, setShowRaw] = useState(false);
   if (!text) return null;
-  if (text.length <= MAX_MARKDOWN_CHARS) return <MarkdownBody onOpenFile={onOpenFile} artifacts={artifacts}>{text}</MarkdownBody>;
+  // 结论正文开启「一、二、三」自动编号（渲染层确定性兜底，见 markdown规范化.js）：
+  // 只有助手最终答复/结论才算分节文档；阶段小结、思考、工具输出不编号。
+  if (text.length <= MAX_MARKDOWN_CHARS) return <MarkdownBody onOpenFile={onOpenFile} artifacts={artifacts} numberSections={numberSections}>{text}</MarkdownBody>;
   if (!showRaw) {
     return (
       <button className="large-msg-reveal" onClick={() => setShowRaw(true)}>
@@ -5686,11 +6337,25 @@ function RunSummary({ m, onOpenFile, onRollbackRun, onOpenChanges, onOpenArtifac
           {fallbackSummary && (
             <div className="run-result-fallback">
               <strong>本轮总结</strong>
-              <SafeMarkdown text={fallbackSummary} onOpenFile={onOpenFile} artifacts={products.length ? products : null} />
+              <SafeMarkdown text={fallbackSummary} onOpenFile={onOpenFile} artifacts={products.length ? products : null} numberSections />
             </div>
           )}
           {!!completion?.incomplete?.length && <div className="run-result-note warn">未完成：{completion.incomplete.join("；")}</div>}
           {!!completion?.blockers?.length && <div className="run-result-note warn">受阻：{completion.blockers.join("；")}</div>}
+          {/* 计划 007 块 B：staging 后被再次修改而跳过落盘的文件，过去只写事件，界面完全看不到。 */}
+          {Array.isArray(m.materializeSkipped) && m.materializeSkipped.length > 0 && (
+            <div className="run-result-note warn" role="note">
+              <strong>有 {m.materializeSkipped.length} 份文件未落盘：</strong>
+              {m.materializeSkipped.map((item) => item.path).join("、")}
+              <small>暂存后目标被再次修改，为避免覆盖已跳过写入；这不是展示问题，文件确实不在磁盘上，需要重新生成或换一个文件名。</small>
+            </div>
+          )}
+          {/* 计划 007 块 B：中断/取消的一轮仍可能已写入文件，明确“文件在磁盘”，避免被当成产物丢失。 */}
+          {interrupted && attributedProducts.length > 0 && (
+            <div className="run-result-note" role="note">
+              本轮已中断，但已写入的 {attributedProducts.length} 份文件已保存在磁盘，可在右侧「工作产物」面板查看与验收。
+            </div>
+          )}
           {!embedded && (trace?.tools?.length > 0 || view.progress.toolTotal > 0) && (
             <section className="run-process-details" aria-label="工具调用明细">
               <div className="run-process-heading"><Icon name="flow" size={12} /> 执行过程</div>
@@ -5747,6 +6412,10 @@ function RunSummary({ m, onOpenFile, onRollbackRun, onOpenChanges, onOpenArtifac
         {/* 本轮用时与 token：明确到每一轮（回合）——总量常驻可见，逐轮明细一键展开 */}
         {hasTurnMetrics && (
           <div className="run-metrics" aria-label="本轮用时与 token">
+            {/* 计划 007 块 B：纯回答/只读轮不写文件时明确说明，避免用户把“没有产物卡”当成产物丢失。 */}
+            {!runIsLive && !products.length && !fileChanges.length && !interrupted && (
+              <span className="run-metrics-text run-metrics-note">本轮没有写入文件（回答/只读轮）{onOpenArtifacts ? "；本会话已有产物可在「工作产物」查看" : ""}</span>
+            )}
             {/* 一行小字：用时 · 轮数 · 输入/输出 token · 上下文；逐轮明细收在后面的小折叠里 */}
             <span className="run-metrics-text" title={metricsText}>
               用时 <b>{formatDuration(trace?.durationMs || turnTotals.durationMs || 0)}</b>
@@ -5944,7 +6613,7 @@ function LiveRunSummaryBar({ m }) {
 }
 
 // ========== 消息组件（Proma 风格：头部 + 无气泡长文 AI / 淡色气泡用户） ==========
-function Message({ m, model, onToggleTool, expandedToolIds = EMPTY_TOOL_IDS, onOpenFile, onMemoryApprove, onMemoryReject, onRollbackRun, onOpenRunChanges, onOpenRunArtifacts, onOpenSubagent, onAskAnswered, onAskExpired, onResend, onEditMessage, onForkMessage, onRegenerate, onSwitchVersion, isLastAssistant = false, versionSwitching = false, index, prevRole, clientId, threadId, sessionId = "", runSummary = null, executionFlow = null, onOpenSettings }) {
+function Message({ m, model, onToggleTool, expandedToolIds = EMPTY_TOOL_IDS, onOpenFile, onMemoryApprove, onMemoryReject, onRollbackRun, onOpenRunChanges, onOpenRunArtifacts, onOpenSubagent, onAskAnswered, onAskExpired, onResend, onEditMessage, onForkMessage, onRegenerate, onSwitchVersion, isLastAssistant = false, versionSwitching = false, index, prevRole, clientId, threadId, sessionId = "", runSummary = null, executionFlow = null, onOpenSettings, unifiedComposer = false }) {
   if (m.role === "system") {
     if (m.summary) {
       const runId = m.runId || null;
@@ -5979,6 +6648,13 @@ function Message({ m, model, onToggleTool, expandedToolIds = EMPTY_TOOL_IDS, onO
     );
   }
   const isUser = m.role === "user";
+  // 统一输入区（D3，flag 开）：用户气泡用 chip 替代结构化标记原文，并补上 @智能体 提及 chip；
+  // flag 关闭时沿用基线文本与 references，渲染结果不变。
+  const bubbleReferences = isUser && unifiedComposer
+    ? [...(Array.isArray(m.references) ? m.references : []), ...parseAgentMentions(m.text || "")]
+      .filter((item, itemIndex, arr) => arr.findIndex((x) => x.id === item.id) === itemIndex)
+    : (Array.isArray(m.references) ? m.references : []);
+  const bubbleText = isUser && unifiedComposer ? stripReferenceMarkers(m.text || "") : m.text;
   const blocks = m.blocks || [];
   const streaming = m.status === "streaming";
   const authoritativeFinalTextRaw = String(
@@ -6439,6 +7115,7 @@ function Message({ m, model, onToggleTool, expandedToolIds = EMPTY_TOOL_IDS, onO
     }
     if (block.type === "subagent") return <SubagentCard key={key} block={block} onOpenDetail={onOpenSubagent} />;
     if (block.type === "pipeline") return <PipelineCard key={key} block={block} onOpenFile={onOpenFile} />;
+    if (block.type === "browser-steps") return <BrowserStepsCard key={key} steps={block.steps || []} />;
     if (block.type === "ask") return <AskBlock key={key} block={block} clientId={clientId} threadId={threadId} onAnswered={(blockId, answer) => onAskAnswered?.(m.id, blockId, answer)} onExpired={(blockId) => onAskExpired?.(m.id, blockId)} />;
     if (block.type === "approval") return <ApprovalBlock key={key} block={block} />;
     if (block.type === "text") return (
@@ -6590,6 +7267,10 @@ function Message({ m, model, onToggleTool, expandedToolIds = EMPTY_TOOL_IDS, onO
           {m.status === "error" && <span className="msg-error-badge">生成失败</span>}
           {/* 中断既要认本地标记，也要认 Run 的终态：刷新/切回会话后本地标记会丢，只有 runStatus 还在 */}
           {(m.stopped || runInterrupted) && <span className="msg-stopped-badge">{m.stopped ? "已停止生成" : "本轮已中断"}</span>}
+          {/* 运行中的用时/当前动作：放在固定高度的消息头里，结算时消失不会造成内容上跳。 */}
+          {isTaskLive && runElapsedText && !showTimelineSummary && (
+            <span className="msg-run-elapsed">{runElapsedText}</span>
+          )}
         </div>
         )}
         {isUser ? (
@@ -6598,8 +7279,8 @@ function Message({ m, model, onToggleTool, expandedToolIds = EMPTY_TOOL_IDS, onO
               <div className="msg-images">{m.images.map((src, i) => <img key={i} src={src} alt="" />)}</div>
             )}
             {m.currentDoc && <div className="msg-context">当前文件: {m.currentDoc}</div>}
-            {m.references?.length > 0 && <ReferenceChips references={m.references} onOpenFile={onOpenFile} />}
-            {m.text && <div className="msg-text">{m.text}</div>}
+            {bubbleReferences.length > 0 && <ReferenceChips references={bubbleReferences} onOpenFile={onOpenFile} unified={unifiedComposer} />}
+            {bubbleText && <div className="msg-text">{bubbleText}</div>}
           </div>
         ) : timelinePath ? (
           <>
@@ -6611,7 +7292,10 @@ function Message({ m, model, onToggleTool, expandedToolIds = EMPTY_TOOL_IDS, onO
                 失败/取消同样默认折叠，可执行动作靠「需行动提示」在折叠外表达。 */}
             {isTaskLive ? (
               <>
-                {runElapsedText && !showTimelineSummary && <div className="tl-elapsed">{runElapsedText}</div>}
+                {/* 2026-11-07：运行中的「已运行 xx」并入消息头（固定高度），
+                    不再单独占一行——否则结算瞬间这一行消失会让整段内容上跳。
+                    compact/嵌入式隐藏消息头时仍保留独立行作为兜底。 */}
+                {runElapsedText && hideHeader && !showTimelineSummary && <div className="tl-elapsed">{runElapsedText}</div>}
                 <div className={`tl-list ${isTaskLive ? "is-live" : ""}`}>{runTimelineView.map(renderTimelineItem)}</div>
                 {messageExecutionFlow && <ExecutionFlow {...messageExecutionFlow} embedded />}
               </>
@@ -6669,7 +7353,7 @@ function Message({ m, model, onToggleTool, expandedToolIds = EMPTY_TOOL_IDS, onO
                 )}
               </div>
             )}
-            {m.references?.length > 0 && <ReferenceChips references={m.references} onOpenFile={onOpenFile} />}
+            {m.references?.length > 0 && <ReferenceChips references={m.references} onOpenFile={onOpenFile} unified={unifiedComposer} />}
             {streaming && (
               <div className="msg-streaming-status" role="status" aria-live="off">
                 <StreamingDot />
@@ -6696,7 +7380,7 @@ function Message({ m, model, onToggleTool, expandedToolIds = EMPTY_TOOL_IDS, onO
             </div>
             {!streaming && authoritativeFinalText && !replaceLegacyFinalCandidate && !summaryCoversFinal && (
               <>
-                <div className="flow-markdown assistant-final-answer"><SafeMarkdown text={clampAnswer(authoritativeFinalText)} onOpenFile={onOpenFile} artifacts={answerArtifacts} /></div>
+                <div className="flow-markdown assistant-final-answer"><SafeMarkdown text={clampAnswer(authoritativeFinalText)} onOpenFile={onOpenFile} artifacts={answerArtifacts} numberSections /></div>
                 {answerClamped && (
                   <button type="button" className="answer-detail-toggle" onClick={() => setAnswerExpanded((value) => !value)} aria-expanded={answerExpanded}>
                     {answerExpanded ? "收起完整答案" : "展开完整答案"}
@@ -6727,7 +7411,7 @@ function Message({ m, model, onToggleTool, expandedToolIds = EMPTY_TOOL_IDS, onO
                 onOpenArtifacts={onOpenRunArtifacts ? () => onOpenRunArtifacts(runSummary.runId || m.runId) : undefined}
               />
             )}
-            {m.references?.length > 0 && <ReferenceChips references={m.references} onOpenFile={onOpenFile} />}
+            {m.references?.length > 0 && <ReferenceChips references={m.references} onOpenFile={onOpenFile} unified={unifiedComposer} />}
             {/* 状态固定在消息内容下方：等待首字和持续生成共用同一组四瓣与状态短句 */}
             {streaming && (
               <div className="msg-streaming-status" role="status" aria-live="off">
@@ -6816,12 +7500,45 @@ const MemoMessage = React.memo(Message, (previous, next) => {
     && previous.onForkMessage === next.onForkMessage
     && previous.onRegenerate === next.onRegenerate
     && previous.onSwitchVersion === next.onSwitchVersion
+    // 统一输入区开关：切换后用户气泡要在“原文”与“chip”之间重渲染。
+    && previous.unifiedComposer === next.unifiedComposer
     // 展开态是工具卡的唯一真源：集合不变才允许跳过重渲染，否则点击「展开」不会有反应。
     && previous.expandedToolIds === next.expandedToolIds;
 });
 
-function ReferenceChips({ references = [], onOpenFile }) {
+const REFERENCE_STATUS_TEXT = { resolved: "已解析", pending: "待解析", missing: "缺失" };
+
+function ReferenceChips({ references = [], onOpenFile, unified = false }) {
   if (!references.length) return null;
+  // 统一输入区（D3，flag 开）：技能/插件/会话/智能体也渲染 chip，并带三态（已解析/待解析/缺失）。
+  if (unified) {
+    return (
+      <div className="msg-references" aria-label="本轮引用">
+        {references.map((r) => {
+          const meta = REFERENCE_KIND_META[r.kind] || REFERENCE_KIND_META.file;
+          const tone = referenceStatusTone(r);
+          const label = referenceChipLabel(r);
+          const canOpen = r.kind === "file" && !!onOpenFile && tone !== "missing";
+          const title = `${meta.label}：${r.target || label} · ${REFERENCE_STATUS_TEXT[tone]}${r.message ? ` · ${r.message}` : ""}`;
+          const content = (
+            <>
+              <Icon name={meta.icon} size={12} />
+              <span className="msg-reference-symbol">{meta.symbol}</span>
+              <span className="msg-reference-label">{label}</span>
+              <span className={`msg-reference-status is-${tone}`} aria-label={REFERENCE_STATUS_TEXT[tone]} title={REFERENCE_STATUS_TEXT[tone]}>
+                <Icon name={tone === "resolved" ? "check" : tone === "missing" ? "warning" : "more"} size={10} />
+              </span>
+            </>
+          );
+          return canOpen ? (
+            <button type="button" className={`msg-reference-chip ${tone}`} key={r.id} onClick={() => onOpenFile(r.metadata?.relativePath || r.target)} title={`打开引用：${label}`}>{content}</button>
+          ) : (
+            <span className={`msg-reference-chip ${tone}`} key={r.id} title={title}>{content}</span>
+          );
+        })}
+      </div>
+    );
+  }
   return (
     <div className="msg-references" aria-label="本轮引用">
       {references.map((r) => {
@@ -7975,7 +8692,7 @@ function reduceBrowserSteps(steps, type, data) {
   const next = [...steps];
   let row = next.find((item) => item.toolCallId === id);
   if (!row) {
-    row = { toolCallId: id, kind: String(data.kind || ""), status: "running", url: "", title: "", chars: 0, elementCount: 0, preview: "", durationMs: 0, error: "" };
+    row = { toolCallId: id, kind: String(data.kind || ""), status: "running", url: "", title: "", chars: 0, elementCount: 0, preview: "", durationMs: 0, error: "", warning: "" };
     next.push(row);
   }
   if (type === "browser_step_start") {
@@ -7994,21 +8711,10 @@ function reduceBrowserSteps(steps, type, data) {
     if (data.url) row.url = String(data.url);
     if (data.title) row.title = String(data.title);
     row.error = String(data.error || "");
+    row.warning = String(data.warning || "");
   }
   while (next.length > 30) next.shift(); // 单轮护栏：极端长流程不无限增长
   return next;
-}
-
-const BROWSER_STEP_VERBS = {
-  open: "打开", snapshot: "读取页面", click: "点击", type: "输入", press: "按键",
-  scroll: "滚动", screenshot: "截图", tabs: "标签页", back: "后退", close: "关闭",
-  wait: "等待", act: "点击并等待", extract: "抽取正文", select: "选择下拉",
-};
-
-function browserStepHost(url) {
-  const value = String(url || "");
-  if (!value) return "";
-  try { return new URL(value).host.replace(/^www\./, ""); } catch { return value.slice(0, 40); }
 }
 
 /**
@@ -8024,7 +8730,7 @@ function BrowserStepsCard({ steps }) {
     <div className="browser-steps-card" role="list" aria-label="浏览器任务时间线">
       <button type="button" className="bsc-head" onClick={() => setOpen((v) => !v)} aria-expanded={open}>
         <Icon name="globe" size={12} />
-        <span className="bsc-title">浏览器任务 · {steps.length} 步{running ? "（进行中）" : ""}</span>
+        <span className="bsc-title">浏览器任务</span>
         {running && <Icon name="loading" size={12} className="icon-loading bsc-live" />}
         <span className={`tool-chevron ${open ? "open" : ""}`}><Icon name="chevronRight" size={12} /></span>
       </button>
@@ -8032,7 +8738,10 @@ function BrowserStepsCard({ steps }) {
         <ol className="bsc-list">
           {steps.map((row, index) => {
             const verb = BROWSER_STEP_VERBS[row.kind] || String(row.kind || "浏览器操作");
-            const target = String(row.title || browserStepHost(row.url) || "");
+            const host = browserStepHost(row.url);
+            const title = String(row.title || "").trim();
+            // 站点是主线索：有标题时“标题 · 站点”，标题过长只截标题，不丢站点。
+            const target = [title.slice(0, 48), host].filter(Boolean).join(" · ");
             const isRunning = row.status === "running";
             const readable = Number(row.chars) > 0 || Number(row.elementCount) > 0;
             const showPreview = previewId === row.toolCallId && row.preview;
@@ -8054,7 +8763,9 @@ function BrowserStepsCard({ steps }) {
                   {!isRunning && row.durationMs > 0 && <span className="bsc-chip">{(row.durationMs / 1000).toFixed(1)}s</span>}
                 </button>
                 {showPreview && <div className="bsc-preview">{row.preview}{row.preview.length >= 300 ? "…" : ""}</div>}
-                {row.status === "error" && row.error && <div className="bsc-error">{row.error}</div>}
+                {(row.warning || (row.status === "error" && row.error)) && (
+                  <div className="bsc-error">{row.warning || row.error}</div>
+                )}
                 {row.url && <div className="bsc-url">{row.url}</div>}
               </li>
             );

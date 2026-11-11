@@ -3,6 +3,7 @@ import MapViewer from "./MapViewer.jsx";
 import ChatPanel from "./ChatPanel.jsx";
 import LayerPanel from "./LayerPanel.jsx";
 import AttributeTable from "./AttributeTable.jsx";
+import OverlayPortal from "./OverlayPortal.jsx";
 import Icon from "./Icon.jsx";
 import 提示气泡 from "./提示气泡.jsx";
 import TaskCenter from "./任务中心.jsx";
@@ -12,6 +13,7 @@ import 可视面板 from "./可视面板.jsx";
 import 重置对话框 from "./重置对话框.jsx";
 import 图层属性对话框 from "./图层属性对话框.jsx";
 import 临时层转正对话框 from "./临时层转正对话框.jsx";
+import 草稿样式对话框 from "./草稿样式对话框.jsx";
 import AI画布向导 from "./AI画布向导.jsx";
 import 地图文件树 from "./地图文件树.jsx";
 import { parseCsvPoints } from "../地图/CSV解析.js";
@@ -24,6 +26,7 @@ import {
   mapDuplicateProject, mapRenameProject, mapArchiveProject, mapDeleteProject,
   mapExportBatch, mapExportStatus,
   mapLayerRegistry, mapUpdateLayerMeta, mapLayerReplace, mapSetBaseline, mapReset,
+  mapDrafts, mapDraft, mapDraftConfirm, mapDraftDiscard, mapDraftUpdate,
 } from "../api.js";
 import { flag } from "../运行开关.js";
 
@@ -253,6 +256,10 @@ export default function MapPanel({
   const [resetOpen, setResetOpen] = useState(false);
   const [layerPropsId, setLayerPropsId] = useState(null);
   const [persistItem, setPersistItem] = useState(null);
+  // 草稿层（2026-11-07）：Agent 生成、等待用户确认固化的点/线/面图层。
+  const [drafts, setDrafts] = useState([]);
+  const [draftFixate, setDraftFixate] = useState(null);
+  const [draftStyleTarget, setDraftStyleTarget] = useState(null);
   const [aiCanvasOpen, setAiCanvasOpen] = useState(false);
   const [impTab, setImpTab] = useState("files");
   const [impDir, setImpDir] = useState("data");
@@ -393,6 +400,32 @@ export default function MapPanel({
   }, []);
 
   // 加载项目详情（config + style + 图层文件清单 + 归属视图）
+  // 草稿层：列表 + 地图渲染。Agent 生成后由 map_draft_changed 事件触发刷新。
+  const loadDrafts = useCallback(async (name) => {
+    const target = String(name || project || "").trim();
+    if (!target) return [];
+    try {
+      const r = await mapDrafts(target);
+      const list = Array.isArray(r?.drafts) ? r.drafts : [];
+      // 列表接口只返回摘要（不含 GeoJSON）；地图渲染需要几何，按 id 拉取详情后合并。
+      const detailed = await Promise.all(list.map(async (item) => {
+        try {
+          const full = await mapDraft(target, item.id);
+          return { ...item, geojson: full?.draft?.geojson || null, style: full?.draft?.style || item.style || {} };
+        } catch {
+          return item;
+        }
+      }));
+      setDrafts(detailed);
+      mapRef.current?.showDrafts?.(detailed);
+      return detailed;
+    } catch {
+      setDrafts([]);
+      mapRef.current?.showDrafts?.([]);
+      return [];
+    }
+  }, [project]);
+
   const loadProject = useCallback(async (name) => {
     try {
       // 归属视图随工作区变化：共享数据集 + 本工作区自有图层（阶段 1）。
@@ -404,6 +437,8 @@ export default function MapPanel({
       setBasemapMeta(Array.isArray(p.basemapMeta) && p.basemapMeta.length ? p.basemapMeta : BASEMAP_FALLBACK);
       // 工程注册表（要素数/锁定/基线归属）用于属性对话框与重置影响清单。
       try { setRegistry(await mapLayerRegistry(name)); } catch { setRegistry(null); }
+      // 草稿层随项目恢复（刷新/重启后可继续确认固化）。
+      void loadDrafts(name);
     } catch (e) {
       flash("加载项目失败: " + e.message);
     }
@@ -485,6 +520,21 @@ export default function MapPanel({
     mapRef.current?.setCoverageMode(next);
     flash(next === "province" ? "已显示全省道路与设施" : next === "city" ? "已显示当前地市道路与设施" : "已显示当前区域道路与设施");
   }, [flash]);
+
+  // 会话记录的地图视口（App.mapContexts → mapView）：建图时作为 initialView 传给 MapViewer，
+  // 让“上次视口”真正生效。这里只做“上层 → 本地”的一次性传入，不在初始化时用默认相机
+  // 反向覆盖会话视口；项目变了就不再套用旧项目的视口（避免 A 项目相机落到 B 项目）。
+  const sessionInitialView = useMemo(() => {
+    const center = mapContext?.center;
+    if (!Array.isArray(center) || center.length !== 2) return null;
+    const lng = Number(center[0]);
+    const lat = Number(center[1]);
+    if (!Number.isFinite(lng) || !Number.isFinite(lat)) return null;
+    const boundProject = String(mapContext?.mapProject || "").trim();
+    if (boundProject && boundProject !== project) return null;
+    const zoom = Number(mapContext?.zoom);
+    return { center: [lng, lat], ...(Number.isFinite(zoom) && zoom > 0 ? { zoom } : {}) };
+  }, [mapContext?.center, mapContext?.zoom, mapContext?.mapProject, project]);
 
   // 初始化：项目列表 + 默认项目
   useEffect(() => {
@@ -1890,9 +1940,81 @@ export default function MapPanel({
     onOpenFile?.(name);
   }, [onExit, onOpenFile]);
 
+  // 草稿层事件：Agent 生成/更新/丢弃草稿后刷新列表与地图渲染。
+  const handleDraftChanged = useCallback((payload) => {
+    if (!payload) return;
+    if (payload.project && payload.project !== project) return;
+    void loadDrafts(project);
+  }, [project, loadDrafts]);
+
+  // 用户确认固化：写正式图层（服务端已做锁定/共享/坐标/记录数校验）。
+  const handleConfirmDraft = useCallback(async (draft, { name, group } = {}) => {
+    if (!draft?.id) return;
+    try {
+      const result = await mapDraftConfirm(project, draft.id, { name, group });
+      await loadProject(project);
+      await mapRef.current?.reloadStyle?.();
+      flash(`已固化草稿为正式图层「${result?.name || name || draft.name}」${result?.demo ? "（演示数据）" : ""}`);
+      onMapChanged?.(project);
+    } catch (e) {
+      notifyError(`固化失败：${e.message}`);
+      throw e;
+    }
+  }, [project, loadProject, flash, onMapChanged]);
+
+  // 丢弃草稿：只删草稿文件，正式图层不受影响。
+  const handleDiscardDraft = useCallback(async (draft) => {
+    if (!draft?.id) return;
+    if (!(await askConfirm(`丢弃草稿「${draft.name || "未命名"}」？正式图层不受影响。`))) return;
+    try {
+      await mapDraftDiscard(project, draft.id);
+      await loadDrafts(project);
+      flash("已丢弃草稿");
+    } catch (e) {
+      notifyError(`丢弃失败：${e.message}`);
+    }
+  }, [project, loadDrafts, flash]);
+
+  // 草稿显隐：只改运行时渲染，不回写服务端（草稿 visible 由 Agent/用户创建时决定）。
+  const handleToggleDraft = useCallback((draft) => {
+    const next = drafts.map((item) => (item.id === draft.id ? { ...item, visible: !item.visible } : item));
+    setDrafts(next);
+    mapRef.current?.showDrafts?.(next);
+  }, [drafts]);
+
+  const handleLocateDraft = useCallback((draft) => {
+    if (Array.isArray(draft?.bbox) && draft.bbox.length === 4) {
+      mapRef.current?.focusBounds?.(draft.bbox, { maxZoom: 14 });
+    }
+  }, []);
+
+  // 发起固化（打开名称/分组确认对话框）。
+  const handleRequestFixate = useCallback((draft) => {
+    setDraftFixate(draft);
+  }, []);
+
+  // 调整草稿样式（颜色/线宽/半径/透明度）：只写草稿自身 style，不碰正式图层。
+  const handleDraftStyleSave = useCallback(async (draft, style) => {
+    if (!draft?.id) return;
+    try {
+      await mapDraftUpdate(project, draft.id, { style });
+      await loadDrafts(project);
+      flash("草稿样式已更新");
+    } catch (e) {
+      notifyError(`草稿样式保存失败：${e.message}`);
+      throw e;
+    }
+  }, [project, loadDrafts, flash]);
+
   useEffect(() => {
     if (!bridgeRef) return undefined;
-    bridgeRef.current = { onMapAction: handleMapAction, onFileChanged: handleFileChanged, onAgentEnd: handleAgentEnd, onOpenFile: handleOpenFile };
+    bridgeRef.current = {
+      onMapAction: handleMapAction,
+      onFileChanged: handleFileChanged,
+      onAgentEnd: handleAgentEnd,
+      onOpenFile: handleOpenFile,
+      onDraftChanged: handleDraftChanged,
+    };
     // 测试钩子：把同一套处理器暴露到 window，供 L3 场景在真实事件路径上触发
     // （与 MapViewer 的 window.__oawMap 同类：只读引用，不参与业务逻辑）。
     try {
@@ -1900,13 +2022,14 @@ export default function MapPanel({
         mapAction: handleMapAction,
         fileChanged: handleFileChanged,
         agentEnd: handleAgentEnd,
+        draftChanged: handleDraftChanged,
       };
     } catch {}
     return () => {
       if (bridgeRef.current?.onMapAction === handleMapAction) bridgeRef.current = null;
       try { if (window.__oawMapBridge?.mapAction === handleMapAction) window.__oawMapBridge = null; } catch {}
     };
-  }, [bridgeRef, handleMapAction, handleFileChanged, handleAgentEnd, handleOpenFile]);
+  }, [bridgeRef, handleMapAction, handleFileChanged, handleAgentEnd, handleOpenFile, handleDraftChanged]);
 
   return (
     <div className={`mp ${hideChat ? "mp-shared-chat" : ""} ${hideChat && !chatVisible ? "mp-chat-hidden" : ""}`}>
@@ -1916,26 +2039,9 @@ export default function MapPanel({
       <div className="mp-topbar">
         <Icon name="map" size={14} />
         <span className="mp-title">地图</span>
-
-        {/* 模式切换：地图内直接切，不必返回主对话。 */}
-        {onModeChange && (
-          <div className="mp-mode-switch" role="group" aria-label="对话工作模式">
-            <button
-              type="button"
-              className={`mp-mode-option ${conversationMode === "chat" ? "active" : ""}`}
-              aria-pressed={conversationMode === "chat"}
-              title="Chat：查询地图数据、生成临时可视化（刷新后不保留）"
-              onClick={() => onModeChange("chat")}
-            >Chat</button>
-            <button
-              type="button"
-              className={`mp-mode-option work ${conversationMode === "agent" ? "active" : ""}`}
-              aria-pressed={conversationMode === "agent"}
-              title="Work：可新增/修改图层并保存为正式图层（写操作需审批）"
-              onClick={() => onModeChange("agent")}
-            >Work</button>
-          </div>
-        )}
+        <span className="mp-mode-badge" title="地图模块仅在 Work 模式使用：Agent 生成草稿层，用户确认后固化">
+          <Icon name="robot" size={12} /> Work
+        </span>
         <TaskCenter
           sessions={sessions}
           currentThreadId={threadId}
@@ -2220,6 +2326,12 @@ export default function MapPanel({
             files={files}
             layerViews={layerViews}
             tempLayers={tempLayers}
+            drafts={drafts}
+            onConfirmDraft={handleRequestFixate}
+            onDiscardDraft={handleDiscardDraft}
+            onToggleDraft={handleToggleDraft}
+            onLocateDraft={handleLocateDraft}
+            onEditDraftStyle={setDraftStyleTarget}
             onToggleTempLayer={toggleTempLayer}
             onClearTempLayer={removeTempLayer}
             onSaveTempLayer={saveTempLayer}
@@ -2251,6 +2363,10 @@ export default function MapPanel({
             ref={mapRef}
             project={project}
             config={cfg}
+            drafts={drafts}
+            // 会话视口在建图前应用，随后 MapViewer 的首次视口上报就是“应用后的相机”，
+            // 不会再出现默认相机覆盖会话 header 的反向覆盖（计划 §4.4 / A7）。
+            initialView={sessionInitialView}
             onBasemapResolved={(id) => setCfg((prev) => (prev && prev.basemap === id ? prev : { ...(prev || {}), basemap: id }))}
             onViewportChange={(context) => {
               // 视口上报时带上当前下钻区域名：对话栏的"地图状态行"与 Agent 上下文
@@ -2611,7 +2727,8 @@ export default function MapPanel({
         </div>
       )}
 
-      {/* 属性表弹窗 */}
+      {/* 属性表弹窗 —— 以下所有弹层统一 portal 到 body，避免被右侧对话栏（z-index 更高）遮挡 */}
+      <OverlayPortal>
       {attrLayer && (
         <AttributeTable
           project={project}
@@ -2781,6 +2898,24 @@ export default function MapPanel({
           }}
         />
       )}
+      {draftFixate && (
+        <临时层转正对话框
+          item={{ label: draftFixate.name || "草稿图层", demo: draftFixate.demo }}
+          groups={cfg?.groups || []}
+          onClose={() => setDraftFixate(null)}
+          onConfirm={async ({ name, group }) => {
+            await handleConfirmDraft(draftFixate, { name, group });
+            setDraftFixate(null);
+          }}
+        />
+      )}
+      {draftStyleTarget && (
+        <草稿样式对话框
+          draft={draftStyleTarget}
+          onClose={() => setDraftStyleTarget(null)}
+          onSave={(style) => handleDraftStyleSave(draftStyleTarget, style)}
+        />
+      )}
       {aiCanvasOpen && (
         <AI画布向导
           onCreate={handleCreateAiCanvas}
@@ -2804,6 +2939,7 @@ export default function MapPanel({
           onClose={() => setFileTreeOpen(false)}
         />
       )}
+      </OverlayPortal>
     </div>
   );
 }

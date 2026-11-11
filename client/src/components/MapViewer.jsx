@@ -57,7 +57,7 @@ function setBasemapVisibility(map, ids, desired) {
  * - 导出 PNG / 导入 GeoJSON+SHP（外部 ref API）
  */
 const MapViewer = forwardRef(function MapViewer(
-  { project = "zhejiang-map", config, onConfigChange, onBasemapResolved, onLayerTilesChanged, onDrillDown, onViewportChange, readOnly = false, initialView = null, reloadToken = 0 },
+  { project = "zhejiang-map", config, onConfigChange, onBasemapResolved, onLayerTilesChanged, onDrillDown, onViewportChange, readOnly = false, initialView = null, reloadToken = 0, drafts = [] },
   ref
 ) {
   const containerRef = useRef(null);
@@ -91,10 +91,23 @@ const MapViewer = forwardRef(function MapViewer(
   const viewportCallbackRef = useRef(onViewportChange);
   const basemapResolvedCallbackRef = useRef(onBasemapResolved);
   const viewportTimerRef = useRef(null);
+  // 只读小地图（预览）不上报视口；用 ref 保留最新值，避免建图效果闭包读到旧 prop。
+  const readOnlyRef = useRef(readOnly);
+  // 最后一次真实视口：卸载清理在去抖窗口内补报一次，防止最后一次移动被吞掉。
+  const lastViewportRef = useRef(null);
+  const projectRef = useRef(project);
 
   useEffect(() => {
     viewportCallbackRef.current = onViewportChange;
   }, [onViewportChange]);
+
+  useEffect(() => {
+    readOnlyRef.current = readOnly;
+  }, [readOnly]);
+
+  useEffect(() => {
+    projectRef.current = project;
+  }, [project]);
 
   useEffect(() => {
     basemapResolvedCallbackRef.current = onBasemapResolved;
@@ -362,6 +375,95 @@ const MapViewer = forwardRef(function MapViewer(
     analysisKindsRef.current.delete(id);
   };
 
+  // ---- 草稿层渲染（2026-11-07）：Agent 生成、等待用户确认固化的点/线/面 ----
+  // 只画在运行时，不写 style.json；样式重载后按 draftListRef 重放。
+  const draftListRef = useRef([]);
+  const draftLayerIdsRef = useRef(new Set());
+
+  const clearDraftLayers = useCallback((map) => {
+    const m = map || mapRef.current;
+    if (!m) return;
+    for (const id of draftLayerIdsRef.current) {
+      try { if (m.getLayer(id)) m.removeLayer(id); } catch {}
+      try { if (m.getSource(id)) m.removeSource(id); } catch {}
+    }
+    for (const id of draftLayerIdsRef.current) {
+      try { if (m.getSource(`${id}-src`)) m.removeSource(`${id}-src`); } catch {}
+    }
+    draftLayerIdsRef.current.clear();
+  }, []);
+
+  const showDraftLayers = useCallback((map, drafts = []) => {
+    // 先记录列表：地图可能尚未完成 style 加载，等 markReady/applyStyle 时再重放。
+    draftListRef.current = Array.isArray(drafts) ? drafts : [];
+    const m = map || mapRef.current;
+    if (!m || !m.isStyleLoaded?.()) return false;
+    clearDraftLayers(m);
+    for (const draft of draftListRef.current) {
+      const id = `draft-${String(draft.id || "x").replace(/^draft-/, "").replace(/[^a-zA-Z0-9_-]/g, "-")}`;
+      const payload = draft.geojson;
+      if (!payload) continue;
+      const visible = draft.visible !== false;
+      const family = draft.geometryType || payload.features?.[0]?.geometry?.type || "point";
+      // 每个草稿有自己的样式（颜色/线宽/半径/透明度/描边），由用户或 Agent 调整。
+      const st = draft.style && typeof draft.style === "object" ? draft.style : {};
+      const color = String(st.color || "#2563eb");
+      const opacity = Number.isFinite(Number(st.opacity)) ? Math.min(1, Math.max(0, Number(st.opacity))) : 0.85;
+      const width = Number.isFinite(Number(st.width)) ? Math.max(0.2, Math.min(20, Number(st.width))) : 2.2;
+      const radius = Number.isFinite(Number(st.radius)) ? Math.max(1, Math.min(40, Number(st.radius))) : 6;
+      const fillOpacity = Number.isFinite(Number(st.fillOpacity)) ? Math.min(1, Math.max(0, Number(st.fillOpacity))) : 0.18;
+      const stroke = String(st.stroke || "#ffffff");
+      const dashed = st.dashed !== false;
+      try {
+        m.addSource(`${id}-src`, { type: "geojson", data: payload });
+        draftLayerIdsRef.current.add(id);
+        if (family === "line" || family === "LineString" || family === "MultiLineString") {
+          m.addLayer({ id, type: "line", source: `${id}-src`, layout: { visibility: visible ? "visible" : "none" },
+            paint: { "line-color": color, "line-width": width, "line-opacity": opacity, ...(dashed ? { "line-dasharray": [2, 1] } : {}) } });
+        } else if (family === "polygon" || family === "Polygon" || family === "MultiPolygon") {
+          m.addLayer({ id, type: "fill", source: `${id}-src`, layout: { visibility: visible ? "visible" : "none" },
+            paint: { "fill-color": color, "fill-opacity": fillOpacity } });
+          m.addLayer({ id: `${id}-line`, type: "line", source: `${id}-src`, layout: { visibility: visible ? "visible" : "none" },
+            paint: { "line-color": color, "line-width": width * 0.7, "line-opacity": Math.min(1, opacity + 0.1), ...(dashed ? { "line-dasharray": [2, 1] } : {}) } });
+          draftLayerIdsRef.current.add(`${id}-line`);
+        } else {
+          m.addLayer({ id, type: "circle", source: `${id}-src`, layout: { visibility: visible ? "visible" : "none" },
+            paint: { "circle-radius": radius, "circle-color": color, "circle-opacity": opacity, "circle-stroke-color": stroke, "circle-stroke-width": 1.5 } });
+        }
+      } catch { /* 单个草稿渲染失败不影响其它草稿 */ }
+    }
+    return true;
+  }, [clearDraftLayers]);
+
+  // 草稿层随 props 同步渲染：MapPanel 在 MapViewer 懒加载完成前可能已经拿到草稿列表，
+  // 因此不能只依赖命令式 showDrafts；这里按 id/可见性/版本签名变化重放，并在样式就绪前短重试。
+  const draftSignatureRef = useRef("");
+  const draftRenderedRef = useRef(false);
+  useEffect(() => {
+    const list = Array.isArray(drafts) ? drafts : [];
+    const signature = JSON.stringify(list.map((d) => ({ id: d.id, v: d.visible !== false, r: d.revision, s: d.style || {} })));
+    if (signature === draftSignatureRef.current && draftRenderedRef.current) return;
+    draftSignatureRef.current = signature;
+    if (!loaded) return;
+    let cancelled = false;
+    let tries = 0;
+    let timer = null;
+    const attempt = () => {
+      if (cancelled) return;
+      const ok = showDraftLayers(mapRef.current, list);
+      draftRenderedRef.current = ok === true;
+      if (!ok && tries < 12) {
+        tries += 1;
+        timer = window.setTimeout(attempt, 300);
+      }
+    };
+    attempt();
+    return () => {
+      cancelled = true;
+      if (timer) window.clearTimeout(timer);
+    };
+  }, [loaded, drafts, showDraftLayers]);
+
   const showAnalysisLayer = (map, payload = {}, options = {}) => {
     if (!map || !payload.geojson || !map.isStyleLoaded?.()) return false;
     const id = String(payload.id || "agent-analysis").replace(/[^a-zA-Z0-9_-]/g, "-");
@@ -464,6 +566,8 @@ const MapViewer = forwardRef(function MapViewer(
       setLoadError("");
       setLoaded(true);
       ensureRuntimeLayers(map);
+      // 首屏恢复草稿层（可能早于地图就绪加载）。
+      if (draftListRef.current.length) showDraftLayers(map, draftListRef.current);
       ensureBoundaryLabelSources(map).then(() => {
         ensureRuntimeLayers(map);
         if (drillRef.current) applyDrillState(map, drillRef.current);
@@ -513,24 +617,42 @@ const MapViewer = forwardRef(function MapViewer(
       if (map.isStyleLoaded?.() || map.loaded?.() || map.getStyle?.()?.layers?.length) markReady();
       else setLoadError("地图样式加载失败，请重试");
     }, 10000);
+    // 读取当前真实相机。会话视口（initialView）已在建图参数里应用，
+    // 因此首次 publishViewport 上报的就是“应用后的相机”，不是默认相机。
+    const readViewport = () => {
+      const center = map.getCenter();
+      const bounds = map.getBounds();
+      return {
+        // project 随视口一起上报：上层合并会话上下文时不能丢地图项目。
+        project,
+        center: [Number(center.lng.toFixed(6)), Number(center.lat.toFixed(6))],
+        zoom: Number(map.getZoom().toFixed(3)),
+        bounds: [
+          Number(bounds.getWest().toFixed(6)),
+          Number(bounds.getSouth().toFixed(6)),
+          Number(bounds.getEast().toFixed(6)),
+          Number(bounds.getNorth().toFixed(6)),
+        ],
+      };
+    };
     const publishViewport = () => {
+      // 同步缓存最后一次真实视口：去抖窗口内组件卸载/关闭时由卸载清理补报，
+      // 否则“最后一次移动”只存在定时器里会直接丢失。
+      try { lastViewportRef.current = readViewport(); } catch {}
       if (viewportTimerRef.current) window.clearTimeout(viewportTimerRef.current);
       viewportTimerRef.current = window.setTimeout(() => {
         if (mapRef.current !== map || !viewportCallbackRef.current) return;
+        // 预览只读：不把轻量小地图的相机写回会话 header。
+        if (readOnlyRef.current) return;
+        const pending = lastViewportRef.current;
+        if (!pending) return;
         try {
-          const c = map.getCenter();
-          const bounds = map.getBounds();
           viewportCallbackRef.current({
             // project 随视口一起上报：上层合并会话上下文时不能丢地图项目。
             project,
-            center: [Number(c.lng.toFixed(6)), Number(c.lat.toFixed(6))],
-            zoom: Number(map.getZoom().toFixed(3)),
-            bounds: [
-              Number(bounds.getWest().toFixed(6)),
-              Number(bounds.getSouth().toFixed(6)),
-              Number(bounds.getEast().toFixed(6)),
-              Number(bounds.getNorth().toFixed(6)),
-            ],
+            center: pending.center,
+            zoom: pending.zoom,
+            bounds: pending.bounds,
             updatedAt: Date.now(),
           });
         } catch {}
@@ -567,6 +689,18 @@ const MapViewer = forwardRef(function MapViewer(
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [project, retryToken]);
+
+  // 卸载清理：把仍在去抖窗口里的最后一次真实视口补报一次。
+  // 只在组件真正卸载时执行（项目切换会重建地图实例，但不会卸载组件），
+  // 因此不会把旧项目的相机写到新项目上；只读预览不上报。
+  useEffect(() => () => {
+    if (readOnlyRef.current) return;
+    const pending = lastViewportRef.current;
+    const callback = viewportCallbackRef.current;
+    if (!pending || !callback) return;
+    if (String(pending.project || "") !== String(projectRef.current || "")) return;
+    try { callback({ ...pending, updatedAt: Date.now() }); } catch {}
+  }, []);
 
   // 项目配置加载/切换后同步底图；配置是持久化选择的唯一来源，避免热更新时回到样式文件中的旧默认值。
   useEffect(() => {
@@ -701,6 +835,8 @@ const MapViewer = forwardRef(function MapViewer(
       // 重放注册在图层注册表里的其它临时层（OD / 等时圈 / 路径 / 测量绘制）。
       // setStyle 会把它们一并清掉，这里统一画回来，避免"改个样式颜色，分析结果就没了"。
       replayTemporaryLayers(map);
+      // 草稿层同样在样式重载后重放（草稿只在运行时渲染，不写 style.json）。
+      if (draftListRef.current.length) showDraftLayers(map, draftListRef.current);
     });
   }, []);
 
@@ -821,6 +957,9 @@ const MapViewer = forwardRef(function MapViewer(
     },
     /** Agent 或仪表盘生成的分析结果：只更新临时图层，不重载完整 style。 */
     showAnalysis: (payload) => showAnalysisLayer(mapRef.current, payload),
+    /** 草稿层：渲染/刷新全部待确认草稿（点/线/面），不写 style.json。 */
+    showDrafts: (drafts = []) => showDraftLayers(mapRef.current, drafts),
+    clearDrafts: () => { draftListRef.current = []; clearDraftLayers(mapRef.current); },
     clearAnalysis: (id = "agent-analysis") => removeAnalysisLayers(mapRef.current, id),
     clearAllAnalysis: () => [...analysisIdsRef.current].forEach((id) => removeAnalysisLayers(mapRef.current, id)),
     undoAnalysis: (id = "agent-analysis") => {

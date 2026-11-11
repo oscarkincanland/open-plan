@@ -51,7 +51,7 @@ const REGISTRY = [
   { type: "tool_call_progress", lifecycle: true, persist: false, note: "工具分段进度（高频）" },
   // ---- 内置浏览器步骤/读取（可观测性，2026-11-06 批次）----
   { type: "browser_step_start", lifecycle: true, persist: true, note: "浏览器步骤开始（browser_* 工具）", schema: { required: ["toolCallId", "kind"], types: { toolCallId: "string", kind: "string", url: "string", title: "string" } } },
-  { type: "browser_step_end", lifecycle: true, persist: true, note: "浏览器步骤结束（done/error）", schema: { required: ["toolCallId", "kind", "status"], types: { toolCallId: "string", kind: "string", status: "string", durationMs: "number", url: "string", title: "string", error: "string" } } },
+  { type: "browser_step_end", lifecycle: true, persist: true, note: "浏览器步骤结束（done/error）", schema: { required: ["toolCallId", "kind", "status"], types: { toolCallId: "string", kind: "string", status: "string", durationMs: "number", url: "string", title: "string", error: "string", warning: "string" } } },
   { type: "browser_read", lifecycle: true, persist: true, note: "浏览器读取内容（snapshot/extract：字数/元素数/预览）", schema: { required: ["toolCallId", "kind"], types: { toolCallId: "string", kind: "string", url: "string", title: "string", chars: "number", elementCount: "number", preview: "string" } } },
   { type: "tool_repeat_warning", lifecycle: true, runEvent: true, persist: true, note: "同参数重复调用提醒" },
   { type: "completion_nudge", lifecycle: true, persist: true, legacy: true, note: "历史事件：收尾强制完成声明提醒（显式完成声明已停用，不再发射）" },
@@ -91,7 +91,10 @@ const REGISTRY = [
 
   // ---- Agent Teams（Team Lite，2026-11-04）----
   // Team 只属于一个 Run；事件带 teamId/runId，前端据此重建只读 roster 与任务板。
-  { type: "team_started", lifecycle: true, persist: true, note: "团队创建（Lead/人数上限/模式）", schema: { required: ["teamId", "leadId", "mode"], types: { teamId: "string", leadId: "string", mode: "string", maxMembers: "number", maxTasks: "number" } } },
+  { type: "team_started", lifecycle: true, persist: true, note: "团队创建（Lead/人数上限/模式；2026-11-09 起带来源 trigger）", schema: { required: ["teamId", "leadId", "mode"], types: { teamId: "string", leadId: "string", mode: "string", maxMembers: "number", maxTasks: "number", trigger: "string", teamIntent: "string", suggestReasons: "array" } } },
+  // 2026-11-09（计划 2026-11-09-001）：团队建议与组队护栏的可观测事件。
+  { type: "team_suggested", lifecycle: true, persist: true, note: "系统建议使用专家团队（建议不强制，模型可拒绝）", schema: { required: ["reasons"], types: { runId: "string", score: "number", minTasks: "number", mode: "string", reasons: "array", signals: "array" } } },
+  { type: "team_spawn_blocked", lifecycle: true, persist: true, note: "组队护栏阻断 team_spawn（无可认领任务）", schema: { required: ["code"], types: { runId: "string", teamIntent: "string", taskCount: "number", code: "string", reason: "string" } } },
   { type: "team_member_spawned", lifecycle: true, persist: true, note: "团队队友创建", schema: { required: ["teamId", "member"], types: { teamId: "string", member: "object", role: "string", readOnly: "boolean" } } },
   { type: "team_member_status", lifecycle: true, persist: true, note: "团队队友状态/当前活动", schema: { required: ["teamId", "memberId", "status"], types: { teamId: "string", memberId: "string", status: "string", activity: "string" } } },
   { type: "team_member_result", lifecycle: true, persist: true, note: "团队队友本轮结果（含会话轨迹）", schema: { required: ["teamId", "memberId", "status"], types: { teamId: "string", memberId: "string", status: "string", output: "string", transcript: "array", isError: "boolean" } } },
@@ -166,6 +169,10 @@ const REGISTRY = [
 
   // ---- Review 证据链 ----
   { type: "map_action", lifecycle: true, persist: false, note: "地图分析/样式动作（前端实时更新，不落盘）" },
+  // 地图草稿层（2026-11-07）：草稿不落正式库，事件只用于前端实时刷新。
+  { type: "map_draft_changed", lifecycle: true, persist: false, note: "地图草稿层新增/更新/删除（前端实时刷新草稿列表，不落盘）", schema: { required: ["project", "draftId", "action"], types: { project: "string", draftId: "string", action: "string", name: "string", geometryType: "string", features: "number", demo: "boolean", revision: "number" } } },
+  { type: "map_draft_confirmed", lifecycle: true, persist: true, note: "地图草稿固化为正式图层（审计）", schema: { required: ["project", "draftId", "layerId"], types: { project: "string", draftId: "string", layerId: "string", layerName: "string", features: "number", demo: "boolean", runId: "string" } } },
+  { type: "map_draft_discarded", lifecycle: true, persist: true, note: "地图草稿被丢弃（审计）", schema: { required: ["project", "draftId"], types: { project: "string", draftId: "string", reason: "string" } } },
   { type: "review_material_classified", lifecycle: true, persist: true, note: "审查材料识别" },
   { type: "review_source_search_started", lifecycle: true, persist: true, note: "规范检索开始" },
   { type: "review_source_search_result", lifecycle: true, persist: true, note: "规范候选返回" },
@@ -223,12 +230,31 @@ const REGISTRY = [
   { type: "context_sections_assembled", lifecycle: true, persist: false, note: "上下文章节组装诊断" },
   { type: "context_files_resolved", lifecycle: true, persist: true, note: "本轮上下文文件解析（L0/L1/记忆，去重后）", schema: { required: ["workspace", "constitutionVersion", "files"], types: { workspace: "string", constitutionVersion: "string", files: "array" } } },
   { type: "skill_injected", lifecycle: true, persist: true, note: "Skill 注入（含预算/哈希）" },
+  // ---- 技能发现可观测性（2026-11-08 D0-9；计划 2026-11-08-001）----
+  // 让“为什么没调用成功”可以定位到：目录没注入 / 搜索没命中 / 读不到 / 被截断。
+  { type: "skill_catalog_injected", lifecycle: true, persist: true, note: "每轮技能目录注入（数量/是否截断/预算）", schema: { required: ["count", "included", "truncated"], types: { count: "number", included: "number", truncated: "boolean", bytes: "number", nameOnlyCount: "number", policy: "string" } } },
+  { type: "skill_search", lifecycle: true, persist: true, note: "技能检索（查询/命中数/Top 名称/是否空搜）", schema: { required: ["query", "hits"], types: { query: "string", hits: "number", topNames: "array", empty: "boolean", stopAutoSearch: "boolean", runId: "string" } } },
+  { type: "skill_read", lifecycle: true, persist: true, note: "读取技能说明（字节/是否截断/哈希，flag 关闭也记录）", schema: { required: ["name", "bytes"], types: { name: "string", bytes: "number", fullBytes: "number", truncated: "boolean", hash: "string", source: "string" } } },
+  { type: "skill_preflight", lifecycle: true, persist: true, note: "技能依赖只读预检（ready/degraded/blocked）", schema: { required: ["name", "status"], types: { name: "string", status: "string", code: "string", missing: "array" } } },
+  { type: "skill_exec_allowed", lifecycle: true, persist: true, note: "显式技能脚本经白名单通道放行（写作路由）", schema: { required: ["tool"], types: { tool: "string", route: "string", command: "string" } } },
+  // ---- 人机协作中枢（2026-11-08 D2；计划 2026-11-08-001 §11）----
+  // 与 legacy ask_user/tool_approval_request 双发；新前端按 interaction_* 渲染，旧回放按旧事件。
+  { type: "interaction_open", lifecycle: true, persist: true, note: "交互创建（clarify/confirm/review/approval）", schema: { required: ["interactionId", "kind"], types: { interactionId: "string", kind: "string", runId: "string", threadId: "string", expiresAt: "string", priority: "number" } } },
+  { type: "interaction_settled", lifecycle: true, persist: true, note: "交互结算（answered/skipped/assumed/denied/cancelled）", schema: { required: ["interactionId", "reason"], types: { interactionId: "string", reason: "string", answer: "string", assumption: "string" } } },
+  { type: "interaction_expired", lifecycle: true, persist: true, note: "交互超时（confirm 不自动继续）", schema: { required: ["interactionId"], types: { interactionId: "string", assumed: "boolean" } } },
+  { type: "interaction_assumption", lifecycle: true, persist: true, note: "用户修改/撤销假设", schema: { required: ["interactionId", "assumption"], types: { interactionId: "string", assumption: "string" } } },
   { type: "skill_draft_created", lifecycle: true, persist: true, note: "技能草稿生成（只写工作区，不安装）", schema: { required: ["name", "path", "bytes"], types: { name: "string", path: "string", bytes: "number" } } },
   { type: "skill_installed", lifecycle: true, persist: true, note: "技能草稿经用户确认安装到技能库", schema: { required: ["name", "path"], types: { name: "string", path: "string" } } },
   { type: "config_source_resolved", lifecycle: true, persist: false, note: "配置来源解析诊断" },
   { type: "workflow_journal_updated", lifecycle: true, persist: true, note: "工作流阶段 journal 更新" },
   { type: "plugin_manifest_invalid", lifecycle: true, persist: true, note: "插件清单缺失/哈希不匹配" },
   { type: "plan_persisted", lifecycle: true, persist: true, note: "计划文件落盘" },
+
+  // ---- 创作画布（2026-11-09 计划 2026-11-09-003，默认关）----
+  // 画布由工作区文件承载；事件只表达“哪块板变了/导出完成”，消费方按 revision 重读。
+  { type: "canvas_created", lifecycle: true, persist: true, note: "创作画布创建", schema: { required: ["slug", "workspace"], types: { slug: "string", title: "string", kind: "string", workspace: "string", actor: "string", runId: "string" } } },
+  { type: "canvas_changed", lifecycle: true, persist: true, note: "创作画布内容变更（索引/板）", schema: { required: ["slug", "action"], types: { slug: "string", boardPath: "string", action: "string", revision: "number", actor: "string", workspace: "string", scope: "string", pageId: "string", changedPaths: "array", runId: "string" } } },
+  { type: "canvas_exported", lifecycle: true, persist: true, note: "创作画布导出完成", schema: { required: ["slug", "format", "files"], types: { slug: "string", format: "string", files: "array", jobId: "string", workspace: "string", actor: "string", runId: "string" } } },
 
   // ---- 高频增量（只走实时 SSE，可优先淘汰）----
   { type: "token", lifecycle: false, persist: false, note: "回答流式文本" },

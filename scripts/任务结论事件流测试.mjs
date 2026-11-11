@@ -116,6 +116,7 @@ test("内置工具清单全部映射到确定图标（无遗漏、无异常）",
     job_status: "history", job_cancel: "history",
     map_read: "map", map_datasets: "map", map_edit: "map", map_import: "map", map_analyze: "map", map_template: "map", map_save_analysis: "map", map_clear_analysis: "map",
     map_layer_info: "map", map_reset: "map", map_project_create: "map",
+    map_draft_layer: "map", map_fixate_layer: "map",
     review_copy: "shield", ask_user: "comment", todo: "list", run_subagent: "flow",
     // 团队协作与子代理同属编排类
     team_list: "flow", team_spawn: "flow", team_send: "flow", team_wait: "flow", team_task: "flow",
@@ -278,10 +279,11 @@ test("run_finished 携带 finalText 与 finalMessageId", () => {
   assert.match(index源, /getRun\(run\.id\)\?\.finalMessageId \|\| null/);
 });
 test("结论详细度：提示词允许结构化成果摘要，Run 摘要优先用结论", () => {
-  // 生成端（2026-11-06 A03 修订）：最终答复统一「推荐骨架」，允许结构化 Markdown 成果摘要。
-  assert.match(agent源, /最终答复（重要）[\s\S]{0,80}推荐骨架/);
-  assert.match(agent源, /## 关键结果/);
-  assert.match(agent源, /## 产物/);
+  // 生成端（2026-11-08 方案 C）：最终答复 = 人话开场 + 五项必答信息 + 结构自由，研究型轮次另存结论文档。
+  assert.match(agent源, /最终答复（重要）[\s\S]{0,80}1-2 句人话/);
+  assert.match(agent源, /必答项/);
+  assert.match(agent源, /结构自由/);
+  assert.match(agent源, /结论文档（仅研究型轮次）/);
   // 落盘端：Run 摘要优先采用结论，历史列表/结果卡标题才能显示真实结论
   assert.match(runs源, /if \(run\.completion\?\.summary\) run\.summary = String\(run\.completion\.summary\)\.slice\(0, 4000\)/);
 });

@@ -64,7 +64,14 @@ export async function apiControl(path, opts = {}, { timeoutMs = CONTROL_TIMEOUT_
     if (!isTimeoutError(error)) throw error;
     const reclaimed = closeOptionalStreams(`控制面请求超时：${path}`);
     if (!reclaimed) {
-      throw new Error(`本地服务 ${Math.round(timeoutMs / 1000)} 秒未响应（${path}）。服务可能正在处理其他任务，请稍后重试。`);
+      // 没有可放弃的流 = 占住连接的是"必需流"（每个窗口的对话流/全局事件流）。
+      // 浏览器同源只有 6 个连接槽，3 个以上窗口就可能全部占满；给出可执行的处置建议，
+      // 而不是让用户对着"未响应"干等（2026-11-10 实测：6 条同源 SSE 即可让本接口全部超时）。
+      throw new Error(
+        `本地服务 ${Math.round(timeoutMs / 1000)} 秒未响应（${path}）。`
+        + "常见原因是同时打开了多个窗口/标签页，每个窗口都占用实时连接（浏览器同源只有 6 个连接槽）。"
+        + "关闭不用的窗口后点重试即可；若只有一个窗口，请刷新本页。",
+      );
     }
     try {
       return await api(path, withTimeout(opts, timeoutMs));
@@ -244,6 +251,9 @@ export const pickWorkspace = () =>
 export const cancelWorkspacePick = () =>
   api("/api/workspace/pick/cancel", { method: "POST", body: JSON.stringify({}) });
 export const workspacePickState = () => api("/api/workspace/pick/state");
+// 在已存在的父目录下新建一层文件夹作为新工作区（服务端只建一层、不递归、不删除）。
+export const createWorkspaceFolder = (path) =>
+  api("/api/workspace/create", { method: "POST", body: JSON.stringify({ path }) });
 
 // 本机原生能力（macOS Finder / Windows 资源管理器）
 export const pickNativeFiles = (options = {}) =>
@@ -321,6 +331,9 @@ export const pinSession = (id, pinned = true) =>
 // 地图会话绑定：项目名 + 视口（初始页小地图 / 重启后切回恢复）
 export const updateSessionMapContext = (id, mapProject, mapView) =>
   api(`/api/sessions/${encodeURIComponent(id)}/map-context`, { method: "POST", body: JSON.stringify({ mapProject, mapView }) });
+// 创作画布会话绑定：只存 slug，画布内容在工作区 designs/<slug>/。
+export const updateSessionCanvasContext = (id, creativeCanvas) =>
+  api(`/api/sessions/${encodeURIComponent(id)}/canvas-context`, { method: "POST", body: JSON.stringify({ creativeCanvas }) });
 export const freezeSession = (id, frozen = true, reason = "") =>
   api(`/api/sessions/${encodeURIComponent(id)}/freeze`, { method: "POST", body: JSON.stringify({ frozen, reason }) });
 export const forkSession = (id, label, options = {}) =>
@@ -470,6 +483,96 @@ export const mapUpdateLayerMeta = (name, layerId, patch) =>
   api(`/api/map/project/${encodeURIComponent(name)}/layer/${encodeURIComponent(layerId)}`, { method: "PATCH", body: JSON.stringify(patch || {}) });
 export const mapLayerExport = (name, layerId) =>
   api(`/api/map/project/${encodeURIComponent(name)}/layer/${encodeURIComponent(layerId)}/export`);
+// 地图草稿层（2026-11-07）：Agent 生成、等待用户确认固化的点/线/面图层。
+export const mapDrafts = (name) => api(`/api/map/project/${encodeURIComponent(name)}/drafts`);
+export const mapDraft = (name, id) => api(`/api/map/project/${encodeURIComponent(name)}/drafts/${encodeURIComponent(id)}`);
+export const mapDraftConfirm = (name, id, payload = {}) =>
+  api(`/api/map/project/${encodeURIComponent(name)}/drafts/${encodeURIComponent(id)}/confirm`, {
+    method: "POST",
+    body: JSON.stringify({ confirmed: true, ...payload }),
+  });
+export const mapDraftDiscard = (name, id) =>
+  api(`/api/map/project/${encodeURIComponent(name)}/drafts/${encodeURIComponent(id)}`, { method: "DELETE" });
+export const mapDraftUpdate = (name, id, patch = {}) =>
+  api(`/api/map/project/${encodeURIComponent(name)}/drafts/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify(patch) });
+
+// ---- 创作画布（2026-11-09 计划 2026-11-09-003；服务端开关 OAW_CREATIVE_CANVAS）----
+const canvasWorkspaceQuery = (workspace = "") => (workspace ? `?workspace=${encodeURIComponent(workspace)}` : "");
+export const listCanvases = (workspace = "") => api(`/api/canvas/list${canvasWorkspaceQuery(workspace)}`);
+export const getCanvas = (workspace, slug) =>
+  api(`/api/canvas/${encodeURIComponent(slug)}${canvasWorkspaceQuery(workspace)}`);
+export const getCanvasBoard = (workspace, slug, boardPath) => {
+  const query = new URLSearchParams({ path: String(boardPath || "") });
+  if (workspace) query.set("workspace", workspace);
+  return api(`/api/canvas/${encodeURIComponent(slug)}/board?${query.toString()}`);
+};
+export const saveCanvasBoard = (workspace, slug, boardPath, board, expectedRev) =>
+  api(`/api/canvas/${encodeURIComponent(slug)}/board`, {
+    method: "PUT",
+    body: JSON.stringify({ path: boardPath, board, expectedRev, workspace }),
+  });
+export const createCanvasBoard = (workspace, slug, payload = {}) =>
+  api(`/api/canvas/${encodeURIComponent(slug)}/board`, { method: "POST", body: JSON.stringify({ ...payload, workspace }) });
+export const duplicateCanvasBoard = (workspace, slug, payload = {}) =>
+  api(`/api/canvas/${encodeURIComponent(slug)}/board/duplicate`, { method: "POST", body: JSON.stringify({ ...payload, workspace }) });
+export const deleteCanvasBoard = (workspace, slug, boardPath, { confirmed = false } = {}) =>
+  api(`/api/canvas/${encodeURIComponent(slug)}/board`, { method: "DELETE", body: JSON.stringify({ path: boardPath, confirmed, workspace }) });
+export const updateCanvasPages = (workspace, slug, payload = {}) =>
+  api(`/api/canvas/${encodeURIComponent(slug)}/pages`, { method: "PATCH", body: JSON.stringify({ ...payload, workspace }) });
+export const patchCanvas = (workspace, slug, patch = {}) =>
+  api(`/api/canvas/${encodeURIComponent(slug)}`, { method: "PATCH", body: JSON.stringify({ patch, workspace }) });
+export const createCanvas = (workspace, payload = {}) =>
+  api("/api/canvas", { method: "POST", body: JSON.stringify({ ...payload, workspace }) });
+export const deleteCanvas = (workspace, slug, { confirmed = false } = {}) =>
+  api(`/api/canvas/${encodeURIComponent(slug)}`, { method: "DELETE", body: JSON.stringify({ confirmed, workspace }) });
+export const importCanvas = (workspace, payload = {}) =>
+  api("/api/canvas/import", { method: "POST", body: JSON.stringify({ ...payload, workspace }) });
+// 画布模板（2026-11-10）：内置 + 用户模板（designs/.templates/<slug>/）。
+export const listCanvasTemplates = (workspace = "") => api(`/api/canvas/templates${canvasWorkspaceQuery(workspace)}`);
+export const importCanvasTemplate = (workspace, payload = {}) =>
+  api("/api/canvas/templates/import", { method: "POST", body: JSON.stringify({ ...payload, workspace }) });
+export const deleteCanvasTemplate = (workspace, slug, { confirmed = false } = {}) =>
+  api(`/api/canvas/templates/${encodeURIComponent(slug)}`, { method: "DELETE", body: JSON.stringify({ confirmed, workspace }) });
+export const saveCanvasAsTemplate = (workspace, slug, payload = {}) =>
+  api(`/api/canvas/${encodeURIComponent(slug)}/save-as-template`, { method: "POST", body: JSON.stringify({ ...payload, workspace }) });
+export const exportCanvas = (workspace, slug, payload = {}) =>
+  api(`/api/canvas/${encodeURIComponent(slug)}/export`, { method: "POST", body: JSON.stringify({ ...payload, workspace }) });
+export const getCanvasExport = (workspace, jobId) =>
+  api(`/api/canvas/exports/${encodeURIComponent(jobId)}${canvasWorkspaceQuery(workspace)}`);
+export const listCanvasHistory = (workspace, slug, boardPath = "", scope = "board") => {
+  const query = new URLSearchParams({ scope });
+  if (boardPath) query.set("board", String(boardPath));
+  if (workspace) query.set("workspace", workspace);
+  return api(`/api/canvas/${encodeURIComponent(slug)}/history?${query.toString()}`);
+};
+export const restoreCanvasHistory = (workspace, slug, payload = {}) =>
+  api(`/api/canvas/${encodeURIComponent(slug)}/history/restore`, {
+    method: "POST",
+    body: JSON.stringify({ ...payload, workspace }),
+  });
+export const listCanvasVersions = (workspace, slug, { limit = 100 } = {}) => {
+  const query = new URLSearchParams({ scope: "canvas", limit: String(limit) });
+  if (workspace) query.set("workspace", workspace);
+  return api(`/api/canvas/${encodeURIComponent(slug)}/history?${query.toString()}`);
+};
+export const getCanvasVersion = (workspace, slug, n) =>
+  api(`/api/canvas/${encodeURIComponent(slug)}/history/${encodeURIComponent(n)}${canvasWorkspaceQuery(workspace)}`);
+export const diffCanvasVersions = (workspace, slug, from, to = "") => {
+  const query = new URLSearchParams({ from: String(from) });
+  if (to !== "" && to != null) query.set("to", String(to));
+  if (workspace) query.set("workspace", workspace);
+  return api(`/api/canvas/${encodeURIComponent(slug)}/history/diff?${query.toString()}`);
+};
+export const restoreCanvasVersion = (workspace, slug, version, paths = null) =>
+  api(`/api/canvas/${encodeURIComponent(slug)}/history/restore`, {
+    method: "POST",
+    body: JSON.stringify({ version, paths, workspace }),
+  });
+export const listCanvasOperations = (workspace, slug, limit = 200) => {
+  const query = new URLSearchParams({ limit: String(limit) });
+  if (workspace) query.set("workspace", workspace);
+  return api(`/api/canvas/${encodeURIComponent(slug)}/operations?${query.toString()}`);
+};
 export const mapLayerReplace = (name, layerId, geojson, format = "geojson") =>
   api(`/api/map/project/${encodeURIComponent(name)}/layer/${encodeURIComponent(layerId)}/replace`, { method: "POST", body: JSON.stringify({ geojson, format }) });
 export const mapBaseline = (name) => api(`/api/map/project/${encodeURIComponent(name)}/baseline`);

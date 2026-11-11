@@ -68,6 +68,38 @@ export const RUNTIME_FLAGS = Object.freeze({
   /** 运行预算：默认无上限（不再按 25/45 回合、80/160 工具、45/90 分钟强制收尾）。
       显式 OAW_RUN_BUDGET_UNLIMITED=0 可恢复旧的限额行为。 */
   runBudgetUnlimited: readFlagDefault("OAW_RUN_BUDGET_UNLIMITED", true),
+  /** 写作路由回合预算（2026-11-08 D0-6，默认关）：开启后写作路由使用软 30 / 硬 60 回合，
+      并关闭每 6 轮进度播报；其它路由行为不变。 */
+  writingBudget: readFlag("OAW_WRITING_BUDGET"),
+  /** ask 默认假设（2026-11-08 D0-7，默认关）：开启后澄清/预览类提问超时缩短为
+      askAssumeTimeoutMs，并按模型给出的 assumption 继续；高风险 confirm 不受影响。 */
+  askAssumption: readFlag("OAW_ASK_ASSUMPTION"),
+  /** ask 默认假设的等待窗口（毫秒，默认 90 秒；仅 askAssumption 开启时生效）。 */
+  askAssumeTimeoutMs: readPositiveInt("OAW_ASK_ASSUME_TIMEOUT_MS", 90_000),
+  /** 技能依赖安装（2026-11-08 D1，默认关）：开启后允许用户在技能广场点击「安装依赖」
+      写入 `<workspace>/.oaw/skill-deps/`；关闭时只读预检仍可用，安装/卸载接口返回 403。
+      Agent 侧任何时候都不得自动安装。 */
+  skillDeps: readFlag("OAW_SKILL_DEPS"),
+  /** 人机协作中枢（2026-11-08 D2，默认关）：开启后前端用 InteractionDock/卡片渲染
+      由 `/api/interactions` 与 interaction_* 事件驱动的统一交互；关闭时走既有 ask 卡/审批卡路径。 */
+  interactionHub: readFlag("OAW_INTERACTION_HUB"),
+  /** 输入区统一面板（2026-11-08 D3，默认关）：开启后 `/ @ # &` 合并为单一候选面板、
+      引用 chip 三态、`/` 命令选中即执行；关闭时保持既有四触发器行为。 */
+  composerUnified: readFlag("OAW_COMPOSER_UNIFIED"),
+  /** 写作一次成稿（2026-11-08 D4，默认关）：开启后写作路由默认「Markdown 直通 → 预览即终稿」，
+      不再要求独立大纲/草稿确认轮，并使用批处理排版与一次验收。 */
+  writingOneShot: readFlag("OAW_WRITING_ONESHOT"),
+  /** 写作路由精简上下文（2026-11-08 D5，默认关）：写作路由只注入写作/文档/排版/图表类技能，
+      目录预算降到 4KB，降低每轮上下文与 TTFT。 */
+  writingLeanContext: readFlag("OAW_WRITING_LEAN_CONTEXT"),
+  /** 专家团队按需触发（2026-11-09，默认开；用户 2026-11-09 拍板）：能力计划对复杂任务给出
+      team.suggested + 提示词建议；模型仍可拒绝。OAW_TEAM_SUGGEST=0 可整体回退。 */
+  teamSuggest: readFlagDefault("OAW_TEAM_SUGGEST", true),
+  /** 团队组队护栏（默认开）：非 required 模式下，没有可认领任务时阻断 team_spawn；
+      OAW_TEAM_GUARD=0 可回退。 */
+  teamGuard: readFlagDefault("OAW_TEAM_GUARD", true),
+  /** /team 显式入口（默认开）：输入区 /team 置 teamIntent=required；OAW_TEAM_REQUIRED_ENTRY=0 隐藏/拒绝。 */
+  teamRequiredEntry: readFlagDefault("OAW_TEAM_REQUIRED_ENTRY", true),
   /** 后台任务：长工具调用超过阈值自动转后台（默认开，OAW_BACKGROUND_JOBS=0 可关）。 */
   backgroundJobs: readFlagDefault("OAW_BACKGROUND_JOBS", true),
   /** U2+U6：Pi 把关扩展（ToolCallEvent 单工具拦截 + 压缩生命周期事件增强） */
@@ -196,6 +228,11 @@ export const RUNTIME_FLAGS = Object.freeze({
   /** CAD agent 能力：documentRead 读取 CAD + cad_read/cad_edit 工具（默认关，写能力保留显式开启） */
   cadAgent: readFlag("OAW_CAD_AGENT"),
 
+  /* ===== 创作画布（2026-11-09 计划 2026-11-09-003，默认关）===== */
+  /** 创作画布：可编辑设计画布（画板/对象编辑、SVG/PNG/PDF/PPTX 导出、canvas_* 工具）。
+      默认关 = 无入口、无工具、API 404，与基线一致；OAW_CREATIVE_CANVAS=1 开启。 */
+  creativeCanvas: readFlag("OAW_CREATIVE_CANVAS"),
+
   /* ===== ZCode Harness 对标开关族（默认全关）===== */
   /** 总开关：一键打开 H 线整族（仅测试/预览；关闭即整体回滚） */
   harnessAlign: HARNESS_ALIGN,
@@ -322,6 +359,7 @@ export function runtimeFlagsSnapshot() {
     officeFormat: RUNTIME_FLAGS.officeFormat,
     cadPreview: RUNTIME_FLAGS.cadPreview,
     cadAgent: RUNTIME_FLAGS.cadAgent,
+    creativeCanvas: RUNTIME_FLAGS.creativeCanvas,
     // ZCode Harness 对标开关族
     harnessAlign: RUNTIME_FLAGS.harnessAlign,
     toolMetadata: RUNTIME_FLAGS.toolMetadata,
@@ -333,6 +371,18 @@ export function runtimeFlagsSnapshot() {
     memoryExtract: RUNTIME_FLAGS.memoryExtract,
     contextSections: RUNTIME_FLAGS.contextSections,
     skillInjection: RUNTIME_FLAGS.skillInjection,
+    // 2026-11-08 交互/技能/写作链路开关（默认关；计划 2026-11-08-001）
+    skillDeps: RUNTIME_FLAGS.skillDeps,
+    interactionHub: RUNTIME_FLAGS.interactionHub,
+    composerUnified: RUNTIME_FLAGS.composerUnified,
+    writingOneShot: RUNTIME_FLAGS.writingOneShot,
+    writingLeanContext: RUNTIME_FLAGS.writingLeanContext,
+    askAssumption: RUNTIME_FLAGS.askAssumption,
+    writingBudget: RUNTIME_FLAGS.writingBudget,
+    // 2026-11-09 专家团队按需触发
+    teamSuggest: RUNTIME_FLAGS.teamSuggest,
+    teamGuard: RUNTIME_FLAGS.teamGuard,
+    teamRequiredEntry: RUNTIME_FLAGS.teamRequiredEntry,
     hookEvents: RUNTIME_FLAGS.hookEvents,
     subagentProfile: RUNTIME_FLAGS.subagentProfile,
     toolErrorEnvelope: RUNTIME_FLAGS.toolErrorEnvelope,

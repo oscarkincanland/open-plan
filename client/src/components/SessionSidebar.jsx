@@ -112,7 +112,7 @@ function groupByDate(sessions) {
 }
 
 // 会话列表：置顶区 + 日期分组（Proma 风格，供左侧栏与对话栏历史抽屉共用）
-export function SessionList({ sessions, unreadByThread = {}, onSelect, onDelete, onBatchDelete, onRename, onFork, onPin, onFreeze, onArchive, onBatchArchive, initialEditingId = null }) {
+export function SessionList({ sessions, unreadByThread = {}, onSelect, onDelete, onBatchDelete, onRename, onFork, onPin, onFreeze, onArchive, onBatchArchive, onRestored, initialEditingId = null }) {
   const [editingId, setEditingId] = useState(null);
   const [editValue, setEditValue] = useState("");
   const [pinned, setPinned] = useState(getPinnedSet);
@@ -130,6 +130,10 @@ export function SessionList({ sessions, unreadByThread = {}, onSelect, onDelete,
   });
   const [expandedGroups, setExpandedGroups] = useState(() => new Set());
   const initialEditAppliedRef = useRef(null);
+  // 恢复会话是异步动作，完成后要用“最新列表”里的会话对象回调上层
+  // （闭包里的 sessions 是点击时的旧快照，可能仍带 archived: true）。
+  const sessionsRef = useRef(sessions);
+  useEffect(() => { sessionsRef.current = sessions; }, [sessions]);
 
   useEffect(() => {
     const available = new Set(sessions.map((session) => session.id));
@@ -188,7 +192,18 @@ export function SessionList({ sessions, unreadByThread = {}, onSelect, onDelete,
     const running = RUNNING_SESSION_STATUSES.has(session.runStatus);
     if (session.archived) {
       return [
-        { label: "恢复会话", icon: "history", onClick: async () => { if (onArchive) await onArchive(session.id, false); } },
+        {
+          label: "恢复会话",
+          icon: "history",
+          onClick: async () => {
+            if (!onArchive) return;
+            await onArchive(session.id, false);
+            // 恢复成功后把会话对象交给上层（App）：有地图绑定则同时带出地图预览（计划 §4.6）。
+            // 列表可能已刷新，优先用最新列表里的对象，找不到时回退到点击时的快照。
+            const restored = (sessionsRef.current || []).find((item) => item.id === session.id) || session;
+            onRestored?.(restored);
+          },
+        },
         { label: "重命名", icon: "penTool", onClick: () => { setEditingId(session.id); setEditValue(session.label || session.title || ""); } },
         { separator: true },
         { label: "永久删除", icon: "trash", danger: true, onClick: async () => { if (await askConfirm("永久删除此归档会话？删除后不可恢复。")) await onDelete?.(session.id); } },
@@ -394,7 +409,7 @@ export function SessionList({ sessions, unreadByThread = {}, onSelect, onDelete,
   );
 }
 
-export default function SessionSidebar({ files, currentName, onOpenFile, onRefreshFiles, onUploaded, projects = [], currentProjectId = "", onProjectChange, onProjectUpdated, models = [], clientId = "", threadId = "", activeModel = "", onModelChange, workspaces = [], currentWorkspace = "", onWorkspaceChange, currentDir = "", onDirChange, onAtMention, sessions = [], unreadByThread = {}, onSelectSession, onRefreshSessions, onDeleteSession, onBatchDeleteSession, onArchiveSession, onBatchArchiveSession, onRenameSession, onForkSession, onPinSession, onFreezeSession, onOpenSkills, onOpenAgents, onOpenKnowledgeBase, onOpenTemplates, onOpenMap, onOpenTasks, onOpenMcp, onOpenPiPlugins, onOpenSettings, onOpenArtifacts, onBeforeOpenModal, onOpenCommandPalette, onToggleTheme, onCollapseSidebar, onCreateTask, theme = "dark", loadStatus = {}, changedFiles = NO_CHANGED_FILES }) {
+export default function SessionSidebar({ files, currentName, onOpenFile, onRefreshFiles, onUploaded, projects = [], currentProjectId = "", onProjectChange, onProjectUpdated, models = [], clientId = "", threadId = "", activeModel = "", onModelChange, workspaces = [], currentWorkspace = "", onWorkspaceChange, currentDir = "", onDirChange, onAtMention, sessions = [], unreadByThread = {}, onSelectSession, onRefreshSessions, onDeleteSession, onBatchDeleteSession, onArchiveSession, onBatchArchiveSession, onRestoredSession, onRenameSession, onForkSession, onPinSession, onFreezeSession, onOpenSkills, onOpenAgents, onOpenKnowledgeBase, onOpenTemplates, onOpenMap, onOpenTasks, onOpenMcp, onOpenPiPlugins, onOpenSettings, onOpenArtifacts, onBeforeOpenModal, onOpenCommandPalette, onToggleTheme, onCollapseSidebar, onCreateTask, theme = "dark", loadStatus = {}, changedFiles = NO_CHANGED_FILES }) {
   const fileRef = useRef(null);
   const [bottomTab, setBottomTab] = useState("artifacts"); // 底部 tab：产物/记忆/设置
   // v0.13.8：项目卡片工作区菜单（创建新任务 / 在资源管理器打开 / 归档）
@@ -603,6 +618,20 @@ export default function SessionSidebar({ files, currentName, onOpenFile, onRefre
       notifyError("选择工作区失败: " + e.message);
     }
     finally { setApplying(false); setPicking(false); }
+  };
+
+  // 侧栏"+"直达（2026-11-10 流程简化）：先选文件夹，选完直接打开新建项目表单并填入路径；
+  // 取消选择视为放弃，不报错、不打开面板。
+  const handleNewProjectPick = async () => {
+    try {
+      const result = await pickWorkspace();
+      if (result.canceled) return;
+      if (!result.ok) {
+        notifyError(`无法将此目录用作项目工作区：${result.writeAccess?.message || result.error || "无效目录"}`);
+        return;
+      }
+      onOpenSettings?.("project", result.workspace);
+    } catch (e) { notifyError("选择文件夹失败: " + e.message); }
   };
 
   // 取消等待：把那个已经打开的系统对话框收掉（服务端持有选择器进程）。
@@ -935,9 +964,10 @@ export default function SessionSidebar({ files, currentName, onOpenFile, onRefre
                   <div key={type}>
                     <div className="workspace-switcher-type">{type}</div>
                     {projects.filter((project) => (project.type || "综合项目") === type).map((project) => (
-                      <button type="button" key={project.id} className={"workspace-switcher-option " + (project.id === currentProjectId ? "active" : "")} onClick={() => { onProjectChange?.(project.id); setSwitcherOpen(false); }}>
+                      <button type="button" key={project.id} className={"workspace-switcher-option " + (project.id === currentProjectId ? "active" : "")} onClick={() => { if (project.rootMissing) { notifyError(`项目目录已不存在（${project.rootPath}），未切换`); return; } onProjectChange?.(project.id); setSwitcherOpen(false); }}>
                         <Icon name="folder" size={14} />
                         <span><strong>{project.name}</strong><small>{project.status || "进行中"} · 会话 {project.sessionCount ?? projectSessions(project).length}</small></span>
+                        {project.rootMissing && <em title={`目录已不存在：${project.rootPath}`}>目录缺失</em>}
                         {project.pendingMemoryCount > 0 && <em>待沉淀 {project.pendingMemoryCount}</em>}
                       </button>
                     ))}
@@ -995,11 +1025,13 @@ export default function SessionSidebar({ files, currentName, onOpenFile, onRefre
             <span>项目 <em>{projects.length}</em></span>
             <span className="sidebar-project-actions">
               <button type="button" onClick={() => { setSwitcherOpen(true); setCustomMode(true); }} title="打开本地项目"><Icon name="folderOpen" size={12} /></button>
-              <button type="button" onClick={() => onOpenSettings?.("project")} title="新建项目"><Icon name="plus" size={12} /></button>
+              <button type="button" onClick={handleNewProjectPick} title="新建项目（选择文件夹后进入创建表单）"><Icon name="plus" size={12} /></button>
             </span>
           </div>
           {projects.map((project) => (
-            <div key={project.id} className={"sidebar-project-card " + (project.id === currentProjectId ? "active" : "") + (projectMenuId === project.id ? " menu-open" : "")} role="button" tabIndex={0} onClick={() => onProjectChange?.(project.id)} onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") onProjectChange?.(project.id); }} onMouseLeave={() => setProjectMenuId(null)}>
+            <div key={project.id} className={"sidebar-project-card " + (project.id === currentProjectId ? "active" : "") + (projectMenuId === project.id ? " menu-open" : "")} role="button" tabIndex={0}
+              onClick={() => { if (project.rootMissing) { notifyError(`项目目录已不存在（${project.rootPath}），未切换；可归档该项目或重新指向有效目录`); return; } onProjectChange?.(project.id); }}
+              onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { if (project.rootMissing) { notifyError(`项目目录已不存在（${project.rootPath}），未切换；可归档该项目或重新指向有效目录`); return; } onProjectChange?.(project.id); } }} onMouseLeave={() => setProjectMenuId(null)}>
               <Icon name="folder" size={15} />
               <span className="sidebar-project-main">
                 <跑马灯文本
@@ -1028,6 +1060,7 @@ export default function SessionSidebar({ files, currentName, onOpenFile, onRefre
                   </div>
                 )}
               </span>
+              {project.rootMissing && <span className="sidebar-project-badge" title={`目录已不存在：${project.rootPath}`}>目录缺失</span>}
               {project.pendingMemoryCount > 0 && <span className="sidebar-project-badge">待沉淀 {project.pendingMemoryCount}</span>}
               <span className="sidebar-project-count">会话 {project.sessionCount ?? projectSessions(project).length}</span>
               {project.id === currentProjectId && projectSessions(project).length > 0 && (
@@ -1236,6 +1269,7 @@ export default function SessionSidebar({ files, currentName, onOpenFile, onRefre
                 onBatchDelete={onBatchDeleteSession}
                 onArchive={onArchiveSession}
                 onBatchArchive={onBatchArchiveSession}
+                onRestored={onRestoredSession}
                 onRename={onRenameSession}
                 onFork={onForkSession}
                 onPin={onPinSession}

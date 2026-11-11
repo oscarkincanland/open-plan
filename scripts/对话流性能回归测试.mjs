@@ -257,7 +257,7 @@ try {
   assert.match(widthStyles, /\.center-chat-slot \.chat-body > \.msg,[\s\S]{0,240}?max-width: var\(--msg-content-max\)/, "消息列应改用统一内容宽度令牌并按令牌居中");
   assert.doesNotMatch(widthStyles, /\.msg-main > \.message-process-fold \{ order: -1; \}/, "执行过程顺序应由 DOM 表达，不再用 flex order 制造视觉/阅读顺序错位");
   assert.match(chatPanelSource, /\{renderMessageBlocks\(\)\}[\s\S]{0,300}?<div className="msg-blocks">|className="msg-blocks">[\s\S]{0,60}?\{renderMessageBlocks\(\)\}/, "过程折叠与正文按输出顺序同列渲染");
-  assert.match(widthStyles, /\.msg-main > \.msg-header \{ margin-bottom: 2px; order: -2; \}/, "标题应保持在最上方");
+  assert.match(widthStyles, /\.msg-main > \.msg-header \{ margin-bottom: 1px; order: -2; \}/, "标题应保持在最上方");
   // 规范 v2.0 §4：对话正文 14px / 行高 1.75（与 ZCode 同口径），不再压到 1.65。
   assert.match(widthStyles, /\.msg \.markdown-body \{ font-size: 14px; line-height: 1\.75; \}/, "对话正文应为 14px / 1.75");
   assert.match(chatPanelSource, /待审批：\{approvalLabel\}/, "待审批应显示在输入栏");
@@ -273,6 +273,12 @@ try {
   assert.match(chatPanelSource, /isLastProcess && messageExecutionFlow && <ExecutionFlow \{\.\.\.messageExecutionFlow\} embedded \/>/, "SSE 轨迹只挂在最后一个过程片段里");
   assert.doesNotMatch(chatPanelSource.slice(chatPanelSource.indexOf("const renderProcessBlock ="), chatPanelSource.indexOf("className=\"msg-blocks\"")), /RunSummary/, "结果卡不得再渲染进过程折叠容器");
   assert.match(chatPanelSource, /className="msg-blocks">[\s\S]{0,120}?\{renderMessageBlocks\(\)\}[\s\S]{0,900}?assistant-final-answer[\s\S]{0,1500}?\{runSummary && \(\s*<RunSummary/, "DOM 顺序应为：过程与正文 → 答案 → 结果与产物");
+  // 2026-11-08：统一输入面板的 hook 必须先声明；依赖数组在 render 期求值，提前引用会 TDZ 崩页。
+  {
+    const decl = chatPanelSource.indexOf("const unifiedComposer = useComposerState");
+    const firstUse = chatPanelSource.indexOf("unifiedComposer.menu");
+    assert.ok(decl > 0 && firstUse > decl, "unifiedComposer 必须先声明后使用（避免 render 期 TDZ）");
+  }
   assert.match(chatPanelSource, /authoritativeFinalText[\s\S]{0,220}assistant-final-answer/, "简洁的权威最终答复仍保持可见");
   // 结论内嵌产物：正文里提到的产物名与本地文件链接渲染为可点击文件条（点击打开预览）。
   assert.match(chatPanelSource, /artifacts=\{answerArtifacts\}/, "结论正文应带本轮产物索引");
@@ -280,7 +286,11 @@ try {
   assert.match(markdownSource, /function linkifyArtifactMentions\(/, "正文里的产物名应转成 #artifact 链接");
   assert.match(markdownSource, /className="artifact-inline"/, "行内文件条应渲染为可点击按钮");
   assert.match(markdownSource, /const localTarget = normalizeLocalFileHref\(href\)/, "指向本地文件的 Markdown 链接应改走预览而不是新开标签页");
-  assert.match(markdownSource, /artifactIndex = useMemo\(\(\) => \(onOpenFile && artifacts\?\.length/, "没有可打开的文件时不改写正文");
+  // 2026-11-10：artifactIndex 改用 hasOpenFile（回调经 ref 传，避免每次渲染重建 components）；
+  // 同时锁定"组件映射只建一次 + MarkdownBody 按正文 memo"这两条性能契约。
+  assert.match(markdownSource, /artifactIndex = useMemo\(\(\) => \(hasOpenFile && artifacts\?\.length/, "没有可打开的文件时不改写正文");
+  assert.match(markdownSource, /const components = useMemo\(\(\) => \(\{/, "Markdown 组件映射必须只建一次，否则每次渲染都会卸载重建 DOM");
+  assert.match(markdownSource, /export default memo\(MarkdownBody, sameMarkdownProps\)/, "MarkdownBody 必须按正文 memo，避免父级高频重渲染带动整段重排");
   assert.match(artifactTypeSource, /export function buildArtifactIndex/, "产物索引应集中在 产物类型.js");
   assert.match(artifactTypeSource, /export function formatFileSize/, "文件大小应有统一格式化（不编造未知大小）");
   // harness 提醒不得显示为可见消息（恢复 + 实时兜底各一道）
@@ -403,10 +413,10 @@ try {
   // App 不再为"浏览器活跃"常驻第二条 /api/browser/stream，改由对话流的工具事件驱动。
   assert.ok(!/new EventSource\(`\/api\/browser\/stream/.test(appSource), "App 不应再常驻浏览器流（改由 ChatPanel 工具事件通知）");
   assert.match(appSource, /onBrowserActivity=\{handleBrowserActivity\}/, "App 应把浏览器活动回调接给 ChatPanel");
-  // O-P3 起改为白名单：只有写操作类 browser_* 工具拉起侧栏，
-  // browser_close / browser_tabs / browser_snapshot / browser_screenshot 等查看或收尾动作不拉起。
-  assert.match(chatPanelSource, /const BROWSER_PANEL_OPEN_TOOLS = new Set\(\["browser_open",[\s\S]{0,160}?"browser_scroll"\]\)/, "应有写操作类 browser_* 工具白名单");
-  assert.match(chatPanelSource, /if \(BROWSER_PANEL_OPEN_TOOLS\.has\(String\(data\.name \|\| ""\)\)\) onBrowserActivity\?\.\(\)/, "写操作类 browser_* 工具开始时应通知外层展开内置浏览器");
+  // 2026-11-09 起改为“任何 browser_*（close 除外）都拉起面板”：
+  // 浏览站点要实时可见，snapshot/back 等只读动作同样需要面板。
+  assert.match(chatPanelSource, /browserToolName\.startsWith\("browser_"\) && browserToolName !== "browser_close"/, "浏览器活动应拉起面板（close 除外）");
+  assert.match(chatPanelSource, /if \(browserToolName\.startsWith\("browser_"\) && browserToolName !== "browser_close"\) onBrowserActivity\?\.\(\)/, "browser_* 工具开始时应通知外层展开内置浏览器");
   assert.match(chatPanelSource, /acquireStream\("chat", \{ essential: true, priority: 1, label: "对话流" \}\)/, "对话流应登记为必需长连接");
   assert.match(appSource, /acquireStream\("agent-events", \{ essential: true, priority: 2, label: "全局事件流" \}\)/, "全局事件流应登记为必需长连接");
   assert.match(apiSource, /import \{ closeOptionalStreams \} from "\.\/长连接预算\.js"/, "api.js 超时应能回收可放弃的长连接");
