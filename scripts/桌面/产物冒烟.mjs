@@ -138,6 +138,72 @@ async function main() {
     check("浏览器驱动模块可加载", false, String(error?.message || error).slice(0, 100));
   }
 
+  // ---- 8. 视频链路（2026-11-16-009 阶段 2：005/006/007 桌面端对齐）----
+  console.log("\n▶ 视频链路（预览分派 + 画布素材 Range）");
+  try {
+    const workspace = path.join(APP_DIR, "office-workspace");
+    // 假视频内容即可：分派只看扩展名，Range 只看字节数，不校验编解码。
+    const fake = Buffer.alloc(1024, 7);
+    const docDir = path.join(workspace, "冒烟视频");
+    fs.mkdirSync(docDir, { recursive: true });
+    fs.writeFileSync(path.join(docDir, "smoke.mp4"), fake);
+    const cwd = encodeURIComponent(workspace);
+    const openRes = await fetch(`${base}/api/doc/${encodeURIComponent("冒烟视频/smoke.mp4")}?cwd=${cwd}`, auth);
+    const openBody = await openRes.json().catch(() => null);
+    check("GET /api/doc/*.mp4 → kind:video", openRes.ok && openBody?.kind === "video", String(openBody?.kind || openRes.status));
+    const rawUrl = openBody?.url ? `${base}${openBody.url}&cwd=${cwd}` : "";
+    const rawAll = rawUrl ? await fetch(rawUrl, auth) : null;
+    check("GET /raw 全量 200", rawAll?.status === 200, String(rawAll?.status || "-"));
+    await rawAll?.arrayBuffer();
+    const rawRange = rawUrl ? await fetch(rawUrl, { headers: { Range: "bytes=0-99", ...auth.headers } }) : null;
+    const contentRange = rawRange?.headers.get("content-range") || "";
+    check("GET /raw Range → 206", rawRange?.status === 206, String(rawRange?.status || "-"));
+    check("Content-Range 单区间", contentRange.startsWith("bytes 0-99/1024"), contentRange.slice(0, 40));
+    const partial = rawRange ? await rawRange.arrayBuffer() : null;
+    check("Range 分段长度 100", partial?.byteLength === 100, String(partial?.byteLength || "-"));
+    const assetDir = path.join(workspace, "designs", "smoke-canvas", "project", "assets");
+    fs.mkdirSync(assetDir, { recursive: true });
+    fs.writeFileSync(path.join(assetDir, "smoke.mp4"), fake);
+    const assetUrl = `${base}/api/canvas/smoke-canvas/asset?path=${encodeURIComponent("assets/smoke.mp4")}&workspace=${encodeURIComponent(workspace)}`;
+    const assetRange = await fetch(assetUrl, { headers: { Range: "bytes=100-199", ...auth.headers } });
+    const assetRangeHeader = assetRange?.headers.get("content-range") || "";
+    check(
+      "画布素材 Range → 206",
+      assetRange?.status === 206 && assetRangeHeader.startsWith("bytes 100-199/1024"),
+      `${assetRange?.status || "-"} ${assetRangeHeader.slice(0, 40)}`,
+    );
+    await assetRange?.arrayBuffer();
+    fs.rmSync(path.join(workspace, "冒烟视频"), { recursive: true, force: true });
+    fs.rmSync(path.join(workspace, "designs", "smoke-canvas"), { recursive: true, force: true });
+  } catch (error) {
+    check("视频链路可测", false, String(error?.message || error).slice(0, 100));
+  }
+
+  // ---- 9. 随包前端断言（006/010/011 随包完整性）----
+  console.log("\n▶ 随包前端断言");
+  try {
+    const distDir = path.join(APP_DIR, "client", "dist");
+    const distFiles = [];
+    const walk = (dir) => {
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const target = path.join(dir, entry.name);
+        if (entry.isDirectory()) walk(target);
+        else distFiles.push(target);
+      }
+    };
+    walk(distDir);
+    const texts = distFiles.map((f) => ({ f, text: fs.readFileSync(f, "utf8") }));
+    const css = texts.filter((item) => item.f.endsWith(".css")).map((item) => item.text).join("");
+    const js = texts.filter((item) => item.f.endsWith(".js")).map((item) => item.text).join("");
+    check("含 VideoViewer 样式", css.includes(".video-viewer"), "video-viewer");
+    check("含画布视频元素样式", css.includes(".oaw-canvas-el-video"), "oaw-canvas-el-video");
+    check("含开始页样式", css.includes(".start-page"), "start-page");
+    check("含产物卡操作样式", css.includes(".product-card-iconbtn"), "product-card-iconbtn");
+    check("含视频查看器文案", js.includes("视频加载失败"), "VideoViewer 文案");
+  } catch (error) {
+    check("随包前端断言可测", false, String(error?.message || error).slice(0, 100));
+  }
+
   await svc.stop();
 
   const failed = results.filter((r) => !r.ok);
