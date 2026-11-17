@@ -74,6 +74,21 @@ await test("安全基线：nodeIntegration=false / contextIsolation=true / 不�
   assert.match(preload, /browser:\s*\{/, "应暴露内嵌浏览器视图通道");
 });
 
+await test("壳文件扩展名与模块格式一致：desktop/src 只允许 CJS（v0.13.26 安装即崩回归）", () => {
+  // 事故：浏览器视图.mjs 内容是 CJS 但扩展名是 .mjs，Electron 33（Node 20 无 require(esm)）
+  // 在 main.cjs 顶层 require 它时直接 ERR_REQUIRE_ESM，主进程启动即崩——本环境无法
+  // 启动 GUI 所以冒烟没拦住，这里用静态契约钉死这一类问题。
+  const srcDir = path.join(ROOT, "desktop", "src");
+  const files = fs.readdirSync(srcDir);
+  const mjsFiles = files.filter((name) => name.endsWith(".mjs"));
+  assert.deepEqual(mjsFiles, [], `desktop/src 不得有 .mjs（壳一律 .cjs，否则主进程 ERR_REQUIRE_ESM）：${mjsFiles.join(", ") || "无"}`);
+  for (const name of files.filter((n) => n.endsWith(".cjs"))) {
+    const source = fs.readFileSync(path.join(srcDir, name), "utf8");
+    assert.doesNotMatch(source, /require\(\s*["'][^"']*\.mjs["']\s*\)/, `${name} 不得 require .mjs 文件（Node 20 无 require(esm)）`);
+    assert.doesNotMatch(source, /^\s*import\s+[\w{]/m, `${name} 是 CJS 壳文件，不得使用顶层 ESM import`);
+  }
+});
+
 console.log("\n▶ 3. 浏览器双驱动");
 await test("embedded 分支存在；system 路径逐字保留", () => {
   const src = read("server/内置浏览器.mjs");

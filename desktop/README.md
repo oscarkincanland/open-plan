@@ -10,7 +10,7 @@
 ```
 GuiJu.exe (Electron main)
 ├─ src/main.cjs            单实例锁 / 窗口 / 生命周期 / 原生 IPC
-├─ src/浏览器视图.mjs      内嵌浏览器视图（WebContentsView + webdriver debugger）
+├─ src/浏览器视图.cjs      内嵌浏览器视图（WebContentsView + webdriver debugger）
 ├─ src/preload.cjs         contextBridge 白名单桥（不暴露 ipcRenderer）
 └─ server/服务入口.mjs     随机端口 + token → import server/index.mjs
 ```

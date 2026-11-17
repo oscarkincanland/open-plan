@@ -19,7 +19,7 @@ const { app, BrowserWindow, shell, dialog, ipcMain } = require("electron");
 const path = require("node:path");
 const fs = require("node:fs");
 const { pathToFileURL } = require("node:url");
-const { createEmbeddedBrowserHost } = require("./浏览器视图.mjs");
+const { createEmbeddedBrowserHost } = require("./浏览器视图.cjs");
 
 const DEV_PROJECT_DIR = path.resolve(__dirname, "..", "..");
 const isPackaged = app.isPackaged;
