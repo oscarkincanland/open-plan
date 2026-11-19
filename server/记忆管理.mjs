@@ -7,6 +7,7 @@ import { getRun } from "./runs.mjs";
 import { normalizeWorkspace } from "./workspace.mjs";
 import { atomicWriteFile, atomicWriteJson, ensureDirectory } from "./持久化工具.mjs";
 import { acquireWriteLock, releaseWriteLock } from "./写入协调.mjs";
+import { formatMemoryEntry, parseMemoryEntry } from "./记忆元数据.mjs";
 
 const PROJECT_DIR = path.resolve(fileURLToPath(new URL("..", import.meta.url)));
 const PROPOSALS_FILE = process.env.OAW_MEMORY_PROPOSALS_FILE || path.join(PROJECT_DIR, ".oaw", "memory-proposals.json");
@@ -143,7 +144,7 @@ export function listMemoryProposals({ threadKey = "", workspace = "", projectId 
   );
 }
 
-export function createMemoryProposal({ clientId = null, threadId = null, threadKey = null, workspace, projectId = null, runId = null, category, section, content, source = {} } = {}) {
+export function createMemoryProposal({ clientId = null, threadId = null, threadKey = null, workspace, projectId = null, runId = null, category, section, content, scope = "workspace", confidence = null, source = {} } = {}) {
   const root = requireWorkspace(workspace);
   const body = cleanText(content);
   if (!body) {
@@ -166,6 +167,9 @@ export function createMemoryProposal({ clientId = null, threadId = null, threadK
     category: normalizedCategory,
     section: labelFor(normalizedCategory),
     content: body,
+    // 2026-11-19-001 批次 C：元数据随建议一起进入待审核队列，批准时原样落盘。
+    scope,
+    confidence,
     status: "pending",
     source: {
       type: source.type || "agent",
@@ -226,7 +230,7 @@ function memoryFile(workspace) {
   return path.join(requireWorkspace(workspace), "memory", "MEMORY.md");
 }
 
-export function writeMemoryEntry({ workspace, category, content, runId = null, threadId = null, clientId = null, proposalId = null } = {}) {
+export function writeMemoryEntry({ workspace, category, content, scope = "workspace", confidence = null, runId = null, threadId = null, clientId = null, proposalId = null } = {}) {
   const root = requireWorkspace(workspace);
   const normalizedCategory = categoryFrom(category || "经验教训");
   const body = cleanText(content);
@@ -246,12 +250,14 @@ export function writeMemoryEntry({ workspace, category, content, runId = null, t
     const title = `## ${labelFor(normalizedCategory)}`;
     const lines = text.split(/\r?\n/);
     const start = lines.findIndex((line) => line.trim() === title);
-    const entry = `- ${body.replace(/\s+/g, " ")}`;
+    // 2026-11-19-001 批次 C：记忆条目带「置信度 / 核验日期 / 适用范围」元数据。
+    const entry = formatMemoryEntry({ content: body, scope, confidence });
     let duplicate = false;
     if (start >= 0) {
       let end = start + 1;
       while (end < lines.length && !/^##\s+/.test(lines[end])) end += 1;
-      duplicate = lines.slice(start + 1, end).some((line) => line.trim() === entry);
+      // 去重按"内容"比较：同一内容重复提交不应因元数据日期不同而写第二条。
+      duplicate = lines.slice(start + 1, end).some((line) => parseMemoryEntry(line).content === body.replace(/\s+/g, " ").trim());
       if (!duplicate) lines.splice(end, 0, entry);
     } else {
       const base = lines.join("\n").trim();
@@ -260,7 +266,7 @@ export function writeMemoryEntry({ workspace, category, content, runId = null, t
     if (start >= 0 && !duplicate) text = lines.join("\n").replace(/\n{3,}/g, "\n\n").trimEnd() + "\n";
     if (!duplicate) atomicWriteFile(target, text, "utf8");
     appendEvent({ clientId, threadId, runId, type: "memory_written", data: { proposalId, category: normalizedCategory, section: labelFor(normalizedCategory), workspace: root, duplicate } });
-    return { ok: true, duplicate, category: normalizedCategory, section: labelFor(normalizedCategory), file: "memory/MEMORY.md" };
+    return { ok: true, duplicate, category: normalizedCategory, section: labelFor(normalizedCategory), scope, confidence, file: "memory/MEMORY.md" };
   } finally {
     releaseWriteLock(lock);
   }
@@ -281,6 +287,8 @@ export function approveMemoryProposal(id, { content, category, section, reviewer
     workspace: proposal.workspace,
     category: proposal.category,
     content: proposal.content,
+    scope: proposal.scope || "workspace",
+    confidence: proposal.confidence ?? null,
     runId: proposal.runId,
     threadId: proposal.threadId,
     clientId: proposal.clientId,

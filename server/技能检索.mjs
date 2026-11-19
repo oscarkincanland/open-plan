@@ -105,6 +105,32 @@ export function searchSkills(skills = [], query = "", { limit = 12, usage = {} }
   return hits.slice(0, max).map(({ _usage, ...rest }) => rest);
 }
 
+/**
+ * 从技能正文里挑一段"能看出它讲什么"的摘录（计划 2026-11-19-001 批次 C）。
+ *
+ * 只用名称/描述匹配时，"搜到了但看不出是否相关"；这里补一段正文证据：
+ *   1. 跳过 frontmatter、标题行与空行；
+ *   2. 优先返回含命中词的行，其次返回正文首行；
+ *   3. 截断到 maxChars，超长加省略号。
+ * 纯函数，无 IO（调用方负责读文件）。
+ */
+export function pickSkillExcerpt(text, terms = [], { maxChars = 160, maxScanLines = 200 } = {}) {
+  const body = String(text || "").replace(/^---[\s\S]*?\n---\s*\n?/, "");
+  const wanted = (Array.isArray(terms) ? terms : []).map((term) => normalizeQueryText(term)).filter((term) => term.length >= 2);
+  const lines = body.split(/\r?\n/).slice(0, Math.max(1, Number(maxScanLines) || 200));
+  const useful = [];
+  for (const raw of lines) {
+    const line = raw.trim();
+    if (!line || /^(#{1,6}\s|>|\|\s*[-:]+)/.test(line)) continue;
+    useful.push(line.replace(/^[-*]\s+/, ""));
+  }
+  if (!useful.length) return "";
+  const hit = wanted.length ? useful.find((line) => wanted.some((term) => normalizeQueryText(line).includes(term))) : "";
+  const picked = hit || useful[0];
+  const limit = Math.max(20, Number(maxChars) || 160);
+  return picked.length <= limit ? picked : picked.slice(0, limit - 1) + "…";
+}
+
 /** 空查询时的排序：按使用频次降序、名称升序（保持既有行为）。 */
 export function rankSkills(skills = [], usage = {}, limit = 12) {
   const max = Math.max(1, Math.min(30, Number(limit) || 12));

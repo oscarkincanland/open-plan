@@ -246,6 +246,7 @@
     "test:tool-artifact": "node scripts/工具结果外置测试.mjs",
     "test:usage-ledger": "node scripts/用量归集测试.mjs",
     "test:memory-recall": "node scripts/记忆召回测试.mjs",
+    "test:memory-metadata": "node scripts/记忆元数据测试.mjs",
     "test:memory-extract": "node scripts/记忆抽取调度测试.mjs",
     "test:context-sections": "node scripts/上下文段落契约测试.mjs",
     "test:skill-injection": "node scripts/Skill注入契约测试.mjs",

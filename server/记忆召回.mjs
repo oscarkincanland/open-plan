@@ -15,6 +15,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { normalizeWorkspace } from "./workspace.mjs";
 import { previewText } from "./工具结果外置.mjs";
+import { annotateMemoryBody } from "./记忆元数据.mjs";
 
 const CATEGORY_LABELS = {
   project_fact: "项目事实",
@@ -221,7 +222,10 @@ function assembleRecall(manifest, selectedFiles, { maxBytes = 60 * 1024, perFile
     const content = previewText(raw, allowed, "head");
     if (Buffer.byteLength(content, "utf8") < Buffer.byteLength(raw, "utf8")) truncated = true;
     budget -= Buffer.byteLength(content, "utf8");
-    chunks.push(`### ${item.file}（${item.label || item.type}）\n${content}\n[提示：记忆可能过时，请对照当前代码/文件验证。]`);
+    // 2026-11-19-001 批次 C：逐条标注"可能过时"（未核验 / 超过 90 天），不再只给一句总提示。
+    const 标注 = annotateMemoryBody(content);
+    const 健康 = 标注.total ? `，${标注.stale}/${标注.total} 条待复核` : "";
+    chunks.push(`### ${item.file}（${item.label || item.type}）\n${标注.text}\n[提示：记忆可能过时${健康}；请对照当前代码/文件验证后再引用。]`);
   }
   const text = chunks.length ? `## 记忆召回（按相关性选择）\n\n${chunks.join("\n\n")}` : "";
   return {

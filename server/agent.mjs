@@ -3058,11 +3058,25 @@ execute: async (_toolCallId, params, signal) => {
           };
         }
         const hint = stopAutoSearch ? "\n（本 Run 已连续空搜，如仍无结果请不要再换词重试。）" : "";
+        // 2026-11-19-001 批次 C：Top3 补正文摘录与别名——只看简介容易出现"搜到了但看不出相关性"。
+        const 摘录 = new Map();
+        for (const item of results.slice(0, 3)) {
+          try {
+            const 全文 = fs.readFileSync(String(item.path || ""), "utf8").slice(0, 8 * 1024);
+            摘录.set(item.name, pickSkillExcerpt(全文, item.hitTerms || [String(query)]));
+          } catch {}
+        }
         return {
           content: [{
             type: "text",
             text: results
-              .map((item) => `- ${item.name}（${item.source}；匹配：${item.matchReason}）：${item.description || "无简介"}`)
+              .map((item) => {
+                const 别名 = Array.isArray(item.aliases) && item.aliases.length ? `；别名：${item.aliases.slice(0, 3).join("/")}` : "";
+                const 片段 = 摘录.get(item.name);
+                const 分数 = Number.isFinite(item.score) ? ` [${item.score} 分]` : "";
+                return `- ${item.name}（${item.source}${分数}；匹配：${item.matchReason}${别名}）：${item.description || "无简介"}`
+                  + (片段 ? `\n  摘录：${片段}` : "");
+              })
               .join("\n") + hint,
           }],
           details: {
@@ -4792,6 +4806,12 @@ execute: async (_toolCallId, params, signal) => {
           Type.Literal("资料索引"),
         ]),
         content: Type.String({ description: "要记住的内容（≤100 字）" }),
+        scope: Type.Optional(Type.Union([
+          Type.Literal("workspace"),
+          Type.Literal("project"),
+          Type.Literal("user"),
+        ], { description: "适用范围：workspace=本工作区通用（默认）、project=仅当前项目、user=用户个人偏好" })),
+        confidence: Type.Optional(Type.Number({ minimum: 0, maximum: 1, description: "置信度 0-1：0.9=有明确证据、0.6=较有把握（默认不填）、0.3=推测" })),
       }),
       execute: async (_toolCallId, params) => {
         // 项目记忆策略：manual 项目完全禁止自动沉淀
@@ -4835,6 +4855,8 @@ execute: async (_toolCallId, params, signal) => {
           runId: entry.activeRunId,
           category: params.section,
           content: params.content,
+          scope: params.scope,
+          confidence: params.confidence,
           source: { type: "agent", label: "当前 Agent 回合" },
         });
         emitChannelSafe(entry, "memory_proposal", { proposal });
