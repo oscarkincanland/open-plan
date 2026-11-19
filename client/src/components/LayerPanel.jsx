@@ -3,6 +3,7 @@ import Icon from "./Icon.jsx";
 import 提示气泡 from "./提示气泡.jsx";
 import OverlayPortal from "./OverlayPortal.jsx";
 import { mapGetLayer } from "../api.js";
+import { DEFAULT_STYLE } from "./草稿样式对话框.jsx";
 
 const GROUP_ORDER = ["行政区划", "公路网", "设施点", "其他"];
 const GROUP_FALLBACK = { boundary: "行政区划", road: "公路网", point: "设施点" };
@@ -473,8 +474,8 @@ export default function LayerPanel({
                   </span>
                   <span
                     className="lp-draft-color"
-                    style={{ background: (draft.style && draft.style.color) || "#2563eb" }}
-                    title={`草稿颜色 ${(draft.style && draft.style.color) || "#2563eb"}`}
+                    style={{ background: (draft.style && draft.style.color) || DEFAULT_STYLE.color }}
+                    title={`草稿颜色 ${(draft.style && draft.style.color) || DEFAULT_STYLE.color}`}
                   />
                   {onEditDraftStyle && (
                     <提示气泡 label="调整草稿颜色 / 粗细">

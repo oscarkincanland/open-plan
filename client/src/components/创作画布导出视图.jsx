@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
+import Icon from "./Icon.jsx";
 import { getCanvas, getCanvasBoard } from "../api.js";
 import { normalizeBoard, normalizeCanvas, 板条目, 素材地址, 清洗SVG } from "../画布/画布模型.js";
 
@@ -174,7 +175,7 @@ function 导出元素({ 元素, 素材前缀 }) {
           fontSize: 字号,
         }}
       >
-        <span style={{ fontSize: 字号 * 2, lineHeight: 1 }}>▶</span>
+        <Icon name="play" size={字号 * 2} />
         <span>视频</span>
       </div>
     );

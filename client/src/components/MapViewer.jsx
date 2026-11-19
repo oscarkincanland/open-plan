@@ -5,6 +5,7 @@ import shp from "shpjs";
 import Icon from "./Icon.jsx";
 import { mapImportLayer } from "../api.js";
 import { replayTemporaryLayers, clearLayerRegistry, registerLayerReplay, unregisterLayerReplay } from "../图层注册表.js";
+import { DEFAULT_STYLE } from "./草稿样式对话框.jsx";
 
 // 样式文件包含 Agent/用户实时修改，使用查询参数避免浏览器沿用失效的旧样式缓存。
 const STYLE_PATH = (project) => `/api/map/data/${project}/style.json?ts=${Date.now()}`;
@@ -407,12 +408,12 @@ const MapViewer = forwardRef(function MapViewer(
       const family = draft.geometryType || payload.features?.[0]?.geometry?.type || "point";
       // 每个草稿有自己的样式（颜色/线宽/半径/透明度/描边），由用户或 Agent 调整。
       const st = draft.style && typeof draft.style === "object" ? draft.style : {};
-      const color = String(st.color || "#2563eb");
+      const color = String(st.color || DEFAULT_STYLE.color);
       const opacity = Number.isFinite(Number(st.opacity)) ? Math.min(1, Math.max(0, Number(st.opacity))) : 0.85;
       const width = Number.isFinite(Number(st.width)) ? Math.max(0.2, Math.min(20, Number(st.width))) : 2.2;
       const radius = Number.isFinite(Number(st.radius)) ? Math.max(1, Math.min(40, Number(st.radius))) : 6;
       const fillOpacity = Number.isFinite(Number(st.fillOpacity)) ? Math.min(1, Math.max(0, Number(st.fillOpacity))) : 0.18;
-      const stroke = String(st.stroke || "#ffffff");
+      const stroke = String(st.stroke || DEFAULT_STYLE.stroke);
       const dashed = st.dashed !== false;
       try {
         m.addSource(`${id}-src`, { type: "geojson", data: payload });

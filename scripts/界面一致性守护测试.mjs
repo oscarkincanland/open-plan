@@ -31,6 +31,7 @@ const 色值白名单 = new Map([
   ["client/src/components/MapPanel.jsx", { 数量: 47, 理由: "地图默认样式与专题图配色" }],
   ["client/src/components/MapViewer.jsx", { 数量: 43, 理由: "地图默认样式" }],
   ["client/src/components/MindMap.jsx", { 数量: 7, 理由: "思维导图节点色板" }],
+  ["client/src/components/草稿样式对话框.jsx", { 数量: 2, 理由: "草稿层默认 paint 色板（持久化数据，唯一定义源，2026-11-18 登记）" }],
   ["client/src/components/内置浏览器面板.jsx", { 数量: 2, 理由: "浏览器品牌标记" }],
   ["client/src/components/地图导出视图.jsx", { 数量: 3, 理由: "导出视图固定白底（打印语义）" }],
   ["client/src/components/桌面端Agent原型.jsx", { 数量: 8, 理由: "风格预览色卡（演示数据）" }],

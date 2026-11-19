@@ -627,7 +627,7 @@ select::placeholder, input::placeholder, textarea::placeholder { color: var(--mu
      用户实测反馈“产物图标全一样”。改为实色类型底 + 白色字形后，
      docx(蓝) / md(青) / html(紫) / 图片(青蓝) 一眼可分。 */
   background: var(--file-tone, var(--file-other));
-  color: var(--file-icon-fg, #fff);
+  color: var(--file-icon-fg);
   line-height: 1;
   user-select: none;
   overflow: hidden;
@@ -12052,6 +12052,68 @@ button.run-result-chip:hover { border-color: var(--accent); color: var(--accent)
 ) { transition: none !important; }
 :is([data-reduce-motion="1"], [data-motion-level="off"]) .tl-list.is-live > * { animation: none !important; opacity: 1; transform: none; }
 
+/* ── Agent 编辑中（2026-11-11-004 §3.5 / 2026-11-11-009 强化整合） ──
+   agent 正在编辑画布的三处联动标识：画布标签（发光呼吸）、画板（蓝色发光）、
+   顶栏状态 pill。整段置于统一动效闸门之前：持续动画宿主必须先于闸门定义，
+   scripts/动效治理测试.mjs 按此校验。发光色沿用 --map-accent 既有令牌。
+   注意：本块是基线功能，不进下方 §3.3 qoder opt-in 段（作用域纪律见
+   scripts/组件交互规范测试.mjs），只要求落在闸门之前。 */
+.canvas-tab.agent-editing {
+  border-color: var(--map-accent);
+  animation: oaw-agent-tab-glow 1.6s ease-in-out infinite;
+}
+.canvas-tab-agent,
+.oaw-canvas-deck-agent {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--map-accent);
+  flex: 0 0 auto;
+  animation: oaw-agent-pulse 1.6s ease-in-out infinite;
+}
+.oaw-canvas-deck-agent { position: absolute; top: 3px; right: 3px; flex: initial; }
+.oaw-canvas-deck-item.agent-editing .oaw-canvas-deck-thumb { border-color: var(--map-accent); }
+.oaw-canvas-deck-item.agent-editing .oaw-canvas-deck-index { color: var(--map-accent); }
+.oaw-canvas-board.agent-editing .oaw-canvas-board-scale {
+  outline: 2px solid var(--map-accent);
+  outline-offset: 2px;
+  border-color: var(--map-accent);
+  animation: oaw-agent-glow 1.6s ease-in-out infinite;
+}
+.oaw-canvas-board.agent-editing .oaw-canvas-board-head { color: var(--map-accent); }
+.oaw-canvas-status.agent-live {
+  color: var(--map-accent);
+  background: color-mix(in srgb, var(--map-accent) 12%, var(--surface));
+  border: 1px solid color-mix(in srgb, var(--map-accent) 40%, transparent);
+  animation: oaw-agent-glow 1.6s ease-in-out infinite;
+}
+@keyframes oaw-agent-pulse {
+  0%, 100% { opacity: 0.45; transform: scale(0.9); }
+  50% { opacity: 1; transform: scale(1.15); }
+}
+@keyframes oaw-agent-glow {
+  0%, 100% { box-shadow: 0 0 10px 2px rgba(74, 144, 217, 0.35); }
+  50% { box-shadow: 0 0 18px 6px rgba(74, 144, 217, 0.55); }
+}
+@keyframes oaw-agent-tab-glow {
+  0%, 100% { box-shadow: 0 0 4px 0 rgba(74, 144, 217, 0.25); }
+  50% { box-shadow: 0 0 10px 2px rgba(74, 144, 217, 0.5); }
+}
+/* 全览浮层加载骨架（2026-11-11-004 引入，2026-11-11-009 补登记）：
+   持续动画宿主按治理规则先于闸门定义。 */
+.oaw-canvas-strip-skeleton {
+  position: absolute;
+  inset: 4px;
+  border-radius: var(--radius-xs);
+  background: linear-gradient(100deg, transparent 30%, color-mix(in srgb, var(--border) 70%, transparent) 50%, transparent 70%);
+  background-size: 200% 100%;
+  animation: oaw-strip-shimmer 1.2s linear infinite;
+}
+@keyframes oaw-strip-shimmer {
+  from { background-position: 180% 0; }
+  to { background-position: -80% 0; }
+}
+
 /* ============================================================================
    §3.3 组件交互规范（Qoder 对标 · opt-in · 默认不生效 · 可一键回滚）
    ---------------------------------------------------------------------------
@@ -12114,66 +12176,6 @@ button.run-result-chip:hover { border-color: var(--accent); color: var(--accent)
 :root[data-oaw-style="qoder"] .approval-deny:hover {
   border-color: var(--error);
   background: color-mix(in srgb, var(--error) 10%, transparent);
-}
-
-/* ── Agent 编辑中（2026-11-11-004 §3.5 / 2026-11-11-009 强化整合） ──
-   agent 正在编辑画布的三处联动标识：画布标签（发光呼吸）、画板（蓝色发光）、
-   顶栏状态 pill。整段置于统一动效闸门之前：持续动画宿主必须先于闸门定义，
-   scripts/动效治理测试.mjs 按此校验。发光色沿用 --map-accent 既有令牌。 */
-.canvas-tab.agent-editing {
-  border-color: var(--map-accent);
-  animation: oaw-agent-tab-glow 1.6s ease-in-out infinite;
-}
-.canvas-tab-agent,
-.oaw-canvas-deck-agent {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--map-accent);
-  flex: 0 0 auto;
-  animation: oaw-agent-pulse 1.6s ease-in-out infinite;
-}
-.oaw-canvas-deck-agent { position: absolute; top: 3px; right: 3px; flex: initial; }
-.oaw-canvas-deck-item.agent-editing .oaw-canvas-deck-thumb { border-color: var(--map-accent); }
-.oaw-canvas-deck-item.agent-editing .oaw-canvas-deck-index { color: var(--map-accent); }
-.oaw-canvas-board.agent-editing .oaw-canvas-board-scale {
-  outline: 2px solid var(--map-accent);
-  outline-offset: 2px;
-  border-color: var(--map-accent);
-  animation: oaw-agent-glow 1.6s ease-in-out infinite;
-}
-.oaw-canvas-board.agent-editing .oaw-canvas-board-head { color: var(--map-accent); }
-.oaw-canvas-status.agent-live {
-  color: var(--map-accent);
-  background: color-mix(in srgb, var(--map-accent) 12%, var(--surface));
-  border: 1px solid color-mix(in srgb, var(--map-accent) 40%, transparent);
-  animation: oaw-agent-glow 1.6s ease-in-out infinite;
-}
-@keyframes oaw-agent-pulse {
-  0%, 100% { opacity: 0.45; transform: scale(0.9); }
-  50% { opacity: 1; transform: scale(1.15); }
-}
-@keyframes oaw-agent-glow {
-  0%, 100% { box-shadow: 0 0 10px 2px rgba(74, 144, 217, 0.35); }
-  50% { box-shadow: 0 0 18px 6px rgba(74, 144, 217, 0.55); }
-}
-@keyframes oaw-agent-tab-glow {
-  0%, 100% { box-shadow: 0 0 4px 0 rgba(74, 144, 217, 0.25); }
-  50% { box-shadow: 0 0 10px 2px rgba(74, 144, 217, 0.5); }
-}
-/* 全览浮层加载骨架（2026-11-11-004 引入，2026-11-11-009 补登记）：
-   持续动画宿主按治理规则先于闸门定义。 */
-.oaw-canvas-strip-skeleton {
-  position: absolute;
-  inset: 4px;
-  border-radius: var(--radius-xs);
-  background: linear-gradient(100deg, transparent 30%, color-mix(in srgb, var(--border) 70%, transparent) 50%, transparent 70%);
-  background-size: 200% 100%;
-  animation: oaw-strip-shimmer 1.2s linear infinite;
-}
-@keyframes oaw-strip-shimmer {
-  from { background-position: 180% 0; }
-  to { background-position: -80% 0; }
 }
 
 /* ==========================================================================

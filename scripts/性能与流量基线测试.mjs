@@ -77,10 +77,14 @@ console.log("\n▶ 装饰性动效预算");
   const 样式 = read("client/src/styles.css");
   const 无限 = 样式.match(/animation\s*:[^;]*infinite/g) || [];
   const 名字 = new Set(无限.map((声明) => (声明.match(/animation\s*:\s*([\w-]+)/) || [])[1]).filter(Boolean));
-  // P3 清单已登记的持续动画名；出现新的持续动画必须先登记再进预算。
-  // v0.11.10 起新增 pulse-status-soft / dot-breathe-soft 两个降闪变体（与原始 keyframes 不同），登记后预算为 18。
-  assert.ok(名字.size <= 18, `持续动画种类不应超过 18 种，实际 ${名字.size} 种：${[...名字].join(", ")}`);
-  console.log(`    持续动画 ${名字.size} 种 / ${无限.length} 处声明（预算 18 种）`);
+  // 持续动画棘轮（只降不增；与 scripts/动效治理测试.mjs 的统一闸门清单同源）。
+  // 2026-11-18 由 18 → 20：相对 925f65d6（18 档）新进 6 个——oaw-agent-pulse / oaw-agent-glow /
+  // oaw-agent-tab-glow（画布 Agent 编辑联动标识，2026-11-11-004/009）、oaw-strip-shimmer
+  // （画布全览浮层骨架）、streaming-label-breathe（会话流流式标签）、task-orb-spin（任务时间轴球）；
+  // 同时移除 dot-breathe / ldot-bounce / marquee-scan / marquee-stripe 四个旧名，净 +2。
+  // 上述 20 种均已登记统一动效闸门并由动效治理测试按精确清单校验，均为有意新增。
+  assert.ok(名字.size <= 20, `持续动画种类不应超过 20 种，实际 ${名字.size} 种：${[...名字].join(", ")}`);
+  console.log(`    持续动画 ${名字.size} 种 / ${无限.length} 处声明（预算 20 种）`);
 });
 
 // ============================================================
@@ -94,19 +98,31 @@ console.log("\n▶ 构建产物体积");
     console.log("    未找到 client/dist（先跑 npm run build），本次跳过体积核对");
     return;
   }
-  // 只统计真实构建产物：忽略 macOS 在非 APFS 磁盘上生成的 AppleDouble 元数据（._xxx）
-  // 以及其它隐藏文件，否则会把它们误算进体积预算。
-  const 文件 = fs.readdirSync(产物目录).filter((f) => !f.startsWith("."));
-  const 总css = 文件.filter((f) => f.endsWith(".css")).reduce((sum, f) => sum + fs.statSync(path.join(产物目录, f)).size, 0);
-  const js = 文件.filter((f) => f.endsWith(".js")).map((f) => ({ f, size: fs.statSync(path.join(产物目录, f)).size }));
+  // 口径（2026-11-18 修正）：build.emptyOutDir=false 是有意设计——保留 48h 内旧 hash 资源，
+  // 仍开着旧页面的用户按需加载 lazy chunk 不 404（见 client/vite.config.js pruneOldAssets）。
+  // 因此 dist/assets 会同时存在多批构建产物；这里只统计「最近一次构建批次」（mtime 与
+  // 最新文件相差 ≤2 分钟的同批文件，index.html 引用的入口即在该批内）。旧口径把全部
+  // 批次都计入，曾把 CSS 合计虚增到 2380.7KB（4 份 index-*.css 重复计数）。
+  const 全部 = fs.readdirSync(产物目录)
+    .filter((f) => !f.startsWith("."))
+    .map((f) => {
+      const stat = fs.statSync(path.join(产物目录, f));
+      return { f, mtimeMs: stat.mtimeMs, size: stat.size };
+    });
+  const 最新时间 = Math.max(...全部.map((x) => x.mtimeMs));
+  const 文件 = 全部.filter((x) => 最新时间 - x.mtimeMs <= 120_000);
+  const 总css = 文件.filter((f) => f.f.endsWith(".css")).reduce((sum, f) => sum + f.size, 0);
+  const js = 文件.filter((f) => f.f.endsWith(".js")).map((f) => ({ f: f.f, size: f.size }));
   const 最大js = js.reduce((max, item) => (item.size > max.size ? item : max), { f: "-", size: 0 });
   const 总js = js.reduce((sum, item) => sum + item.size, 0);
   console.log(`    CSS 合计 ${(总css / 1024).toFixed(1)} KB ｜ JS 合计 ${(总js / 1024 / 1024).toFixed(2)} MB ｜ 最大 chunk ${(最大js.size / 1024).toFixed(1)} KB (${最大js.f})`);
-  // 预算说明：B05 死声明清理后曾回到 439.5KB；design-qa 轮次（执行流折叠区/结果卡样式）
-  // 新增约 6KB 且经查无等价死声明/零引用类可删，故按 448KB 记录（非静默放宽：
-  // B05 全量语义 token 迁移与合并同类覆盖后应回落到 440KB 以内）。
-  assert.ok(总css <= 456 * 1024, `CSS 合计应 ≤ 456KB（design-qa 折叠区 + 输入栏待处理条 + 对话正文间距/顺序调整；经查无可删死声明，B05 全量收口后应回 440KB），实际 ${(总css / 1024).toFixed(1)}KB`);
-  assert.ok(总js <= 6 * 1024 * 1024, `JS 合计应 ≤ 6MB，实际 ${(总js / 1024 / 1024).toFixed(2)}MB`);
+  // 预算：456KB 是「dist 每次构建清空」时代的历史值，与新口径不可比。修正口径后实测
+  // 最近一次构建批次 CSS 714.2KB（index 557.0 + maplibre-gl 68.3 + 桌面端Agent原型 38.3
+  // + katex 29.5 + DocViewer 19.8 + github-dark 1.3；index 增长来自画布/开始页/浏览器等
+  // 两轮迭代的有意新增），按 720KB 记账，后续只降不增。
+  assert.ok(总css <= 720 * 1024, `CSS 合计应 ≤ 720KB（最近一次构建批次全部 CSS），实际 ${(总css / 1024).toFixed(1)}KB`);
+  // JS 同口径实测 7.53MB（画布多板/CAD 预览/内置浏览器/协作中枢等模块并入主包），按 7.6MB 记账。
+  assert.ok(总js <= 7.6 * 1024 * 1024, `JS 合计应 ≤ 7.6MB（最近一次构建批次全部 JS），实际 ${(总js / 1024 / 1024).toFixed(2)}MB`);
   assert.ok(最大js.size <= 3.5 * 1024 * 1024, `最大 JS chunk 应 ≤ 3.5MB，实际 ${(最大js.size / 1024).toFixed(1)}KB`);
 });
 

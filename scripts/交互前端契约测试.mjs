@@ -214,7 +214,13 @@ test("styles.css 含交互坞/卡片样式且只用既有令牌", () => {
   for (const selector of [".interaction-dock {", ".interaction-item {", ".interaction-card {", ".interaction-receipt {", ".interaction-card-list {"]) {
     assert.ok(styles.includes(selector), `缺少样式 ${selector}`);
   }
-  const interactionStyles = styles.slice(styles.indexOf("/* ===== 人机协作中枢"));
+  // 只截交互坞/卡片自身段落：右界到下一分节「创作画布」为止。2026-11-18 修正统计口径——
+  // 原先切到文件末尾，把后加入的工作区开始页（10/11/13px 属 DESIGN §5.6 全局四档令牌）
+  // 一并扫入导致误报；交互坞段落自身仍按 DESIGN §6.4 只用 12/14 两档。
+  const 中枢起 = styles.indexOf("/* ===== 人机协作中枢");
+  const 画布起 = styles.indexOf("/* ===== 创作画布", 中枢起);
+  assert.ok(中枢起 >= 0 && 画布起 > 中枢起, "styles.css 缺少人机协作中枢/创作画布分节标记");
+  const interactionStyles = styles.slice(中枢起, 画布起);
   assert.match(interactionStyles, /border-radius: var\(--radius-lg\)/, "圆角应使用 --radius-lg");
   for (const token of ["--border", "--success", "--warning", "--danger", "--muted"]) {
     assert.ok(interactionStyles.includes(`var(${token})`), `样式应使用既有令牌 ${token}`);

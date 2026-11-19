@@ -63,12 +63,15 @@ async function 接口场景(name, fn) {
   }
 }
 
-/** 把样式表拆成「选择器 → 规则体」，用于核对动画闸门。 */
+/** 把样式表拆成「选择器 → 规则体」，用于核对动画闸门。
+ *  解析前剥离注释：注释里的措辞（如 "warning 圆点"）不是选择器的一部分，
+ *  卷进来会让「失败/错误态不得挂无限动画」误伤 running 等合法等待态（2026-11-18）。 */
 function 样式规则(样式) {
   const blocks = [];
   const re = /([^{}]+)\{([^{}]*)\}/g;
   let m;
-  while ((m = re.exec(样式))) {
+  const 去注释 = 样式.replace(/\/\*[\s\S]*?\*\//g, "");
+  while ((m = re.exec(去注释))) {
     blocks.push({ 选择器: m[1].trim().replace(/\s+/g, " "), 规则: m[2] });
   }
   return blocks;

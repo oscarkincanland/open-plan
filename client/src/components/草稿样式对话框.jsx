@@ -1,9 +1,12 @@
-﻿import React, { useMemo, useState } from "react";
+﻿﻿import React, { useMemo, useState } from "react";
 import Icon from "./Icon.jsx";
 import 提示气泡 from "./提示气泡.jsx";
 import OverlayPortal from "./OverlayPortal.jsx";
 
-const DEFAULT_STYLE = {
+/* 草稿层默认样式（唯一定义源）：颜色/描边会写入 MapLibre paint 与持久化的草稿数据，
+   必须是恒定色值，不能用随主题/皮肤变化的 var(--token)；图层面板与查看器的
+   默认回显也引用这里，避免三处字面量各自漂移。 */
+export const DEFAULT_STYLE = {
   color: "#2563eb",
   opacity: 0.85,
   width: 2.2,

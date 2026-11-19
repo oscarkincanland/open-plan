@@ -51,7 +51,8 @@ test("扁平图标组件使用实色类型底 + 白色字形（DESIGN §5.8）�
   assert.match(component, /data-kind=\{info\.kind\}/);
   const css = read("client/src/styles.css");
   assert.match(css, /\.file-type-icon \{[\s\S]{0,400}?background: var\(--file-tone, var\(--file-other\)\);/, "类型图标底色应为实色类型色");
-  assert.match(css, /\.file-type-icon \{[\s\S]{0,400}?color: var\(--file-icon-fg, #fff\);/, "类型图标字形应为白色前景");
+  assert.match(css, /\.file-type-icon \{[\s\S]{0,400}?color: var\(--file-icon-fg\);/, "类型图标字形应引用白色前景令牌");
+  assert.match(css, /--file-icon-fg:\s*#fff/i, "前景令牌本体必须是白色（亮/暗主题都定义）");
   assert.match(css, /--file-icon-fg: #ffffff;/, "缺少 --file-icon-fg 令牌");
 });
 

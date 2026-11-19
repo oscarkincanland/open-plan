@@ -120,7 +120,8 @@ test("RunSummary 复用 ArtifactCard，不再内联第二份产物列表", () =>
 
 test("类型图标视觉：实色类型底 + 白色字形（文档类型肉眼可分）", () => {
   assert.match(styles, /\.file-type-icon \{[\s\S]{0,400}?background: var\(--file-tone, var\(--file-other\)\);/, "类型图标底色应为实色类型色");
-  assert.match(styles, /\.file-type-icon \{[\s\S]{0,400}?color: var\(--file-icon-fg, #fff\);/, "类型图标字形应为白色");
+  assert.match(styles, /\.file-type-icon \{[\s\S]{0,400}?color: var\(--file-icon-fg\);/, "类型图标字形应引用白色前景令牌");
+  assert.match(styles, /--file-icon-fg:\s*#fff/i, "前景令牌本体必须是白色（亮/暗主题都定义）");
   assert.match(styles, /\.product-card-icon \{[^}]*background: transparent;/, "产物卡不应再叠一层灰底方块（方块套方块会吃掉类型色）");
 });
 

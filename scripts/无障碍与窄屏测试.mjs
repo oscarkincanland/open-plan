@@ -311,9 +311,12 @@ console.log("\n▶ 最小点击目标与窄屏");
 });
 
 检查("窄窗口断点与折叠规则在位", () => {
-  for (const 断点 of ["@media (max-width: 1024px)", "@media (max-width: 900px)", "@media (max-width: 768px)", "@media (max-width: 720px)", "@media (max-width: 520px)"]) {
+  for (const 断点 of ["@media (max-width: 1024px)", "@media (max-width: 900px)", "@media (max-width: 768px)", "@media (max-width: 720px)"]) {
     assert.ok(样式.includes(断点), `缺少断点 ${断点}`);
   }
+  // 520 紧凑档（聊天密集区）自 2026-11-10-003 起迁移为输入栏容器查询（DESIGN §5.8）：
+  // 以输入框实际宽度为准，不再用视口媒体查询；档位本身保留，这里改按容器查询断言。
+  assert.ok(样式.includes("@container (max-width: 520px)"), "缺少输入栏容器查询 520 紧凑档");
   // 预览栏在最窄的主流桌面宽度先让位（1080 已并入 1024，见设计一致性整改）
   assert.match(样式, /@media \(max-width: 1024px\) \{\s*\.preview-half \.app-preview-slot \{ flex-basis: 0; \}/, "窄屏应折叠预览栏");
   // 命令面板在小窗口不越界，且内部可滚动
@@ -321,9 +324,9 @@ console.log("\n▶ 最小点击目标与窄屏");
   assert.match(样式, /\.cmd-panel \{[^}]*max-height: 72vh/, "命令面板高度应受视口约束");
   assert.match(样式, /\.cmd-panel \{[^}]*overflow: hidden/, "命令面板应约束溢出");
   assert.match(样式, /@media \(max-width: 720px\), \(max-height: 560px\) \{\s*\.cmd-overlay \{ padding-top: 4vh; \}/, "小窗口应调整命令面板留白");
-  // 顶栏已收敛为控制按钮；极窄屏隐藏冗余文字，避免内容挤出视口。
-  assert.match(样式, /@media \(max-width: 520px\) \{[\s\S]{0,260}\.context-ring-label \{ display: none; \}/, "极窄窗口隐藏上下文环标签");
-  assert.match(样式, /@media \(max-width: 520px\) \{[\s\S]{0,320}\.approval-mode-control span \{ display: none; \}/, "极窄窗口隐藏审批按钮文字");
+  // 输入栏分级收纳（DESIGN §5.8，2026-11-10-003）：≤600px 隐藏审批按钮文字；≤520px 隐藏上下文环标签。
+  assert.match(样式, /@container \(max-width: 600px\) \{[\s\S]{0,200}\.approval-mode-control span \{ display: none; \}/, "输入栏 ≤600px 隐藏审批按钮文字");
+  assert.match(样式, /@container \(max-width: 520px\) \{[\s\S]{0,160}\.context-ring-label \{ display: none; \}/, "输入栏 ≤520px 隐藏上下文环标签");
 });
 
 检查("窄屏不再强挤三栏，任务中心与地图可用（P1）", () => {
