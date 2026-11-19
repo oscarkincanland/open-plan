@@ -197,6 +197,68 @@ await test("输出路径越界被拒绝", async () => {
   );
 });
 
+console.log("\n▶ 分章写盘（批次 C）");
+await test("章节 ≥5 时逐章写盘并拼接（不再被单次输出上限截断）", async () => {
+  const calls = [];
+  const chapteredModel = async (prompt, { stage, chapterIndex } = {}) => {
+    if (stage === "planner") {
+      return JSON.stringify({ title: "分章报告", sections: [1, 2, 3, 4, 5, 6].map((i) => ({ title: `第${i}章 分章测试`, summary: `第${i}章要点` })) });
+    }
+    if (stage === "writer") {
+      calls.push({ chapterIndex, prompt });
+      return JSON.stringify({ blocks: [{ type: "paragraph", text: `第${chapterIndex}章正文内容` }] });
+    }
+    return "覆盖完整。判定：pass";
+  };
+  const result = await runEditorialPipeline({ format: "docx", goal: "分章写盘回归报告", workspace: tmp, emit, runModelTask: chapteredModel });
+  assert.equal(result.status, "completed");
+  assert.equal(calls.length, 6, `应按章调用 6 次 Writer，实际 ${calls.length}`);
+  assert.deepEqual(calls.map((c) => c.chapterIndex).sort((a, b) => a - b), [1, 2, 3, 4, 5, 6]);
+  for (const call of calls) {
+    assert.ok(call.prompt.includes("只撰写第"), "每章提示词应限定只写该章");
+    assert.ok(call.prompt.includes("全文章节顺序"), "应给全文章节顺序，避免重复/漏写");
+  }
+  const chapterFiles = fs.readdirSync(path.join(tmp, ".pipeline")).filter((name) => name.includes(".writer.ch-"));
+  assert.equal(chapterFiles.length, 6, `应有 6 个分章中间产物，实际 ${chapterFiles.length}`);
+  const assembled = JSON.parse(fs.readFileSync(path.join(tmp, ".pipeline", "分章写盘回归报告.content.json"), "utf8"));
+  assert.equal(assembled.sections.length, 6, "拼接后应保留全部章节");
+  assert.deepEqual(assembled.sections.map((item) => item.title), [1, 2, 3, 4, 5, 6].map((i) => `第${i}章 分章测试`));
+  // 章节数最终由 formatter/evaluator 汇总，写作阶段的 checks 不进 result.checks；
+  // 这里以「6 章全覆盖 + 6 个分章中间产物 + 拼接结果」为证据。
+  assert.ok(result.checks.some((c) => c.includes("章节覆盖 6/6")), `应报告 6 章全覆盖，实际：${result.checks.join(' | ')}`);
+});
+
+await test("章节少于 5 时仍走单次写入（不为小文档多付调用）", async () => {
+  const calls = [];
+  const smallModel = async (prompt, { stage } = {}) => {
+    if (stage === "planner") return JSON.stringify({ title: "小报告", sections: [1, 2, 3].map((i) => ({ title: `第${i}章` })) });
+    if (stage === "writer") { calls.push(prompt); return JSON.stringify({ sections: [1, 2, 3].map((i) => ({ title: `第${i}章`, blocks: [{ type: "paragraph", text: "内容" }] })) }); }
+    return "判定：pass";
+  };
+  const result = await runEditorialPipeline({ format: "docx", goal: "小报告回归", workspace: tmp, emit, runModelTask: smallModel });
+  assert.equal(result.status, "completed");
+  assert.equal(calls.length, 1, `3 章应只调用 1 次 Writer，实际 ${calls.length}`);
+});
+
+await test("OAW_PIPELINE_CHAPTERED_WRITER=0 可回退单次写入", async () => {
+  const calls = [];
+  const sixModel = async (prompt, { stage } = {}) => {
+    if (stage === "planner") return JSON.stringify({ title: "回退报告", sections: [1, 2, 3, 4, 5, 6].map((i) => ({ title: `第${i}章` })) });
+    if (stage === "writer") { calls.push(prompt); return JSON.stringify({ sections: [1, 2, 3, 4, 5, 6].map((i) => ({ title: `第${i}章`, blocks: [{ type: "paragraph", text: "内容" }] })) }); }
+    return "判定：pass";
+  };
+  const prev = process.env.OAW_PIPELINE_CHAPTERED_WRITER;
+  process.env.OAW_PIPELINE_CHAPTERED_WRITER = "0";
+  try {
+    const result = await runEditorialPipeline({ format: "docx", goal: "回退报告回归", workspace: tmp, emit, runModelTask: sixModel });
+    assert.equal(result.status, "completed");
+    assert.equal(calls.length, 1, `关闭开关后应只调用 1 次 Writer，实际 ${calls.length}`);
+  } finally {
+    if (prev === undefined) delete process.env.OAW_PIPELINE_CHAPTERED_WRITER;
+    else process.env.OAW_PIPELINE_CHAPTERED_WRITER = prev;
+  }
+});
+
 try { fs.rmSync(tmp, { recursive: true, force: true }); } catch {}
 console.log(failed ? "\n编辑流水线测试：存在失败" : "\n编辑流水线测试：全部通过");
 process.exit(failed);

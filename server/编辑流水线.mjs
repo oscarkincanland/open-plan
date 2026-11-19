@@ -392,6 +392,50 @@ export async function runEditorialPipeline({
     content = await runStage("writer", async () => {
       if (signal?.aborted) throw new Error("流水线已取消");
       const outlineText = JSON.stringify(outline.outline, null, 1);
+      // 2026-11-19-001 批次 C：分章写盘。单次 Writer 输出有上限（约 2 万字符），
+      // 长文档会被截断，旧办法是整条走 sourceMarkdown 直通、连带跳过 Planner 的结构规划。
+      // 这里改为「章节多时分章各写一次、最后按大纲拼接」：既保留结构规划，也不受单次上限约束。
+      // 默认在 Word 文档且章节 ≥5 时启用；OAW_PIPELINE_CHAPTERED_WRITER=0 可回退单次写入。
+      const outlineSections = Array.isArray(outline.outline?.sections) ? outline.outline.sections : [];
+      const chapteredWriter = normalizedFormat !== "pptx"
+        && typeof runModelTask === "function"
+        && outlineSections.length >= 5
+        && String(process.env.OAW_PIPELINE_CHAPTERED_WRITER || "1") !== "0";
+      if (chapteredWriter) {
+        const collected = [];
+        for (let index = 0; index < outlineSections.length; index += 1) {
+          if (signal?.aborted) throw new Error("流水线已取消");
+          const section = outlineSections[index];
+          const prompt = [
+            `请只撰写第 ${index + 1}/${outlineSections.length} 章（直接可用的正文，不要元话语，不要写其它章节）：`,
+            `【目标】${goal}`,
+            requirements ? `【要求】${requirements}` : "",
+            answersText,
+            `【本章标题】${String(section?.title || "")}`,
+            section?.summary ? `【本章要点】${String(section.summary)}` : "",
+            `【全文章节顺序】${outlineSections.map((item) => String(item?.title || "")).join("、")}`,
+            '只输出 JSON：{"blocks":[{"type":"heading|paragraph|table","text":"…","rows":[[...]]}]}，不要输出其它内容。',
+          ].filter(Boolean).join("\n");
+          const raw = await runModelTask(prompt, { stage: "writer", chapterIndex: index + 1, chapterTitle: String(section?.title || "") });
+          const parsed = parseLooseJson(raw);
+          if (!parsed) throw new Error(`Writer 第 ${index + 1} 章未返回可解析的 JSON（${diagnoseUnparsable(raw, { intermediateDir, fileBase, stage: "writer", workspace })}）`);
+          // 兼容两种返回：{"blocks":[…]} 或 {"sections":[{"blocks":[…]}]}
+          const blocks = Array.isArray(parsed.blocks)
+            ? parsed.blocks
+            : (Array.isArray(parsed.sections?.[0]?.blocks) ? parsed.sections[0].blocks : []);
+          const chapterPath = path.join(intermediateDir, `${fileBase}.writer.ch-${index + 1}.json`);
+          fs.writeFileSync(chapterPath, JSON.stringify({ title: String(section?.title || ""), blocks }, null, 2), "utf8");
+          collected.push({ title: String(section?.title || ""), blocks });
+        }
+        const assembled = { sections: collected };
+        const contentPath = path.join(intermediateDir, `${fileBase}.content.json`);
+        fs.writeFileSync(contentPath, JSON.stringify(assembled, null, 2), "utf8");
+        return {
+          artifact: path.relative(workspace, contentPath).replace(/\\/g, "/"),
+          content: assembled,
+          checks: [`分章撰写 ${collected.length} 章（每章独立写盘，避免单次输出上限截断）`],
+        };
+      }
       const prompt = normalizedFormat === "pptx"
         ? [
             `请把大纲扩写为 PPT 页面内容（每页要点完整、可直接上稿）：`,
