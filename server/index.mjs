@@ -871,11 +871,17 @@ app.patch("/api/map/project/:name/drafts/:id", (req, res) => {
 app.delete("/api/map/project/:name/drafts/:id", (req, res) => {
   const result = map.deleteDraft(req.params.name, req.params.id, { actor: "user", reason: "user" });
   if (!result.ok) return res.status(404).json(result);
+  // 草稿丢弃审计：用户经 HTTP 删除也登记持久化事件（与 agent 侧丢弃同源，2026-11-18 补齐接线）。
+  appendEvent({ type: "map_draft_discarded", data: { project: String(req.params.name), draftId: String(result.id || req.params.id), reason: "user" } });
   res.json(result);
 });
 
 app.post("/api/map/project/:name/drafts/cleanup", (req, res) => {
   const result = map.cleanupDrafts(req.params.name, { maxAgeMs: Number(req.body?.maxAgeMs) || undefined });
+  // TTL 清理同样逐个登记丢弃审计。
+  for (const id of result.removed || []) {
+    appendEvent({ type: "map_draft_discarded", data: { project: String(req.params.name), draftId: String(id), reason: "ttl" } });
+  }
   res.json({ ok: true, ...result });
 });
 

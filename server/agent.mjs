@@ -3709,6 +3709,7 @@ execute: async (_toolCallId, params, signal) => {
             const r = map.deleteDraft(name, id, { actor: "agent", reason: "agent" });
             if (!r.ok) return { content: [{ type: "text", text: "草稿不存在或已丢弃" }], details: r };
             emitChannelSafe(entry, "map_draft_changed", { project: name, draftId: r.id, action: "remove" });
+            emitChannelSafe(entry, "map_draft_discarded", { project: name, draftId: String(r.id), reason: "agent" });
             return { content: [{ type: "text", text: `已丢弃草稿 ${r.id}（正式图层未受影响）。` }], details: r };
           }
           if (action === "update") {
