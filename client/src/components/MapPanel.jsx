@@ -555,7 +555,13 @@ export default function MapPanel({
   useEffect(() => {
     const target = String(initialProject || "").trim();
     if (!target || target === project) { followRefreshRef.current = false; return; }
-    if (projects.some((item) => String(item.project || item.name || "") === target)) return;
+    if (projects.some((item) => String(item.project || item.name || "") === target)) {
+      // 2026-11-18 修复：a3522cd1 重写本 effect 时误删了 setProject(target)，导致切换/恢复
+      // 会话后画布不再跟随绑定项目；按 012 计划 F4 恢复"在列表即跟随"。
+      setProject(target);
+      followRefreshRef.current = false;
+      return;
+    }
     if (followRefreshRef.current) return;
     followRefreshRef.current = true;
     mapProjects().then((r) => setProjects(r.projects || [])).catch(() => {});
