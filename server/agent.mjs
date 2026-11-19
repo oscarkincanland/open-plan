@@ -150,7 +150,10 @@ import { getProjectForWorkspace } from "./项目管理.mjs";
 import { cachedMcpTools, callMcpTool } from "./mcp管理.mjs";
 import { enabledPiExtensionEntries, enabledPiExtensionPaths } from "./pi扩展管理.mjs";
 // ZCode Harness 对标（计划 2026-10-27-004）：工具元数据、结果外置、用量、召回、段落、Hook、错误 envelope。
-import { resultBudgetFor, validateToolMetadata } from "./工具元数据.mjs";
+import { resultBudgetFor, validateToolMetadata, getToolMetadata } from "./工具元数据.mjs";
+// 2026-11-19-001 批次 C：破坏性工具串行车道（只读与普通写不受影响）。
+import { createSerialLane, needsDangerousLane } from "./危险写车道.mjs";
+import { takeCompactionPlan } from "./上下文诊断.mjs";
 import { externalizeToolResultPayload } from "./工具结果外置.mjs";
 import { recordUsage } from "./用量归集.mjs";
 import { buildRecallContextSync } from "./记忆召回.mjs";
@@ -214,6 +217,15 @@ function toolResultText(result) {
  *   - 异常统一 envelope：code/message/suggestion/retryable。
  * 全部受运行开关控制；关闭时直接调用原 execute，行为与基线一致。
  */
+// 同一进程内的破坏性工具车道（只读/普通写不进队列）。
+const dangerousWriteLane = createSerialLane();
+function maybeEmitDangerousLaneWait(toolName, runId) {
+  if (dangerousWriteLane.pending <= 0) return;
+  try {
+    console.log(`[tool] ${toolName} 进入破坏性写车道（前方 ${dangerousWriteLane.pending} 个待执行，run=${runId || "-"}）`);
+  } catch {}
+}
+
 function wrapCustomTool(tool, { getEntry, emit } = {}) {
   if (!tool || typeof tool.execute !== "function" || tool[HARNESS_WRAPPED]) return tool;
   const original = tool.execute;
@@ -250,7 +262,14 @@ function wrapCustomTool(tool, { getEntry, emit } = {}) {
       }
       let result;
       try {
-        result = await original(toolCallId, effectiveParams, signal);
+        // 破坏性操作（删除/固化/导入/覆盖/需审批）串行执行：写锁只管单文件，
+      // 无法阻止两个破坏性操作并发时对同一状态做不同判断。
+      const laneMetadata = getToolMetadata(tool.name);
+      const laneNeeded = needsDangerousLane(laneMetadata);
+      if (laneNeeded) maybeEmitDangerousLaneWait(tool.name, runId);
+      result = laneNeeded
+        ? await dangerousWriteLane.run(() => original(toolCallId, effectiveParams, signal))
+        : await original(toolCallId, effectiveParams, signal);
       } catch (error) {
         if (!RUNTIME_FLAGS.toolErrorEnvelope) throw error;
         const normalized = normalizeToolError(error);

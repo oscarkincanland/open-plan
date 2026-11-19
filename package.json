@@ -272,6 +272,7 @@
     "test:workflow-executor": "node scripts/工作流执行器接线测试.mjs",
     "test:plugin-manifest": "node scripts/插件清单测试.mjs",
     "test:plan-persistence": "node scripts/计划文件测试.mjs",
+    "test:dangerous-lane": "node scripts/危险写车道测试.mjs",
     "test:observability-export": "node scripts/观测导出测试.mjs",
     "test:harness-flags": "node scripts/Harness开关对照测试.mjs",
     "test:harness-api": "node scripts/Harness接口冒烟测试.mjs",
