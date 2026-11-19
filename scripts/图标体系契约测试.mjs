@@ -33,8 +33,9 @@ const targets = entries.map(([, target]) => target);
 
 console.log("\n▶ Tabler 映射");
 
-test("83 个旧名全部有 Tabler 映射（penTool 合并到 edit）", () => {
-  assert.equal(map.size, 82, `映射条目应为 82（83 个旧名 - penTool 合并），实际 ${map.size}`);
+test("87 个旧名全部有 Tabler 映射（penTool 合并到 edit）", () => {
+  // 初始 83 个旧名 + 2026-11-09 创作画布计划新增 4 个（pause/hand/palette/spacing）= 87。
+  assert.equal(map.size, 86, `映射条目应为 86（87 个旧名 - penTool 合并），实际 ${map.size}`);
   assert.match(iconSource, /const ICON_ALIASES = Object\.freeze\(\{ penTool: "edit" \}\)/, "penTool 应作为兼容别名指向 edit");
   assert.match(iconSource, /export const ICON_NAMES = Object\.keys\(ICONS\);/, "应导出 ICON_NAMES");
 });
@@ -79,7 +80,9 @@ console.log("\n▶ 白名单与 Word 预览");
 
 test("除白名单外的组件不再有裸 svg", () => {
   // CadViewer 用 SVG 画 DXF 几何（线段/折线），不是功能图标，按白名单放行。
-  const allow = new Set(["Logo.jsx", "Icon.jsx", "LayerPanel.jsx", "内置浏览器面板.jsx", "ChatPanel.jsx", "CadViewer.jsx"]);
+  // 创作画布（编辑器）与创作画布导出视图（导出序列化）用 SVG 渲染画布线条元素（line 形状），
+  // 属于画布图形而非功能图标，按白名单放行。
+  const allow = new Set(["Logo.jsx", "Icon.jsx", "LayerPanel.jsx", "内置浏览器面板.jsx", "ChatPanel.jsx", "CadViewer.jsx", "创作画布.jsx", "创作画布导出视图.jsx"]);
   const violations = [];
   for (const file of walk(path.join(ROOT, "client/src/components"))) {
     if (allow.has(path.basename(file))) continue;

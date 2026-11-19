@@ -319,8 +319,16 @@ console.log("  ✓ D04 图片查看器与 PDF 状态契约");
 
 // D03：PPT 渲染队列与资源释放（用真实 pptxviewjs 的 destroy 接口，不虚构库 API）
 const pptxSource = fs.readFileSync(new URL("../client/src/components/PptxViewer.jsx", import.meta.url), "utf8");
-const renderSlideCalls = (pptxSource.match(/renderSlide\(/g) || []).length;
-assert.equal(renderSlideCalls, 1, "同一时刻只保留一处 renderSlide 调用路径（单一渲染路径）");
+// 单一渲染路径守卫（2026-11-10 兼容层后更新）：pptxviewjs 存在两种 renderSlide 签名
+// （公开文档 renderSlide(index, canvas) 与内层 renderSlide(canvas, index)，混用报
+// "Invalid render input"），组件把原始调用收敛进 renderSlideCompat（内部按签名重试），
+// 渲染统一经由 renderPage → renderSlideCompat 单一路径。守卫意图不变：
+// 兼容层之外不允许再出现第二条渲染路径。
+const rawRenderSlideCalls = (pptxSource.match(/viewer\.renderSlide\(/g) || []).length;
+const compatBody = pptxSource.match(/async function renderSlideCompat\([^)]*\) \{[\s\S]*?\n\}/)?.[0] || "";
+assert.ok(compatBody, "缺少 renderSlideCompat 兼容层");
+assert.equal(rawRenderSlideCalls, (compatBody.match(/viewer\.renderSlide\(/g) || []).length, "原始 renderSlide 调用只允许出现在 renderSlideCompat 兼容层内");
+assert.equal((pptxSource.match(/await renderSlideCompat\(/g) || []).length, 1, "渲染必须只经由 renderPage → renderSlideCompat 单一路径");
 assert.match(pptxSource, /destroy\?\.\(\)/, "必须调用 pptxviewjs 的真实释放接口 destroy");
 assert.match(pptxSource, /renderSeqRef/, "渲染请求应有 latest-wins 令牌");
 assert.match(pptxSource, /pending\.token !== token\) return;/, "旧页请求应在执行前被跳过");

@@ -122,6 +122,11 @@ test("内置工具清单全部映射到确定图标（无遗漏、无异常）",
     team_list: "flow", team_spawn: "flow", team_send: "flow", team_wait: "flow", team_task: "flow",
     // P2-A：编辑流水线与子代理同属编排类
     editorial_pipeline: "flow",
+    // 2026-11-11 地图导出与创作画布：前端回落表暂无 map_export/canvas_* 规则，
+    // 确定类别为通用 tool（服务端 presentation 亦未配置语义图标；若要补
+    // 读写/删除/导入/导出语义图标，需改 server/工具元数据.mjs 与前端回落表，见报告）。
+    map_export: "tool", canvas_read: "tool", canvas_write: "tool",
+    canvas_delete: "tool", canvas_import: "tool", canvas_export: "tool",
   };
   const unmapped = [];
   for (const name of names) {

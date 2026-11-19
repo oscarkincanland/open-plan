@@ -86,8 +86,10 @@ test("completion.summary 优先且不因 final 隐藏", () => {
 });
 
 test("产物卡使用扁平文件图标", () => {
-  assert.match(chat, /import 文件类型图标 from "\.\/文件类型图标\.jsx"/);
-  assert.match(chat, /<文件类型图标 file=\{item\.path\} size=\{15\} \/>/);
+  // 产物卡已从 ChatPanel 抽成 会话流/ArtifactCard.jsx，扁平图标接线随组件迁移。
+  const card = read("client/src/components/会话流/ArtifactCard.jsx");
+  assert.match(card, /import 文件类型图标 from "\.\.\/文件类型图标\.jsx"/);
+  assert.match(card, /<文件类型图标 file=\{item\.path\} size=\{18\} \/>/);
 });
 
 test("投影尊重摘要里的 deliverable 标记", () => {

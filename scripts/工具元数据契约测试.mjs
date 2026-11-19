@@ -62,7 +62,9 @@ test("只读/写/命令的关键属性正确", () => {
   assert.equal(getToolMetadata("bash").permission.patternSource, "command");
   assert.equal(getToolMetadata("bash").resultBudget.preview.direction, "tail");
   assert.equal(getToolMetadata("officecli").riskLevel, "high");
-  assert.equal(getToolMetadata("map_template").sideEffectScope, "session");
+  // 2026-11 有意变更：map_template 会把 Word 报告写进工作区（与 officecli create 同级），
+  // sideEffectScope 由 session 收敛为 workspace（事实源见 server/工具元数据.mjs）。
+  assert.equal(getToolMetadata("map_template").sideEffectScope, "workspace");
 });
 
 test("Chat 白名单不包含破坏性或需审批工具", () => {
