@@ -23,6 +23,34 @@ export const SUBAGENT_REVISE_ROUNDS = 1;
  * 角色定义表（§3.5 能力矩阵）：角色决定工具白名单、读写分级与超时分级。
  * scout/reviewer/planner/verifier 只读；worker 仅在父会话具备写工具（Work 模式）时生效。
  */
+/**
+ * 角色超时（计划 2026-11-19-001 批次 C）。
+ *
+ * 背景：子代理超时此前写死在角色表里（scout 60s / writer 240s），稍复杂的审阅会被掐断，
+ * 只能回主对话重做。这里允许按角色覆盖，默认不变：
+ *   OAW_SUBAGENT_TIMEOUT_MS           所有角色统一值
+ *   OAW_SUBAGENT_TIMEOUT_MS_<ROLE>    单角色覆盖（role 大写，如 _SCOUT / _PIPELINE_WRITER）
+ * 夹取 15s~15min；非法值忽略并回退默认。
+ */
+const SUBAGENT_TIMEOUT_MIN_MS = 15 * 1000;
+const SUBAGENT_TIMEOUT_MAX_MS = 15 * 60 * 1000;
+
+export function resolveRoleTimeoutMs(role = "scout", env = process.env) {
+  const key = String(role || "scout").trim().toLowerCase();
+  const spec = SUBAGENT_ROLES[key] || SUBAGENT_ROLES.scout;
+  const fallback = Number(spec?.timeoutMs) || SUBAGENT_TIMEOUT_MIN_MS;
+  const parse = (value) => {
+    const num = Number.parseInt(String(value ?? "").trim(), 10);
+    if (!Number.isFinite(num) || num <= 0) return null;
+    return Math.min(SUBAGENT_TIMEOUT_MAX_MS, Math.max(SUBAGENT_TIMEOUT_MIN_MS, num));
+  };
+  const specific = parse(env[`OAW_SUBAGENT_TIMEOUT_MS_${key.toUpperCase()}`]);
+  if (specific) return specific;
+  const global = parse(env.OAW_SUBAGENT_TIMEOUT_MS);
+  if (global) return global;
+  return Math.min(SUBAGENT_TIMEOUT_MAX_MS, Math.max(SUBAGENT_TIMEOUT_MIN_MS, fallback));
+}
+
 export const SUBAGENT_ROLES = Object.freeze({
   scout: { label: "资料探索", readOnly: true, tools: ["read", "grep", "find", "ls"], timeoutMs: 60000, prompt: "资料探索者，优先寻找证据并归纳要点。" },
   reviewer: { label: "审阅", readOnly: true, tools: ["read", "grep", "find", "ls"], timeoutMs: 120000, prompt: "审阅者，逐条给出证据与问题，不做推测。" },
@@ -209,7 +237,7 @@ export async function orchestrateSubagents({
       task,
       tools: [...roleSpec.tools],
       readOnly: roleSpec.readOnly,
-      budget: { timeoutMs: roleSpec.timeoutMs },
+      budget: { timeoutMs: resolveRoleTimeoutMs(role) },
       position: index,
       total: list.length,
     });
