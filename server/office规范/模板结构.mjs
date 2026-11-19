@@ -245,7 +245,41 @@ export function assertCoverage(structure, producedText) {
   let total = 0;
   let covered = 0;
 
+  // 先算必备小节的覆盖情况：章节与必备小节常是同一批标题的两种写法
+  // （如「第一章 概述」与「概述」），两边都无条件计入会把同一处缺失报两次，
+  // 出现「全写了还报 8 处缺失」的假阴性（2026-11-19-001 批次 B 端到端实测）。
+  const 已覆盖的必备名 = new Set();
+  // 必备小节是「1.1 / 1.1.1」这类子章节时，章的**存在性**由所属章号是否已有内容覆盖决定，
+  // 否则「第一章 概述」永远匹配不到「1.1 项目概况」，出现"全写了还报缺章"的假阴性。
+  const 已覆盖的章号 = new Set();
+  for (const section of required) {
+    const number = section.match(/^\d+(?:\.\d+)+/)?.[0] || "";
+    const name = cleanTitle(section.replace(/^\d+(?:\.\d+)+\s*/, ""));
+    const candidates = sectionCandidates(name).map(normalize);
+    const 编号命中 = Boolean(number && produced.includes(number));
+    if (编号命中 || candidates.some((item) => produced.includes(item))) {
+      已覆盖的必备名.add(normalize(name));
+      // 章号只认「编号命中」：按名称命中会把别的章里的同名词（如「投资估算」出现在 7.x）
+      // 误算成本章内容，从而把整章判成已覆盖。
+      if (编号命中) {
+        const top = number.split(".")[0];
+        if (top) 已覆盖的章号.add(top);
+      }
+    }
+  }
+  const 中文数字 = { 一: 1, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9, 十: 10 };
+  const 章号映射 = (chapter) => {
+    const hit = String(chapter).match(/^第([一二三四五六七八九十]+)章/);
+    const num = hit ? 中文数字[hit[1]] : 0;
+    return num ? String(num) : "";
+  };
+
   for (const chapter of chapters) {
+    // 章节若已被某个必备小节覆盖（同名/包含），或其下子章节已有内容，不再重复计数与报缺失。
+    const chapterName = normalize(cleanTitle(chapter.replace(/^第[一二三四五六七八九十百]+章\s*/, "")));
+    const 被必备覆盖 = [...已覆盖的必备名].some((name) => name && (chapterName.includes(name) || name.includes(chapterName)));
+    const 章号 = 章号映射(chapter);
+    if (被必备覆盖 || (章号 && 已覆盖的章号.has(章号))) continue;
     total += 1;
     const number = chapter.match(/第[一二三四五六七八九十百]+章/)?.[0] || "";
     const name = cleanTitle(chapter.replace(/^第[一二三四五六七八九十百]+章\s*/, ""));

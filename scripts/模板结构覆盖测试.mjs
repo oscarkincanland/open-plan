@@ -20,7 +20,12 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
+import os from "node:os";
+
+import JSZip from "jszip";
+
 import { assertCoverage, parseTemplateStructure } from "../server/office规范/模板结构.mjs";
+import { runDocxQa } from "../server/office规范/验收规则.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const TEMPLATE_DIR = path.join(ROOT, "templates/traffic-material");
@@ -87,6 +92,44 @@ test("assertCoverage 能点名缺失章节（真实行为，不是字符串匹�
   const 结果 = assertCoverage(结构, 部分);
   assert.equal(结果.ok, false, "缺章节应判失败");
   assert.ok(结果.missing.includes(缺), `缺失应点名「${缺}」，实际 ${JSON.stringify(结果.missing.slice(0, 5))}`);
+});
+
+/** 造一份最小 docx（只含文本段落），用于端到端验收。 */
+async function buildDocx(texts) {
+  const zip = new JSZip();
+  zip.file("[Content_Types].xml", '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>');
+  zip.folder("_rels").file(".rels", '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>');
+  const body = texts.map((t) => `<w:p><w:r><w:t xml:space="preserve">${String(t).replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]))}</w:t></w:r></w:p>`).join("");
+  zip.folder("word").file("document.xml", `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>${body}</w:body></w:document>`);
+  return zip.generateAsync({ type: "nodebuffer" });
+}
+
+const testAsync = async (名, 函数) => {
+  try { await 函数(); console.log(`  ✓ ${名}`); }
+  catch (错误) { failed = 1; console.error(`  ✗ ${名}: ${错误.message}`); }
+};
+
+await testAsync("端到端 docx：章节写全 → 0 处覆盖缺失；少一节 → 只点名该节", async () => {
+  const 结构 = parse("04_工程可行性研究报告模板.md");
+  const 必备 = [...结构.requiredSections, ...结构.figures, ...结构.tables];
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "oaw-tpl-"));
+  const 全路径 = path.join(dir, "全量.docx");
+  const 少路径 = path.join(dir, "少一节.docx");
+  try {
+    fs.writeFileSync(全路径, await buildDocx(必备));
+    const 全 = await runDocxQa(全路径, { structure: 结构, coverageMode: "strict" });
+    const 全缺 = (全.issues || []).filter((item) => item.rule === "template_coverage");
+    assert.deepEqual(全缺.map((item) => item.message), [], "章节写全时不得再报覆盖缺失（会误伤真实产物）");
+
+    const 去掉 = 结构.requiredSections[2];
+    fs.writeFileSync(少路径, await buildDocx(必备.filter((item) => item !== 去掉)));
+    const 少 = await runDocxQa(少路径, { structure: 结构, coverageMode: "strict" });
+    const 少缺 = (少.issues || []).filter((item) => item.rule === "template_coverage");
+    assert.equal(少缺.length, 1, `少一节应只报 1 处，实际 ${少缺.length} 处`);
+    assert.ok(String(少缺[0].message).includes(去掉), `缺失应点名「${去掉}」，实际「${少缺[0].message}」`);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 if (failed) {

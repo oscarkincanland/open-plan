@@ -96,12 +96,20 @@ test("完整文本覆盖率 100%", () => {
   assert.equal(coverage.ok, true);
   assert.equal(coverage.coverage, 1);
 });
-test("漏一章 → 报错并定位", () => {
+test("漏一章（连同其下小节）→ 报错并定位", () => {
+  // 2026-11-19-001：章标题与必备小节常是同一批内容的两种写法（「第一章 概述」vs「1.1 项目概况」）。
+  // 只删章标题、其下小节仍在时不再报缺（否则真实产物会出现"全写了还报缺章"的假阴性）；
+  // 所以这里的"漏一章"要连同该章下的必备小节一起删。
   const missingChapter = structure.chapters[0];
-  const text = fullText.replace(missingChapter, "");
+  const 章号 = (String(missingChapter).match(/^第([一二三四五六七八九十]+)章/) || [])[1] || "";
+  const 数字 = { 一: "1", 二: "2", 三: "3", 四: "4", 五: "5", 六: "6", 七: "7", 八: "8", 九: "9", 十: "10" }[章号] || "";
+  let text = fullText.split(missingChapter).join("");
+  for (const section of structure.requiredSections) {
+    if (数字 && String(section).startsWith(数字 + ".")) text = text.split(section).join("");
+  }
   const coverage = assertCoverage(structure, text);
   assert.equal(coverage.ok, false);
-  assert.ok(coverage.missing.includes(missingChapter));
+  assert.ok(coverage.missing.includes(missingChapter), "应点名缺失的章");
 });
 test("缺一张必备表 → 报错", () => {
   const table = structure.tables[0];
