@@ -37,8 +37,11 @@ const 是色值 = (值) => 色值.test(String(值 || "").trim());
 const 是引用 = (值) => /^var\(\s*--[\w-]+\s*\)$/.test(String(值 || "").trim());
 
 function 取块(开头) {
-  const 起 = 样式.indexOf(开头);
-  assert.ok(起 >= 0, `styles.css 缺少区块：${开头}`);
+  // 行首匹配：皮肤复合选择器（如 :root[data-skin="proma"][data-theme="light"] {）
+  // 会以子串形式包含 '[data-theme="light"] {'，裸 indexOf 会解析到错误区块（2026-11-18）。
+  const idx = 样式.startsWith(开头) ? 0 : 样式.indexOf(`\n${开头}`);
+  assert.ok(idx >= 0, `styles.css 缺少区块：${开头}`);
+  const 起 = idx;
   const 止 = 样式.indexOf("\n}", 起);
   assert.ok(止 > 起, `区块未正常结束：${开头}`);
   return 样式.slice(起, 止);

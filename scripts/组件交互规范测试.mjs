@@ -36,7 +36,11 @@ assert.ok(段起 > 0, "styles.css 缺少 §3.3 组件交互规范段落");
 assert.ok(闸门起 > 段起, "§3.3 段落必须排在统一动效闸门之前（否则闸门无法用 !important 覆盖其动效）");
 
 const 段 = 样式.slice(段起, 闸门起);
-const 段去注释 = 段.replace(/\/\*[\s\S]*?\*\//g, "");
+const 段去注释 = 段
+  .replace(/\/\*[\s\S]*?\*\//g, "")
+  // @keyframes 的 from/to/百分比步进不是选择器，不参与作用域纪律（由动效治理测试校验）；
+  // 2026-11-18：合并入 §3.3 区间的会话流 v3 扫光 keyframes 曾被误判为裸选择器。
+  .replace(/@keyframes\s+[\w-]+\s*\{(?:[^{}]|\{[^{}]*\})*\}/g, "");
 const 规则 = [];
 for (const m of 段去注释.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
   const 选择器 = m[1].replace(/\s+/g, " ").trim();

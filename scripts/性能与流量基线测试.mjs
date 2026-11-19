@@ -82,9 +82,10 @@ console.log("\n▶ 装饰性动效预算");
   // oaw-agent-tab-glow（画布 Agent 编辑联动标识，2026-11-11-004/009）、oaw-strip-shimmer
   // （画布全览浮层骨架）、streaming-label-breathe（会话流流式标签）、task-orb-spin（任务时间轴球）；
   // 同时移除 dot-breathe / ldot-bounce / marquee-scan / marquee-stripe 四个旧名，净 +2。
-  // 上述 20 种均已登记统一动效闸门并由动效治理测试按精确清单校验，均为有意新增。
-  assert.ok(名字.size <= 20, `持续动画种类不应超过 20 种，实际 ${名字.size} 种：${[...名字].join(", ")}`);
-  console.log(`    持续动画 ${名字.size} 种 / ${无限.length} 处声明（预算 20 种）`);
+  // 2026-11-17 会话流 v3：transcript-shimmer-sweep（运行态扫光）经动效闸门登记后计入，预算 21。
+  // 上述 21 种均已登记统一动效闸门并由动效治理测试按精确清单校验，均为有意新增。
+  assert.ok(名字.size <= 21, `持续动画种类不应超过 21 种，实际 ${名字.size} 种：${[...名字].join(", ")}`);
+  console.log(`    持续动画 ${名字.size} 种 / ${无限.length} 处声明（预算 21 种）`);
 });
 
 // ============================================================

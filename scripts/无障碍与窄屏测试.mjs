@@ -110,8 +110,12 @@ const 对比度 = (前景, 背景) => {
 };
 /** 从样式表里取某个选择器块的变量表。 */
 function 主题变量(块选择器, 起点 = 0) {
-  const start = 样式.indexOf(块选择器, 起点);
-  assert.notEqual(start, -1, `样式表缺少 ${块选择器}`);
+  // 行首匹配：皮肤复合选择器（如 :root[data-skin="proma"][data-theme="light"] {）会以子串
+  // 形式包含 '[data-theme="light"] {'，裸 indexOf 会取错块（2026-11-18）。
+  const anchor = `\n${块选择器}`;
+  const idx = 样式.indexOf(anchor, Math.max(0, 起点 - 1));
+  assert.ok(idx >= 0, `样式表缺少 ${块选择器}`);
+  const start = idx + 1;
   const 结束 = 样式.indexOf("\n}", start);
   const 块 = 样式.slice(start, 结束 === -1 ? undefined : 结束);
   const 变量 = {};
@@ -232,7 +236,8 @@ console.log("\n▶ 对比度（按主题变量实际计算）");
 
 检查("--dim 在生效主题的各个底色上 ≥4.5（12px 次要信息 AA）", () => {
   // 主题变量() 取的是第一个同名块；0.10 收敛层与皮肤块在其后，必须从收敛层起点再取一次。
-  const 收敛起点 = 样式.indexOf("0.10 收敛层");
+  // 锚点带全角冒号：文件头部说明注释里也引用了「0.10 收敛层」字样，裸串会先命中注释（2026-11-18）。
+  const 收敛起点 = 样式.indexOf("0.10 收敛层：");
   assert.ok(收敛起点 > 0, "样式表缺少 0.10 收敛层");
   const 主题 = [
     ["默认暗色", 主题变量(":root {", 收敛起点)],

@@ -50,6 +50,8 @@
     "test:pi-config-api": "node scripts/Pi配置接口测试.mjs",
     "test:closure": "node scripts/遗留十项测试.mjs",
     "test:chat-flow": "node scripts/对话流性能回归测试.mjs",
+    "test:scroll-fold": "node scripts/会话流滚动与折叠测试.mjs",
+    "test:process-groups": "node scripts/会话流过程分组测试.mjs",
     "test:chat-summary-order": "node scripts/会话结论渲染顺序测试.mjs",
     "test:session-artifact-truth": "node scripts/会话产物归属测试.mjs",
     "test:preview-render": "node scripts/预览渲染回归测试.mjs",
@@ -101,6 +103,7 @@
     "test:motion": "node scripts/动效治理测试.mjs",
     "test:cross-layer": "node scripts/跨层回归测试.mjs",
     "test:a11y": "node scripts/无障碍与窄屏测试.mjs",
+    "test:theme-appearance": "node scripts/主题与外观持久化测试.mjs",
     "test:perf-budget": "node scripts/性能与流量基线测试.mjs",
     "test:sse-protocol": "node scripts/SSE事件协议回归测试.mjs",
     "test:run-trace": "node scripts/执行轨迹归约测试.mjs",
@@ -286,7 +289,11 @@
     "test:desktop": "node scripts/桌面端契约测试.mjs",
     "desktop:pack": "npm --prefix desktop run pack",
     "desktop:zip": "node scripts/桌面/打包便携版.mjs",
-    "desktop:smoke": "node scripts/桌面/产物冒烟.mjs"
+    "desktop:smoke": "node scripts/桌面/产物冒烟.mjs",
+    "test:ui-smoke": "node scripts/聊天界面冒烟检查.mjs",
+    "test:known-failures": "node scripts/已知失败校验.mjs",
+    "check:commit-gate": "node scripts/提交门禁检查.mjs",
+    "verify:flow": "node scripts/已知失败校验.mjs && node scripts/提交门禁检查.mjs && node scripts/聊天界面冒烟检查.mjs"
   },
   "dependencies": {
     "@earendil-works/pi-coding-agent": "1.5.1",

@@ -116,50 +116,11 @@
   --neutral-300: #ccc;
 }
 
-/* ===== 亮色主题 ===== */
-[data-theme="light"] {
-  --body-bg: #f5f6fa;
-  --panel-bg: #ffffff;
-  --panel2-bg: #eef0f6;
-  --surface: #e4e7f0;
-  --text: #2d3142;
-  --muted: #5c6270;
-  --dim: #5c6270;
-  --accent: #2a8c82;
-  --border: #d4d8e4;
-  --selected: #dfe4ee;
-  --success: #5c7a1f;
-  --error: #c0392b;
-  --warning: #b7791f;
-  --user-bg: #e6f0ee;
-  --user-fg: #102b26;
-  --tool-pending: #eceef4;
-  /* 文件类型扁平图标（亮色主题加深一档，保证浅底上可辨） */
-  --file-doc: #2f6fed;
-  --file-sheet: #1f8a4c;
-  --file-slides: #d9730d;
-  --file-pdf: #d64545;
-  --file-html: #7b4fd6;
-  --file-md: #0f8f8f;
-  --file-code: #4a5fc1;
-  --file-image: #0e8ea8;
-  --file-video: #b93a7d;
-  --file-map: #2f7d4f;
-  --file-archive: #a8770f;
-  --file-other: #5f6673;
-  --file-icon-fg: #ffffff;
-  /* 源码高亮（亮色主题：加深一档保证对比） */
-  --code-keyword: #7c3aed;
-  --code-string: #1a7f37;
-  --code-comment: #6b7280;
-  --code-number: #b45309;
-  --code-function: #1d4ed8;
-  --code-type: #a16207;
-  --code-attr: #0e7490;
-  --code-tag: #be123c;
-  --tool-success: #e8f0e2;
-  --tool-error: #f5e3e0;
-}
+/* ===== 亮色主题 =====
+   唯一裸亮色令牌块位于「0.10 收敛层」暗色 :root 重声明**之后**（计划 2026-11-18-001）：
+   :root 与 [data-theme="light"] 同特异性（0,1,0），级联按源码顺序取胜——亮色块若位于
+   任何核心色板 :root 重声明之前，暗色值会恒定覆盖亮色（2026-11-18 E2E 实证回归，
+   由 test:theme-appearance 的位置不变量守护）。 */
 [data-theme="light"] .docview,
 [data-theme="light"] .center-area { background: #f0f2f7; }
 [data-theme="light"] .docframe { background: var(--pure-white); }
@@ -567,7 +528,7 @@ select::placeholder, input::placeholder, textarea::placeholder { color: var(--mu
 .task-center-completion-note.warn { color: var(--warning); background: color-mix(in srgb, var(--warning) 10%, transparent); }
 .task-center-completion-markdown { color: var(--text); }
 .task-center-completion-label { margin-bottom: 3px; color: var(--muted); font-weight: 600; }
-.task-center-completion-markdown .markdown-body { font-size: 10.5px; line-height: 1.7; color: var(--text); }
+.task-center-completion-markdown .markdown-body { font-size: 12px; line-height: 1.7; color: var(--text); }
 .task-center-completion-markdown .markdown-body p { margin: 3px 0; }
 .task-center-completion-markdown .markdown-body ul,
 .task-center-completion-markdown .markdown-body ol { margin: 4px 0 4px 16px; padding-left: 4px; }
@@ -671,7 +632,7 @@ select::placeholder, input::placeholder, textarea::placeholder { color: var(--mu
 }
 
 .mdview .markdown-body { 
-  font-size: 13px; 
+  font-size: 14px; 
   max-width: 800px;
 }
 /* 让 mdview 在 flex 容器中正确滚动 */
@@ -1244,8 +1205,11 @@ html[data-marquee-style="static"] .message-process-fold.run-activity-fold.is-liv
 
 /* ===== markdown 渲染（assistant 消息） ===== */
 .markdown-body {
-  font-size: 13px;
-  line-height: 1.8;
+  /* 2026-11-14（计划 2026-11-14-002）：Markdown 基座统一到文档尺度 14 / 1.75，
+     与结论区（.sum-body）同一口径；此前基座 13px/1.8 让文档预览、知识库、
+     模板库各自偏小一档，表格字高随之漂移。 */
+  font-size: 14px;
+  line-height: 1.75;
   word-break: break-word;
 }
 .markdown-body p { margin: 6px 0; }
@@ -1284,12 +1248,21 @@ html[data-marquee-style="static"] .message-process-fold.run-activity-fold.is-liv
 .markdown-body li { margin: 3px 0; }
 .markdown-body ul > li { list-style-type: disc; }
 .markdown-body ol > li { list-style-type: decimal; }
-.markdown-body a { color: var(--accent); text-decoration: underline; }
+.markdown-body a {
+  color: var(--accent);
+  text-decoration: none;
+}
+.markdown-body a:hover,
+.markdown-body a:focus-visible {
+  text-decoration: underline;
+  text-decoration-style: dotted;
+  text-underline-offset: 3px;
+}
 .markdown-body blockquote {
-  border-left: 3px solid var(--border);
-  margin: 6px 0;
-  padding: 3px 12px;
-  color: var(--muted);
+  border-left: 2px solid color-mix(in srgb, var(--border) 85%, transparent);
+  margin: 10px 0;
+  padding: 2px 14px;
+  color: var(--text);
 }
 .markdown-body code {
   background: var(--panel2-bg);
@@ -1302,11 +1275,33 @@ html[data-marquee-style="static"] .message-process-fold.run-activity-fold.is-liv
 }
 .markdown-body pre {
   background: var(--panel2-bg);
-  border: 1px solid var(--border);
-  border-radius: 4px;
-  padding: 10px 12px;
+  border: 0.5px solid color-mix(in srgb, var(--border) 78%, transparent);
+  border-radius: var(--radius-lg);
+  padding: 12px 14px;
   overflow-x: auto;
-  margin: 8px 0;
+  margin: 12px 0;
+}
+/* 带语言条/复制按钮的代码块：外层容器负责圆角、描边与裁切，内层 pre 只负责滚动。
+   2026-11-14（计划 2026-11-14-002）：此前 .md-code-wrap 没有任何样式，
+   语言条与 pre 各自成块、圆角与描边对不齐。 */
+.md-code-wrap {
+  margin: 12px 0;
+  border: 0.5px solid color-mix(in srgb, var(--border) 78%, transparent);
+  border-radius: var(--radius-lg);
+  background: var(--panel2-bg);
+  overflow: hidden;
+}
+.md-code-wrap pre {
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  padding: 12px 14px;
+}
+.md-code-wrap .md-code-bar {
+  padding: 6px 14px;
+  border-bottom: 0.5px solid color-mix(in srgb, var(--border) 70%, transparent);
+  background: color-mix(in srgb, var(--panel-bg) 55%, transparent);
 }
 .markdown-body pre code {
   background: none;
@@ -1317,29 +1312,111 @@ html[data-marquee-style="static"] .message-process-fold.run-activity-fold.is-liv
 .markdown-body table {
   border-collapse: collapse;
   width: 100%;
-  margin: 8px 0;
+  /* 按列数给最小宽度（列数由 MarkdownBody 的 table 渲染器写入 --md-table-cols）：
+     窄屏时宁可横向滚动，也不把 "gis_osm_roads_free_1" 压成两行碎词。 */
+  min-width: max(100%, calc(var(--md-table-cols, 3) * 120px));
+  margin: 12px 0;
   /* 跟随宿主正文（规范 v2.0：会话流正文统一 14px）——此前写死 12px，表格字比正文小一档，
      同一屏里字高来回跳（用户反馈"格式奇怪"）。 */
   font-size: inherit;
-  line-height: 1.55;
+  line-height: 1.6;
 }
+/* 2026-11-14（计划 2026-11-14-002）：文档表取代"网格表"。
+   只保留横线、去掉竖线与表头实底，让中文长句不在 720px 内容列里被压成碎列；
+   单元格 min/max-width 让列宽既可读、又能在 ≥4 列时交给 .md-table-wrap 横向滚动。 */
 .markdown-body th, .markdown-body td {
-  border: 1px solid var(--border);
-  padding: 5px 10px;
+  border: 0;
+  border-bottom: 0.5px solid color-mix(in srgb, var(--border) 62%, transparent);
+  padding: 8px 12px;
   text-align: left;
-  vertical-align: middle;
-  overflow-wrap: anywhere;
+  vertical-align: top;
+  overflow-wrap: break-word;
+  word-break: normal;
+  min-width: 84px;
+  max-width: min(30vw, 320px);
 }
+/* 首列贴齐正文左缘、末列贴齐右缘，表格不再像一块悬空的网格 */
+.markdown-body th:first-child,
+.markdown-body td:first-child { padding-left: 0; }
+.markdown-body th:last-child,
+.markdown-body td:last-child { padding-right: 0; }
+/* 表头只靠字重与稍深的分隔线，不再铺底色 */
+.markdown-body th {
+  font-family: var(--font-emphasis);
+  font-weight: 600;
+  border-bottom-color: color-mix(in srgb, var(--border) 88%, transparent);
+}
+/* GFM 对齐（:---: / ---:）在表头与单元格上都生效 */
+.markdown-body th[align="right"], .markdown-body td[align="right"] { text-align: right; }
+.markdown-body th[align="center"], .markdown-body td[align="center"] { text-align: center; }
 /* 数字列对齐：等宽数字让"1,234"这类数据上下对齐 */
 .markdown-body td { font-variant-numeric: tabular-nums; }
-.markdown-body th { background: var(--panel2-bg); font-family: var(--font-emphasis); font-weight: 600; }
 /* 行内代码在表格内降一档，避免与中文正文抢视觉 */
 .markdown-body th code, .markdown-body td code { font-size: 0.92em; }
 /* markdown 里的加粗：OPPO Sans 4.0 的 600 为真实字重，不再合成加粗。
    系统栈仅作缺字回退。 */
 .markdown-body strong,
 .markdown-body b { font-family: var(--font-emphasis); font-weight: 600; }
-.markdown-body hr { border: none; border-top: 1px solid var(--border); margin: 10px 0; }
+/* 分割线用发丝线（0.5px），并给足上下留白，避免长文里出现"粗横杠" */
+.markdown-body hr { border: none; border-top: 0.5px solid color-mix(in srgb, var(--border) 70%, transparent); margin: 24px 0; }
+
+/* ===== 结论文档化（计划 2026-11-14-002 P1）=====
+   结论区在"连续正文"之上补一层文档导航：二级标题 >= 3 时出本文目录，
+   标题留出滚动锚点间距；复制按钮复制原始 Markdown（不是渲染后的文本）。 */
+.markdown-body h1,
+.markdown-body h2,
+.markdown-body h3,
+.markdown-body h4,
+.markdown-body h5,
+.markdown-body h6 { scroll-margin-top: 28px; }
+.md-doc-bar {
+  /* 网格而不是 flex：minmax(0, 1fr) 让目录列可以被压到 0，复制按钮永远不会被挤出右缘。
+     窄到放不下时（容器查询）目录与按钮各占一行。 */
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 8px 10px;
+  margin: 2px 0 14px;
+  padding-bottom: 8px;
+  border-bottom: 0.5px solid color-mix(in srgb, var(--border) 55%, transparent);
+  container-type: inline-size;
+}
+/* 容器查询只能作用于容器内部：目录与复制按钮各占一行，而不是去改容器自己的 grid 模板 */
+@container (max-width: 420px) {
+  .md-doc-toc { grid-column: 1 / -1; }
+  .md-doc-copy { grid-column: 1 / -1; justify-self: start; }
+}
+.md-doc-toc { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; min-width: 0; }
+.md-doc-toc-label { display: inline-flex; align-items: center; gap: 4px; color: var(--muted); font-size: 12px; white-space: nowrap; }
+.md-doc-toc-item {
+  padding: 1px 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--dim);
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.6;
+  text-align: left;
+  text-decoration: none;
+  cursor: pointer;
+}
+.md-doc-toc-item:hover,
+.md-doc-toc-item:focus-visible { color: var(--accent); }
+.md-doc-copy {
+  flex-shrink: 0;
+  white-space: nowrap;
+  padding: 1px 9px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.md-doc-copy:hover { color: var(--text); }
+
 
 /* ===== 消息文件上下文（唯一锚点） ===== */
 .msg-context {
@@ -5855,19 +5932,7 @@ button.msg-reference-chip:hover { background: color-mix(in srgb, var(--accent) 1
   --chat-max: 680px;
   --preview-w: 360px;
 }
-[data-theme="light"] {
-  --body-bg: #f7f8f6;
-  --panel2-bg: #f1f4ef;
-  --surface: #e8ede5;
-  --text: #273126;
-  --muted: #5e6b60;
-  --dim: #5e6b60;
-  --accent: #628d28;
-  --border: #d9e0d5;
-  --selected: #e5ecdf;
-  --user-bg: #eaf2e3;
-  --user-fg: #16240f;
-}
+/* 0.10 亮色令牌块已并入顶部唯一亮色块（计划 2026-11-18-001），见「亮色主题」区段。 */
 .sidebar-brand {
   display: flex;
   align-items: center;
@@ -9204,6 +9269,10 @@ button.msg-reference-chip:hover { background: color-mix(in srgb, var(--accent) 1
   --tool-error: #33201f;
 }
 
+/* ===== 亮色主题 =====
+   唯一裸亮色令牌块（计划 2026-11-18-001）：历史 L120(v0.3.0 青绿) / L5974(0.10 绿色) /
+   L9323(无障碍复验后绿色) / CAD 块四处互相覆盖，现合并为一处并置于本收敛层之后。
+   取值以无障碍复验后的最后生效块为准（--dim 对比度见《会话流前端规范》§10.1 亮色 4.66:1 复验）。 */
 [data-theme="light"] {
   --body-bg: #f5f7f4;
   --panel-bg: #ffffff;
@@ -9211,17 +9280,43 @@ button.msg-reference-chip:hover { background: color-mix(in srgb, var(--accent) 1
   --surface: #e5ebe3;
   --text: #1d281f;
   --muted: #5d6a60;
-  /* 同上：原取值在白色面板上仅 3.35:1；现取值在 body 上 5.24:1、
-     surface 上 4.66:1。 */
   --dim: #5f6a60;
   --accent: #638e2d;
   --border: #d2dbd0;
   --selected: #e4ecdf;
+  --success: #5c7a1f;
+  --error: #c0392b;
+  --warning: #b7791f;
   --user-bg: #cbe99b;
   --user-fg: #16240c;
   --tool-pending: #edf2eb;
   --tool-success: #e6f0de;
   --tool-error: #f7e8e5;
+  /* CAD 预览描边（原 CAD 区段独立亮色块并入此处；保持独立行以便令牌棘轮识别） */
+  --oaw-cad-ink: #3a4050;
+  /* 文件类型扁平图标（亮色主题加深一档，保证浅底上可辨） */
+  --file-doc: #2f6fed;
+  --file-sheet: #1f8a4c;
+  --file-slides: #d9730d;
+  --file-pdf: #d64545;
+  --file-html: #7b4fd6;
+  --file-md: #0f8f8f;
+  --file-code: #4a5fc1;
+  --file-image: #0e8ea8;
+  --file-video: #b93a7d;
+  --file-map: #2f7d4f;
+  --file-archive: #a8770f;
+  --file-other: #5f6673;
+  --file-icon-fg: #ffffff;
+  /* 源码高亮（亮色主题：加深一档保证对比） */
+  --code-keyword: #7c3aed;
+  --code-string: #1a7f37;
+  --code-comment: #6b7280;
+  --code-number: #b45309;
+  --code-function: #1d4ed8;
+  --code-type: #a16207;
+  --code-attr: #0e7490;
+  --code-tag: #be123c;
 }
 
 .app,
@@ -11969,11 +12064,10 @@ button.run-result-chip:hover { border-color: var(--accent); color: var(--accent)
 .sum-block { margin: 10px 0 4px; padding: 0; }
 .sum-body { min-width: 0; }
 .sum-body .markdown-body { background: transparent; border: none; padding: 0; font-size: 14px; line-height: 1.75; color: var(--text); }
-/* 总结区表格：保持 display:table（列宽按内容分配），横向滚动交给外层包裹。
-   此前直接给 table 设 display:block + overflow-x，表格脱离表格布局，
-   列宽不再按内容分配，横向滚动条常驻且表头与内容列错位。 */
-.sum-body .markdown-body { overflow-x: auto; }
-.sum-body .markdown-body table { display: table; max-width: 100%; }
+/* 总结区表格：横向滚动只保留 MarkdownBody 的 .md-table-wrap 一层。
+   2026-11-14（计划 2026-11-14-002）：删除此前叠加在 .markdown-body 上的
+   overflow-x:auto —— 外层与包裹层同时可滚会让窄屏出现双滚动条与表头错位；
+   table 也不再被 display:table 补丁夹住，宽表交给包裹层滚动。 */
 
 /* 本轮产物卡 */
 .ac-card {
@@ -12114,6 +12208,179 @@ button.run-result-chip:hover { border-color: var(--accent); color: var(--accent)
   to { background-position: -80% 0; }
 }
 
+/* ===== 会话流 v3（计划 2026-11-14-001）：裸行过程区 + 运行扫光 + 折叠补偿 =====
+   v3 由运行时开关 OAW_TRANSCRIPT_V3 控制（默认关）；关闭时以下规则完全不命中，
+   渲染与基线逐字等价。行式化对齐 DSH process row：33px 行高、0.5px 发丝线、
+   组内 rail、无卡片外框；运行态只用色阶 + 扫光区分，不靠底色。 */
+[data-transcript-v3="1"] .tl-list {
+  gap: 0;
+  padding-left: 8px;
+  border-left-color: color-mix(in srgb, var(--border) 55%, transparent);
+}
+[data-transcript-v3="1"] .tl-row-head {
+  min-height: 33px;
+  padding: 0 0 8px;
+  border-radius: 0;
+  border-bottom: .5px solid color-mix(in srgb, var(--border) 65%, transparent);
+  color: var(--muted);
+}
+[data-transcript-v3="1"] .tl-row-head:hover { background: none; color: var(--dim); }
+[data-transcript-v3="1"] .tl-chev { opacity: 0; color: var(--muted); transform: none; }
+[data-transcript-v3="1"] .tl-row-head:hover .tl-chev,
+[data-transcript-v3="1"] .tl-row.open .tl-chev { opacity: 1; }
+[data-transcript-v3="1"] .tl-row.open .tl-chev { transform: rotate(90deg); }
+[data-transcript-v3="1"] .tl-icon { width: 16px; height: 16px; border: 0; background: none; color: inherit; }
+[data-transcript-v3="1"] .tl-verb { font-size: 13px; color: inherit; }
+[data-transcript-v3="1"] .tl-obj { font-size: 13px; color: var(--muted); }
+[data-transcript-v3="1"] .tl-row.is-run .tl-verb,
+[data-transcript-v3="1"] .tl-row.is-run .tl-obj { color: var(--text); }
+[data-transcript-v3="1"] .tl-time { font-size: 11px; }
+/* 思考行：内部推理是"过程的旁白"，比工具行再淡一档（--dim），字号收 1px；
+   运行中的思考行回到 --muted（不抢正文亮色），展开后的思考正文降为 13px/--muted。
+   此前思考行与工具行同色同字号，读起来像并列结论（用户 2026-11-15 反馈）。 */
+[data-transcript-v3="1"] .tl-row-think .tl-verb,
+[data-transcript-v3="1"] .tl-row-think .tl-obj { color: var(--dim); font-size: 12.5px; }
+[data-transcript-v3="1"] .tl-row-think.is-live .tl-verb,
+[data-transcript-v3="1"] .tl-row-think.is-live .tl-obj { color: var(--muted); }
+[data-transcript-v3="1"] .tl-row-think .tl-icon { color: var(--dim); }
+[data-transcript-v3="1"] .tl-thinking-text {
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--muted);
+}
+[data-transcript-v3="1"] .tl-detail { margin-left: 22px; }
+/* 工具卡去外框：只保留发丝线与缩进 */
+[data-transcript-v3="1"] .tool-card {
+  border: 0 !important;
+  border-radius: 0;
+  background: none !important;
+  margin: 0;
+  border-bottom: .5px solid color-mix(in srgb, var(--border) 65%, transparent);
+  overflow: visible;
+}
+[data-transcript-v3="1"] .tool-header { min-height: 33px; padding: 0 0 8px; display: flex; align-items: center; gap: 6px; color: var(--muted); }
+[data-transcript-v3="1"] .tool-card.pending .tool-header { color: var(--text); }
+[data-transcript-v3="1"] .tool-card.success .tool-header,
+[data-transcript-v3="1"] .tool-card.error .tool-header { color: var(--muted); }
+/* 工具行内部文字自己声明了颜色（.tool-phrase{color:var(--text)}），
+   只改 .tool-header 的颜色继承不到它——这是"跑完的工具还是亮色"的直接原因。
+   这里按运行态/完成态显式分档：运行中=正文亮色，完成后=三级灰。 */
+[data-transcript-v3="1"] .tool-card.pending .tool-phrase { color: var(--text); }
+[data-transcript-v3="1"] .tool-card.success .tool-phrase,
+[data-transcript-v3="1"] .tool-card.error .tool-phrase { color: var(--muted); }
+[data-transcript-v3="1"] .tool-card.pending .cmd-code { color: var(--accent); }
+[data-transcript-v3="1"] .tool-card.success .cmd-code,
+[data-transcript-v3="1"] .tool-card.error .cmd-code { color: var(--dim); }
+[data-transcript-v3="1"] .tool-duration { color: var(--dim); }
+/* 2026-11-17-001（E 项）：已完成轮次内缺终态的工具行——中性灰，不跑运行态动画 */
+.tool-icon.unknown { color: var(--dim); animation: none; }
+/* Icon 组件对 name="loading" 恒定输出 .icon-loading（spin 来源），未结转态在 CSS 层关闭旋转 */
+.tool-icon.unknown .icon-loading { animation: none; }
+[data-transcript-v3="1"] .tool-card.pending.is-unknown .tool-header,
+[data-transcript-v3="1"] .tool-card.pending.is-unknown .tool-phrase { color: var(--muted); }
+
+/* 层级配色：折叠头/组头是"已跑完过程"的摘要，比行内文字再淡一档；
+   运行中的组头保持正文亮色，和完成态形成对比（规范 §4.1 的运行时/完成时两档）。 */
+[data-transcript-v3="1"] .run-fold-head { color: var(--dim); }
+[data-transcript-v3="1"] .run-fold-head:hover { color: var(--muted); }
+[data-transcript-v3="1"] .run-fold-steps,
+[data-transcript-v3="1"] .run-fold-chev { color: var(--dim); }
+[data-transcript-v3="1"] .tl-group-head { color: var(--dim); }
+[data-transcript-v3="1"] .tl-group-head:hover { color: var(--muted); }
+[data-transcript-v3="1"] .tl-group.is-live .tl-group-head { color: var(--text); }
+[data-transcript-v3="1"] .tl-group-count { color: var(--dim); }
+[data-transcript-v3="1"] .tool-detail { padding: 6px 0 10px 22px; border-top: .5px solid color-mix(in srgb, var(--border) 45%, transparent); }
+[data-transcript-v3="1"] .run-fold-body { overflow: hidden; }
+
+/* v3：折叠体外正文（结构化小节 / 最终答复）。它不属于过程，不做行式化缩进，
+   与折叠头之间留 8px，读起来是"结论块"而不是另一段过程。 */
+[data-transcript-v3="1"] .tl-list-replies { border-left: 0; padding-left: 0; margin-top: 8px; }
+[data-transcript-v3="1"] .tl-list-replies .textblock { padding: 2px 0 6px; }
+/* v3：折叠体内过程旁白正文降为 13px/1.7（2026-11-17-001 C 项）——
+   结论保持 14px/1.75，过程文本与结论拉开字号层级（DSH 过程行同档）。
+   tl-list-replies 同时带 tl-list 类，必须 :not 排除，否则终稿会跟着变小。 */
+[data-transcript-v3="1"] .tl-list:not(.tl-list-replies) .textblock .markdown-body {
+  font-size: 13px;
+  line-height: 1.7;
+}
+
+/* 过程组（阶段 5）：组头摘要 + 组体缩进；只有显隐，不做高度动画 */
+[data-transcript-v3="1"] .tl-group { display: block; }
+[data-transcript-v3="1"] .tl-group-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-height: 33px;
+  padding: 0 0 8px;
+  margin: 0;
+  border: 0;
+  border-bottom: .5px solid color-mix(in srgb, var(--border) 65%, transparent);
+  background: none;
+  color: var(--dim);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+  transition: color var(--dur-fast) var(--ease-out);
+}
+[data-transcript-v3="1"] .tl-group-head:hover { color: var(--muted); }
+[data-transcript-v3="1"] .tl-group-head:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+[data-transcript-v3="1"] .tl-group-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  margin-left: 3px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+[data-transcript-v3="1"] .tl-group-dot.done { background: var(--success); }
+[data-transcript-v3="1"] .tl-group.is-live .tl-group-label { color: var(--text); }
+[data-transcript-v3="1"] .tl-group-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+[data-transcript-v3="1"] .tl-group-count { flex: none; font-size: 11px; color: var(--dim); font-variant-numeric: tabular-nums; }
+[data-transcript-v3="1"] .tl-group-chev {
+  flex: none;
+  display: inline-flex;
+  color: inherit;
+  opacity: 0;
+  transition: transform var(--dur-fast) var(--ease-out), opacity var(--dur-fast) var(--ease-out);
+}
+[data-transcript-v3="1"] .tl-group-head:hover .tl-group-chev,
+[data-transcript-v3="1"] .tl-group.open .tl-group-chev { opacity: 1; }
+[data-transcript-v3="1"] .tl-group.open .tl-group-chev { transform: rotate(90deg); }
+[data-transcript-v3="1"] .tl-group-body {
+  border-left: 1px solid color-mix(in srgb, var(--border) 55%, transparent);
+  margin-left: 6px;
+  padding-left: 8px;
+}
+
+/* 运行扫光（对齐 DSH TextShimmer）：105° 窄带从左到右，1.5s / steps(48) / delay .3s */
+.tl-shimmer { position: relative; display: inline-block; max-width: 100%; min-width: 0; vertical-align: top; }
+.tl-shimmer-text { position: relative; }
+.tl-shimmer-deco {
+  position: absolute;
+  inset: 0;
+  overflow: clip;
+  pointer-events: none;
+  user-select: none;
+  color: var(--tl-shimmer-color, color-mix(in srgb, var(--text) 45%, transparent));
+}
+.tl-shimmer-sweep {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  -webkit-mask-image: linear-gradient(105deg, transparent 0%, black 40% 60%, transparent 100%);
+  mask-image: linear-gradient(105deg, transparent 0%, black 40% 60%, transparent 100%);
+  transform: translateX(-100%);
+  animation: transcript-shimmer-sweep 1.5s steps(48, end) .3s infinite;
+}
+@keyframes transcript-shimmer-sweep {
+  0% { transform: translateX(-100%); }
+  66.6667%, 100% { transform: translateX(100%); }
+}
+
+
 /* ============================================================================
    §3.3 组件交互规范（Qoder 对标 · opt-in · 默认不生效 · 可一键回滚）
    ---------------------------------------------------------------------------
@@ -12177,6 +12444,7 @@ button.run-result-chip:hover { border-color: var(--accent); color: var(--accent)
   border-color: var(--error);
   background: color-mix(in srgb, var(--error) 10%, transparent);
 }
+
 
 /* ==========================================================================
    P3 · 统一动效闸门与一次性反馈（动效治理）
@@ -13544,6 +13812,9 @@ button.run-result-chip:hover { border-color: var(--accent); color: var(--accent)
     border-left: 0;
     box-shadow: 0 0 40px rgba(0, 0, 0, 0.45);
   }
+  /* 计划 2026-11-18-001：窄屏下画布槽固定全屏（--z-overlay 260），设置等模块浮层
+     原裸 z-index:30 会被画布盖住并拦截点击（598px 实测复现），抬到抽屉层。 */
+  .module-view { z-index: var(--z-drawer); }
   .canvas-side { position: absolute; right: 0; top: 44px; bottom: 0; z-index: 20; box-shadow: -12px 0 30px rgba(0, 0, 0, 0.35); }
 }
 
@@ -13934,12 +14205,10 @@ button.run-result-chip:hover { border-color: var(--accent); color: var(--accent)
 
 /* ===== CAD 预览查看器（CadViewer.jsx · 开关 OAW_CAD_PREVIEW，默认关=不渲染不占样式）=====
    配色全部走既有主题变量，暗/亮主题自动跟随；描边色 --oaw-cad-ink 按主题定义一次。 */
-/* CAD 预览描边色：令牌写成独立行，设计令牌棘轮才能识别为令牌定义而非硬编码色值 */
+/* CAD 预览描边色：令牌写成独立行，设计令牌棘轮才能识别为令牌定义而非硬编码色值；
+   亮色取值已并入顶部唯一亮色令牌块（计划 2026-11-18-001）。 */
 :root {
   --oaw-cad-ink: #cfd3e0;
-}
-[data-theme="light"] {
-  --oaw-cad-ink: #3a4050;
 }
 .oaw-cad-wrap { display: flex; flex-direction: column; height: 100%; min-height: 0; background: var(--panel-bg); }
 .oaw-cad-toolbar { display: flex; align-items: center; gap: 6px; padding: 6px 8px; border-bottom: 1px solid var(--border); }
@@ -14862,6 +15131,10 @@ button.run-result-chip:hover { border-color: var(--accent); color: var(--accent)
 .oaw-pptx-first-frame { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; pointer-events: none; }
 .oaw-pptx-hint.warn { color: var(--warning); }
 
+/* 会话流 v3：运行扫光纳入统一闸门（减少动效时整层隐藏，不留空壳） */
+:is([data-reduce-motion="1"], [data-motion-level="off"]) .tl-shimmer-sweep { animation: none !important; }
+:is([data-reduce-motion="1"], [data-motion-level="off"]) .tl-shimmer-deco { display: none; }
+
 
 /* ===== 工作区开始页（计划 2026-11-11-011）=====
    切换工作区后在右侧画布打开：先回答「这里有什么、能做什么」，再让人决定去哪。
@@ -14952,3 +15225,12 @@ button.run-result-chip:hover { border-color: var(--accent); color: var(--accent)
    提到「执行过程」折叠体外按原顺序渲染，不能被折叠藏住。 */
 .tl-lifted-sections { display: flex; flex-direction: column; gap: 8px; margin: 6px 0 2px; }
 .tl-lifted-sections .textblock { margin: 0; }
+
+/* v3：旧「执行过程」折叠头的左右扫光（activity-marquee）与新的行式过程区是两套视觉，
+   同时出现就是"老式 SSE 界面"。v3 下关掉旧扫光与旧折叠头的强调色，避免混淆。
+   （删掉这一条即可恢复基线；基线行为不受影响。） */
+[data-transcript-v3="1"] .message-process-fold.run-activity-fold.is-live > summary::after {
+  animation: none !important;
+  opacity: 0;
+}
+[data-transcript-v3="1"] .run-activity-fold > summary { color: var(--muted); }
