@@ -135,6 +135,13 @@ add([
   meta("kb_search", { ...READ }),
   meta("kb_read", { ...READ }),
   meta("context_read", { ...READ }),
+  // 2026-11-19-001 A：环境探针——只读、无副作用、不发起网络请求。
+  meta("env_probe", {
+    ...READ,
+    resultBudget: budget(8 * KB, "head", "truncate"),
+    presentation: { verb: "环境探测", icon: "info" },
+    notes: "返回时间/时区、工作区可写性、bash 与 Office 可用性、本轮能力开关；不写文件、不联网。",
+  }),
   meta("skills_search", { ...READ }),
   meta("skills_read", {
     ...READ,

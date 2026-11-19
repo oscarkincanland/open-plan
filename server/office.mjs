@@ -175,6 +175,17 @@ const OFFICECLI_PROBE_CACHE_TTL_MS = 60000;
 const OFFICECLI_PROBE_FAIL_TTL_MS = 15000;
 let officecliProbeCache = null; // { key, result, expiresAt }
 
+/**
+ * 只读探测缓存（不 spawn 进程）。供只读模式（如 Chat 的 env_probe）使用：
+ * 缓存未命中时返回 null，绝不为了一次探测去启动 Office CLI。
+ */
+export function peekOfficecliProbe(executable = OFFICECLI) {
+  const key = String(executable || "");
+  if (!officecliProbeCache || officecliProbeCache.key !== key) return null;
+  if (Date.now() >= officecliProbeCache.expiresAt) return null;
+  return officecliProbeCache.result;
+}
+
 export async function checkOfficecli(timeoutMs = 8000, executable = OFFICECLI) {
   const now = Date.now();
   const key = String(executable || "");

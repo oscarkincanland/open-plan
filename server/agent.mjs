@@ -54,6 +54,12 @@ import { modeDescription, modeLabel, normalizeTaskMode, taskSummary, toolPolicyF
 import { finalAnswerState } from "./终稿.mjs";
 import { classifyToolCall, isReadonlyBash, isMutatingOfficecli } from "./office规范/执行闸门.mjs";
 import { probeBashAvailability, bashUnavailableError, bashWorkspaceRule, resolveBashShell } from "./环境能力.mjs";
+// 2026-11-19-001 A：环境探针（只读、不联网），让模型动手前一次拿到能力边界。
+import { collectEnvironmentFacts, renderEnvironmentFacts } from "./环境探针.mjs";
+// 2026-11-19-001 D：todo → .plans/ 计划落盘（模块早已存在，缺的是接线）。
+import { persistPlanFromTodo } from "./计划文件.mjs";
+// 2026-11-19-001 B：常见失败改为「错误码 → 动作」表，替代散文式 KNOWN ERRORS。
+import { renderErrorCodeTable } from "./错误码表.mjs";
 
 /** OfficeCLI 工具约束（O-28）：Work/Review 两处 prompt 共用同一常量，避免措辞分叉。 */
 const OFFICE_TOOL_RULE = "- ALWAYS operate on office documents through the `officecli` tool — it resolves file names relative to the current workspace and runs on Windows natively. NEVER try to run `officecli` via the bash tool.";
@@ -567,6 +573,10 @@ const MODEL_FALLBACK_LIMIT = 2;
  * 一次，不阻断工具执行，并写入 tool_repeat_warning 事件供复盘。
  */
 const REPEATED_TOOL_WARN_AT = 3;
+
+// 2026-11-19-001 D：技能检索次数上限的唯一事实源（提示词文案由一致性测试锁定，改这里必须同步改文案）。
+const SKILL_SEARCH_MAX_ATTEMPTS = 3;
+const SKILL_SEARCH_STOP_AFTER_EMPTY = 2;
 
 function toolFingerprint(name, args) {
   const text = typeof args === "string" ? args : JSON.stringify(args ?? {});
@@ -1480,7 +1490,7 @@ class AgentManager extends EventEmitter {
               "- **模板引用（@模板）**: 用户以 `@模板[文件名或相对路径]` 引用模板库中的模板时，优先使用本轮结构化引用里的 `context_read(refId)` 读取，避免只凭模板标题猜路径；若需兼容旧版本，再用 find 在 `templates/`、`_报告模板/` 和 `.claude/skills/` 下按文件名包含匹配搜索，找到后用 read 读取全文，作为撰写文档的结构与风格参考。产出保存到当前工作区（见 .agent-context.md）。用户以 `@模板目录[相对路径]` 引用整个模板目录时（如 `@模板目录[templates/opendesign/templates/html-ppt-tech-sharing]`），用 find 列出该目录下所有文件并逐个 read 理解其风格与结构，产出时保持该风格。",
               "- **规划素材库（traffic-material）**: 模板库在**项目目录**下（不在当前工作区）：绝对路径 `" + PROJECT_DIR + "/templates/traffic-material/`，内置 13 份交通规划写作模板（00_总览通用规范、01_年度工作报告、02_五年发展规划、03_规划文本条文式、04_工程可行性研究报告、05_线位论证预可、06_选址用地预审、07_交通影响评价、08_汇报材料、09_物流园区规划、10_规划研究报告、11_PPT汇报）+ 1 份素材库维护文档（12_素材库深挖：句式素材与蒸馏 backlog，不是写作模板）。用户要求撰写交通规划/工可/汇报/年度报告等文档时，**用 read 工具读取该绝对路径下的对应模板作为结构参考**（如 04_工程可行性研究报告模板.md、08_汇报材料模板.md），产出保存到当前工作区。完整列表可用 GET /api/templates?category=sucaiku 查看。",
               "- **模板库（OpenDesign HTML PPT）**: 项目 `templates/opendesign/` 内置 90 个模板目录（87 个含 example.html 可直接预览；其中 html-ppt-* 演示风格 47 款，另有 landing/dashboard/海报/原型等通用网页模板），2026-11-11 已移除与交通规划无关及无法预览的 24 个目录。用户要求生成 PPT/演示/海报/网页作品时，优先用 read 工具读取 `templates/opendesign/<模板名>/example.html` 作为风格与结构参考（如 html-ppt-zhangzara-studio、html-ppt-tech-sharing、html-ppt-pitch-deck、html-ppt-taste-editorial），产出应保存到当前工作区。",
-              "- **技能策略（2026-11-08）**: 每轮动态上下文会给出当前可用技能目录（workspace/project 优先；预算不足时可能截断描述，但会保留全部技能名）。是否需要技能由你判断：用户点名 → 先 `skills_read(name)` 读全文再动手；任务明显匹配某条 description → 先 `skills_read`；不确定时用 `skills_search`（同一 Run 最多 2 次，空结果不要换词反复搜）。没有匹配或不需要时直接执行主任务，不要为“保险”空搜，也不要根据摘要脑补技能正文。技能依赖状态为 blocked 时不得自行安装依赖，改用产品能力并说明原因。",
+              "- **技能策略（2026-11-08）**: 每轮动态上下文会给出当前可用技能目录（workspace/project 优先；预算不足时可能截断描述，但会保留全部技能名）。是否需要技能由你判断：用户点名 → 先 `skills_read(name)` 读全文再动手；任务明显匹配某条 description → 先 `skills_read`；不确定时用 `skills_search`（同一 Run 最多 3 次，空结果不要换词反复搜）。没有匹配或不需要时直接执行主任务，不要为“保险”空搜，也不要根据摘要脑补技能正文。技能依赖状态为 blocked 时不得自行安装依赖，改用产品能力并说明原因。",
               "- When you modify a document, confirm what changed. Files are auto-refreshed in the browser.",
               "",
               // 项目记忆（仅 memory/*.md）——工作区 AGENTS.md 已由 Pi 原生上下文加载一次，不重复注入。
@@ -2017,7 +2027,7 @@ class AgentManager extends EventEmitter {
         officecliWritingPlaybook +
         "COMMON COMMANDS (these cover most document work — do NOT run 'help' or '--help' to explore): 'create <f>.docx' (new doc, styles pre-registered); 'create <f>.docx --force' (overwrite existing); 'add <f> / --type markdown --prop src=<ch.md>' (import a written chapter); 'set <f> /body/p[N] --prop style=Heading2' (apply a heading style); 'set <f> /body/p[N] --prop bold=true' (bold a paragraph); 'add <f> /body/p[N] --type table --prop ...' or 'add <f> / --type table' (insert a table); 'add <f> /body/p[N] --type image --prop image=<path>' (insert a picture); 'view <f> text|outline|stats|issues' (read back); 'validate <f>' (OpenXML schema check). If a command fails, read the error and adjust the SAME command once — running 'help' instead of adjusting is what wastes turns. " +
         "STYLE BAN: do NOT use 'raw-set' on /styles/style to build or modify styles — 'create' pre-registers them, and 'set <file> /body/p[N] --prop style=Heading2' applies them. 'raw-set' on styles.xml is the single most error-prone operation (it produced 7 consecutive failures and one corrupted OOXML file in a real run). " +
-        "KNOWN ERRORS (avoid loops): (a) 'Style Normal not found' means the style is absent — add it first via 'add <file> /styles --type style --prop id=Normal --prop name=Normal --prop type=paragraph'; (b) table paths only support '/body/tbl[1]' — never 'tbl[*]' or '//p'; iterate rows/cells one by one; (c) table elements do not accept 'size' — set font size on paragraphs inside cells; (d) 'Image file not found: <path>' means the referenced image was never written to disk — write it with the write tool first (the file is materialized automatically) or remove that reference, and do NOT retry the same command; (e) 'Malformed XML in document part' means the OOXML got corrupted by a raw/raw-set edit — stop editing that file and rebuild it with 'create' + 'add --type markdown' instead of trying to repair the XML; (f) 'markdown source file not found' — the .md source must exist on disk (write it first, or pass it through this tool's args so it gets materialized). " +
+        renderErrorCodeTable({ header: "ERROR CODES (officecli，命中即按动作执行，不要临场推理):" }) +
         "ADVANCED COMMANDS (use when needed): 'batch' (atomic multi-op with rollback), 'dump' (replayable script), 'raw'/'raw-set'/'add-part' (XML escape hatch), 'validate' (OpenXML schema), 'refresh' (TOC/page fields; Word+Windows), 'merge <template> <output> --data <json>' ({{key}} placeholders), 'import' (CSV→xlsx), 'watch mark'/'get-marks'/'goto' (human-in-loop). Use --json for structured output. " +
         "File names are relative to the current workspace folder (may include subfolder paths). The user's CURRENT WORKING FILE is noted in the context file — when the user asks to modify a document, operate on that file unless they say otherwise. If the operating system reports access denied, is denied, EPERM, or EACCES, explain that the service process lacks write access (sandbox, mount, or directory permissions); only report a file lock for a sharing violation or another-process lock error; for a sharing violation tell the user to close WPS/Word/Excel and do not retry more than twice. Use --json for structured output. Prefer this tool over bash for all document operations.",
       parameters: Type.Object({
@@ -2338,9 +2348,46 @@ execute: async (_toolCallId, params, signal) => {
           todos: run.todos,
           todoProgress: run.todoProgress,
         }, { persist: false });
+        // 2026-11-19-001 D：计划落盘（失败只记告警，不影响 Run 终态）。
+        try {
+          const planWorkspace = entry?.workspace || getWorkspace();
+          const planTitle = String(run.task?.goal || task?.goal || "任务计划").slice(0, 60);
+          const planThread = String(entry?.threadId || run.threadId || "");
+          const saved = persistPlanFromTodo({ workspace: planWorkspace, todoItems: run.todos || [], runId, threadId: planThread, title: planTitle, goal: planTitle });
+          // writePlan 用 {ok:false} 表达失败（工作区不可用等），此前不检查 → 完全静默。
+          if (saved && saved.ok === false) {
+            console.warn(`[plan] 计划落盘未成功（不影响 Run）：${String(saved.error || "未知原因").slice(0, 160)}`);
+          }
+        } catch (error) {
+          console.warn(`[plan] 计划落盘失败（不影响 Run）：${String(error?.message || error).slice(0, 160)}`);
+        }
         return {
           content: [{ type: "text", text: `任务清单已更新：${run.todoProgress.completed}/${run.todoProgress.total} 完成。` }],
           details: { todos: run.todos, todoProgress: run.todoProgress },
+        };
+      },
+    });
+
+    const envProbeTool = defineTool({
+      name: "env_probe",
+      label: "环境探测",
+      description: "动手前一次性确认环境事实：当前时间与时区、工作区是否可写、bash 与 Office CLI 是否可用、联网/浏览器等本轮能力开关。只读、不发起网络请求。遇到「能不能跑命令 / 能不能写文件 / Office 能不能用 / 现在几点」这类问题时先调它，不要靠试错。",
+      parameters: Type.Object({}),
+      execute: async () => {
+        const mode = String(entry?.modePolicy?.mode || entry?.mode || "agent");
+        // 以本轮模式策略里的实际工具集为准；策略尚未建立时按模式取白名单。
+        // 不能用四模式并集，否则 Chat 里会把 bash/browser 报成可用。
+        // run_subagent 是会话动态注入的，需要单独补上。
+        const modeTools = entry?.modePolicy?.tools || toolPolicyForMode(mode);
+        const facts = await collectEnvironmentFacts({
+          workspace: entry?.workspace || getWorkspace(),
+          toolNames: [...modeTools, ...(entry?.hasSubagent ? ["run_subagent"] : [])],
+          // Chat 不调用 Office CLI（AGENTS §5）：只读模式下不主动 spawn 探测。
+          allowOfficeProbe: mode !== "chat",
+        });
+        return {
+          content: [{ type: "text", text: renderEnvironmentFacts(facts) }],
+          details: facts,
         };
       },
     });
@@ -2979,7 +3026,7 @@ execute: async (_toolCallId, params, signal) => {
         if (!(entry.skillSearchAttempts instanceof Map)) entry.skillSearchAttempts = new Map();
         const attempts = (entry.skillSearchAttempts.get(runKey) || 0) + 1;
         entry.skillSearchAttempts.set(runKey, attempts);
-        if (attempts > 3) {
+        if (attempts > SKILL_SEARCH_MAX_ATTEMPTS) {
           return {
             content: [{ type: "text", text: "本 Run 已多次搜索技能；请停止搜索，直接执行主任务或说明能力缺口。" }],
             details: { stopAutoSearch: true, attempts },
@@ -2987,7 +3034,7 @@ execute: async (_toolCallId, params, signal) => {
         }
         const results = searchLocalSkills(query, params.limit, entry?.workspace || getWorkspace());
         const empty = results.length === 0;
-        const stopAutoSearch = empty && attempts >= 2;
+        const stopAutoSearch = empty && attempts >= SKILL_SEARCH_STOP_AFTER_EMPTY;
         const topNames = results.slice(0, 5).map((item) => item.name);
         try {
           writeEvent("skill_search", {
@@ -5900,7 +5947,7 @@ execute: async (_toolCallId, params, signal) => {
         sessionPath: writableSessionPath,
         sessionStore: SESSION_STORE,
         model: initialModel || undefined,
-        customTools: [managedReadTool, managedGrepTool, managedFindTool, managedLsTool, managedBashTool, managedEditTool, managedWriteTool, reviewCopyTool, askUserTool, officeTool, todoTool, jobStatusTool, jobCancelTool, kbSearchTool, kbReadTool, reviewSourceApplyTool, skillsSearchTool, skillsReadTool, skillDraftTool, contextReadTool, mapReadTool, mapDatasetsTool, mapLayerInfoTool, mapResetTool, mapProjectCreateTool, mapExportTool, mapDraftLayerTool, mapFixateLayerTool, mapEditTool, mapImportTool, mapAnalyzeTool, mapTemplateTool, mapSaveAnalysisTool, mapClearAnalysisTool, cadReadTool, cadEditTool, canvasReadTool, canvasWriteTool, canvasDeleteTool, canvasImportTool, canvasExportTool, memoryUpdateTool, webSearchTool, webFetchTool, wrapBrowserStepTool("open", browserOpenTool), wrapBrowserStepTool("snapshot", browserSnapshotTool), wrapBrowserStepTool("click", browserClickTool), wrapBrowserStepTool("type", browserTypeTool), wrapBrowserStepTool("press", browserPressTool), wrapBrowserStepTool("scroll", browserScrollTool), wrapBrowserStepTool("screenshot", browserScreenshotTool), wrapBrowserStepTool("tabs", browserTabsTool), wrapBrowserStepTool("back", browserBackTool), wrapBrowserStepTool("close", browserCloseTool), wrapBrowserStepTool("wait", browserWaitForTool), wrapBrowserStepTool("act", browserActTool), wrapBrowserStepTool("extract", browserExtractTool), wrapBrowserStepTool("select", browserSelectOptionTool), subagentTool, ...teamTools, editorialPipelineTool, ...mcpToolDefinitions].map((tool) => wrapCustomTool(tool, { getEntry: () => entry, emit: writeEvent })),
+        customTools: [managedReadTool, managedGrepTool, managedFindTool, managedLsTool, managedBashTool, managedEditTool, managedWriteTool, reviewCopyTool, askUserTool, officeTool, todoTool, envProbeTool, jobStatusTool, jobCancelTool, kbSearchTool, kbReadTool, reviewSourceApplyTool, skillsSearchTool, skillsReadTool, skillDraftTool, contextReadTool, mapReadTool, mapDatasetsTool, mapLayerInfoTool, mapResetTool, mapProjectCreateTool, mapExportTool, mapDraftLayerTool, mapFixateLayerTool, mapEditTool, mapImportTool, mapAnalyzeTool, mapTemplateTool, mapSaveAnalysisTool, mapClearAnalysisTool, cadReadTool, cadEditTool, canvasReadTool, canvasWriteTool, canvasDeleteTool, canvasImportTool, canvasExportTool, chartReadTool, chartWriteTool, chartSetDataTool, chartDeleteTool, chartExportTool, boardReadTool, boardWriteTool, boardDeleteTool, boardExportTool, dataReadTool, dataWriteTool, dataDeleteTool, memoryUpdateTool, webSearchTool, webFetchTool, wrapBrowserStepTool("open", browserOpenTool), wrapBrowserStepTool("snapshot", browserSnapshotTool), wrapBrowserStepTool("click", browserClickTool), wrapBrowserStepTool("type", browserTypeTool), wrapBrowserStepTool("press", browserPressTool), wrapBrowserStepTool("scroll", browserScrollTool), wrapBrowserStepTool("screenshot", browserScreenshotTool), wrapBrowserStepTool("tabs", browserTabsTool), wrapBrowserStepTool("back", browserBackTool), wrapBrowserStepTool("close", browserCloseTool), wrapBrowserStepTool("wait", browserWaitForTool), wrapBrowserStepTool("act", browserActTool), wrapBrowserStepTool("extract", browserExtractTool), wrapBrowserStepTool("select", browserSelectOptionTool), subagentTool, ...teamTools, editorialPipelineTool, ...mcpToolDefinitions].map((tool) => wrapCustomTool(tool, { getEntry: () => entry, emit: writeEvent })),
         tools: sessionToolNames,
       }));
     } catch (error) {
@@ -7605,10 +7652,12 @@ promptWithContext(clientId, text, images = [], effort, references = [], runConte
         "- Office 文档一律用 officecli 工具操作；新建或修改文件必须写入当前工作区。",
         "- 工具使用纪律：读取/编辑文件前先用 ls 或列目录确认真实文件名，不要凭记忆拼路径（实测 13 次 read/ls 因文件名不存在失败）；搜索、遍历、批量命令必须限定在当前工作区内，禁止从系统盘根目录全盘扫描；bash 默认 120 秒超时，长任务请显式传 timeout（最多 600 秒）或拆成小步执行。",
         "- 同一个操作连续失败两次就停止重试：先看错误里的 code 与建议（例如 sharing violation 让用户关闭 WPS/Word，decompression_bomb 说明文件过大需要拆分），必要时用 ask_user 询问，而不是重复提交同一条命令。",
+        "- **常见失败按错误码处理**: " + renderErrorCodeTable({ scope: "bash" }) + renderErrorCodeTable({ scope: "fs" }) + "officecli 相关错误码见该工具说明。",
         "- Word 批注必须先 get/query 找到真实 `/body/p[...]` 路径，再用 `add <file> /body/p[N] --type comment --prop author=\\\"规聚 Agent\\\" --prop initials=OA --prop text=\\\"...\\\" --json`，一次 get 只传一个路径，完成后 query comment 回读。sharing violation 或另一个进程占用才表示文件锁；Access denied、is denied、EPERM 或 EACCES 表示当前服务进程缺少系统写权限。",
           "- 面向用户的进度与收尾总结先直说阶段/最终结论，默认 1-3 句自然语言；不要按 Markdown 的‘读取来源/修改文件/产物/假设/下一步’模板列项。只在影响用户判断时简要提及关键产物、未完成项或阻塞；详细过程留在任务记录中。收尾结论直接写在最终答复里，不要另起一套声明流程。",
           "- 复杂任务先调用 todo 创建 2-6 项结构化待办；每完成一项就用完整快照更新 todo。只有稳定的新项目事实或偏好才提交 memory_update 建议。",
-          "- 计划触发条件（满足任一就必须先建计划再动手）：① 本轮会新增或修改文件；② 预计工具调用 ≥5 次；③ 涉及多份材料或多个相互依赖的步骤；④ 用户要求整理、审查、生成、批量处理。短问答与单次查询不要建计划。",
+          "- **环境探测（动手前先问环境）**: 需要判断「能不能跑命令 / 能不能写文件 / Office 能不能用 / 现在几点」时，先调用 `env_probe`（只读、不联网），按返回事实决定方案；不要靠调用失败去撞能力边界。",
+          "- **计划闸门（风险优先）**: 满足任一即先建计划：① 不可逆写或覆盖既有文件（覆盖正式文档、地图固化/导入/删除、画布导出覆盖）；② 外部提交或联网写入；③ 跨 2+ 模块或预计改动 ≥3 个文件；④ 用户明确要求整理、审查、生成或批量处理。**纯只读检索不建计划**（读多少文件都不算风险）；单文件文案/样式微改直接做，并在交付说明里写清「改哪里 / 改成什么 / 影响谁」。",
           "- 收尾时若待办仍有未完成项，必须在最终答复里逐条写明原因；系统会把未完成待办计入本轮状态，不要用“已完成”掩盖半成品。",
         );
       }
@@ -7636,7 +7685,6 @@ promptWithContext(clientId, text, images = [], effort, references = [], runConte
         "Office files live in the current workspace folder above. " + OFFICE_TOOL_RULE,
         "- Word 批注：先 get/query 找真实 `/body/p[...]` 路径，再用 `add <file> /body/p[N] --type comment --prop author=\\\"规聚 Agent\\\" --prop initials=OA --prop text=\\\"...\\\" --json`，完成后 query comment 校验。仅在 sharing violation 或明确的进程占用错误时关闭 WPS/Word/OfficeCLI 预览；Access denied/is denied/EPERM/EACCES 应说明服务进程写权限受限。",
         bashWorkspaceRule(),
-        "- **写文件规范**: 创建任何新文件（HTML/文档/图表等）时，必须写入当前工作区（绝对路径见上），禁止写入项目目录。否则产物不会被前端检测到。",
         "- **临时文件**: 中间工作文件（脚本、JSON 片段、解包目录、备份等）请集中放在工作区内以点开头的临时目录（如 `.work/`），并在任务收尾时删除；不要把中间文件留在用户的工作区里（用户目录只应留交付产物）。",
         "- **地图（GIS，仅 Work）**: 地图项目位于 `" + ws + "/maps/{project}/`（当前任务指定 mapProject 时一律使用任务项目；缺省才回退 zhejiang-map 浙江省交通地图）。生成数据用 map_draft_layer（草稿层，免审批），用户确认后用 map_fixate_layer 固化；用 map_read/map_edit/map_import 处理正式层读写，不要直接 write 地图 JSON。",
         "",

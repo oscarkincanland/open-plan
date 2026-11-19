@@ -713,6 +713,7 @@ function stepTitleForTool(name) {
     context_read: "读取上下文",
     memory_update: "整理记忆建议",
     todo: "更新任务清单",
+    env_probe: "探测环境",
   };
   return labels[name] || (name ? `执行 ${name}` : "执行 Agent 任务");
 }

@@ -104,6 +104,9 @@ function parseChaptersFromCodeBlock(sectionText) {
     for (const line of splitLines(match[0])) {
       const hit = line.match(/^\s*([一二三四五六七八九十百]+)、\s*(.+?)\s*$/u);
       if (hit) out.push(`${hit[1]}、${cleanTitle(hit[2])}`);
+      // 2026-11-19-001 批次 B：条文式模板用「第一章 总则」而不是「一、」，原解析器漏掉整类。
+      const chapter = line.match(/^\s*第([一二三四五六七八九十百]+)章\s*(.+?)\s*$/u);
+      if (chapter) out.push(`第${chapter[1]}章${cleanTitle(chapter[2])}`);
     }
   }
   return unique(out);
@@ -158,16 +161,25 @@ export function parseTemplateStructure(markdown) {
   const lines = splitLines(text);
   const title = (text.match(/^#\s+(.+)$/m)?.[1] || "").trim();
 
-  const structureSection = level2Section(lines, /^##\s*二、\s*结构骨架/);
+  // 2026-11-19-001 批次 B：骨架标题在各模板里写法不同——「二、结构骨架」「2. 结构骨架：…」
+  // 「二、PPT 四类场景实测骨架」，原正则只认第一种，导致 01/02/03/11 解析为空。
+  const structureSection = level2Section(lines, /^##\s*(?:(?:[一二三四五六七八九十]+、|[0-9]+\.)\s*)?[^\n]*骨架/);
   const marked = parseMarkedTable(structureSection);
   const chapterHeadings = [...structureSection.matchAll(/^###\s+(第[一二三四五六七八九十百]+章[^\n]*)$/gm)]
     .map((match) => cleanTitle(match[1]));
   const chapters = unique([...chapterHeadings, ...parseChaptersFromCodeBlock(structureSection)]);
-  const requiredSections = unique([
+  const explicitRequired = unique([
     ...parseMarkedItems(structureSection, "✅"),
     ...marked.required,
     ...parseRequiredHeadings(structureSection),
   ]).filter((item) => !/(结构骨架|四段式|标注|字数占比|写作要点|格式规范|图表规范|案例出处|常见错误|检查清单|附录)/.test(item));
+  // 兜底：01/02/03/10 等模板把章节骨架写在代码块里（没有 ✅ 标记、也没有标注表），
+  // 此时用章节清单充当必备小节——inferred 仍为 true，验收只做告警、不误判失败。
+  const chapterDerived = explicitRequired.length
+    ? []
+    : chapters.filter((item) => !/(封面|前言|目录|附录)$/.test(item));
+  const requiredSections = explicitRequired.length ? explicitRequired : chapterDerived;
+  const structureSource = explicitRequired.length ? "explicit" : (chapterDerived.length ? "chapters" : "none");
   const optionalSections = unique([
     ...parseMarkedItems(structureSection, "🔧"),
     ...marked.optional,
@@ -188,13 +200,10 @@ export function parseTemplateStructure(markdown) {
   const pitfallSection = level2Section(lines, /^##\s*七、\s*常见错误/);
   const pitfalls = parseTableFirstColumn(pitfallSection).slice(0, 40);
 
-  // 没有任何显式标记时标记为推断结构，覆盖率缺失项降为告警。
-  const inferred = !parseMarkedItems(structureSection, "✅").length
-    && !parseMarkedItems(structureSection, "🔧").length
-    && !marked.required.length
-    && !marked.optional.length;
+  // 没有显式 ✅/标注表时视为推断结构：覆盖率缺失降为告警（章节兜底不等于模板给了必备标注）。
+  const inferred = explicitRequired.length === 0;
 
-  return { title, chapters, requiredSections, optionalSections, figures, tables, formatRules, pitfalls, inferred };
+  return { title, chapters, requiredSections, optionalSections, figures, tables, formatRules, pitfalls, inferred, structureSource };
 }
 
 function sectionCandidates(name) {

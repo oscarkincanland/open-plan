@@ -76,7 +76,7 @@ export function listPlans(workspace) {
 }
 
 /** 从 todo 列表生成 Markdown 计划；只做展示，不改变 todos。 */
-export function persistPlanFromTodo({ workspace, todoItems = [], runId = null, title = "任务计划", goal = "" } = {}) {
+export function persistPlanFromTodo({ workspace, todoItems = [], runId = null, threadId = null, title = "任务计划", goal = "" } = {}) {
   const items = Array.isArray(todoItems) ? todoItems : [];
   const lines = items.map((item) => {
     const text = String(item?.content || item?.title || item || "").trim();
@@ -85,5 +85,10 @@ export function persistPlanFromTodo({ workspace, todoItems = [], runId = null, t
     return `- [${checked}] ${text}`;
   }).filter(Boolean);
   const content = [goal ? `## 目标\n${goal}` : "", "## 待办", ...lines].filter(Boolean).join("\n");
-  return writePlan({ workspace, title, content, runId, name: runId ? `${safePlanName(title)}-${crypto.createHash("sha1").update(String(runId)).digest("hex").slice(0, 8)}` : null });
+  // 2026-11-19-001 D：以会话为锚（threadId），同一会话的计划原地更新——
+  // 此前用 runId 生成文件名，续跑换一个 Run 就写成一个新文件，"中断后恢复现场"落空。
+  const name = threadId
+    ? `thread-${safePlanName(threadId)}`
+    : (runId ? `${safePlanName(title)}-${crypto.createHash("sha1").update(String(runId)).digest("hex").slice(0, 8)}` : null);
+  return writePlan({ workspace, title, content, runId, name });
 }

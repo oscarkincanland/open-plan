@@ -20,6 +20,8 @@ export const TASK_MODES = Object.freeze(["chat", "office", "agent", "review"]);
 // 地图编辑/草稿/固化只在 Work 完成（模块入口也只在 Work 开放）。
 const READ_ONLY_TOOLS = Object.freeze([
   "read", "grep", "find", "ls", "ask_user", "kb_search", "kb_read", "context_read", "skills_search", "skills_read",
+  // 2026-11-19-001 A：环境探针只读、不联网，三种模式都可用来确认真实能力边界。
+  "env_probe",
   "web_search", "web_fetch",
   // CAD 读取（cadAgent 开关，默认关）：Chat/Office 只读查看图纸，不声明修改工具。
   ...(RUNTIME_FLAGS.cadAgent ? ["cad_read"] : []),
@@ -32,6 +34,7 @@ const OFFICE_TOOLS = Object.freeze([
 // 暴露联网搜索能力；否则审查依据不可追溯，也会产生无关事件。
 const REVIEW_TOOLS = Object.freeze([
   "read", "grep", "find", "ls", "ask_user", "kb_search", "kb_read", "context_read", "skills_search", "skills_read",
+  "env_probe",
   "officecli", "write", "edit", "review_copy", "review_source_apply", "todo",
   // 2026-11-04：Review 可创建只读专家团队（worker 由团队编排器降级为 scout，不会越权写文件）。
   "team_spawn", "team_send", "team_wait", "team_list", "team_task",
@@ -515,7 +518,7 @@ export function planTaskCapabilities({ text = "", task = {}, references = [], at
         : "地图仅在 Work 模式可用",
     });
   }
-  // 创作画布能力（creativeCanvas 开关，默认关）：仅 Work 声明；关闭时工具白名单里也没有。
+  // 创作画布能力（creativeCanvas 开关）：仅 Work 声明；关闭时工具白名单里也没有。
   if (RUNTIME_FLAGS.creativeCanvas && mode === "agent") {
     capabilities.push({
       id: "canvas",
