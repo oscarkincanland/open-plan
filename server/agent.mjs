@@ -163,6 +163,8 @@ import { buildSubagentProfile } from "./子代理配置.mjs";
 import { listSkillCatalog } from "./技能目录.mjs";
 import { searchSkills, rankSkills } from "./技能检索.mjs";
 import { selectWritingSkills } from "./写作技能筛选.mjs";
+// 2026-11-19-001 批次 C：按域选择上下文（写作/地图/画布/研究）。
+import { resolveContextDomain, selectSkillsForDomain } from "./上下文分域.mjs";
 import { probeSkillDeps } from "./技能依赖.mjs";
 import { shouldSuggestTeam } from "./团队建议.mjs";
 import { recordTeamBlocked, recordTeamClosed, recordTeamStarted, recordTeamSuggested, recordTeamTaskUpdate } from "./团队指标.mjs";
@@ -7046,22 +7048,25 @@ promptWithContext(clientId, text, images = [], effort, references = [], runConte
       try {
         const skillsRouting = String(entry.task?.capabilityPlan?.routing?.skills || "catalog");
         if (skillsRouting !== "off") {
-          // D5：写作路由精简上下文——只注入写作相关技能，目录预算 4KB（不足 3 个命中回退全量）。
+          // 2026-11-19-001 批次 C：上下文按域精简——写作 / 地图 / 画布 / 研究各注入相关技能，
+          // 目录预算 4KB；命中不足 3 条时回退全量（宁可多给，不可漏能力）。
           const routeForCatalog = String(entry.task?.capabilityPlan?.route || "");
-          const writingLean = RUNTIME_FLAGS.writingLeanContext
-            && ["template", "generate", "edit"].includes(routeForCatalog)
-            && String(entry.mode || "") !== "chat";
+          const contextDomain = RUNTIME_FLAGS.writingLeanContext
+            ? resolveContextDomain({ route: routeForCatalog, text, mode: entry.mode, capabilityPlan: entry.task?.capabilityPlan })
+            : "all";
           let catalogSkills = localSkillCatalog(entry.workspace || workspace);
           let catalogFiltered = false;
-          if (writingLean) {
-            const selected = selectWritingSkills(catalogSkills);
+          let domainMatched = 0;
+          if (contextDomain !== "all") {
+            const selected = selectSkillsForDomain(catalogSkills, contextDomain);
             catalogSkills = selected.skills;
             catalogFiltered = selected.filtered;
+            domainMatched = selected.matched;
           }
           const built = buildSkillCatalog({
             skills: catalogSkills,
             usage: readSkillUsage(),
-            ...(writingLean ? { budgetBytes: 4 * 1024 } : {}),
+            ...(contextDomain !== "all" ? { budgetBytes: 4 * 1024 } : {}),
           });
           skillsCatalogText = built.text;
           // D0-9：目录注入可观测性（数量/是否截断/预算），用于回答“模型为什么不知道这个技能”。
@@ -7073,7 +7078,9 @@ promptWithContext(clientId, text, images = [], effort, references = [], runConte
               nameOnlyCount: built.nameOnlyCount || 0,
               truncated: built.truncated,
               bytes: built.bytes,
-              policy: catalogFiltered ? "catalog-writing-lean" : skillsRouting,
+              policy: catalogFiltered ? `catalog-domain-${contextDomain}` : skillsRouting,
+              domain: contextDomain,
+              domainMatched,
             });
           } catch {}
         }
@@ -7708,7 +7715,6 @@ promptWithContext(clientId, text, images = [], effort, references = [], runConte
         "- Word 批注：先 get/query 找真实 `/body/p[...]` 路径，再用 `add <file> /body/p[N] --type comment --prop author=\\\"规聚 Agent\\\" --prop initials=OA --prop text=\\\"...\\\" --json`，完成后 query comment 校验。仅在 sharing violation 或明确的进程占用错误时关闭 WPS/Word/OfficeCLI 预览；Access denied/is denied/EPERM/EACCES 应说明服务进程写权限受限。",
         bashWorkspaceRule(),
         "- **临时文件**: 中间工作文件（脚本、JSON 片段、解包目录、备份等）请集中放在工作区内以点开头的临时目录（如 `.work/`），并在任务收尾时删除；不要把中间文件留在用户的工作区里（用户目录只应留交付产物）。",
-        "- **地图（GIS，仅 Work）**: 地图项目位于 `" + ws + "/maps/{project}/`（当前任务指定 mapProject 时一律使用任务项目；缺省才回退 zhejiang-map 浙江省交通地图）。生成数据用 map_draft_layer（草稿层，免审批），用户确认后用 map_fixate_layer 固化；用 map_read/map_edit/map_import 处理正式层读写，不要直接 write 地图 JSON。",
         "",
         "## 当前工作文件（用户正在查看/编辑的文档）",
         file ? `- 当前工作文件: ${file}` : "- 当前没有打开文档",

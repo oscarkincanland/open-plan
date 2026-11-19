@@ -65,12 +65,14 @@ test("裁剪结果受 limit 上限约束且保持原顺序", () => {
   assert.ok(WRITING_SKILL_RE.test("PPT 演示"));
 });
 
-test("agent.mjs：写作路由使用精简目录 + 4KB 预算 + 事件标记", () => {
+test("agent.mjs：按域精选目录 + 4KB 预算 + 事件标记", () => {
   const agent = read("server/agent.mjs");
-  assert.match(agent, /selectWritingSkills\(/);
+  // 2026-11-19-001 批次 C：写作精简升级为「按域选择」（document/map/canvas/research）。
+  assert.match(agent, /selectSkillsForDomain\(/);
+  assert.match(agent, /resolveContextDomain\(/);
   assert.match(agent, /RUNTIME_FLAGS\.writingLeanContext/);
   assert.match(agent, /budgetBytes: 4 \* 1024/);
-  assert.match(agent, /catalog-writing-lean/);
+  assert.match(agent, /catalog-domain-\$\{contextDomain\}/);
 });
 
 test("运行开关：writingLeanContext / writingBudget / writingOneShot 均存在且默认关", () => {

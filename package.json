@@ -258,6 +258,7 @@
     "test:ref-parser": "node scripts/引用标记契约测试.mjs",
     "test:writing-oneshot": "node scripts/写作一次成稿测试.mjs",
     "test:writing-context": "node scripts/写作性能与上下文测试.mjs",
+    "test:context-domain": "node scripts/上下文分域测试.mjs",
     "test:team-trigger": "node scripts/团队建议与触发测试.mjs",
     "test:background-payload": "node scripts/后台化载荷测试.mjs",
     "test:env": "node scripts/环境能力测试.mjs",
