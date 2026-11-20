@@ -11,8 +11,11 @@ export default function useTypewriter(fullText, { enabled = false } = {}) {
   const total = String(fullText || "");
   const [shown, setShown] = useState(() => (enabled ? 0 : total.length));
   const shownRef = useRef(shown);
+  // 拟人节奏的跨帧停顿债（方案 2026-11-20-001 E1）：换文本/重开时重置。
+  const rhythmRef = useRef({});
 
   useEffect(() => {
+    rhythmRef.current = {};
     if (!enabled) {
       shownRef.current = total.length;
       setShown(total.length);
@@ -21,7 +24,7 @@ export default function useTypewriter(fullText, { enabled = false } = {}) {
     let raf = 0;
     let last = performance.now();
     const tick = (now) => {
-      const next = advanceTypewriter(total, shownRef.current, now - last, isMotionReduced());
+      const next = advanceTypewriter(total, shownRef.current, now - last, isMotionReduced(), rhythmRef.current);
       last = now;
       if (next !== shownRef.current) {
         shownRef.current = next;

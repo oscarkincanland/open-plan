@@ -184,9 +184,19 @@ export function isMotionReduced() {
   return prefersReducedMotion() || loadAppearance().motionLevel === "off";
 }
 
+/**
+ * 视觉特效降级（OAW_VISUAL_EFFECTS_OFF / 设置页，方案 2026-11-20-002 P3 拍板默认 B）：
+ * 低端机与远程桌面的降级口径。CSS 层已有全局规则（data-visual-effects="off" 把动画
+ * 压至 1ms 瞬时），此处仅补 JS 侧程序化滚动的落定。不并入 isMotionReduced()——
+ * 打字机在特效降级下仍保留逐字节奏（只有滚动跟随特效降级）。
+ */
+export function visualEffectsOff() {
+  try { return document.documentElement?.dataset?.visualEffects === "off"; } catch { return false; }
+}
+
 /** 滚动行为：闸门命中时立即落定，不使用平滑滚动 */
 export function motionScrollBehavior() {
-  return isMotionReduced() ? "auto" : "smooth";
+  return (isMotionReduced() || visualEffectsOff()) ? "auto" : "smooth";
 }
 
 /** React Hook：系统减少动效偏好（跟随系统设置变化） */

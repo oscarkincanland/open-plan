@@ -11975,7 +11975,13 @@ button.run-result-chip:hover { border-color: var(--accent); color: var(--accent)
 /* 时间流 */
 /* 2026-11-19：过程区不画竖线（业界对标同款），层级靠缩进与行距。 */
 .tl-list { margin: 2px 0 3px 0; padding-left: var(--tl-indent); display: flex; flex-direction: column; gap: 1px; }
-.tl-list.is-live > * { animation: tl-row-in var(--dur-slow) var(--ease-out) both; }
+/* 行入场动画降档（方案 2026-11-20-002 P1.1）：流式高频插行时 320ms 会持续叠加翻腾，
+   120ms + 4px 位移保持入场感又不颠；闸门命中时由下方统一规则落定。 */
+.tl-list.is-live > * { animation: tl-row-in var(--dur-fast) var(--ease-out) both; }
+
+/* 流式气泡高度预留（方案 2026-11-20-002 P2）：空泡起步 → 首 token 骤然撑高
+   会把贴底视口顶出跳变；预留一行让起步平稳。 */
+.msg.assistant.streaming .msg-main { min-height: 1.6em; }
 .tl-row-head {
   display: flex;
   align-items: center;
@@ -12152,7 +12158,7 @@ button.run-result-chip:hover { border-color: var(--accent); color: var(--accent)
 /* 本轮用量（DESIGN §6.1：用量可放总结页脚；折叠头只留用时与步数） */
 .tl-metrics { margin: 4px 0 1px; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
 .msg.assistant .msg-main .tl-metrics { max-width: var(--msg-content-max); }
-@keyframes tl-row-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+@keyframes tl-row-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
 
 /* 折叠头（规范 §2.1 + ADR 0014）：折叠的是过程，答案与可执行动作留在折叠体外。
    没有外框、没有背景块——只有一行 28px 的按钮；状态点用静态语义色，不新增无限动画。 */

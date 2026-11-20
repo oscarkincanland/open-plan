@@ -129,6 +129,15 @@ export const EVENT_UI = Object.freeze({
   memory_proposal_failed: {},
   memory_written: {},
   memory_file_edited: {},
+  // 记忆召回（回合开始）与自动抽取（Run 成功后异步）——2026-11-20 记忆归位：
+  // 登记展示映射使其能进 C1/C2 时间线行（复用既有行，零新通道）；
+  // 事件事实源仍在服务端注册表（事件注册表.mjs:224-229），此处只补展示层。
+  memory_recall_started: {},
+  memory_recall_selected: {},
+  memory_recall_skipped: {},
+  memory_extraction_started: {},
+  memory_extraction_finished: {},
+  memory_extraction_skipped: {},
   // 收尾
   agent_turn_end: { phase: "done" },
   agent_summary: { phase: "done" },
@@ -270,6 +279,12 @@ export function flowEventLabel(event) {
     case "memory_proposal_failed": return "记忆建议处理失败";
     case "memory_written": return "已写入长期记忆";
     case "memory_file_edited": return "记忆文件已更新";
+    case "memory_recall_started": return "正在召回相关记忆";
+    case "memory_recall_selected": return Array.isArray(data.selected) && data.selected.length ? `已召回 ${data.selected.length} 条相关记忆` : "本轮无匹配记忆";
+    case "memory_recall_skipped": return "记忆召回已跳过";
+    case "memory_extraction_started": return "正在沉淀本轮记忆";
+    case "memory_extraction_finished": return Array.isArray(data.proposalId) || data.proposalId ? "本轮记忆已沉淀为建议" : "本轮无新记忆";
+    case "memory_extraction_skipped": return data.reason === "error" ? "记忆沉淀失败" : "本轮无需沉淀记忆";
     case "write_rejected": return data.message || "工具操作被拦截";
     case "file_changed": return `文件已更新${data.files?.length ? `（${data.files.length}）` : ""}`;
     case "agent_summary": return "生成任务总结";

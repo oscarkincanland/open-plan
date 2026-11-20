@@ -39,7 +39,7 @@ import TimelineRow from "./会话流/TimelineRow.jsx";
 import ProcessGroup from "./会话流/ProcessGroup.jsx";
 import { buildProcessSegments, groupCallCount } from "../会话流/过程分组.js";
 import TextShimmer from "../会话流/TextShimmer.jsx";
-import { createScrollIntent, isNearBottom, FOLLOW_THRESHOLD_GRAY, FOLLOW_THRESHOLD_FINAL } from "../会话流/滚动意图.js";
+import { createScrollIntent, restoreFollow, FOLLOW_THRESHOLD_GRAY } from "../会话流/滚动意图.js";
 import RunFoldBar from "./会话流/RunFoldBar.jsx";
 import SummaryBlock from "./会话流/SummaryBlock.jsx";
 import ArtifactCard from "./会话流/ArtifactCard.jsx";import RunChangesCard from "./会话流/RunChangesCard.jsx";
@@ -1115,8 +1115,16 @@ export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "
     pendingScrollRestoreRef.current = null;
     // 内容可能还没撑开（图片/表格），夹到有效范围避免被浏览器截断到 0。
     el.scrollTop = Math.min(target, Math.max(0, el.scrollHeight - el.clientHeight));
-    // 只更新跟随意图；"回到底部"按钮与未读数由后续 onScroll 自动同步。
-    followLatestRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+    // 2026-11-20 跟底修复：跟随意图改由滚动意图模块统一表达——
+    // restoreFollow(recordedTop)：记录值非 null = 用户当时在阅读 → 阅读态；
+    // 按钮显隐与未读数由随后的 onScroll 按几何重算。followLatestRef 为镜像。
+    const intentFollow = restoreFollow(target);
+    const restoreIntent = transcriptV3 ? scrollIntentRef.current : null;
+    if (restoreIntent) {
+      if (intentFollow) restoreIntent.toBottom();
+      else restoreIntent.interrupt();
+    }
+    followLatestRef.current = intentFollow;
   }, [messages]);
   const assistantIdRef = useRef(null);
   // agent_end 可能先于 run_finished 到达；保留本轮最后一个气泡，
@@ -1704,6 +1712,7 @@ export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "
         setMessages(normalizeHistoryMessages(historyMessages));
         return;
       }
+      scrollIntentRef.current?.toBottom(); // 跟底修复：进入会话默认跟尾，intent 与镜像同步
       followLatestRef.current = true;
       setUnreadBelow(0); // 切会话未读归零：旧会话的未读不再延续到新会话
       // 历史水合会整体替换 messages：已渲染的提问卡也被清掉，
@@ -1919,6 +1928,7 @@ export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "
     // 每次切入会话都允许重新做一次"是否有活跃 Run"的对账探测：
     // 只按 thread 记一次会导致"切回第二次就再也不探测"，重新触发自举死锁。
     if (threadId) replayProbedThreadsRef.current.delete(threadId);
+    scrollIntentRef.current?.toBottom(); // 跟底修复：切入新会话默认跟尾，intent 与镜像同步
     followLatestRef.current = true;
     runtimeConnectingEventRef.current = null;
     // 切到另一个会话：提问去重集合只对当前线程有意义，清空后重新进入才能恢复。
@@ -2285,7 +2295,7 @@ export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "
     let state = textRevealRef.current;
     if (!state || state.id !== id) {
       if (textRevealRafRef.current) cancelAnimationFrame(textRevealRafRef.current);
-      state = { id, fullText: displayedTextRef.current.get(id) || "", pending: "", lastAt: performance.now(), completeWhenDrained: false, instant: isMotionReduced() };
+      state = { id, fullText: displayedTextRef.current.get(id) || "", pending: "", lastAt: performance.now(), completeWhenDrained: false, instant: isMotionReduced(), rhythm: {} };
       textRevealRef.current = state;
       textRevealRafRef.current = null;
     }
@@ -2334,7 +2344,9 @@ export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "
         return;
       }
       active.lastAt = now;
-      const count = 计算展示字符数({ remaining: active.pending.length, elapsedMs, reducedMotion: active.instant === true });
+      // 拟人节奏（方案 2026-11-20-001 E1）：pending 传剩余文本供标点停顿判定，
+      // state 持有跨帧停顿债（积压追赶时自动关闭）。
+      const count = 计算展示字符数({ remaining: active.pending.length, elapsedMs, reducedMotion: active.instant === true, pending: active.pending, state: active.rhythm });
       if (count) {
         const chunk = active.pending.slice(0, count);
         active.pending = active.pending.slice(count);
@@ -2909,8 +2921,10 @@ export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "
     }
     const eventRunId = data?.runId || null;
     // 终态围栏：Run 已经 run_finished 后，服务端/通道回放仍可能送来迟到增量。
-    // 这些事件只允许 connected/run_finished 通过，避免文本继续增长或界面复活。
-    if (eventRunId && finishedRunIdsRef.current.has(String(eventRunId)) && !["connected", "run_finished"].includes(type)) return;
+    // 这些事件只允许 connected/run_finished/memory_extraction_* 通过——记忆抽取是
+    // Run 成功后服务端异步补发的轻量状态行（执行句柄.mjs，不携带正文），归位到
+    // C1/C2 时间线展示（2026-11-20 记忆归位），其余增量继续拦截以免界面复活。
+    if (eventRunId && finishedRunIdsRef.current.has(String(eventRunId)) && !["connected", "run_finished"].includes(type) && !type.startsWith("memory_extraction")) return;
     // 重连会回放历史事件。已知当前 Run 时，旧 Run 的事件不能污染当前对话。
     if (eventRunId && activeRunIdRef.current && eventRunId !== activeRunIdRef.current) return;
     // 断线重连可能从 capability_plan 之后开始回放；run_admitted 也可以作为
@@ -2943,7 +2957,11 @@ export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "
     // 这两个时刻与服务端的 provider 事件成对，可以把“服务端慢”和“前端渲染慢”分开。
     if (type !== "connected") markLatency("firstEventAt");
     if (type === "run_admitted" && data?.runId) patchLatencyMeta({ runId: data.runId });
-    if (FLOW_EVENT_TYPES.has(type) && (runInProgress || eventRunId === activeRunIdRef.current)) {
+    // 记忆抽取在 Run 收尾后异步补发（此时已不在运行态）：放行进执行流，
+    // 只作为 C1/C2 时间线的状态行展示（2026-11-20 记忆归位）。
+    const flowGateOpen = FLOW_EVENT_TYPES.has(type)
+      && (runInProgress || eventRunId === activeRunIdRef.current || type.startsWith("memory_extraction"));
+    if (flowGateOpen) {
       const sequence = Number(envelope.id || envelope.seq || 0);
       const eventKey = sequence ? `seq:${sequence}` : `${type}:${eventRunId || "current"}:${envelope.at || Date.now()}`;
       enqueueExecutionEvent({ key: eventKey, type, data, at: envelope.at || new Date().toISOString() });
@@ -4401,6 +4419,7 @@ case "runtime_connecting":
       return;
     }
     const text = rawText || (sourceImages.length ? "（图片消息）" : "（附件消息）");
+    scrollIntentRef.current?.toBottom(); // 跟底修复：发送即跟尾，intent 与镜像同步
     followLatestRef.current = true;
     const contextNotes = source.contextNotes || injectedContext;
     const contextImages = contextNotes.flatMap((note) => note.images || []);
@@ -5126,6 +5145,46 @@ case "runtime_connecting":
   if (transcriptV3 && !scrollIntentRef.current) {
     scrollIntentRef.current = createScrollIntent({ threshold: FOLLOW_THRESHOLD_GRAY });
   }
+  // 跟底修复（2026-11-20）：折叠补偿等程序滚动期间冻结跟随意图判定，
+  // 防止动画中段的瞬时几何把 intent 翻成"阅读"又翻回来（视口抖动）。
+  // 桥接走 window CustomEvent（与 oaw:force-reconcile / oaw:force-reconnect 同模式），
+  // RunFoldBar 不必层层透传 intent 实例。
+  useEffect(() => {
+    if (!transcriptV3) return undefined;
+    const onIntentLock = (event) => {
+      const intent = scrollIntentRef.current;
+      if (!intent) return;
+      if (event.detail?.lock) intent.lock();
+      else intent.unlock();
+    };
+    window.addEventListener("oaw:scroll-intent-lock", onIntentLock);
+    return () => window.removeEventListener("oaw:scroll-intent-lock", onIntentLock);
+  }, [transcriptV3]);
+  // 跟底修复（2026-11-20）：展开/收起行明细（思考、命令行等 tl-detail grid-rows 过渡）
+  // 会改变行高，把贴底的视口顶离底部。若跟尾意图仍为真，在过渡期间持续重挂底部
+  // （约 300ms，覆盖 --dur-base 过渡）；期间用户上滚（意图翻转为阅读）则立即停手。
+  useEffect(() => {
+    if (!transcriptV3) return undefined;
+    let raf = 0;
+    const onFollowRepin = () => {
+      const intent = scrollIntentRef.current;
+      const el = bodyRef.current;
+      if (!intent?.isFollowing?.() || !el) return;
+      cancelAnimationFrame(raf);
+      const startAt = performance.now();
+      const tick = () => {
+        if (!intent.isFollowing?.()) return; // 用户上滚 → 停止重挂
+        el.scrollTop = el.scrollHeight;
+        if (performance.now() - startAt < 300) raf = requestAnimationFrame(tick);
+      };
+      tick();
+    };
+    window.addEventListener("oaw:follow-repin", onFollowRepin);
+    return () => {
+      window.removeEventListener("oaw:follow-repin", onFollowRepin);
+      cancelAnimationFrame(raf);
+    };
+  }, [transcriptV3]);
   const textareaRef = useRef(null);
   // 按会话记录阅读位置：切回同一会话时恢复到上次停留处（只在用户主动滚离底部时记录，
   // 停在底部的会话下次仍跟到底部）。
@@ -5146,8 +5205,12 @@ case "runtime_connecting":
   const updateScrollFollowState = () => {
     const el = bodyRef.current;
     if (!el) return;
-    const atBottom = transcriptV3
-      ? isNearBottom({ scrollTop: el.scrollTop, scrollHeight: el.scrollHeight, clientHeight: el.clientHeight }, FOLLOW_THRESHOLD_GRAY)
+    // 2026-11-20 跟底修复：v3 跟随意图改由滚动意图状态机表达（手势中断/滚回恢复/
+    // lock 冻结，阈值 40px 灰度）；followLatestRef 仅作镜像（既有写点与源码断言依赖）。
+    // flag 关时 scrollIntentRef 为 null，保持基线 80px 判断不变。
+    const intent = transcriptV3 ? scrollIntentRef.current : null;
+    const atBottom = intent
+      ? intent.onScroll({ scrollTop: el.scrollTop, scrollHeight: el.scrollHeight, clientHeight: el.clientHeight })
       : el.scrollHeight - el.scrollTop - el.clientHeight < 80;
     followLatestRef.current = atBottom;
     if (atBottom) scrollPositionsRef.current.delete(threadId);
@@ -5158,6 +5221,7 @@ case "runtime_connecting":
   const scrollToLatest = () => {
     const el = bodyRef.current;
     if (!el) return;
+    scrollIntentRef.current?.toBottom(); // 跟底修复：回到底部 = 重建跟尾意图
     followLatestRef.current = true;
     setShowScrollToBottom(false);
     setUnreadBelow(0);
@@ -5577,7 +5641,18 @@ case "runtime_connecting":
         )}
 
         <div className="chat-stream-shell">
-          <div className="chat-body" data-transcript-v3={transcriptV3 ? "1" : undefined} data-task-orb={todoItems.length > 0 ? "true" : undefined} ref={bodyRef} onScroll={updateScrollFollowState} onWheel={transcriptV3 ? () => { followLatestRef.current = false; setShowScrollToBottom(true); } : undefined} aria-busy={historyHydrating || undefined}>
+          <div className="chat-body" data-transcript-v3={transcriptV3 ? "1" : undefined} data-task-orb={todoItems.length > 0 ? "true" : undefined} ref={bodyRef} onScroll={updateScrollFollowState} onWheel={transcriptV3 ? (event) => {
+            // 2026-11-20 跟底修复：仅「上滚意图」（deltaY<0）才中断跟尾——
+            // 此前任意 wheel 都杀跟随，贴底向下滚/轻微误触也会被踢出，
+            // 流式期间只能反复点「回到底部」。滚回 40px 阈值内由 onScroll 自动恢复。
+            // （对标 DSH use-scroll-follow 手势中断语义；键盘/触摸板滚动由 onScroll 双向重算兜底。）
+            const intent = scrollIntentRef.current;
+            if (!intent || Number(event.deltaY || 0) >= 0) return;
+            intent.interrupt();
+            followLatestRef.current = false;
+            const wheelEl = bodyRef.current;
+            if (wheelEl && wheelEl.scrollHeight > wheelEl.clientHeight + 80) setShowScrollToBottom(true);
+          } : undefined} aria-busy={historyHydrating || undefined}>
           {/* 切换历史会话且缓存未命中：渲染骨架屏，替代此前的空白等待。
               只在还没有任何消息时出现，避免覆盖正在进行的对话。 */}
           {historyHydrating && messages.length === 0 && (

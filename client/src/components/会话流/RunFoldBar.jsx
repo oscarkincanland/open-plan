@@ -104,7 +104,12 @@ export default function RunFoldBar({
     // 滚动容器：优先外部传入的 ref；否则就近找会话滚动层（.chat-body）。
     // 用 closest 而不是要求调用方层层透传 ref——RunFoldBar 既在 ChatPanel 也在 Message 内使用。
     const scroller = scrollRef?.current || el.closest?.(".chat-body") || null;
+    // 跟底修复（2026-11-20）：折叠/展开是程序滚动——补偿动画期间冻结跟随意图判定，
+    // 防止中段瞬时几何把 intent 翻转（经 oaw:scroll-intent-lock 桥接到 ChatPanel 的意图实例）。
+    const lockIntent = () => window.dispatchEvent(new CustomEvent("oaw:scroll-intent-lock", { detail: { lock: true } }));
+    const unlockIntent = () => window.dispatchEvent(new CustomEvent("oaw:scroll-intent-lock", { detail: { lock: false } }));
     try {
+      lockIntent();
       if (open) {
         await runFoldBatch({ bodyEl: el, scroller, reducedMotion: reduced });
         setOpen(false);
@@ -115,6 +120,7 @@ export default function RunFoldBar({
         setOpen(true);
       }
     } finally {
+      unlockIntent();
       busyRef.current = false;
     }
   };

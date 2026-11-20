@@ -20,14 +20,19 @@ import { 计算展示字符数 } from "./components/流式文本队列.js";
  * 返回「本帧结束后应展示的字符数」——只前进不回退；关闭动效直接给全文。
  * 复用 流式文本队列.js 的计算展示字符数（90 字/秒、积压 0.24s 内自动追赶）。
  */
-export function advanceTypewriter(fullText, shown, elapsedMs, reducedMotion) {
+/**
+ * 复用 流式文本队列.js 的计算展示字符数（90 字/秒、积压 0.24s 内自动追赶）。
+ * rhythmState（可选）：拟人节奏的跨帧停顿债容器（方案 2026-11-20-001 E1）；
+ * 不传时行为与旧版逐字等价。
+ */
+export function advanceTypewriter(fullText, shown, elapsedMs, reducedMotion, rhythmState = null) {
   const total = String(fullText || "").length;
   if (!total) return 0;
   const current = Math.max(0, Math.min(Number(shown) || 0, total));
   if (reducedMotion) return total;
   if (current >= total) return total;
-  const next = 计算展示字符数({ remaining: total - current, elapsedMs, reducedMotion });
-  return Math.min(total, current + Math.max(1, Number(next) || 0));
+  const next = 计算展示字符数({ remaining: total - current, elapsedMs, reducedMotion, pending: String(fullText || "").slice(current), state: rhythmState });
+  return Math.min(total, current + Math.max(0, Number(next) || 0));
 }
 
 /** 工具行对象摘要：与 ToolCard 的输入提取同源（args 优先、常用字段次之），超长截断。 */
@@ -228,7 +233,16 @@ function sysTextOf(note) {
 export function buildRunTimeline({ blocks = [], trace = null } = {}) {
   const items = [];
   const seenToolKeys = new Set();
+  const seenItemIds = new Set();
   const index = traceToolIndex(trace);
+  const uniqueId = (id) => {
+    // 行 id 用于 React key：同一 Run 内个别运行时会复用 toolCallId（实测 "tool-1" 单轮复用 8 次），
+    // 重复 key 会引发 React 列表复用错乱，视觉上表现为命令行重复/跳动。重复 id 追加序号兜底。
+    if (!seenItemIds.has(id)) { seenItemIds.add(id); return id; }
+    let seq = 2;
+    while (seenItemIds.has(`${id}-${seq}`)) seq += 1;
+    return `${id}-${seq}`;
+  };
   for (const block of Array.isArray(blocks) ? blocks : []) {
     if (!block || block.type === "message_boundary") continue;
     const id = String(block.id || block.toolCallId || `${block.type}:${items.length}`);
@@ -239,7 +253,7 @@ export function buildRunTimeline({ blocks = [], trace = null } = {}) {
         const text = String(block.text || block.thinking || "");
         if (!text.trim()) break;
         items.push({
-          kind: "thinking", id, icon: "brain", verb: "思考", obj: "内部推理",
+          kind: "thinking", id: uniqueId(id), icon: "brain", verb: "思考", obj: "内部推理",
           timeText: `${text.length.toLocaleString()} 字`, state: "ok", text,
         });
         break;
@@ -250,7 +264,7 @@ export function buildRunTimeline({ blocks = [], trace = null } = {}) {
         // 空 .textblock，在工具卡与下一行之间撑出看不见的空白（2026-11-07 实测）。
         const text = String(block.text || "");
         if (!text.replace(/[\u200B-\u200D\uFEFF]/g, "").trim()) break;
-        items.push({ kind: "text", id, cap: "阶段小结", text });
+        items.push({ kind: "text", id: uniqueId(id), cap: "阶段小结", text });
         break;
       }
       case "tool": {
@@ -258,31 +272,31 @@ export function buildRunTimeline({ blocks = [], trace = null } = {}) {
         const traceTool = findTraceTool(index, block);
         const merged = mergeTraceTool(block, traceTool);
         seenToolKeys.add(String(block.toolCallId || block.id || `byname:${block.name}`));
-        items.push({ kind: "tool", id, icon: toolIdentity(block.name).icon, block: merged });
+        items.push({ kind: "tool", id: uniqueId(id), icon: toolIdentity(block.name).icon, block: merged });
         break;
       }
       case "subagent":
-        items.push({ kind: "subagent", id, icon: "flow", block });
+        items.push({ kind: "subagent", id: uniqueId(id), icon: "flow", block });
         break;
       case "pipeline":
-        items.push({ kind: "pipeline", id, icon: "flow", block });
+        items.push({ kind: "pipeline", id: uniqueId(id), icon: "flow", block });
         break;
       case "ask":
-        items.push({ kind: "ask", id, icon: "comment", block });
+        items.push({ kind: "ask", id: uniqueId(id), icon: "comment", block });
         break;
       case "approval":
-        items.push({ kind: "approval", id, icon: "shield", block });
+        items.push({ kind: "approval", id: uniqueId(id), icon: "shield", block });
         break;
       case "process_note": {
         const text = sysTextOf(block.text);
-        if (text) items.push({ kind: "sys", id, icon: "info", verb: "系统提醒", obj: text.slice(0, 60), state: "ok", text });
+        if (text) items.push({ kind: "sys", id: uniqueId(id), icon: "info", verb: "系统提醒", obj: text.slice(0, 60), state: "ok", text });
         break;
       }
       case "browser-steps": {
         // 浏览器任务时间线：steps 由 ChatPanel 的 reduceBrowserSteps 按 toolCallId 归并。
         // 空块不产生条目；卡片标题不带步数（全局不要摘要）。
         const steps = Array.isArray(block.steps) ? block.steps : [];
-        if (steps.length) items.push({ kind: "browser-steps", id, icon: "globe", block });
+        if (steps.length) items.push({ kind: "browser-steps", id: uniqueId(id), icon: "globe", block });
         break;
       }
       default:
@@ -305,7 +319,7 @@ export function buildRunTimeline({ blocks = [], trace = null } = {}) {
     const lastToolIdx = items.reduce((last, item, i) => (item.kind === "tool" ? i : last), -1);
     const synthesized = missing.map((tool, i) => ({
       kind: "tool",
-      id: `trace-${tool.toolCallId || `${tool.name}:${i}`}`,
+      id: uniqueId(`trace-${tool.toolCallId || `${tool.name}:${i}`}`),
       icon: toolIdentity(tool.name).icon,
       block: {
         id: `trace-${tool.toolCallId || `${tool.name}:${i}`}`,

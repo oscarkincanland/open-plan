@@ -1528,7 +1528,10 @@ export default function App() {
           setArtifactVersion((value) => value + 1);
         }
         const isCurrentThread = !event.threadId || event.threadId === currentThreadRef.current;
-        scheduleEventBatch(isCurrentThread && ["run_finished", "file_changed", "artifact_published", ...(flag("stagedVisible") ? ["artifact_staged"] : [])].includes(event.type));
+        // 产物面板刷新面（2026-11-20 调研方案 P1.3）：stagedVisible 默认开，运行中 staged 投影
+        // 由 artifact_staged 驱动；补 artifact_materialized（提问预览物化，运行中会出现）。
+        // artifact_created 不存在（事件事实源=服务端注册表）；artifacts_validated 是收尾事件（防抖合并后增量≈0）。
+        scheduleEventBatch(isCurrentThread && ["run_finished", "file_changed", "artifact_published", "artifact_materialized", ...(flag("stagedVisible") ? ["artifact_staged"] : [])].includes(event.type));
         const thread = event.threadId || "";
         const noticeKey = `${thread}:${event.runId || "event"}:${event.type}`;
         if (thread && thread !== currentThreadRef.current && GLOBAL_EVENT_NOTICES.has(event.type) && !eventNoticeKeysRef.current.has(noticeKey)) {

@@ -38,7 +38,13 @@ export default function TimelineRow({ icon, verb, obj = "", objTitle = "", timeT
         className="tl-row-head"
         aria-expanded={open}
         aria-controls={idRef.current}
-        onClick={() => setOpen((value) => !value)}
+        onClick={() => {
+          setOpen((value) => !value);
+          // 跟底修复（2026-11-20）：展开/收起明细会改变行高——若用户正在跟尾，
+          // 高度变化会把视口顶离底部、跟随被判定中断（实测反馈"展开思考/命令行
+          // 后滚动就不奏效"）。经 oaw:follow-repin 通知 ChatPanel 在过渡期间重挂底部。
+          window.dispatchEvent(new CustomEvent("oaw:follow-repin"));
+        }}
       >
         <span className="tl-chev" aria-hidden="true"><Icon name="chevronRight" size={12} /></span>
         {icon && <span className="tl-icon" aria-hidden="true"><Icon name={icon} size={13} /></span>}

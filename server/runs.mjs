@@ -1888,9 +1888,10 @@ function publicRunView(run, { includeEvents = true, eventByteBudget = 0 } = {}) 
   const completed = steps.filter((step) => ["completed", "skipped"].includes(step.status)).length;
   const todos = Array.isArray(publicRun.todos) ? publicRun.todos : [];
   const todoCompleted = todos.filter((item) => ["completed", "skipped"].includes(item.status)).length;
-  // O-P1（OAW_STAGED_VISIBLE，默认关）：运行中的 Run 把已暂存（尚未物化）的写入路径
+  // O-P1（OAW_STAGED_VISIBLE，默认开）：运行中的 Run 把已暂存（尚未物化）的写入路径
   // 以「暂存」临时产物投影出来，让长任务执行期间产物面板就能看到进展；
   // 非运行态 / flag 关闭时保持基线（artifacts 仅在 run 结束时由 finalizeFileChanges 装配）。
+  // 注：默认值以 运行开关.mjs readFlagDefault("OAW_STAGED_VISIBLE", true) 为准（2026-11-20 修正本行旧注释「默认关」漂移）。
   if (RUNTIME_FLAGS.stagedVisible && ["running", "queued", "waiting_user", "finishing"].includes(publicRun.status)) {
     const existing = new Set((publicRun.artifacts || []).map((item) => String(item?.path || "").replace(/\\/g, "/")));
     const staged = (publicRun.touchedPaths || [])

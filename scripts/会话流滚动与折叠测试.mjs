@@ -215,5 +215,52 @@ test("滚动意图模块不依赖 DOM/React（纯逻辑可单测）", () => {
   assert.ok(!/document\.|window\./.test(source), "纯逻辑模块不应直接访问 DOM");
 });
 
+// ---------- 跟底修复集成断言（方案 docs/plans/2026-11-20-001 §4 P1.1） ----------
+// 教训：阶段3 验收只测了模块纯函数，ChatPanel 接线从未发生（死代码）——集成层必须有断言。
+console.log("\n▶ 跟底修复集成断言");
+
+test("贴底下滚保持跟随：wheel 向下不调 interrupt，onScroll 近底自动恢复", () => {
+  const intent = createScrollIntent({ threshold: FOLLOW_THRESHOLD_GRAY });
+  const atBottom = { scrollTop: 900, scrollHeight: 1000, clientHeight: 100 };
+  assert.equal(intent.onScroll(atBottom), true, "贴底应保持 following");
+  // wheel 向下（deltaY>0）：新 wheel handler 不调 interrupt → 意图不变
+  assert.equal(intent.isFollowing(), true, "贴底向下滚不得退出跟尾");
+  intent.interrupt(); // 仅上滚意图（deltaY<0）由 handler 调用
+  const away = { scrollTop: 400, scrollHeight: 1000, clientHeight: 100 };
+  assert.equal(intent.onScroll(away), false, "离底且已中断 → reader");
+  assert.equal(intent.onScroll(atBottom), true, "滚回 40px 阈值内自动恢复 following");
+});
+
+test("restoreFollow 语义与 lock 冻结：程序滚动不改变意图", () => {
+  assert.equal(restoreFollow(null), true, "记录值 null = 上次停在底部 → 跟尾");
+  assert.equal(restoreFollow(400), false, "记录值非 null = 阅读态");
+  const intent = createScrollIntent({ threshold: FOLLOW_THRESHOLD_GRAY });
+  intent.lock();
+  assert.equal(intent.onScroll({ scrollTop: 0, scrollHeight: 1000, clientHeight: 100 }), true, "锁定期间返回冻结意图");
+  intent.unlock();
+  assert.equal(intent.onScroll({ scrollTop: 0, scrollHeight: 1000, clientHeight: 100 }), false, "解锁后按几何重算");
+});
+
+test("ChatPanel 接线：wheel 仅上滚中断；onScroll/回到底部/恢复 effect 走意图模块", () => {
+  const source = fs.readFileSync(path.join(ROOT, "client", "src", "components", "ChatPanel.jsx"), "utf8");
+  const wheelStart = source.indexOf("onWheel={transcriptV3");
+  assert.ok(wheelStart >= 0, "onWheel handler 应存在");
+  const wheel = source.slice(wheelStart, wheelStart + 1200);
+  assert.ok(!/followLatestRef\.current = false;\s*setShowScrollToBottom\(true\);\s*\}/.test(wheel), "onWheel 一刀切闭包必须已删除");
+  assert.match(wheel, /Number\(event\.deltaY \|\| 0\) >= 0\) return;/, "wheel 向下/无值不得中断跟尾");
+  assert.match(wheel, /intent\.interrupt\(\);/, "上滚意图才调 interrupt");
+  const followStart = source.indexOf("const updateScrollFollowState");
+  const followFn = source.slice(followStart, followStart + 900);
+  assert.match(followFn, /intent\.onScroll\(/, "onScroll 应走滚动意图状态机（v3 分支）");
+  assert.match(followFn, /followLatestRef\.current = atBottom;/, "followLatestRef 保留为镜像");
+  const latest = source.slice(source.indexOf("const scrollToLatest"), source.indexOf("const scrollToLatest") + 500);
+  assert.match(latest, /scrollIntentRef\.current\?\.toBottom\(\);/, "回到底部应重建跟尾意图");
+  const restoreStart = source.indexOf("pendingScrollRestoreRef.current = null;");
+  const restore = source.slice(restoreStart, restoreStart + 900);
+  assert.match(restore, /restoreFollow\(/, "切会话恢复应走 restoreFollow");
+  assert.match(source, /oaw:scroll-intent-lock/, "折叠补偿应经事件桥接冻结意图");
+  assert.match(source, /oaw:follow-repin/, "行展开/收起应经事件桥接重挂跟尾（展开不打断跟底）");
+});
+
 console.log(failed ? "\n✗ 会话流滚动与折叠测试存在失败项\n" : "\n✓ 会话流滚动与折叠测试全部通过\n");
 process.exit(failed ? 1 : 0);

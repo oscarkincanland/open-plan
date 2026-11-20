@@ -326,6 +326,51 @@ test("关闭动效（reducedMotion）直接给全文；空文本为 0", () => {
   assert.equal(advanceTypewriter("", 0, 16, false), 0);
 });
 
+// ---------- 7b. 拟人节奏（方案 docs/plans/2026-11-20-001 §3 E1，拍板点 3 开启） ----------
+console.log("\n▶ 拟人节奏（标点停顿）");
+test("句末标点记停顿债，下一帧 0 字，债务耗尽后恢复推进", () => {
+  const text = "甲乙丙。丁";
+  const state = {};
+  let shown = advanceTypewriter(text, 0, 16, false, state); // 揭示 2：末字=乙，无债
+  assert.equal(shown, 2);
+  shown = advanceTypewriter(text, shown, 16, false, state); // 揭示「丙。」→ 末字=句号，记强停顿债
+  assert.equal(shown, 4);
+  assert.equal(state.pauseDebtMs, 120, "句号应记 120ms 停顿债");
+  shown = advanceTypewriter(text, shown, 16, false, state); // 债 ≥ 帧预算 → 整帧停顿
+  assert.equal(shown, 4, "停顿帧不推进");
+  let frames = 0;
+  while (shown < text.length && frames < 60) {
+    shown = advanceTypewriter(text, shown, 16, false, state);
+    frames += 1;
+  }
+  assert.equal(shown, text.length, "债务耗尽后应恢复推进至全文");
+});
+test("软标点记 50ms 停顿债", () => {
+  const text = "甲，丙丁";
+  const state = {};
+  const shown = advanceTypewriter(text, 0, 16, false, state); // 揭示 2：「甲，」→ 末字=逗号
+  assert.equal(shown, 2);
+  assert.equal(state.pauseDebtMs, 50, "逗号应记 50ms 停顿债");
+});
+test("积压追赶时自动关闭停顿（大 backlog 不被拖慢）", () => {
+  const text = "甲".repeat(500) + "。" + "乙".repeat(5000);
+  const state = {};
+  let shown = 0;
+  for (let i = 0; i < 5 && shown < text.length; i += 1) shown = advanceTypewriter(text, shown, 16, false, state);
+  assert.ok(shown > 1000, `追赶期应快速推进：${shown}`);
+  assert.equal(state.pauseDebtMs, 0, "追赶期不记停顿债");
+  let frames = 0;
+  while (shown < text.length && frames < 120) {
+    shown = advanceTypewriter(text, shown, 16, false, state);
+    frames += 1;
+  }
+  assert.equal(shown, text.length, "追赶最终应到达全文");
+});
+test("缺省（不传 rhythmState）行为与旧版逐字等价", () => {
+  assert.equal(advanceTypewriter("甲乙。丙", 0, 16, false), 2);
+  assert.equal(advanceTypewriter("12345", 0, 16, true), 5);
+});
+
 // ---------- 8. 历史恢复合并（运行中 Run 不得退回旧渲染） ----------
 console.log("\n▶ 历史恢复合并");
 const historyMsg = (id, role, createdAt, extra = {}) => ({ id, role, createdAt, text: id, ...extra });
