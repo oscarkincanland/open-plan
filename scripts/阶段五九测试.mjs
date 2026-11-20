@@ -53,6 +53,20 @@ try {
   assert.equal(task.references.length, 2);
   assert.equal(taskSummary(task).includes("任务封装"), false);
 
+  // 2026-11-20-003：当前创作画布随任务信封下发（与 mapProject 同款），
+  // 否则 agent 只能靠标题猜 slug，「画布理解出入」由此而来。
+  const canvasTask = createTaskEnvelope({
+    goal: "调整画布", mode: "agent", creativeCanvas: "规聚-汇报",
+    capabilityPlan: { capabilities: [{ id: "canvas", label: "创作画布", status: "available" }] },
+  });
+  assert.equal(canvasTask.creativeCanvas, "规聚-汇报");
+  assert.match(taskSummary(canvasTask), /当前创作画布：规聚-汇报/, "任务摘要必须写明当前创作画布");
+  assert.match(taskSummary(canvasTask), /不要\*\*用标题自己拼 slug/, "摘要必须禁止模型自拼 slug");
+  // 开关关闭 / 未声明能力时不得注入提示（避免给 Chat/Review 灌无关上下文）
+  const noCanvas = createTaskEnvelope({ goal: "只读", mode: "chat" });
+  assert.equal(noCanvas.creativeCanvas, null);
+  assert.equal(taskSummary(noCanvas).includes("当前创作画布"), false);
+
   const workflows = listWorkflows([{ name: "od-workflow" }]);
   assert.equal(workflows.length, 4);
   assert.equal(workflows.find((w) => w.id === "wf-od-analysis").valid, false);

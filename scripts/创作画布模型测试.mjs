@@ -30,6 +30,7 @@ import {
   resolveCanvasAssetRange,
   restoreBoardHistory,
   restoreCanvasVersion,
+  slugifyTitle as cvsSlugify,
   updateCanvas,
   updatePages,
   writeBoard,
@@ -686,6 +687,43 @@ try {
     assert.deepEqual(afterDelete.removedPages, [p1]);
     assert.equal(readCanvas(workspace, "page-canvas").boards.find((item) => item.path === board.boardPath).page, "p2");
     expectCode(() => updatePages(workspace, "page-canvas", { pages: [] }), "CANVAS_INVALID");
+  });
+
+  check("新板落位：layout 给 (0,0) 也不得压在已有板上（多板叠加回归）", () => {
+    createCanvas(workspace, { title: "叠加回归", slug: "overlap-canvas", kind: "board", template: "blank" });
+    const first = readCanvas(workspace, "overlap-canvas").boards[0];
+    assert.equal(first.x, 0);
+    assert.equal(first.y, 0);
+
+    // 事故形态：agent 缺省 layout 曾是 {x:0,y:0,w:1280,h:720}，两块板完全重合。
+    const second = createBoard(workspace, "overlap-canvas", {
+      title: "第二块板", layout: { x: 0, y: 0, w: 1280, h: 720 }, actor: "agent",
+    });
+    const boards = readCanvas(workspace, "overlap-canvas").boards;
+    const a = boards.find((item) => item.path === first.path);
+    const b = boards.find((item) => item.path === second.boardPath);
+    const overlaps = a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+    assert.equal(overlaps, false, "新板与首板不得重叠（曾出现两块 0,0,1280,720 完全重合）");
+    assert.equal(second.layoutMoved, true, "发生避让时 writeBoard 必须回报 layoutMoved");
+
+    // 不重叠的显式坐标必须原样保留（不能无脑下移）
+    const third = createBoard(workspace, "overlap-canvas", {
+      title: "第三块板", layout: { x: 2800, y: 0, w: 1280, h: 720 }, actor: "agent",
+    });
+    assert.equal(third.layoutMoved, false, "不重叠的显式坐标不得被改动");
+    assert.equal(readCanvas(workspace, "overlap-canvas").boards.find((item) => item.path === third.boardPath).x, 2800);
+  });
+
+  check("slug 单一事实源：slugifyTitle 导出，且标题→slug 可被 createCanvas 复现", () => {
+    assert.equal(typeof cvsSlugify, "function", "slugifyTitle 必须导出，供 agent 工具复用");
+    for (const title of ["Q1 汇报_v2", "Open Plan（规聚）项目介绍", "规聚 10分钟汇报"]) {
+      const slug = cvsSlugify(title);
+      assert.ok(slug, `标题「${title}」应能推出 slug`);
+      const created = createCanvas(workspace, { title, kind: "board" });
+      assert.equal(created.slug, slug, `createCanvas 推导的 slug 必须与 slugifyTitle 一致（${title}）`);
+    }
+    // 不传 slug 时 createCanvas 也走同一条规则：同标题第二次必须判重而不是再建一张
+    expectCode(() => createCanvas(workspace, { title: "Q1 汇报_v2", kind: "board" }), "CANVAS_EXISTS");
   });
 
   check("画布级版本：同 runId 合并、diff、恢复、删除可回滚", () => {

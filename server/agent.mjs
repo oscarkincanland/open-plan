@@ -4552,11 +4552,14 @@ execute: async (_toolCallId, params, signal) => {
 
     // ---- 创作画布工具（creativeCanvas 开关，默认关；仅 Work）----
     // 工具只做参数校验、审批、事件与文本投影；文件读写/校验/导出全部在 server/创作画布.mjs。
-    const canvasSlugify = (title) => String(title || "canvas")
-      .trim().toLowerCase()
-      .replace(/[^\p{L}\p{N}_-]+/gu, "-")
-      .replace(/^-+|-+$/g, "")
-      .slice(0, 60) || "canvas";
+    // 2026-11-20-003：slug 一律复用 server/创作画布.mjs 的 slugifyTitle（单一事实源）。
+    // 历史缺陷：本文件曾另写 canvasSlugify（小写化 + 只留 [\p{L}\p{N}_-]），与 server 的
+    // 「保大小写 + 只折叠标点」不一致——同一标题推出两个 slug，生成两张幽灵画布。
+    // 取 slugifyTitle 必须走下面工具里已 `await import` 的模块对象，不能静态 import（会成环）。
+    const canvasSlugify = (cvs, title) => {
+      const slug = typeof cvs?.slugifyTitle === "function" ? cvs.slugifyTitle(title) : "";
+      return slug || (String(title || "").trim().replace(/\s+/g, "-").slice(0, 60) || "canvas");
+    };
 
     const canvasReadTool = defineTool({
       name: "canvas_read",
@@ -4646,7 +4649,13 @@ execute: async (_toolCallId, params, signal) => {
           const ws = String(params.workspace || entry.workspace || getWorkspace());
           const ctx = activeWriteContext("canvas_write");
           const action = String(params.action || "");
-          const slug = String(params.slug || "").trim() || canvasSlugify(params.title);
+          // 2026-11-20-003：slug 优先级 = 显式入参 > 会话绑定的当前画布 > 标题推导。
+          // 会话绑定是「理解出入」的正解：用户在哪个画布标签上说话，agent 就改哪个画布。
+          // create_canvas 例外——它要新建，不能沿用当前画布 slug。
+          const boundCanvas = String(entry.task?.creativeCanvas || "").trim();
+          const slug = String(params.slug || "").trim()
+            || (action !== "create_canvas" && boundCanvas)
+            || canvasSlugify(cvs, params.title);
           const parse = (value, fallback) => {
             if (value === undefined || value === null || value === "") return fallback;
             try { return JSON.parse(String(value)); } catch { throw Object.assign(new Error("JSON 参数解析失败"), { code: "CANVAS_INVALID" }); }
@@ -4660,12 +4669,26 @@ execute: async (_toolCallId, params, signal) => {
           });
           if (action === "create_canvas") {
             if (!String(params.title || "").trim()) return { content: [{ type: "text", text: "create_canvas 需要 title" }], details: { code: "CANVAS_INVALID" } };
-            const created = cvs.createCanvas(ws, { slug, title: String(params.title).trim(), kind: params.kind === "deck" ? "deck" : "board", actor: "agent" });            writeEvent("canvas_created", { slug: created.slug, title: String(params.title).trim(), kind: params.kind === "deck" ? "deck" : "board", workspace: ws, actor: "agent", runId: ctx.runId || "" });
+            const canvasTitle = String(params.title).trim();
+            const canvasKind = params.kind === "deck" ? "deck" : "board";
+            // 2026-11-20-003：同名画布已存在时**幂等复用**，不再抛错让 agent 换个 slug 重试
+            // （那正是「同一标题两张画布」的成因）。明确告诉模型它拿到的是既有画布。
+            const existed = cvs.listCanvases(ws).canvases.find((item) => item.slug === slug) || null;
+            if (existed) {
+              return {
+                content: [{ type: "text", text: `画布「${existed.title || slug}」已存在（slug=${slug}，${existed.boards} 块板），沿用该画布。用 add_board 加板，patch_board 写内容。` }],
+                details: { slug, reused: true, boards: existed.boards },
+              };
+            }
+            const created = cvs.createCanvas(ws, { slug, title: canvasTitle, kind: canvasKind, actor: "agent" });
+            writeEvent("canvas_created", { slug: created.slug, title: canvasTitle, kind: canvasKind, workspace: ws, actor: "agent", runId: ctx.runId || "" });
             writeEvent("canvas_changed", { slug: created.slug, action: "create_canvas", scope: "canvas", boardPath: "", changedPaths: ["canvas.json"], revision: 1, actor: "agent", runId: ctx.runId || "", workspace: ws });
-            return { content: [{ type: "text", text: `已创建创作画布「${params.title}」（${created.slug}）。可用 add_board 加板，patch_board 写内容。` }], details: { slug: created.slug, path: created.path } };
+            return { content: [{ type: "text", text: `已创建创作画布「${canvasTitle}」（${created.slug}）。可用 add_board 加板，patch_board 写内容。` }], details: { slug: created.slug, path: created.path } };
           }
           if (action === "add_board") {
-            const layout = parse(params.layout, { x: 0, y: 0, w: 1280, h: 720 });
+            // 2026-11-20-003：缺省不要再塞 {x:0,y:0}。旧值让每块新板都压在首板上（多板叠加事故）。
+            // 缺省只给尺寸，坐标交给 createBoard/writeBoard 的落位逻辑统一决定。
+            const layout = parse(params.layout, { w: 1280, h: 720 });
             const created = cvs.createBoard(ws, slug, {
               path: params.board,
               title: String(params.title || "画板"),
@@ -4815,7 +4838,7 @@ execute: async (_toolCallId, params, signal) => {
             entry, tool: "canvas_import", input: sourcePath,
             runId: ctx.runId, threadId: ctx.threadId, workspace: ctx.workspace, emit: writeEvent,
           });
-          const slug = String(params.slug || "").trim() || canvasSlugify(path.basename(sourcePath));
+          const slug = String(params.slug || "").trim() || canvasSlugify(cvs, path.basename(sourcePath));
           const imported = cvs.importCanvas(ws, { sourcePath, slug, title: String(params.title || path.basename(sourcePath)), actor: "agent" });
           writeEvent("canvas_created", { slug, title: String(params.title || path.basename(sourcePath)), kind: "board", workspace: ws, actor: "agent", runId: ctx.runId || "" });
           writeEvent("canvas_changed", { slug, action: "import", scope: "canvas", boardPath: "", changedPaths: ["canvas.json"], revision: 1, actor: "agent", runId: ctx.runId || "", workspace: ws });

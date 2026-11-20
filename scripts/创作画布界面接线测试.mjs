@@ -54,6 +54,28 @@ test("标签 id：同一工作区+slug 稳定，换工作区或换 slug 不冲�
   assert.equal(模型.workspaceKey(""), "", "空工作区的身份键为空");
 });
 
+test("标签 id 单一事实源：画布状态.js 与 画布模型.js 输出一致，且跨工作区不撞 id", () => {
+  const 状态 = read("client/src/画布状态.js");
+  // 状态.js 必须 import 模型层的 workspaceKey，而不是自带一份「只取末两段」的私有算法。
+  assert.match(状态, /import \{ workspaceKey \} from "\.\/画布\/画布模型\.js"/, "画布状态.js 必须复用模型层 workspaceKey（单一事实源）");
+  assert.doesNotMatch(状态, /slice\(-2\)/, "画布状态.js 不得再用「只取末两段」的私有工作区键算法");
+
+  // 事故回归：D:\\前端\\a\\project 与 E:\\后端\\a\\project 曾被算成同一个键 a-project。
+  const 甲 = 模型.designTabId({ workspace: "D:\\前端\\a\\project", slug: "汇报" });
+  const 乙 = 模型.designTabId({ workspace: "E:\\后端\\a\\project", slug: "汇报" });
+  assert.notEqual(甲, 乙, "末两段相同的不同工作区不得共用标签 id（否则画布标签互相顶替）");
+});
+
+test("隐藏画布不得抢键盘：统一可见性判据覆盖 visibility:hidden", () => {
+  assert.match(画布源码, /function 画布可见\(/, "必须有统一的画布可见性判据");
+  assert.match(画布源码, /getClientRects\(\)\.length === 0/, "必须用 getClientRects 判「没有盒子」（display:none）");
+  assert.match(画布源码, /checkVisibility/, "必须叠 checkVisibility 挡住 visibility:hidden（地图模块遮罩形态）");
+  // 两处键盘入口都必须走同一判据，不能再各写一份 offsetParent 判断。
+  const 键处 = 画布源码.match(/if \(!画布可见\([^)]*\)\) return/g) || [];
+  assert.ok(键处.length >= 2, `Ctrl/Cmd+S 与主快捷键都必须走 画布可见（当前 ${键处.length} 处）`);
+  assert.doesNotMatch(画布源码, /面板\.offsetParent === null\) return;/, "Ctrl+S 不得再用 offsetParent 单判据");
+});
+
 test("板归一化：类型白名单、尺寸钳制、id 去重、文本上限", () => {
   const 板 = 模型.normalizeBoard({
     w: 99999,
