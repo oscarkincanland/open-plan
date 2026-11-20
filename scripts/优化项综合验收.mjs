@@ -140,28 +140,47 @@ console.log("\n▶ U4 bash 命令门禁统一事件");
 // ---------------- U5 内核侧车 ----------------
 console.log("\n▶ U5 内核侧车");
 {
-  const { BashSidecarManager, getBashSidecar } = await import("../server/内核侧车.mjs");
-  await test("侧车真实执行命令并返回结构化结果", async () => {
+  const { BashSidecarManager, getBashSidecar, createSidecarBashOperations } = await import("../server/内核侧车.mjs");
+  const { createLocalBashOperations } = await import("@earendil-works/pi-coding-agent");
+  const localBash = createLocalBashOperations();
+  const execVia = (manager) => createSidecarBashOperations(manager, localBash.exec.bind(localBash)).exec;
+  await test("侧车委托 localBash：输出经 onData 回放、exitCode=0", async () => {
     const manager = new BashSidecarManager();
-    const result = await manager.execute("echo sidecar-ok", { timeoutMs: 30000 });
-    assert.ok(result.stdout.includes("sidecar-ok"), `stdout=${result.stdout.slice(0, 100)}`);
-    assert.equal(result.code, 0);
-    assert.equal(result.killed, false);
-    assert.ok(typeof result.ms === "number");
+    let text = "";
+    const result = await execVia(manager)("echo sidecar-ok", process.cwd(), { onData: (chunk) => { text += chunk.toString(); } });
+    assert.ok(text.includes("sidecar-ok"), `stdout=${text.slice(0, 100)}`);
+    assert.equal(result.exitCode, 0);
+    assert.ok(manager.snapshot().bytes >= text.length);
   });
   await test("侧车统计：total/failed 正确累计", async () => {
     const manager = new BashSidecarManager();
-    await manager.execute("echo a", { timeoutMs: 30000 });
-    await manager.execute("exit /b 3", { timeoutMs: 30000 });
+    const exec = execVia(manager);
+    await exec("node -e \"process.exit(0)\"", process.cwd(), {});
+    const failed = await exec("node -e \"process.exit(3)\"", process.cwd(), {});
+    assert.equal(failed.exitCode, 3);
     const snap = manager.snapshot();
     assert.equal(snap.total, 2);
     assert.equal(snap.failed, 1);
+    assert.equal(snap.active, 0);
   });
-  await test("侧车超时：强杀并标记 killed", async () => {
+  await test("侧车超时：委托 localBash 抛 timeout 并计数", async () => {
     const manager = new BashSidecarManager();
-    const result = await manager.execute("ping -n 5 127.0.0.1", { timeoutMs: 1500 });
-    assert.equal(result.killed, true);
+    await assert.rejects(
+      () => execVia(manager)("node -e \"setTimeout(()=>{}, 3000)\"", process.cwd(), { timeout: 1 }),
+      /timeout/i,
+    );
     assert.equal(manager.snapshot().timeout, 1);
+    assert.equal(manager.snapshot().active, 0);
+  });
+  await test("侧车 abort：已取消信号直接拒绝", async () => {
+    const manager = new BashSidecarManager();
+    const controller = new AbortController();
+    controller.abort();
+    await assert.rejects(
+      () => execVia(manager)("echo never", process.cwd(), { signal: controller.signal }),
+      /aborted/i,
+    );
+    assert.equal(manager.snapshot().aborted, 1);
   });
   await test("共享实例：getBashSidecar 返回同一对象", () => {
     assert.equal(getBashSidecar(), getBashSidecar());

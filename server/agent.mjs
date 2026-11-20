@@ -26,7 +26,7 @@ import { 工具输出分片, 工具输出帧上限 } from "./流连接.mjs";
 import { canonicalFromEnvelope } from "./事件规范化.mjs";
 import { RUN_RECORDED_TYPES } from "./事件注册表.mjs";
 import { isToolGateRejection } from "./pi-extensions/工作台把关.mjs";
-import { getBashSidecar } from "./内核侧车.mjs";
+import { createSidecarBashOperations, getBashSidecar } from "./内核侧车.mjs";
 import { AGENT_DIR, PROJECT_DIR, WORKSPACE_DIR, OFFICECLI, getWorkspace, normalizeWorkspace, isInside } from "./workspace.mjs";
 import {
   TURN_PROGRESS_INTERVAL,
@@ -1826,6 +1826,9 @@ class AgentManager extends EventEmitter {
     // 这里与探测端共用同一个解析结果，保证"探测说可用"与"实际执行"是同一个 shell。
     const bashShell = resolveBashShell().shell;
     const localBash = createLocalBashOperations(bashShell ? { shellPath: bashShell } : {});
+    // 2026-11-20（计划 2026-11-20-002）：侧车只做并发门 + 统计，执行委托 localBash，
+    // 完整继承 SDK BashOperations 契约（onData(Buffer) / timeout 秒 / AbortSignal / 进程树）。
+    const sidecarBash = createSidecarBashOperations(getBashSidecar(), localBash.exec.bind(localBash));
     // 写锁只覆盖单次工具调用：长任务整轮持锁会把并发 Run 全部挡在门外。
     // 路径级锁用于地图项目等明确目录；bash 按命令推导真实目标（见 bash写锁.mjs），
     // 避免两个任务在同一个工作区里因为「另一个任务写了无关文件」互相阻塞。
@@ -1941,7 +1944,7 @@ class AgentManager extends EventEmitter {
             }
           } catch {}
           const readonlyBash = isReadonlyBash(effectiveCommand);
-          const backgroundEnabled = RUNTIME_FLAGS.backgroundJobs && !RUNTIME_FLAGS.piBashSidecar;
+          const backgroundEnabled = RUNTIME_FLAGS.backgroundJobs;
           const job = backgroundEnabled
             ? createJob({
                 runId: ctx.runId,
@@ -1965,7 +1968,7 @@ class AgentManager extends EventEmitter {
               }
             : normalizeBashOptions(options);
           const runBash = async () => RUNTIME_FLAGS.piBashSidecar
-            ? await getBashSidecar().execute(effectiveCommand, { cwd: cwd || ctx.workspace })
+            ? await sidecarBash.exec(effectiveCommand, cwd || ctx.workspace, execOptions)
             : await localBash.exec(effectiveCommand, cwd, execOptions);
           if (job && options?.signal) {
             options.signal.addEventListener("abort", () => {
