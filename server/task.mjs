@@ -23,8 +23,6 @@ const READ_ONLY_TOOLS = Object.freeze([
   // 2026-11-19-001 A：环境探针只读、不联网，三种模式都可用来确认真实能力边界。
   "env_probe",
   "web_search", "web_fetch",
-  // CAD 读取（cadAgent 开关，默认关）：Chat/Office 只读查看图纸，不声明修改工具。
-  ...(RUNTIME_FLAGS.cadAgent ? ["cad_read"] : []),
 ]);
 // Office 模式专注文档处理，不暴露地图工具（地图能力只在 Work 出现）。
 const OFFICE_TOOLS = Object.freeze([
@@ -60,12 +58,6 @@ const AGENT_TOOLS = Object.freeze([
   "team_spawn", "team_send", "team_wait", "team_list", "team_task",
   // 场景化分析模板（确定性编排，产出图层统计 + Word 报告；由 OAW_MAP_TEMPLATES 控制启用）
   "map_template",
-  // CAD 白名单修改（cadAgent 开关，默认关）：仅 Work；落盘走统一审批与写入通道。
-  ...(RUNTIME_FLAGS.cadAgent ? ["cad_edit"] : []),
-  // 创作画布（creativeCanvas 开关，默认关）：仅 Work；写 designs/<slug>，删除/导入/导出走审批。
-  ...(RUNTIME_FLAGS.creativeCanvas
-    ? ["canvas_read", "canvas_write", "canvas_delete", "canvas_import", "canvas_export"]
-    : []),
   "browser_open", "browser_snapshot", "browser_click", "browser_type", "browser_press", "browser_scroll", "browser_screenshot", "browser_tabs", "browser_back", "browser_close",
   "browser_wait_for", "browser_act", "browser_extract", "browser_select_option",
 ]);
@@ -162,18 +154,39 @@ export function modeDescription(mode) {
 
 export function toolPolicyForMode(mode) {
   const normalized = normalizeTaskMode(mode);
-  const tools = normalized === "chat"
+  const base = normalized === "chat"
     ? READ_ONLY_TOOLS
     : normalized === "office"
       ? OFFICE_TOOLS
       : normalized === "review"
         ? REVIEW_TOOLS
       : AGENT_TOOLS;
+  // flag 门控工具在调用期求值（2026-11-19-002 阶段1）：运行开关热更后，新任务创建
+  // 即拿到新白名单；集合成员与原「模块加载期展开」逐字一致，仅求值时机变化。
+  // 静态基座（上面四个常量）不再内嵌条件展开，避免模块加载期固化开关值。
+  const tools = [
+    ...base,
+    // CAD 读取（cadAgent 开关）：Chat/Office/Work 只读查看图纸；Review 只读不提供。
+    ...((normalized !== "review") && RUNTIME_FLAGS.cadAgent ? ["cad_read"] : []),
+    // CAD 白名单修改（cadAgent 开关）：仅 Work；落盘走统一审批与写入通道。
+    ...(normalized === "agent" && RUNTIME_FLAGS.cadAgent ? ["cad_edit"] : []),
+    // 创作画布（creativeCanvas 开关）：仅 Work；写 designs/<slug>，删除/导入/导出走审批。
+    ...(normalized === "agent" && RUNTIME_FLAGS.creativeCanvas
+      ? ["canvas_read", "canvas_write", "canvas_delete", "canvas_import", "canvas_export"]
+      : []),
+    // 图表工作台（chartWorkbench 开关，ADR 0043 起默认开）：仅 Work；写 charts/<slug>，
+    // 读/写/改数据默认 allow，删除/导出走审批（对齐 canvas_* 审批边界）。
+    ...(normalized === "agent" && RUNTIME_FLAGS.chartWorkbench
+      ? ["chart_read", "chart_write", "chart_set_data", "chart_export", "chart_delete",
+         "board_read", "board_write", "board_export", "board_delete",
+         "data_read", "data_write", "data_delete"]
+      : []),
+  ];
   return {
     mode: normalized,
     label: modeLabel(normalized),
     description: modeDescription(normalized),
-    tools: [...tools],
+    tools,
   };
 }
 
@@ -529,6 +542,17 @@ export function planTaskCapabilities({ text = "", task = {}, references = [], at
       reason: "可编辑设计画布：画板/文本/形状/SVG 对象，支持 SVG/PNG/PDF/PPTX 导出",
     });
   }
+  // 图表工作台能力（chartWorkbench 开关，ADR 0041）：仅 Work 声明；关闭时工具白名单里也没有。
+  if (RUNTIME_FLAGS.chartWorkbench && mode === "agent") {
+    capabilities.push({
+      id: "chartWorkbench",
+      label: "图表工作台",
+      status: "available",
+      required: false,
+      provider: "native",
+      reason: "数据表 + ECharts 交互图表 + 展板：agent 可读写数据/建图/改图，导出与上画布分阶段交付",
+    });
+  }
   // CAD 能力（cadAgent 开关，默认关）：关闭时不声明，编排/遥测与基线一致。
   // cad 恒 preferred（解析内置于工作台，无外部二进制）；cad_dwg 的实际可用性取决于
   // 外部转换工具（ODA/LibreDWG），计划期不做同步探测，以 cad_read/cad_edit 返回为准。
@@ -591,6 +615,9 @@ export function createTaskEnvelope(input = {}) {
     recoveryAction: input.recoveryAction || null,
     projectId: input.projectId || null,
     mapProject: input.mapProject || null,
+    // 2026-11-20-003：当前创作画布 slug（与 mapProject 同款会话绑定）。
+    // 事故背景：agent 侧只有 canvas_read 列全部画布、靠标题猜 slug，「画布理解出入」由此而来。
+    creativeCanvas: input.creativeCanvas || null,
     agentProfile: input.agentProfile || "通用 Agent",
     projectSettings: input.projectSettings || null,
     profilePolicy: input.profilePolicy || input.projectSettings?.profilePolicy || null,
@@ -623,12 +650,34 @@ export function taskSummary(task) {
     task.workflowId ? `工作流：${task.workflowId}` : "",
     task.currentFile ? `当前文件：${task.currentFile}` : "",
     task.mapProject ? `当前地图项目：${task.mapProject}` : "",
+    task.creativeCanvas ? `当前创作画布：${task.creativeCanvas}（canvas_* 工具的缺省 slug；用户已显式指定时以其为准）` : "",
     mapCapabilityHint(task),
+    canvasCapabilityHint(task),
     officeWritingHint(task),
     task.references?.length ? `引用：${task.references.length} 项` : "",
     task.teamIntent === "required" ? "团队：本轮必须使用专家团队（/team）" : "",
     task.mode === "chat" ? "边界：只读检索，不修改文件。" : "边界：按任务执行工具，面向用户直接给出结论；过程与产物详情留在任务记录中，按需说明。",
   ].filter(Boolean).join("\n");
+}
+
+/**
+ * 创作画布能力提示（2026-11-20-003）。
+ *
+ * 只在 Work 且开关打开、且本轮能力计划声明了 canvas 时注入——和 mapCapabilityHint 同一口径。
+ * 目的：让 agent 知道「画布 slug 必须来自 canvas_read 或任务信封的当前创作画布」，
+ * 而不是拿标题自己拼一个（历史缺陷：拼出来的 slug 与 server 规则不同，会另建一张画布）。
+ */
+function canvasCapabilityHint(task = {}) {
+  const plan = task.capabilityPlan;
+  const declared = Array.isArray(plan?.capabilities)
+    ? plan.capabilities.some((item) => item?.id === "canvas")
+    : String(plan?.routing?.canvas || "") === "read_write";
+  if (!declared) return "";
+  return [
+    "创作画布能力（Work）：可读写 designs/<slug>/project/ 下的画布；canvas_read 读、canvas_write 写、canvas_delete/import/export 需审批。",
+    "slug 一律以 canvas_read 的返回或任务信封「当前创作画布」为准；**不要**用标题自己拼 slug。",
+    "新增板块用 add_board，服务端会自动避开已有板的重叠（layout 只当意图坐标）。",
+  ].join("\n");
 }
 
 /**

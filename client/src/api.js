@@ -631,6 +631,10 @@ export const mapRebuild = (name, layerIds) =>
 export const mapSettings = () => api("/api/map/settings");
 export const mapSettingsSave = (basemaps) =>
   api("/api/map/settings", { method: "POST", body: JSON.stringify({ basemaps }) });
+// 运行开关设置页（2026-11-19-002 阶段3）：GET 快照+来源+白名单；POST 切换（client=发起页标识，供跨标签页事件投递）。
+export const runtimeFlagsGet = () => api("/api/runtime-flags");
+export const runtimeFlagsSave = (flags, client) =>
+  api("/api/runtime-flags", { method: "POST", body: JSON.stringify({ flags, client }) });
 export const mapDeleteLayer = (name, layerId) =>
   api("/api/map/layer/delete", { method: "POST", body: JSON.stringify({ name, layerId }) });
 export const mapGetLayer = (name, layerId) =>

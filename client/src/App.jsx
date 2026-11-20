@@ -1,4 +1,4 @@
-﻿import React, { lazy, Suspense, useState, useCallback, useEffect, useRef } from "react";
+import React, { lazy, Suspense, useState, useCallback, useEffect, useRef } from "react";
 import SessionSidebar from "./components/SessionSidebar.jsx";
 import ChatPanel, { normalizeHistoryMessages } from "./components/ChatPanel.jsx";
 import { mergeRunSummaries } from "./运行展示投影.js";
@@ -47,7 +47,7 @@ import { mergeMapContext, normalizeMapView } from "./地图/地图上下文.js";
 import { resolveMapPreviewAction } from "./地图/预览策略.js";
 import FeedbackHost, { notifyError, askConfirm } from "./components/Feedback.jsx";
 import 提示气泡 from "./components/提示气泡.jsx";
-import { initRuntimeFlags, flag, flagsReady } from "./运行开关.js";
+import { initRuntimeFlags, flag, flagsReady, applyRuntimeFlagsSnapshot, subscribeRuntimeFlags } from "./运行开关.js";
 import { watchBuildChange } from "./构建版本.js";
 
 function historyReferences(text = "") {
@@ -518,6 +518,14 @@ export default function App() {
   const objectsOpen = canvasTabs.some((tab) => tab.kind === "objects");
   const workflowsOpen = canvasTabs.some((tab) => tab.kind === "workflows");
   const mapPreviewTab = canvasTabs.find((tab) => tab.kind === "mapPreview") || null;
+  // 2026-11-20-003：当前激活的创作画布 slug（类比 mapProject）。供任务信封下发，
+  // 让 agent 不必靠标题猜 slug。画布槽收起/激活的不是 design 标签时给 null。
+  const boundCanvasSlug = (() => {
+    const tab = canvasTabs.find((item) => item.id === canvasActiveId);
+    if (!tab || tab.kind !== "design") return null;
+    const slug = String(tab.payload?.slug || "").trim();
+    return slug || null;
+  })();
   // 地图文件（agent 写入/用户保存）变更时递增；只影响预览刷新，不重挂 MapViewer。
   const [mapPreviewRevision, setMapPreviewRevision] = useState(0);
   // 创作画布实时：按 slug 保存增量刷新信息与 Agent 活动（不再用全局标量）。
@@ -598,6 +606,11 @@ export default function App() {
       setFlagsTick((value) => value + 1);
     });
   }, []);
+
+  // 运行开关热更（2026-11-19-002）：设置页保存 / 其他标签页切换后，事件流携全量快照
+  // 调 applyRuntimeFlagsSnapshot 替换（见 handlePayload 的 runtime_flags_changed 分支），
+  // 这里订阅版本号触发重渲染，下游 flag() 内联读取自然吃到新值。
+  useEffect(() => subscribeRuntimeFlags(() => setFlagsTick((value) => value + 1)), []);
 
   useEffect(() => {
     canvasTabsRef.current = canvasTabs;
@@ -2837,8 +2850,10 @@ export default function App() {
         mapBridgeRef.current?.onFileChanged?.(changed);
       }}
       onMapAction={(action) => {
-        // 创建即交付（2026-11-11-004 §3.1 / ADR-0038）：agent 新建地图画布后，
+        // 创建即交付（2026-11-11-004 §3.1 / ADR-0038）：agent 新建**地图项目**后，
         // 自动绑定当前会话并被动打开地图预览；绑定失败不打断 Run（可手动切换）。
+        // 2026-11-20-003 术语订正：这里说的是「地图项目」（maps/<project>/），
+        // 与 §8.4「创作画布」（designs/<slug>/）是两件事，旧注释写成「地图画布」会误导人。
         if (action?.action === "project_created" && String(action.project || "")) {
           const sid = currentSessionId || "";
           const matchesSession = sid && (!action.sessionId || String(action.sessionId) === String(sid));
@@ -2879,6 +2894,9 @@ export default function App() {
        currentDoc={activeModule === "map" ? null : current?.name}
        mapContext={boundMapProject ? currentMapContext : null}
        mapProject={boundMapProject || null}
+       // 2026-11-20-003：当前创作画布 slug 随任务下发（与 mapProject 同款会话绑定）。
+       // 地图模块遮住画布槽时画布不可操作，不能把隐藏画布当上下文。
+       creativeCanvas={activeModule === "map" ? null : boundCanvasSlug}
       models={models}
       defaultModel={defaultModel}
       onModelChange={setSelectedModel}

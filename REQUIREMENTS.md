@@ -509,6 +509,25 @@ Office 文档、AI Agent 协作、对话流、知识库、地图/GIS、模板库
 - 展板组装与导出（阶段 2）、SVG 上板与技能收编（阶段 3）按分期验收。
 - 关闭 `OAW_CHART_WORKBENCH=0` 后工具、能力声明全部不可用（基线守护）。
 
+### R19 功能开关设置
+
+> 依据：[方案 2026-11-19-002（已确认）](docs/plans/2026-11-19-002-运行开关设置页与热更方案.md)、[ADR 0042](docs/决策记录/0042-运行开关热更与设置页.md)。
+
+**需求**
+
+- 设置面板新增「功能开关」分区：只暴露用户可感知的功能开关（服务端 `USER_EDITABLE_FLAGS` 白名单为唯一事实源，含常用/高级分组、一句话说明、护栏 `confirmOnDisable`、反向语义 `reverse`、重启生效 `restartRequired` 元数据）；数值调参（心跳/阈值/字节上限）与域名白名单不进设置页。
+- 切换即热更：POST `/api/runtime-flags` 原子写盘（merge 保留未知键）→ `reloadRuntimeFlags()` 重建快照 → 无需重启即时生效；`dataAdapters` 等模块级注册项标注「重启后生效」。
+- 来源冲突提示：每行展示来源徽标（默认 / 配置文件 / 环境变量）；被环境变量接管的开关锁定不可切换并提示「环境变量接管，修改不生效」（env 优先级语义不变）。
+- 跨标签页同步：保存后服务端经 `runtime_flags_changed` 事件（persist 落盘、携带发起页 clientId）广播全量生效快照，同 client 其他标签页不刷新即更新；新开页面经 `/api/status` 全量拉取兜底。
+- 护栏与族总开关（`teamGuard`/`teamRequiredEntry`/`browserUrlGuard`/`runBudgetUnlimited`/`qoderAlign`/`harnessAlign`/`browserAtomic`）关闭前需应用内二次确认。
+- 白名单外键 / 非布尔值 → 400；写盘失败 → 500 且快照不变、不广播；配置文件缺失/损坏回落代码默认值。
+
+**验收**
+
+- `test:flags-e2e`（隔离实例 + playwright）：分区渲染按组计数、切换即生效、跨标签页同步、env 接管锁定、restartRequired 徽标、护栏二次确认、重启持久化恢复、坏路径 400/500、JSON 容错、无错误边界（判据 1–10）。
+- `scripts/运行开关热更测试.mjs`：reload 管道、env 优先、白名单/加载期求值点函数化后集合不变、创建时快照项运行中稳定。
+- `scripts/运行开关API契约测试.mjs`：GET/POST 契约、envLocked、写盘失败、事件全量快照与 clientId。
+- `test:capability-contract`、`test:gis-flags`、`test:runtime-flags-file` 守护既有语义不回退。
 
 ## 5. 非功能需求
 
@@ -571,6 +590,7 @@ Office 文档、AI Agent 协作、对话流、知识库、地图/GIS、模板库
 | R15 供应商/配置 | `server/供应商目录.mjs`、`Pi配置管理.mjs`、`供应商库.jsx` | `test:provider-catalog`、`test:pi-config-api` |
 | R16 系统集成 | `server/内置浏览器.mjs`、`联网搜索.mjs`、`client/src/长连接预算.js` | `test:browser`、`test:search`、`test:stream-budget` |
 | R17 创作画布 | `server/创作画布.mjs`、`server/创作画布导出.mjs`、`server/agent.mjs`、`server/task.mjs`、`client/src/components/创作画布.jsx`、`创作画布导出视图.jsx`、`画布状态.js`、`引用标记.js`、`server/context.mjs` | `test:canvas-model`、`test:canvas-export`、`test:canvas-ui`、`test:ref-parser`、`test:capability-contract`、`test:event-payload` |
+| R19 功能开关设置 | `server/运行开关.mjs`、`server/index.mjs`、`server/事件注册表.mjs`、`server/task.mjs`、`server/workspace.mjs`、`server/context.mjs`、`client/src/运行开关.js`、`client/src/api.js`、`client/src/components/SettingsPanel.jsx`、`client/src/App.jsx`、`client/src/components/ChatPanel.jsx` | `test:flags-e2e`、`scripts/运行开关热更测试.mjs`、`scripts/运行开关API契约测试.mjs`、`test:capability-contract`、`test:gis-flags`、`test:runtime-flags-file`、`test:event-registry`、`test:ui-smoke` |
 
 ## 10. 需求变更记录
 
@@ -583,3 +603,4 @@ Office 文档、AI Agent 协作、对话流、知识库、地图/GIS、模板库
 | 2026-11-11 | R17 修订 Agent 编辑联动标识：活动持续整轮、全局流单一事实源、Run 终态权威收口；补自动定位标签与视口跟随（[计划 2026-11-11-009](docs/plans/2026-11-11-009-Agent画布编辑联动标识修复与强化计划.md)） | 缺陷修复（标识亚秒级不可见、结束后残留）；验收口径（R17）修订；`test:canvas-ui` 补两条回归 |
 | 2026-11-11 | R13 产物视图收敛（画布内部文件/deleted 不进产物与送检）；R10 map_export 越界校验改 outDir 基准；R17 地图模式画布活动 pill 与新建画布自动切换；模型选择器紧凑化与新会话默认模型（[计划 2026-11-11-010](docs/plans/2026-11-11-010-五项体验修复计划.md)） | 验收口径（R10/R13/R17）修订；`test:run-attribution`/`test:map-chat`/`test:map-export-executor` 补用例 |
 | 2026-11-11 | R10 补地图项目画布联动（面板自动切换 + 地图写工具活动 pill）；R17 活动 pill 修正为双态（地图项目态优先就地切项目/创作画布态退出开画布）（[计划 2026-11-11-012](docs/plans/2026-11-11-012-地图项目画布联动修正计划.md)，原编号 011 与工作区开始页计划冲突改号） | 验收口径（R10/R17）修订；`test:map-chat` 补 §4.6 七条断言；`test:motion` 误伤判定改按选择器 token 精确豁免 |
+| 2026-11-19 | 新增 R19 功能开关设置：设置页暴露用户可感知开关（USER_EDITABLE_FLAGS 白名单）+ 热更（GET/POST /api/runtime-flags）+ 来源冲突提示 + 护栏二次确认 + 跨标签页同步（[方案 2026-11-19-002](docs/plans/2026-11-19-002-运行开关设置页与热更方案.md)）；新增 ADR-0042 | 产品范围（新增 R19）；追踪矩阵新增 R19 行；新增 `test:flags-e2e`/热更测试/API 契约测试 |

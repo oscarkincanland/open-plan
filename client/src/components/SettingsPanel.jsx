@@ -4,7 +4,8 @@ import 模型设置页 from "./模型设置页.jsx";
 import { useTheme, SKINS } from "../theme.jsx";
 import 跑马灯文本 from "./跑马灯文本.jsx";
 import { ACTIVITY_DISPLAY_OPTIONS, ANSWER_DETAIL_OPTIONS, MARQUEE_COLORS, MARQUEE_SPEEDS, MARQUEE_STYLES, MOTION_LEVELS, PREVIEW_AUTO_OPEN_OPTIONS, useAppearance, useAppearanceSetter } from "../界面外观.js";
-import { agentDiagnostics, agentNetworkSettings, agentNetworkSettingsSave, archiveProject, archiveSession, archiveSessions, classifyProjects, createProject, createWorkspaceFolder, deleteSession, deleteSessions, getPermissionRules, listSessions, mapSettings, mapSettingsSave, pinProject, pickWorkspace, removePermissionRule, searchSettings, searchSettingsSave, searchSettingsTest, updateProject, updateProjectSettings } from "../api.js";
+import { agentDiagnostics, agentNetworkSettings, agentNetworkSettingsSave, archiveProject, archiveSession, archiveSessions, classifyProjects, createProject, createWorkspaceFolder, deleteSession, deleteSessions, getClientId, getPermissionRules, listSessions, mapSettings, mapSettingsSave, pinProject, pickWorkspace, removePermissionRule, runtimeFlagsGet, runtimeFlagsSave, searchSettings, searchSettingsSave, searchSettingsTest, updateProject, updateProjectSettings } from "../api.js";
+import { useRuntimeFlagsVersion } from "../运行开关.js";
 import { notifyError, askConfirm } from "./Feedback.jsx";
 
 /**
@@ -80,6 +81,13 @@ const SETTINGS_NAV = [
     ],
   },
   {
+    id: "flags",
+    label: "功能开关",
+    items: [
+      ["flags", "功能开关", "layers"],
+    ],
+  },
+  {
     id: "advanced",
     label: "高级",
     items: [
@@ -87,6 +95,111 @@ const SETTINGS_NAV = [
     ],
   },
 ];
+
+/**
+ * 功能开关分区（2026-11-19-002 阶段3）：运行开关热更设置页。
+ * 服务端 USER_EDITABLE_FLAGS 是唯一事实源（白名单/分组/元数据），本组件只渲染与切换。
+ * 切换即 POST 热更（无需重启）；被环境变量接管的键锁定并标注；
+ * 跨标签页经 runtime_flags_changed 事件 + useRuntimeFlagsVersion 同步。
+ */
+function FlagsSection() {
+  const flagsVersion = useRuntimeFlagsVersion();
+  const [draft, setDraft] = useState({ flags: {}, sources: {}, editable: [] });
+  const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [saving, setSaving] = useState({});
+
+  const load = useCallback(async () => {
+    try {
+      const data = await runtimeFlagsGet();
+      setDraft({
+        flags: data?.flags && typeof data.flags === "object" ? data.flags : {},
+        sources: data?.sources && typeof data.sources === "object" ? data.sources : {},
+        editable: Array.isArray(data?.editable) ? data.editable : [],
+      });
+    } catch (error) {
+      notifyError(`功能开关加载失败：${error?.message || error}`);
+    }
+  }, []);
+
+  useEffect(() => { void load(); }, [load]);
+  // 版本号变化 = 自己 POST 或其他标签页热更，回读一次保持分区与服务端一致（自愈）。
+  useEffect(() => { void load(); }, [flagsVersion, load]);
+
+  const toggleFlag = async (item, next) => {
+    if (saving[item.key]) return;
+    // 护栏/族总开关关闭前二次确认（拍板点1-A）
+    if (next === false && item.confirmOnDisable) {
+      const proceed = await askConfirm(`确认关闭「${item.label}」？${item.description}。关闭后立即生效，可随时在此重新打开。`);
+      if (!proceed) return;
+    }
+    setSaving((prev) => ({ ...prev, [item.key]: true }));
+    try {
+      // client=发起页 clientId：服务端广播 runtime_flags_changed 时按 clientId 投递，
+      // 同一 client 的其他标签页（共享 localStorage）实时收到并刷新。
+      await runtimeFlagsSave({ [item.key]: next }, getClientId());
+    } catch (error) {
+      notifyError(`「${item.label}」切换失败：${error?.message || error}`);
+    } finally {
+      setSaving((prev) => { const nextSaving = { ...prev }; delete nextSaving[item.key]; return nextSaving; });
+    }
+  };
+
+  const sourceBadge = (key) => {
+    const source = draft.sources[key] || "default";
+    if (source === "env") return { text: "环境变量接管", cls: "sp-flag-badge env", title: "环境变量优先级最高，此处修改不生效" };
+    if (source === "file") return { text: "配置文件", cls: "sp-flag-badge file", title: "" };
+    return { text: "默认", cls: "sp-flag-badge", title: "" };
+  };
+
+  const renderRow = (item) => {
+    const locked = (draft.sources[item.key] || "default") === "env";
+    const checked = draft.flags[item.key] === true;
+    const badge = sourceBadge(item.key);
+    return (
+      <div className={`sp-row sp-flag-row${locked ? " locked" : ""}`} key={item.key} data-flag-key={item.key}>
+        <div className="sp-flag-text">
+          <span className="sp-label">
+            {item.label}
+            {item.reverse ? <em className="sp-flag-tag reverse" title="反向开关：开启 = 降级 / 去能力">反向</em> : null}
+            {item.restartRequired ? <em className="sp-flag-tag restart" title="模块级注册，写盘生效但需重启服务">重启后生效</em> : null}
+          </span>
+          <span className="sp-flag-desc">{item.description}</span>
+        </div>
+        <span className={badge.cls} title={badge.title}>{badge.text}</span>
+        <label className="sp-toggle-label">
+          <input
+            className="sp-switch"
+            type="checkbox"
+            checked={checked}
+            disabled={locked || !!saving[item.key]}
+            onChange={(event) => void toggleFlag(item, event.target.checked)}
+            aria-label={`${item.label}（${item.description}）`}
+          />
+          {locked ? <span>环境变量接管，修改不生效</span> : null}
+        </label>
+      </div>
+    );
+  };
+
+  const common = draft.editable.filter((item) => item.group === "常用");
+  const advanced = draft.editable.filter((item) => item.group === "高级");
+
+  return (
+    <div className="sp-section" id="settings-flags">
+      <div className="sp-section-title"><Icon name="layers" size={12} /> 功能开关</div>
+      <div className="sp-hint">
+        切换立即生效（热更，无需重启）。「环境变量接管」的开关以环境变量为准；关闭带护栏标记的开关会先请求确认。
+        数值调参（心跳间隔、阈值、域名白名单等）仍用 OAW_* 环境变量配置，不在此列出。
+      </div>
+      {common.length ? common.map(renderRow) : <div className="sp-hint">开关清单加载中…</div>}
+      <div className="sp-row">
+        <span className="sp-label">高级开关（{advanced.length}）</span>
+        <button className="sp-opt" type="button" onClick={() => setAdvancedOpen((value) => !value)}>{advancedOpen ? "收起" : "展开"}</button>
+      </div>
+      {advancedOpen ? advanced.map(renderRow) : null}
+    </div>
+  );
+}
 
 function ProjectSettingsSection({ project, projects = [], currentWorkspace = "", models = [], onProjectUpdated, onProjectSelect, createSeed = null, onSeedConsumed }) {
   const [projectDraft, setProjectDraft] = useState({ name: "", type: "综合项目", status: "进行中", description: "" });
@@ -884,6 +997,7 @@ export default function SettingsPanel({ onReset, project = null, projects = [], 
           <span className="sp-label">对话过程跑马灯</span>
           <label className="sp-toggle-label">
             <input
+              className="sp-switch"
               type="checkbox"
               checked={appearance.activityMarqueeEnabled}
               onChange={(event) => setAppearance({ activityMarqueeEnabled: event.target.checked })}
@@ -966,11 +1080,11 @@ export default function SettingsPanel({ onReset, project = null, projects = [], 
         <div className="sp-section-title"><Icon name="tool" size={12} /> 对话行为</div>
         <div className="sp-row">
           <span className="sp-label">思考块默认展开</span>
-          <input type="checkbox" checked={!!thinkingDefaultOpen} onChange={(e) => setThinkingDefaultOpen(e.target.checked)} />
+          <input className="sp-switch" type="checkbox" checked={!!thinkingDefaultOpen} onChange={(e) => setThinkingDefaultOpen(e.target.checked)} />
         </div>
         <div className="sp-row">
           <span className="sp-label">消息目录栏</span>
-          <input type="checkbox" checked={showTimeline !== false} onChange={(e) => setShowTimeline(e.target.checked)} />
+          <input className="sp-switch" type="checkbox" checked={showTimeline !== false} onChange={(e) => setShowTimeline(e.target.checked)} />
         </div>
       </div>
       </>}
@@ -1145,6 +1259,7 @@ export default function SettingsPanel({ onReset, project = null, projects = [], 
       </div>
       </>}
 
+      {settingsSection === "flags" && <FlagsSection />}
       {settingsSection === "permission" && <div className="sp-section" id="settings-permission">
         <div className="sp-section-title"><Icon name="shield" size={12} /> 审批与权限</div>
         <div className="sp-note">规则保存在本机全局配置 <code>.oaw/permissions.json</code>，对所有会话、项目和工作区生效，重启后仍然有效。</div>

@@ -148,6 +148,7 @@ const REGISTRY = [
   { type: "context_compacting", lifecycle: true, runEvent: true, persist: true, note: "开始压缩上下文" },
   { type: "context_compacted", lifecycle: true, runEvent: true, persist: true, note: "压缩完成" },
   { type: "context_compact_warning", lifecycle: true, persist: true, note: "压缩告警" },
+  { type: "context_compaction_plan", lifecycle: true, persist: true, note: "压缩计划诊断（将丢弃的工具结果/图片统计）", schema: { required: ["toolResults", "toolResultBytes"], types: { toolResults: "number", toolResultBytes: "number", images: "number", imageBytes: "number", tokensBefore: "number", estimatedTokensFreed: "number", messageCount: "number", keepRecentTurns: "number" } } },
   { type: "agent_error", lifecycle: true, runEvent: true, persist: true, note: "模型/Agent 错误" },
   { type: "runtime_error", lifecycle: true, persist: true, note: "运行环境错误" },
   { type: "runtime_health", lifecycle: true, persist: true, note: "运行健康快照" },
@@ -202,6 +203,7 @@ const REGISTRY = [
   { type: "memory_proposal_failed", lifecycle: true, persist: true, note: "记忆建议失败" },
   { type: "memory_written", lifecycle: true, persist: true, note: "记忆写入" },
   { type: "memory_file_edited", lifecycle: true, persist: true, note: "记忆文件编辑" },
+  { type: "runtime_flags_changed", lifecycle: true, persist: true, note: "运行开关热更（设置页保存后携带发起页 clientId 广播全量快照）", schema: { required: ["flags"], types: { flags: "object" } } },
   { type: "workspace_initialized", lifecycle: true, persist: true, note: "工作区初始化（AGENTS.md + memory/MEMORY.md 种子）", schema: { required: ["workspace", "version", "created", "skipped"], types: { workspace: "string", version: "string", created: "array", upgraded: "array", skipped: "array" } } },
 
   // ---- 长期目标（v0.13.x Goal）----
@@ -209,6 +211,10 @@ const REGISTRY = [
   { type: "goal_created", lifecycle: true, persist: true, note: "长期目标创建/替换", schema: { required: ["goalId", "sessionId", "status"], types: { goalId: "string", sessionId: "string", text: "string", status: "string" } } },
   { type: "goal_updated", lifecycle: true, persist: true, note: "长期目标状态/编辑/预算/统计更新", schema: { required: ["goalId", "sessionId", "status"], types: { goalId: "string", sessionId: "string", status: "string", turns: "number", usedTokens: "number", budgetTokens: "number" } } },
   { type: "goal_cleared", lifecycle: true, persist: true, note: "长期目标清除", schema: { required: ["goalId", "sessionId"], types: { goalId: "string", sessionId: "string" } } },
+  // 2026-11-19-010 P2：目标空闲自动推进（会话级，不属于单次 Run，故不标 runEvent）。
+  { type: "goal_round_started", lifecycle: true, persist: true, note: "目标自动推进已启动一轮", schema: { required: ["goalId", "sessionId", "round"], types: { goalId: "string", sessionId: "string", round: "number", maxTurns: "number", sourceRunId: "string", action: "string" } } },
+  { type: "goal_round_skipped", lifecycle: true, persist: true, note: "目标自动推进跳过（等审批/等用户/启动失败）", schema: { required: ["goalId", "sessionId", "reason"], types: { goalId: "string", sessionId: "string", reason: "string", round: "number", failures: "number", error: "string" } } },
+  { type: "goal_auto_blocked", lifecycle: true, persist: true, note: "目标自动推进停止（轮次/预算/无进展/连续失败）", schema: { required: ["goalId", "sessionId", "reason"], types: { goalId: "string", sessionId: "string", reason: "string", round: "number" } } },
 
   // ---- ZCode Harness 对标（计划 2026-10-27-004，默认关）----
   { type: "tool_metadata_missing", lifecycle: true, persist: true, note: "工具元数据缺失（启动/注册期告警）", schema: { required: ["tool"], types: { tool: "string" } } },

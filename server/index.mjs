@@ -33,7 +33,7 @@ import { attachRunTimingMeta, finishRunTiming, mergeClientTiming, latencySummary
 import { appendEvent, eventStoreInfo, getReadCursor, listEvents, markReadCursor, subscribeEvents } from "./事件存储.mjs";
 import { createTaskEnvelope, normalizeTaskMode, planTaskCapabilities, stripAutoContextPrefix } from "./task.mjs";
 import { workspaceTrustSummary, setWorkspaceTrust } from "./项目信任.mjs";
-import { runtimeFlagsSnapshot, RUNTIME_FLAGS, flagSource, RUNTIME_FLAGS_FILE } from "./运行开关.mjs";
+import { runtimeFlagsSnapshot, RUNTIME_FLAGS, flagSource, RUNTIME_FLAGS_FILE, USER_EDITABLE_FLAGS, reloadRuntimeFlags, runtimeFlagSourcesSnapshot } from "./运行开关.mjs";
 import { readCadDocument, CAD_ENTITY_LIMIT } from "./CAD解析.mjs";
 import { summarizeRunUsage, exportObservabilityJson } from "./观测导出.mjs";
 import { listPlans, writePlan } from "./计划文件.mjs";
@@ -414,6 +414,74 @@ app.get("/api/status", (req, res) => {
       sandboxIdentity: IS_SANDBOX_IDENTITY,
     },
   });
+});
+
+// ---------- 运行开关设置页（2026-11-19-002 阶段2） ----------
+// GET：生效值快照 + 来源 + 可编辑白名单（含元数据）。
+// POST：白名单校验 → env 接管键跳过（env 优先语义不变）→ 原子写盘 → 热更 → 广播全量快照。
+function runtimeFlagsPayload() {
+  return {
+    flags: runtimeFlagsSnapshot(),
+    sources: runtimeFlagSourcesSnapshot(),
+    editable: USER_EDITABLE_FLAGS,
+  };
+}
+
+app.get("/api/runtime-flags", (_req, res) => {
+  res.json(runtimeFlagsPayload());
+});
+
+app.post("/api/runtime-flags", (req, res) => {
+  const updates = req.body?.flags;
+  if (!updates || typeof updates !== "object" || Array.isArray(updates)) {
+    return res.status(400).json({ error: "flags 必须是对象" });
+  }
+  const editableByKey = new Map(USER_EDITABLE_FLAGS.map((f) => [f.key, f]));
+  for (const [key, value] of Object.entries(updates)) {
+    if (!editableByKey.has(key)) return res.status(400).json({ error: `非法开关项：${key}（不在可编辑白名单）` });
+    if (typeof value !== "boolean") return res.status(400).json({ error: `开关值必须是布尔：${key}` });
+  }
+  // env 接管的键跳过写盘（环境变量优先级最高，写了也不生效；返回给前端做锁定提示）。
+  const envLocked = [];
+  const toFile = {};
+  for (const [key, value] of Object.entries(updates)) {
+    if (flagSource(editableByKey.get(key).env) === "env") envLocked.push(key);
+    else toFile[key] = value;
+  }
+  if (Object.keys(toFile).length) {
+    try {
+      // 守卫：配置路径若存在且不是文件（如被误配成目录），立即失败，防止 rename 误替换。
+      try {
+        const st = fs.statSync(RUNTIME_FLAGS_FILE);
+        if (!st.isFile()) throw new Error(`配置路径不是文件：${RUNTIME_FLAGS_FILE}`);
+      } catch (error) {
+        if (error.code !== "ENOENT") throw error;
+      }
+      fs.mkdirSync(path.dirname(RUNTIME_FLAGS_FILE), { recursive: true });
+      // merge 保留文件中未知键（未来扩展兼容）；临时文件 + rename 原子替换。
+      let current = {};
+      try {
+        const raw = JSON.parse(fs.readFileSync(RUNTIME_FLAGS_FILE, "utf8"));
+        if (raw && typeof raw === "object" && !Array.isArray(raw)) current = raw;
+      } catch { /* 缺失/损坏 = 空白起写 */ }
+      Object.assign(current, toFile);
+      const tmp = `${RUNTIME_FLAGS_FILE}.${process.pid}.${Date.now()}.tmp`;
+      fs.writeFileSync(tmp, JSON.stringify(current, null, 2));
+      fs.renameSync(tmp, RUNTIME_FLAGS_FILE);
+    } catch (error) {
+      // 写盘失败：不 reload、不广播，配置文件保持原状。
+      console.warn("[runtime-flags] 写盘失败：", error?.message || error);
+      return res.status(500).json({ error: "开关配置写盘失败，已保持原状" });
+    }
+    reloadRuntimeFlags();
+    // 全量生效快照（非 POST 子集）随事件广播；clientId 指向发起页，同 client 其他标签页实时收到。
+    appendEvent({
+      clientId: String(req.body?.client || "") || null,
+      type: "runtime_flags_changed",
+      data: { flags: runtimeFlagsSnapshot() },
+    });
+  }
+  res.json({ ...runtimeFlagsPayload(), envLocked });
 });
 
 // ---------- Harness 诊断（ZCode 对标，只读） ----------

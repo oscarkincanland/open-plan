@@ -46,8 +46,14 @@ fs.mkdirSync(WORKSPACE_DIR, { recursive: true });
 const ROOTS_STATE_FILE = path.join(PROJECT_DIR, ".file-roots.json");
 // CAD 预览开关（默认关）：开启后 DXF/DWG 进入文件树与文件搜索白名单（CAD 方案 AC1/AC6）。
 // 开关为进程级静态快照，正则只在模块加载时构建一次，flag 关 = 白名单与基线逐字节一致。
-const CAD_EXT_SEGMENT = RUNTIME_FLAGS.cadPreview ? "|dxf|dwg" : "";
-const SUPPORTED_EXTENSIONS = new RegExp(`\\.(docx|doc|xlsx|xls|pptx|pdf|csv|json|md|markdown|txt|html|htm|wps|png|jpg|jpeg|gif|webp|bmp|svg|avif${CAD_EXT_SEGMENT})$`, "i");
+// CAD 扩展段与支持扩展名改为调用期求值（2026-11-19-002 阶段1）：cadPreview 热更后
+// 新的文件树列表/搜索即时生效，不再在模块加载期固化。
+function cadExtSegment() {
+  return RUNTIME_FLAGS.cadPreview ? "|dxf|dwg" : "";
+}
+function supportedExtensions() {
+  return new RegExp(`\\.(docx|doc|xlsx|xls|pptx|pdf|csv|json|md|markdown|txt|html|htm|wps|png|jpg|jpeg|gif|webp|bmp|svg|avif${cadExtSegment()})$`, "i");
+}
 const SEARCH_SKIP_DIRS = new Set(["node_modules", ".git", ".venv", "__pycache__", ".next", "dist", "build", "coverage"]);
 
 // 当前工作区（可切换），默认项目内的 office-workspace；切换后持久化，重启恢复
@@ -209,7 +215,7 @@ export function listWorkspace(dir) {
   const files = [];
   for (const entry of items) {
     if (!entry.isFile() || entry.name.startsWith("~$") || entry.name.startsWith(".")) continue;
-    if (!SUPPORTED_EXTENSIONS.test(entry.name)) continue;
+    if (!supportedExtensions().test(entry.name)) continue;
     try {
       const st = fs.statSync(path.join(target, entry.name));
       files.push({ name: entry.name, size: st.size, mtime: st.mtimeMs, ext: path.extname(entry.name).slice(1).toLowerCase(), isDir: false });
@@ -256,7 +262,7 @@ export function searchWorkspace(query, { dir = _currentWorkspace, limit = 200, m
         if (current.depth < maxDepth) pending.push({ absolute, relative, depth: current.depth + 1 });
         continue;
       }
-      if (!SUPPORTED_EXTENSIONS.test(entry.name) || !matches(relative)) continue;
+      if (!supportedExtensions().test(entry.name) || !matches(relative)) continue;
       try {
         const stat = fs.statSync(absolute);
         results.push({ name: entry.name, relPath: relative, isDir: false, ext: path.extname(entry.name).slice(1).toLowerCase(), size: stat.size, mtime: stat.mtimeMs });
@@ -291,4 +297,4 @@ export function filePath(name, workspace = _currentWorkspace) {
   return resolvePath(name, workspace);
 }
 
-export { SUPPORTED_EXTENSIONS };
+export { supportedExtensions };

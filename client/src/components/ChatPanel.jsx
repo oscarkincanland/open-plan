@@ -33,7 +33,7 @@ import { isMotionReduced, motionScrollBehavior, useAppearance, useAppearanceSett
 import { startLatencyProbe, markLatency, patchLatencyMeta, markFirstDomText, finalizeLatencyProbe } from "../首字延迟埋点.js";
 import { acquireStream, closeEventSourceQuietly, noteCursorGap } from "../长连接预算.js";
 import { notifyError, askConfirm, askText } from "./Feedback.jsx";
-import { flag, flagsReady, numberFlag } from "../运行开关.js";
+import { flag, flagsReady, numberFlag, subscribeRuntimeFlags } from "../运行开关.js";
 import { getBrowserStreamState } from "../浏览器联动.js";
 import TimelineRow from "./会话流/TimelineRow.jsx";
 import ProcessGroup from "./会话流/ProcessGroup.jsx";
@@ -742,7 +742,7 @@ export function extractSessionLinks(messages = []) {
   return [...seen.values()];
 }
 
-export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "", project = null, mapProject = null, frozen = false, agentReady = true, onFileChanged, onMapAction, onDraftChanged, onCanvasChanged, currentDoc, mapContext, models: modelsProp, defaultModel, onModelChange, onAgentEnd, onRunFinished, onOpenRunChanges, onOpenRunArtifacts, historyMessages, historyThreadId = null, historyWindow = null, historyHydrating = false, sessionId = "", onLoadOlderHistory, onReloadHistory, onLinksChange, onNewSession, onOpenFile, referenceFiles = [], sessions = [], unreadByThread = {}, onSelectSession, onSessionChange, onRefreshSessions = () => {}, onDeleteSession, onBatchDeleteSession, onArchiveSession, onBatchArchiveSession, onForkSession, onPinSession, onFreezeSession, embedded = false, compact = false, forcedMode = null, initialReferences = [], contextText = "", panelTitle = "Open Plan", onPromoteToAgent, onModeChange, onPhaseChange, onBrowserActivity, onOpenSubagent, onSubagentUpdate, sessionAgentId = "", onTeamChange, onOpenSettings, onOpenModelSettings, canvasOpen = false }, ref) {
+export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "", project = null, mapProject = null, creativeCanvas = null, frozen = false, agentReady = true, onFileChanged, onMapAction, onDraftChanged, onCanvasChanged, currentDoc, mapContext, models: modelsProp, defaultModel, onModelChange, onAgentEnd, onRunFinished, onOpenRunChanges, onOpenRunArtifacts, historyMessages, historyThreadId = null, historyWindow = null, historyHydrating = false, sessionId = "", onLoadOlderHistory, onReloadHistory, onLinksChange, onNewSession, onOpenFile, referenceFiles = [], sessions = [], unreadByThread = {}, onSelectSession, onSessionChange, onRefreshSessions = () => {}, onDeleteSession, onBatchDeleteSession, onArchiveSession, onBatchArchiveSession, onForkSession, onPinSession, onFreezeSession, embedded = false, compact = false, forcedMode = null, initialReferences = [], contextText = "", panelTitle = "Open Plan", onPromoteToAgent, onModeChange, onPhaseChange, onBrowserActivity, onOpenSubagent, onSubagentUpdate, sessionAgentId = "", onTeamChange, onOpenSettings, onOpenModelSettings, canvasOpen = false }, ref) {
   // 会话流 v3（计划 2026-11-14-001 / OAW_TRANSCRIPT_V3，默认关）：
   // 行式过程区 + 运行扫光 + 折叠解析式补偿；关闭时下面的分支完全不生效。
   const transcriptV3 = flag("transcriptV3");
@@ -813,7 +813,9 @@ export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "
     const apply = () => { if (active) setComposerUnified(flag("composerUnified") === true); };
     apply();
     flagsReady.then(apply).catch(() => {});
-    return () => { active = false; };
+    // 热更接线（2026-11-19-002）：设置页/其他标签页切换开关后重新 apply，不必重挂组件。
+    const unsubscribe = subscribeRuntimeFlags(() => apply());
+    return () => { active = false; unsubscribe(); };
   }, []);
   // `#` 组技能来源改为 /api/skills（全量已装技能），首次打开带加载态（审查 C-03/C-08）。
   const [skillCatalog, setSkillCatalog] = useState([]);
@@ -1213,7 +1215,9 @@ export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "
     const apply = () => { if (active) setInteractionHub(flag("interactionHub") === true); };
     apply();
     flagsReady.then(apply).catch(() => {});
-    return () => { active = false; };
+    // 热更接线（2026-11-19-002）：设置页/其他标签页切换开关后重新 apply。
+    const unsubscribe = subscribeRuntimeFlags(() => apply());
+    return () => { active = false; unsubscribe(); };
   }, []);
   // 交互列表对账：进入会话/切线程/开关打开/SSE 重连时用 GET /api/interactions 重建，
   // 刷新或切换会话不丢、不重复（服务端列表是活动交互的唯一事实源）。
@@ -4649,6 +4653,8 @@ case "runtime_connecting":
              workspace,
              projectId: project?.id || null,
              mapProject: mapProject || null,
+             // 2026-11-20-003：当前创作画布 slug（与 mapProject 同款），供 canvas_* 工具定位。
+             creativeCanvas: creativeCanvas || null,
              currentFile: selectedCurrentDoc || null,
             references: sendReferences,
             workflowId: text.match(/@工作流\[([^\]]+)\]/)?.[1] || null,

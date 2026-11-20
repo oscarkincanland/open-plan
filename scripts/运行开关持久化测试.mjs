@@ -77,17 +77,17 @@ try {
     assert.equal(result.source, "env");
   });
 
-  check("文件缺失 → 关，来源 default（不误开）", () => {
+  check("文件缺失 → 默认开（2026-11-19 策略：新功能默认打开），来源 default", () => {
     fs.rmSync(flagsFile, { force: true });
     const result = readFlagInChild();
-    assert.equal(result.value, false, "没有配置时必须默认关，与历史基线一致");
+    assert.equal(result.value, true, "2026-11-19 起新功能开关默认打开（用户拍板）");
     assert.equal(result.source, "default");
   });
 
-  check("文件损坏 → 关，来源 default（不抛错）", () => {
+  check("文件损坏 → 默认开，来源 default（不抛错）", () => {
     fs.writeFileSync(flagsFile, "{ this is not json", "utf8");
     const result = readFlagInChild();
-    assert.equal(result.value, false);
+    assert.equal(result.value, true);
     assert.equal(result.source, "default");
   });
 
