@@ -256,6 +256,14 @@ const REGISTRY = [
   { type: "canvas_changed", lifecycle: true, persist: true, note: "创作画布内容变更（索引/板）", schema: { required: ["slug", "action"], types: { slug: "string", boardPath: "string", action: "string", revision: "number", actor: "string", workspace: "string", scope: "string", pageId: "string", changedPaths: "array", runId: "string" } } },
   { type: "canvas_exported", lifecycle: true, persist: true, note: "创作画布导出完成", schema: { required: ["slug", "format", "files"], types: { slug: "string", format: "string", files: "array", jobId: "string", workspace: "string", actor: "string", runId: "string" } } },
 
+  // ---- 图表工作台（2026-11-19 计划 2026-11-19-001，ADR 0041）----
+  // 对齐 canvas_created/changed/exported 模式；单一聚合事件 + 细分字段（chartId/datasetId/boardId
+  // 可选），不拆 dataset_changed/board_changed 等细分名（ADR 0033 收敛方向）。前端按 datasetId
+  // 扇出刷新绑定图表，按 chartId 刷新单图，按 missing 标记降级。
+  { type: "chart_created", lifecycle: true, persist: true, note: "图表工作台创建", schema: { required: ["slug", "workspace"], types: { slug: "string", title: "string", workspace: "string", actor: "string", runId: "string" } } },
+  { type: "chart_changed", lifecycle: true, persist: true, note: "图表工作台内容变更（图表/数据表/展板）", schema: { required: ["slug", "action"], types: { slug: "string", chartId: "string", datasetId: "string", boardId: "string", action: "string", revision: "number", actor: "string", workspace: "string", runId: "string" } } },
+  { type: "chart_exported", lifecycle: true, persist: true, note: "图表/展板导出完成", schema: { required: ["slug", "format", "files"], types: { slug: "string", format: "string", files: "array", workspace: "string", actor: "string", runId: "string" } } },
+
   // ---- 高频增量（只走实时 SSE，可优先淘汰）----
   { type: "token", lifecycle: false, persist: false, note: "回答流式文本" },
   { type: "thinking", lifecycle: false, persist: false, note: "思考流" },

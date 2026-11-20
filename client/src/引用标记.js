@@ -21,7 +21,7 @@
 /** 引用类型全集（ADR-0029 §4）。 */
 export const REFERENCE_KINDS = Object.freeze([
   "file", "knowledge", "knowledge_dir", "template", "template_dir",
-  "skill", "plugin", "session", "agent", "canvas",
+  "skill", "plugin", "session", "agent", "canvas", "chart",
 ]);
 
 /** 类型展示元数据：标签 / 图标（Icon.jsx 已注册名）/ 符号。 */
@@ -36,6 +36,7 @@ export const REFERENCE_KIND_META = Object.freeze({
   session: { label: "会话", icon: "history", symbol: "&" },
   agent: { label: "智能体", icon: "robot", symbol: "@" },
   canvas: { label: "画布", icon: "grid", symbol: "@" },
+  chart: { label: "图表", icon: "chart", symbol: "@" },
 });
 
 /** 默认标记写法：插入输入框的文本（kind → marker）。 */
@@ -50,6 +51,7 @@ const MARKER_BUILDERS = Object.freeze({
   session: (target) => `&会话[${target}]`,
   agent: (target) => `@智能体[${target}]`,
   canvas: (target) => `@画布[${target}]`,
+  chart: (target) => `@图表[${target}]`,
 });
 
 /** 构造某一类型的默认标记文本；未知类型返回空串（不猜）。 */
@@ -108,10 +110,11 @@ const STRUCTURED_MARKERS = [
   ["file", /#文件\[([^\]]+)\]/g],
   ["session", /&会话\[([^\]]+)\]/g],
   ["canvas", /@画布\[([^\]]+)\]/g],
+  ["chart", /@图表\[([^\]]+)\]/g],
 ];
 
 /** 已知结构化标记的类型名（用于裸 @ 排除与 lint）。 */
-const KNOWN_MARKER_TYPES = ["知识库目录", "模板目录", "知识库", "模板", "文件", "技能", "插件", "会话", "智能体", "画布"];
+const KNOWN_MARKER_TYPES = ["知识库目录", "模板目录", "知识库", "模板", "文件", "技能", "插件", "会话", "智能体", "画布", "图表"];
 
 /**
  * 解析引用标记（与服务端 parseReferences parity）。
@@ -176,7 +179,7 @@ export function parseAgentMentions(text = "") {
   return out;
 }
 
-const STRUCTURED_SOURCE_RE = /^[@#&](知识库目录|模板目录|知识库|模板|文件|技能|插件|会话|智能体|画布)\[/;
+const STRUCTURED_SOURCE_RE = /^[@#&](知识库目录|模板目录|知识库|模板|文件|技能|插件|会话|智能体|画布|图表)\[/;
 
 /**
  * 去掉文本中的结构化标记（气泡展示用：chip 替代原文）。
@@ -219,6 +222,7 @@ export function referenceMarkerCandidates(ref = {}) {
   else if (kind === "knowledge_dir") candidates.push(`@知识库目录[${target}]`);
   else if (kind === "template") candidates.push(`@模板[${target}]`);
   else if (kind === "template_dir") candidates.push(`@模板目录[${target}]`);
+  else if (kind === "chart") candidates.push(`@图表[${target}]`);
   return [...new Set(candidates.filter(Boolean))];
 }
 
@@ -258,7 +262,7 @@ export function lintReferenceMarkers(text = "") {
     if (!String(target || "").trim()) push(marker, "empty-target", `引用「${type}」没有目标`);
   }
   // 未闭合：`@文件[abc` 这类残缺标记不会被上面的正则匹配到，单独扫描一次。
-  const opener = /([@#&])(知识库目录|模板目录|知识库|模板|文件|技能|插件|会话|智能体|画布)\[/g;
+  const opener = /([@#&])(知识库目录|模板目录|知识库|模板|文件|技能|插件|会话|智能体|画布|图表)\[/g;
   for (const match of source.matchAll(opener)) {
     const start = match.index ?? 0;
     const close = source.indexOf("]", start);
@@ -289,6 +293,11 @@ export function referenceChipLabel(ref = {}) {
     const base = target.split(/[\\/]/).filter(Boolean).pop() || target;
     const label = /^canvas\.json$/i.test(base) ? "整画布" : base.replace(/\.board\.json$/i, "");
     return ref.range?.element ? `${label} · ${ref.range.element}` : label;
+  }
+  if (ref.kind === "chart") {
+    if (metadata.name) return metadata.name;
+    const base = String(ref.target || "").split(/[\\/]/).filter(Boolean).pop() || String(ref.target || "");
+    return base.replace(/^chart-/, "").replace(/\.json$/i, "") || base;
   }
   return String(metadata.name || metadata.relativePath || ref.target || "");
 }

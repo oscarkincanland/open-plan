@@ -573,6 +573,38 @@ export const listCanvasOperations = (workspace, slug, limit = 200) => {
   if (workspace) query.set("workspace", workspace);
   return api(`/api/canvas/${encodeURIComponent(slug)}/operations?${query.toString()}`);
 };
+
+// ---- 图表工作台（2026-11-19-001，ADR 0041；服务端开关 OAW_CHART_WORKBENCH）----
+const chartWorkspaceQuery = (workspace = "") => (workspace ? `?workspace=${encodeURIComponent(workspace)}` : "");
+export const listChartWorkbenches = (workspace = "") => api(`/api/charts/workbenches${chartWorkspaceQuery(workspace)}`);
+export const createChartWorkbench = (workspace, payload = {}) =>
+  api("/api/charts/workbenches", { method: "POST", body: JSON.stringify({ ...payload, workspace }) });
+export const getChartWorkbenchSummary = (workspace, slug) =>
+  api(`/api/charts/${encodeURIComponent(slug)}/summary${chartWorkspaceQuery(workspace)}`);
+export const getChart = (workspace, slug, chartId) =>
+  api(`/api/charts/${encodeURIComponent(slug)}/chart/${encodeURIComponent(chartId)}${chartWorkspaceQuery(workspace)}`);
+export const saveChart = (workspace, slug, payload = {}) =>
+  api(`/api/charts/${encodeURIComponent(slug)}/chart`, { method: "POST", body: JSON.stringify({ ...payload, workspace }) });
+export const patchChart = (workspace, slug, chartId, patch = {}) =>
+  api(`/api/charts/${encodeURIComponent(slug)}/chart/${encodeURIComponent(chartId)}`, { method: "PUT", body: JSON.stringify({ ...patch, workspace }) });
+export const deleteChart = (workspace, slug, chartId, { confirmed = false } = {}) =>
+  api(`/api/charts/${encodeURIComponent(slug)}/chart/${encodeURIComponent(chartId)}`, { method: "DELETE", body: JSON.stringify({ confirmed, workspace }) });
+export const exportChartSvg = (workspace, slug, chartId, payload = {}) =>
+  api(`/api/charts/${encodeURIComponent(slug)}/chart/${encodeURIComponent(chartId)}/export`, { method: "POST", body: JSON.stringify({ ...payload, workspace }) });
+export const getDataset = (workspace, slug, datasetId) =>
+  api(`/api/charts/${encodeURIComponent(slug)}/dataset/${encodeURIComponent(datasetId)}${chartWorkspaceQuery(workspace)}`);
+export const saveDataset = (workspace, slug, payload = {}) =>
+  api(`/api/charts/${encodeURIComponent(slug)}/dataset`, { method: "POST", body: JSON.stringify({ ...payload, workspace }) });
+export const deleteDataset = (workspace, slug, datasetId, { confirmed = false } = {}) =>
+  api(`/api/charts/${encodeURIComponent(slug)}/dataset/${encodeURIComponent(datasetId)}`, { method: "DELETE", body: JSON.stringify({ confirmed, workspace }) });
+export const getChartBoard = (workspace, slug, boardId) =>
+  api(`/api/charts/${encodeURIComponent(slug)}/board/${encodeURIComponent(boardId)}${chartWorkspaceQuery(workspace)}`);
+export const saveChartBoard = (workspace, slug, payload = {}) =>
+  api(`/api/charts/${encodeURIComponent(slug)}/board`, { method: "POST", body: JSON.stringify({ ...payload, workspace }) });
+export const deleteChartBoard = (workspace, slug, boardId, { confirmed = false } = {}) =>
+  api(`/api/charts/${encodeURIComponent(slug)}/board/${encodeURIComponent(boardId)}`, { method: "DELETE", body: JSON.stringify({ confirmed, workspace }) });
+export const exportBoardHtml = (workspace, slug, boardId, payload = {}) =>
+  api(`/api/charts/${encodeURIComponent(slug)}/board/${encodeURIComponent(boardId)}/export`, { method: "POST", body: JSON.stringify({ ...payload, workspace }) });
 export const mapLayerReplace = (name, layerId, geojson, format = "geojson") =>
   api(`/api/map/project/${encodeURIComponent(name)}/layer/${encodeURIComponent(layerId)}/replace`, { method: "POST", body: JSON.stringify({ geojson, format }) });
 export const mapBaseline = (name) => api(`/api/map/project/${encodeURIComponent(name)}/baseline`);

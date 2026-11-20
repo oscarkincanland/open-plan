@@ -32,6 +32,7 @@ export default function 画布标签栏({
   onOpenMapSession,
   showMapPreview = false,
   showDesignCanvas = false,
+  showChartWorkbench = false,
 }) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [overflowOpen, setOverflowOpen] = useState(false);
@@ -223,6 +224,7 @@ export default function 画布标签栏({
               <Icon name="map" size={13} /> 地图预览
             </button>
             {showDesignCanvas && <button type="button" role="menuitem" onClick={() => run("design")}><Icon name="grid" size={13} /> 创作画布</button>}
+            {showChartWorkbench && <button type="button" role="menuitem" onClick={() => run("chartWorkbench")}><Icon name="chart" size={13} /> 图表工作台</button>}
             {showObjects && <button type="button" role="menuitem" onClick={() => run("objects")}><Icon name="layers" size={13} /> 对象栏</button>}
             {showWorkflows && <button type="button" role="menuitem" onClick={() => run("workflows")}><Icon name="flow" size={13} /> 领域工作流</button>}
             {mapSessions.length > 0 && (

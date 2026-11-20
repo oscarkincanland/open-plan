@@ -157,6 +157,8 @@
     "test:map-export-executor": "node scripts/地图导出执行器测试.mjs",
     "test:canvas-template": "node scripts/创作画布模板测试.mjs",
     "test:canvas-export": "node scripts/创作画布导出测试.mjs",
+    "test:chart-model": "node scripts/图表工作台模型测试.mjs",
+    "test:chart-ui": "node scripts/图表工作台界面接线测试.mjs",
     "test:canvas-ui": "node scripts/创作画布界面接线测试.mjs",
     "test:template-integrity": "node scripts/规划模板完整性测试.mjs",
     "test:map-layers": "node scripts/地图图层模型与入口测试.mjs",
@@ -307,9 +309,17 @@
     "verify:flow": "node scripts/已知失败校验.mjs && node scripts/提交门禁检查.mjs && node scripts/聊天界面冒烟检查.mjs"
   },
   "dependencies": {
+    "@codemirror/commands": "^6.11.1",
+    "@codemirror/language": "^6.13.1",
+    "@codemirror/language-data": "^6.5.2",
+    "@codemirror/search": "^6.7.2",
+    "@codemirror/state": "^6.7.6",
+    "@codemirror/view": "^6.43.15",
     "@earendil-works/pi-coding-agent": "1.5.1",
+    "@lezer/highlight": "^1.2.5",
     "@modelcontextprotocol/client": "^2.1.0",
     "docx": "^9.7.1",
+    "echarts": "^6.1.0",
     "express": "^5.2.1",
     "geojson-vt": "^5.0.2",
     "jszip": "^3.10.2",
@@ -317,14 +327,7 @@
     "typebox": "^1.3.30",
     "undici": "8.10.2",
     "vt-pbf": "^3.1.3",
-    "xlsx": "^0.18.5",
-    "@codemirror/commands": "^6.11.1",
-    "@codemirror/language": "^6.13.1",
-    "@codemirror/language-data": "^6.5.2",
-    "@codemirror/search": "^6.7.2",
-    "@codemirror/state": "^6.7.6",
-    "@codemirror/view": "^6.43.15",
-    "@lezer/highlight": "^1.2.5"
+    "xlsx": "^0.18.5"
   },
   "devDependencies": {
     "pbf": "^5.1.2",

@@ -482,6 +482,34 @@ Office 文档、AI Agent 协作、对话流、知识库、地图/GIS、模板库
 - **底部板条与一键全览（2026-11-11-004）**：多板画布点击板条卡片定位并高亮；折叠状态刷新后保持（用户级偏好）；全览浮层按页分节、点击卡片跳转并关闭；Esc/遮罩关闭；播放态板条隐藏；未加载板显示骨架占位不报错。
 - **ECharts 图表技能（2026-11-11-007）**：`echarts-canvas-chart` 技能把 ECharts option 渲染为静态矢量 SVG（依赖经技能中心装到工作区 skill-deps），落画布 assets 并以 svg 元素上板；画布内为静态图；导出 PPTX 中图表为内嵌矢量图片（不可在 PPT 内改数据）；依赖未安装时提供内置浏览器截图兜底。
 
+### R18 图表工作台（Work）
+
+> 依据：[方案 2026-11-19-001（v2 已确认）](docs/plans/2026-11-19-001-ECharts图表工作台与展板方案.md)、[ADR 0041](docs/决策记录/0041-图表工作台采用独立模块与ECharts依赖.md)。分期交付：0 地基 → 1a 单图闭环 → 1b-1/1b-2 数据表 → 2 展板 → 3 上画布与技能收编。
+
+**需求**
+
+- 图表工作台仅在 Work 模式可用；Chat/Review 不持有任何 `chart_*` / `board_*` / `data_*` 工具，Chat 中历史图表可只读预览（对齐地图先例）。
+- 数据表（「agent 版多维表格」的表）：记录（rows）+ 字段（fields，type ∈ number|string|date）；用户在表格编辑视图与 agent 经 `data_write` 均可读写；CSV 导入统一落成数据表（gb18030/BOM 自动探测，`expectRows vs actual` 校验，不一致产出 `data_integrity_failed`）。
+- 图表：ECharts 交互式图表（Bar/Line/Pie/Scatter/Sankey 按需注册，动态 import 不进主包），绑定数据表（`data.kind=dataset`）或内联数据（inline）；绑定数据表时 series 不得直连 data、option 不得自带 dataset（渲染时由数据表合并 source，两种形态并存拒绝写入）。
+- 展板：多图表网格布局（单板 ≤24 图），引用缺失图表/数据表渲染标记 `missing` 不阻塞整板。
+- Agent 工具 12 个：`chart_read / chart_write / chart_set_data / chart_export / chart_delete / board_read / board_write / board_export / board_delete / data_read / data_write / data_delete`（写入工作区 `charts/<slug>/`；导出落 `charts/<slug>/exports/`；删除软删除进 `.trash`）。
+- 审批边界对齐画布：read/write/set_data 默认 allow；delete/export 默认 ask（delete 为 destructive+forceConfirm，auto 模式不得自动放行）。
+- 落盘限额（建议值）：单数据表 ≤5000 行 ×64 列；单 option ≤512KB；单工作台 ≤200 图/50 表/50 板。
+- 双主题：图表主题 token 对齐 DESIGN.md 设计令牌，随 `[data-theme]`/`[data-skin]` 切换自动重建。
+- 会话集成：工作台选中图表/数据表 → 结构化引用注入输入栏 → agent 改图/改数 → `chart_changed` 事件驱动工作台刷新（datasetId 粒度扇出，去抖窗口可注入，dirty 冲突提示不静默覆盖）。
+- 演示数据必须带「演示数据」标注；图表产物落当前工作区。
+- 运行开关 `OAW_CHART_WORKBENCH`（ADR 0043 约定默认开）；关闭时无工具、无能力声明、行为回基线；设置面板可逐会话开关。
+- 上画布（阶段 3）：图表导出静态 SVG 后经既有 `canvas_write` svg 元素上板；画布继续只收静态 SVG/PNG，不做交互图表嵌入。
+
+**验收**
+
+- agent 从自然语言建图（内联数据）→ 改 option → `chart_changed` 事件驱动刷新全链路可用；`test:capability-contract` 声明 12 工具与 chartWorkbench 能力一致。
+- 数据表直写/CSV 导入：行数/行宽/类型/空表校验与 `data_integrity_failed` 全部有测试（`test:chart-model`）；gb18030 与 BOM 编码解码正确。
+- 绑定数据表的图表在数据变更后联动刷新；删数据表后图表 missing 降级；编辑中收到远端变更出冲突提示（阶段 1b-2 验收）。
+- 展板组装与导出（阶段 2）、SVG 上板与技能收编（阶段 3）按分期验收。
+- 关闭 `OAW_CHART_WORKBENCH=0` 后工具、能力声明全部不可用（基线守护）。
+
+
 ## 5. 非功能需求
 
 | 编号 | 要求 | 验收方式 |

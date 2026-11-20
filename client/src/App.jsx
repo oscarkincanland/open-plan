@@ -12,6 +12,8 @@ const TemplateLibrary = lazy(() => import("./components/TemplateLibrary.jsx"));
 const MapPanel = lazy(() => import("./components/MapPanel.jsx"));
 // 创作画布编辑器较重（画布 + 导出对话框），按需加载；开关关闭时不进入任何 bundle 路径。
 const 创作画布 = lazy(() => import("./components/创作画布.jsx"));
+// 图表工作台（2026-11-19-001，ADR 0041）：数据表 + ECharts 图表 + 展板，按需加载。
+const 图表工作台 = lazy(() => import("./components/图表工作台.jsx"));
 const CommandPalette = lazy(() => import("./components/CommandPalette.jsx"));
 // 文档预览依赖 docx-preview / pptxviewjs / x-data-spreadsheet 等重库，按需加载
 const DocViewer = lazy(() => import("./components/DocViewer.jsx"));
@@ -33,7 +35,7 @@ import 子代理详情面板 from "./components/子代理详情面板.jsx";
 import TeamHeaderChip from "./components/TeamHeaderChip.jsx";
 import TeamPanel from "./components/TeamPanel.jsx";
 import MiniMapPreview from "./components/MiniMapPreview.jsx";
-import { createDocTab, createViewTab, createDesignTab, designTabId, createSubagentTab, openCanvasTab, closeCanvasTab, reorderCanvasTabs, loadCanvasState, saveCanvasState, saveCanvasWidth, docTabId, canvasToolMeta } from "./画布状态.js";
+import { createDocTab, createViewTab, createDesignTab, designTabId, createChartTab, createSubagentTab, openCanvasTab, closeCanvasTab, reorderCanvasTabs, loadCanvasState, saveCanvasState, saveCanvasWidth, docTabId, canvasToolMeta } from "./画布状态.js";
 import { sideDrawerAllowed } from "./画布抽屉.js";
 import { useTheme } from "./theme.jsx";
 import { loadUIState, saveUIState } from "./persist-ui.js";
@@ -523,6 +525,13 @@ export default function App() {
   // 2026-11-11-009：slug -> { active, boardPath, action, threadId }（全局流驱动，Run 终态权威收口）。
   const [canvasActivity, setCanvasActivity] = useState({});
   const [pendingCanvasOpen, setPendingCanvasOpen] = useState(null); // { slug, title, workspace }
+  // 图表工作台实时（2026-11-19-001，ADR 0041）：slug -> { rev, action, chartId, datasetId, boardId, at }。
+  // 与 canvasRefresh 同款管线：全局流 chart_changed 单一刷新入口，datasetId 变更由工作台扇出到绑定图表。
+  const [chartRefresh, setChartRefresh] = useState({});
+  const chartRefreshPendingRef = useRef(new Map());
+  const chartRefreshTimerRef = useRef(null);
+  // agent 新建图表 → 自动开工作台标签（chart_created 经 pending 消化，与 pendingCanvasOpen 同款）。
+  const [pendingChartOpen, setPendingChartOpen] = useState(null);
   // 地图写类工具活动（2026-11-11-012）：project -> { active, tool, threadId }。
   // 与 canvasActivity 同款：全局流驱动、Run 终态权威收口；供地图模式活动 pill 显示。
   const [mapActivity, setMapActivity] = useState({});
@@ -929,6 +938,36 @@ export default function App() {
     setCanvasTabs((prev) => prev.map((tab) => (tab.id === tabId ? { ...tab, title: title || "创作画布" } : tab)));
   }, []);
 
+  // ---- 图表工作台（2026-11-19-001，ADR 0041）----
+  // 与创作画布同构：一工作台一标签（工作区 + slug 去重）；slug 为空表示“新建”占位标签，
+  // 组件创建成功后回调 onCreated 替换为真实 slug 标签。
+  const openChartWorkbench = useCallback((slug, title = "") => {
+    if (!flag("chartWorkbench")) return;
+    if (!currentWorkspace) return;
+    const tab = createChartTab({ workspace: currentWorkspace, slug: String(slug || ""), title });
+    setCanvasTabs((prev) => openCanvasTab(prev, tab).tabs);
+    setCanvasActiveId(tab.id);
+    setCanvasCollapsed(false);
+  }, [currentWorkspace]);
+
+  const handleChartCreated = useCallback((oldId, slug, title) => {
+    if (!currentWorkspace || !slug) return;
+    const nextTab = createChartTab({ workspace: currentWorkspace, slug, title });
+    setCanvasTabs((prev) => {
+      const cleaned = prev.filter((tab) => tab.id !== oldId && !(tab.kind === "chartWorkbench" && tab.payload?.slug === slug));
+      return openCanvasTab(cleaned, nextTab).tabs;
+    });
+    setCanvasActiveId(nextTab.id);
+    setCanvasCollapsed(false);
+  }, [currentWorkspace]);
+
+  const handleChartDirty = useCallback((tabId, dirty) => {
+    setCanvasTabs((prev) => prev.map((tab) => (tab.id === tabId ? { ...tab, dirty: Boolean(dirty) } : tab)));
+  }, []);
+  const handleChartTitle = useCallback((tabId, title) => {
+    setCanvasTabs((prev) => prev.map((tab) => (tab.id === tabId ? { ...tab, title: title || "图表工作台" } : tab)));
+  }, []);
+
   // Agent 在当前会话新建画布：全局事件先落 pending，由 closeExternalModules 声明之后的
   // 消费 effect 统一处理（打开标签 + 地图模式自动切换，见 openExternalModule 下方），避免 TDZ。
 
@@ -1081,6 +1120,17 @@ export default function App() {
     if (activeModule === "map") closeExternalModules();
     openDesignCanvas(slug, title || slug);
   }, [pendingCanvasOpen, openDesignCanvas, currentWorkspace, activeModule, closeExternalModules]);
+
+  // 图表工作台自动开标签（chart_created 事件 → pending 状态 → 打开/聚焦工作台标签）。
+  useEffect(() => {
+    if (!pendingChartOpen) return;
+    const { slug, title, workspace } = pendingChartOpen;
+    setPendingChartOpen(null);
+    if (!slug) return;
+    if (workspace && workspace !== currentWorkspace) return;
+    if (activeModule === "map") closeExternalModules();
+    openChartWorkbench(slug, title || slug);
+  }, [pendingChartOpen, openChartWorkbench, currentWorkspace, activeModule, closeExternalModules]);
 
   // 外部模块打开时主 ChatPanel 会卸载；先暂存 @ 引用，待回到对话后再写入，
   // 避免“点击调用但输入框没有任何内容”的竞态。
@@ -1449,6 +1499,41 @@ export default function App() {
             // “Agent 正在编辑”标识存活不到 1 秒（实测 22 次采样全程扑空）。
           }
         }
+        // 图表工作台：全局流是唯一刷新入口；按 slug 合并、200ms 去抖后批量下发。
+        if (event.type === "chart_changed") {
+          const data = event.data || {};
+          const sameWorkspace = !data.workspace || data.workspace === currentWorkspaceRef.current;
+          if (data.slug && sameWorkspace) {
+            const pending = chartRefreshPendingRef.current;
+            const old = pending.get(data.slug) || {};
+            pending.set(data.slug, {
+              rev: Number(data.revision) || (Number(old.rev) || 0) + 1,
+              action: String(data.action || ""),
+              chartId: String(data.chartId || old.chartId || ""),
+              datasetId: String(data.datasetId || old.datasetId || ""),
+              boardId: String(data.boardId || old.boardId || ""),
+              at: new Date().toISOString(),
+            });
+            if (!chartRefreshTimerRef.current) {
+              chartRefreshTimerRef.current = window.setTimeout(() => {
+                chartRefreshTimerRef.current = null;
+                const batch = new Map(chartRefreshPendingRef.current);
+                chartRefreshPendingRef.current.clear();
+                setChartRefresh((prev) => ({ ...prev, ...Object.fromEntries(batch) }));
+              }, 200);
+            }
+          }
+        }
+        // 运行开关热更（2026-11-19-002）：其他标签页/设置页保存后，服务端广播全量生效快照。
+        // 整体替换快照 + 重挂换肤/特效 DOM 标记；重渲染由 subscribeRuntimeFlags 订阅驱动。
+        if (event.type === "runtime_flags_changed" && event.data?.flags && typeof event.data.flags === "object") {
+          applyRuntimeFlagsSnapshot(event.data.flags);
+          const flagRoot = document.documentElement;
+          if (flag("qoderStyle")) flagRoot.setAttribute("data-oaw-style", "qoder");
+          else flagRoot.removeAttribute("data-oaw-style");
+          if (flag("visualEffectsOff")) flagRoot.setAttribute("data-visual-effects", "off");
+          else flagRoot.removeAttribute("data-visual-effects");
+        }
         // canvas_* 工具活动跟踪（2026-11-11-009）：全局流单一事实源。
         // thread 流随会话切换开合，tool_end 会丢，导致“编辑中”标识卡死；
         // 全局流常驻且信封自带 threadId，服务端终态围栏（runs.mjs recordRunEvent）
@@ -1525,6 +1610,19 @@ export default function App() {
           }
         }
         if (event.type === "canvas_exported") {
+          setArtifactVersion((value) => value + 1);
+        }
+        // 图表工作台（2026-11-19-001）：与画布同款——当前会话 agent 新建图表时自动开标签；
+        // 导出产物进产物台账（artifactVersion 递增）。经 pending 状态消化，避免事件回调闭包过期。
+        if (event.type === "chart_created") {
+          const data = event.data || {};
+          const sameWorkspace = !data.workspace || data.workspace === currentWorkspaceRef.current;
+          const sameThread = Boolean(event.threadId) && event.threadId === currentThreadRef.current;
+          if (data.slug && sameWorkspace && sameThread && flag("chartWorkbench")) {
+            setPendingChartOpen({ slug: data.slug, title: data.title || "", workspace: data.workspace || currentWorkspaceRef.current });
+          }
+        }
+        if (event.type === "chart_exported") {
           setArtifactVersion((value) => value + 1);
         }
         const isCurrentThread = !event.threadId || event.threadId === currentThreadRef.current;
@@ -3191,7 +3289,8 @@ export default function App() {
                 if (action === "objects") { openCanvasView("objects"); return; }
                 if (action === "workflows") { openCanvasView("workflows"); return; }
                 if (action === "mapPreview") { openMapPreviewForCurrentSession(); return; }
-                if (action === "design") { openDesignCanvas("", ""); }
+                if (action === "design") { openDesignCanvas("", ""); return; }
+                if (action === "chartWorkbench") { openChartWorkbench("", ""); }
               }}
               onSearch={() => setPaletteOpen(true)}
               onToggleFiles={() => setCanvasSideOpen((value) => !value)}
@@ -3201,6 +3300,7 @@ export default function App() {
               onOpenMapSession={async (session) => { await handleSelectSession(session); setActiveModule("map"); }}
               showMapPreview={Boolean(currentMapContext?.mapProject)}
               showDesignCanvas={flag("creativeCanvas")}
+              showChartWorkbench={flag("chartWorkbench")}
               showObjects={flag("qoderObjectBar")}
               showWorkflows={flag("domainWorkflows")}
               browserActivityPing={browserActivityPing}
@@ -3232,6 +3332,7 @@ export default function App() {
                           onOpen: () => openMapPreviewForCurrentSession(),
                         },
                         { id: "design", title: "创作画布", hint: "画板/对象编辑与导出", icon: "grid", disabled: !flag("creativeCanvas"), disabledReason: "创作画布开关未开启", onOpen: () => openDesignCanvas("", "") },
+                        { id: "chartWorkbench", title: "图表工作台", hint: "数据表 + ECharts 图表 + 展板", icon: "chart", disabled: !flag("chartWorkbench"), disabledReason: "图表工作台开关未开启", onOpen: () => openChartWorkbench("", "") },
                         { id: "newSession", title: "新建对话", hint: "在当前工作区开一个新会话", icon: "chatPlus", onOpen: () => { void handleNewSession(currentWorkspaceRef.current || currentWorkspace); chatInputRef.current?.focusInput?.(); } },
                       ]}
                       moreEntries={[
@@ -3319,6 +3420,25 @@ export default function App() {
                         onOpenCanvas={(slug, title) => handleDesignCreated(tab.id, slug, title || slug)}
                         onAddToChat={(text) => {
                           // 最大化画布时对话栏被隐藏：插入引用后自动恢复布局，避免"点了没反应"。
+                          if (canvasMaximized) setCanvasMaximized(false);
+                          insertChatText(text);
+                        }}
+                        onClose={() => closeCanvasTabById(tab.id)}
+                      />
+                    </Suspense>
+                  </div>
+                ))}
+                {canvasTabs.filter((tab) => tab.kind === "chartWorkbench").map((tab) => (
+                  <div key={tab.id} className={`app-canvas-body canvas-body-chart ${activeCanvasTab?.id === tab.id ? "" : "canvas-hidden"}`}>
+                    <Suspense fallback={<div className="module-loading">正在加载图表工作台…</div>}>
+                      <图表工作台
+                        slug={tab.payload?.slug || ""}
+                        workspace={tab.payload?.workspace || currentWorkspace}
+                        refreshToken={chartRefresh[tab.payload?.slug] || 0}
+                        onDirtyChange={(dirty) => handleChartDirty(tab.id, dirty)}
+                        onTitleChange={(title) => handleChartTitle(tab.id, title)}
+                        onCreated={(slug, title) => handleChartCreated(tab.id, slug, title)}
+                        onAddToChat={(text) => {
                           if (canvasMaximized) setCanvasMaximized(false);
                           insertChatText(text);
                         }}

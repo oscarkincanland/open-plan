@@ -12299,69 +12299,6 @@ button.run-result-chip:hover { border-color: var(--accent); color: var(--accent)
 ) { transition: none !important; }
 :is([data-reduce-motion="1"], [data-motion-level="off"]) .tl-list.is-live > * { animation: none !important; opacity: 1; transform: none; }
 
-/* ============================================================================
-   §3.3 组件交互规范（Qoder 对标 · opt-in · 默认不生效 · 可一键回滚）
-   ---------------------------------------------------------------------------
-   来源：对标报告 §3.3 ①（执行流状态点）②（思考块竖线）③（工具卡片中性本体）
-        ④（HITL 形态与危险操作描边）⑥（动效 token）。
-   生效条件：<html data-oaw-style="qoder">，与 P0-4 / P1-7 同一开关
-            （qoderStyle / OAW_QODER_STYLE，默认关）；关闭后本段全部不命中。
-   边界：本段只覆盖配色 / 边条 / 过渡，不改 JSX 结构、不改状态判定，因此报告里
-        必须改 JS 的部分未纳入——① 键盘 Alt+↑/↓ 跳步骤与 Esc 收起、② 思考块
-        上滚锁定、④ 选项 1/2/3 快捷键与「主操作右置」（用 CSS order 反转视觉顺序
-        会与 DOM 焦点顺序不一致，属无障碍风险）。
-   动效：本段刻意排在统一动效闸门之前——闸门（data-reduce-motion / data-motion-level
-        的 !important 规则）可直接覆盖，关闭动效后状态点回到静止，信息不丢。
-   ========================================================================== */
-
-/* ① 执行流状态点五态：运行=强调蓝（呼吸）/ 完成=绿 / 降级=琥珀 / 失败=红 / 无状态=中性灰。
-      折叠条 32px 行高与「当前步骤 n/N · 耗时」沿用基线既有实现（execution-flow-head 已是 32px），无需覆盖。 */
-:root[data-oaw-style="qoder"] .execution-flow-dot {
-  background: var(--op-gray-600);
-  transition: background var(--dur-base) var(--ease-out);
-}
-:root[data-oaw-style="qoder"] .execution-flow-item.running .execution-flow-dot {
-  background: var(--accent);
-  animation: dot-breathe-soft var(--pulse-base) var(--ease-out) infinite;
-}
-:root[data-oaw-style="qoder"] .execution-flow-item.success .execution-flow-dot { background: var(--success); }
-:root[data-oaw-style="qoder"] .execution-flow-item.warning .execution-flow-dot { background: var(--warning); }
-:root[data-oaw-style="qoder"] .execution-flow-item.error .execution-flow-dot { background: var(--error); }
-
-/* ② 思考块：左竖线由基线 3px 实色收细为 2px、强调色 22%；hover 提到 45%（保留基线悬停反馈） */
-:root[data-oaw-style="qoder"] .thinking-block,
-:root[data-oaw-style="qoder"] .thinking-process-inline {
-  border-left-width: 2px;
-  border-left-color: color-mix(in srgb, var(--accent) 22%, transparent);
-}
-:root[data-oaw-style="qoder"] .thinking-block:hover {
-  border-left-color: color-mix(in srgb, var(--accent) 45%, transparent);
-}
-
-/* ③ 工具卡片：状态色只留在左侧 3px 边条与状态图标上，卡片本体回到中性面板色 */
-:root[data-oaw-style="qoder"] .tool-card.pending,
-:root[data-oaw-style="qoder"] .tool-card.success,
-:root[data-oaw-style="qoder"] .tool-card.error {
-  background: var(--panel2-bg);
-  border-color: var(--op-comp-toolcard-border);
-}
-:root[data-oaw-style="qoder"] .tool-card.pending { border-left: 3px solid var(--warning); }
-:root[data-oaw-style="qoder"] .tool-card.success { border-left: 3px solid var(--success); }
-:root[data-oaw-style="qoder"] .tool-card.error { border-left: 3px solid var(--error); }
-
-/* ④ HITL 卡片：审批形态用左侧强调条标记；危险操作（拒绝）改为红描边而非实心红块。
-      询问形态（.ask-block）基线已是琥珀描边，本层不重复声明。 */
-:root[data-oaw-style="qoder"] .approval-block { border-left: 3px solid var(--accent); }
-:root[data-oaw-style="qoder"] .approval-block.resolved { border-left-color: var(--success); }
-:root[data-oaw-style="qoder"] .approval-deny {
-  background: transparent;
-  border-color: color-mix(in srgb, var(--error) 55%, transparent);
-  color: var(--error);
-}
-:root[data-oaw-style="qoder"] .approval-deny:hover {
-  border-color: var(--error);
-  background: color-mix(in srgb, var(--error) 10%, transparent);
-}
 
 /* ── Agent 编辑中（2026-11-11-004 §3.5 / 2026-11-11-009 强化整合） ──
    agent 正在编辑画布的三处联动标识：画布标签（发光呼吸）、画板（蓝色发光）、
@@ -12619,6 +12556,70 @@ button.run-result-chip:hover { border-color: var(--accent); color: var(--accent)
 }
 
 
+
+/* ============================================================================
+   §3.3 组件交互规范（Qoder 对标 · opt-in · 默认不生效 · 可一键回滚）
+   ---------------------------------------------------------------------------
+   来源：对标报告 §3.3 ①（执行流状态点）②（思考块竖线）③（工具卡片中性本体）
+        ④（HITL 形态与危险操作描边）⑥（动效 token）。
+   生效条件：<html data-oaw-style="qoder">，与 P0-4 / P1-7 同一开关
+            （qoderStyle / OAW_QODER_STYLE，默认关）；关闭后本段全部不命中。
+   边界：本段只覆盖配色 / 边条 / 过渡，不改 JSX 结构、不改状态判定，因此报告里
+        必须改 JS 的部分未纳入——① 键盘 Alt+↑/↓ 跳步骤与 Esc 收起、② 思考块
+        上滚锁定、④ 选项 1/2/3 快捷键与「主操作右置」（用 CSS order 反转视觉顺序
+        会与 DOM 焦点顺序不一致，属无障碍风险）。
+   动效：本段刻意排在统一动效闸门之前——闸门（data-reduce-motion / data-motion-level
+        的 !important 规则）可直接覆盖，关闭动效后状态点回到静止，信息不丢。
+   ========================================================================== */
+
+/* ① 执行流状态点五态：运行=强调蓝（呼吸）/ 完成=绿 / 降级=琥珀 / 失败=红 / 无状态=中性灰。
+      折叠条 32px 行高与「当前步骤 n/N · 耗时」沿用基线既有实现（execution-flow-head 已是 32px），无需覆盖。 */
+:root[data-oaw-style="qoder"] .execution-flow-dot {
+  background: var(--op-gray-600);
+  transition: background var(--dur-base) var(--ease-out);
+}
+:root[data-oaw-style="qoder"] .execution-flow-item.running .execution-flow-dot {
+  background: var(--accent);
+  animation: dot-breathe-soft var(--pulse-base) var(--ease-out) infinite;
+}
+:root[data-oaw-style="qoder"] .execution-flow-item.success .execution-flow-dot { background: var(--success); }
+:root[data-oaw-style="qoder"] .execution-flow-item.warning .execution-flow-dot { background: var(--warning); }
+:root[data-oaw-style="qoder"] .execution-flow-item.error .execution-flow-dot { background: var(--error); }
+
+/* ② 思考块：左竖线由基线 3px 实色收细为 2px、强调色 22%；hover 提到 45%（保留基线悬停反馈） */
+:root[data-oaw-style="qoder"] .thinking-block,
+:root[data-oaw-style="qoder"] .thinking-process-inline {
+  border-left-width: 2px;
+  border-left-color: color-mix(in srgb, var(--accent) 22%, transparent);
+}
+:root[data-oaw-style="qoder"] .thinking-block:hover {
+  border-left-color: color-mix(in srgb, var(--accent) 45%, transparent);
+}
+
+/* ③ 工具卡片：状态色只留在左侧 3px 边条与状态图标上，卡片本体回到中性面板色 */
+:root[data-oaw-style="qoder"] .tool-card.pending,
+:root[data-oaw-style="qoder"] .tool-card.success,
+:root[data-oaw-style="qoder"] .tool-card.error {
+  background: var(--panel2-bg);
+  border-color: var(--op-comp-toolcard-border);
+}
+:root[data-oaw-style="qoder"] .tool-card.pending { border-left: 3px solid var(--warning); }
+:root[data-oaw-style="qoder"] .tool-card.success { border-left: 3px solid var(--success); }
+:root[data-oaw-style="qoder"] .tool-card.error { border-left: 3px solid var(--error); }
+
+/* ④ HITL 卡片：审批形态用左侧强调条标记；危险操作（拒绝）改为红描边而非实心红块。
+      询问形态（.ask-block）基线已是琥珀描边，本层不重复声明。 */
+:root[data-oaw-style="qoder"] .approval-block { border-left: 3px solid var(--accent); }
+:root[data-oaw-style="qoder"] .approval-block.resolved { border-left-color: var(--success); }
+:root[data-oaw-style="qoder"] .approval-deny {
+  background: transparent;
+  border-color: color-mix(in srgb, var(--error) 55%, transparent);
+  color: var(--error);
+}
+:root[data-oaw-style="qoder"] .approval-deny:hover {
+  border-color: var(--error);
+  background: color-mix(in srgb, var(--error) 10%, transparent);
+}
 
 /* ==========================================================================
    P3 · 统一动效闸门与一次性反馈（动效治理）
@@ -13100,6 +13101,73 @@ button.run-result-chip:hover { border-color: var(--accent); color: var(--accent)
 /* 旧直接子代选择器桥接：DocViewer 现在位于 canvas-body 一层之下，补齐同样的弹性填充 */
 .app-canvas-body > .docview { width: 100%; min-width: 0; height: auto; flex: 1; background: var(--panel-bg); }
 .app-canvas-body > .docview .docview-body { background: var(--panel-bg); }
+
+/* ---- 图表工作台（2026-11-19-001，ADR 0041；2026-11-19-011 单侧栏整合）：卡片化圆角，双主题令牌 ---- */
+.chart-workbench { position: relative; display: flex; flex: 1; min-height: 0; width: 100%; background: var(--panel-bg); color: var(--text); }
+.chart-workbench-empty { align-items: center; justify-content: center; padding: 24px; }
+.chart-empty-card { display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 28px 36px; border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--panel2-bg, var(--panel-bg)); text-align: center; color: var(--muted); }
+.chart-empty-card h2 { margin: 2px 0 0; font-size: 15px; color: var(--text); }
+.chart-empty-card p { margin: 0; font-size: 12px; max-width: 380px; }
+.chart-empty-form { display: flex; gap: 8px; margin-top: 6px; }
+.chart-empty-form input { min-width: 240px; padding: 6px 10px; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--panel-bg); color: var(--text); }
+.chart-side { display: flex; flex-direction: column; width: 320px; flex: 0 0 auto; border-right: 1px solid var(--border); background: var(--panel-bg); min-height: 0; }
+.chart-side-collapsed .chart-side { display: none; }
+.chart-side-head { display: flex; gap: 6px; padding: 10px 10px 6px; align-items: center; }
+.chart-side-collapse { flex: 0 0 auto; }
+.chart-side-tab { flex: 1; min-width: 0; display: inline-flex; align-items: center; justify-content: center; gap: 5px; padding: 5px 8px; border: 1px solid var(--border); border-radius: var(--radius-md); background: transparent; color: var(--muted); font-size: 12px; cursor: pointer; }
+.chart-side-tab.active { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 32%, var(--border)); background: var(--selected); }
+.chart-side-list { flex: 1; min-height: 0; overflow: auto; padding: 4px 8px; display: flex; flex-direction: column; gap: 4px; }
+.chart-list-item { display: flex; align-items: center; gap: 6px; padding: 6px 8px; border: 1px solid transparent; border-radius: var(--radius-md); background: transparent; color: var(--muted); font-size: 12px; text-align: left; cursor: pointer; }
+.chart-list-item:hover { color: var(--text); background: var(--selected); }
+.chart-list-item.active { color: var(--text); border-color: color-mix(in srgb, var(--accent) 32%, var(--border)); background: var(--selected); }
+.chart-list-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chart-side-empty { padding: 10px; color: var(--muted); font-size: 12px; }
+/* 单侧栏整合（2026-11-19-011）：编辑面板并入清单栏底部 */
+.chart-side-editor { flex: 1; min-height: 0; overflow: auto; padding: 10px; border-top: 1px solid var(--border); display: flex; flex-direction: column; gap: 10px; }
+.chart-side-editor-hint { color: var(--muted); font-size: 12px; padding: 10px; }
+.chart-side-toggle { position: absolute; top: 10px; left: 10px; z-index: 5; display: flex; gap: 6px; padding: 4px; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--panel-bg); }
+.chart-main { position: relative; flex: 1; min-width: 0; display: flex; flex-direction: column; min-height: 0; padding: 12px; gap: 10px; overflow: auto; }
+.chart-side-foot { display: flex; gap: 6px; padding: 10px; border-top: 1px solid var(--border); }
+.chart-btn { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 32%, var(--border)); }
+.chart-danger { color: var(--danger); }
+.chart-remote-banner { display: flex; align-items: center; gap: 8px; padding: 7px 10px; border: 1px solid color-mix(in srgb, var(--warning) 45%, var(--border)); border-radius: var(--radius-md); background: color-mix(in srgb, var(--warning) 10%, transparent); color: var(--text); font-size: 12px; }
+.chart-editor { display: flex; gap: 12px; flex: 1; min-height: 0; }
+.chart-canvas-area { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 8px; padding: 12px; border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--panel2-bg, var(--panel-bg)); }
+.chart-canvas-head { display: flex; align-items: center; gap: 6px; flex-wrap: nowrap; }
+.chart-title-input { flex: 1; min-width: 0; padding: 5px 9px; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--panel-bg); color: var(--text); font-size: 13px; }
+.chart-field { display: flex; flex-direction: column; gap: 4px; }
+.chart-field label { font-size: 11px; color: var(--muted); }
+.chart-field textarea, .chart-field input, .chart-field select { width: 100%; padding: 6px 8px; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--panel-bg); color: var(--text); font-size: 12px; font-family: var(--font-mono, monospace); }
+.chart-seg { display: flex; gap: 4px; }
+.chart-seg button { flex: 1; padding: 4px 8px; border: 1px solid var(--border); border-radius: var(--radius-md); background: transparent; color: var(--muted); font-size: 12px; cursor: pointer; }
+.chart-seg button.active { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 32%, var(--border)); background: var(--selected); }
+.chart-placeholder { flex: 1; display: flex; align-items: center; justify-content: center; color: var(--muted); font-size: 12px; }
+.chart-dataset { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 8px; padding: 12px; border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--panel2-bg, var(--panel-bg)); overflow: auto; }
+.chart-grid-wrap { flex: 1; min-height: 0; overflow: auto; border: 1px solid var(--border); border-radius: var(--radius-md); }
+.chart-grid { width: 100%; border-collapse: collapse; font-size: 12px; }
+.chart-grid th, .chart-grid td { border-bottom: 1px solid var(--border); padding: 2px 4px; }
+.chart-grid th { background: var(--selected); color: var(--muted); font-weight: 500; white-space: nowrap; }
+.chart-grid th input, .chart-grid th select { width: 90px; padding: 2px 4px; margin-right: 3px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--panel-bg); color: var(--text); font-size: 11px; }
+.chart-grid td input { width: 100%; min-width: 72px; padding: 3px 6px; border: 1px solid transparent; border-radius: var(--radius-sm); background: transparent; color: var(--text); font-size: 12px; }
+.chart-grid td input:focus { border-color: var(--accent); background: var(--panel-bg); outline: none; }
+.chart-grid-index { width: 36px; text-align: right; color: var(--muted); }
+.chart-grid-x { border: 0; background: transparent; color: var(--muted); cursor: pointer; padding: 0 2px; }
+.chart-grid-add { width: 56px; }
+.chart-grid-foot { display: flex; align-items: center; gap: 8px; }
+.chart-grid-note { color: var(--muted); font-size: 11px; }
+.chart-error { color: var(--danger); font-size: 12px; padding: 4px 8px; }
+.chart-error-inline { padding: 0; }
+.chart-board-canvas { position: relative; flex: 1; min-height: 420px; border: 1px dashed var(--border); border-radius: var(--radius-md); background: var(--panel-bg); }
+.chart-board-cell { position: absolute; box-sizing: border-box; display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--panel2-bg, var(--panel-bg)); overflow: hidden; }
+.chart-board-cell.missing { border-style: dashed; border-color: var(--warning); }
+.chart-board-cell-head { display: flex; align-items: center; gap: 6px; padding: 4px 8px; border-bottom: 1px solid var(--border); }
+.chart-board-cell-title { flex: 1; min-width: 0; font-size: 12px; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chart-board-cell-body { flex: 1; min-height: 0; }
+.chart-board-cell-body > * { width: 100%; height: 100%; }
+.chart-board-cell-coords { display: flex; gap: 4px; padding: 3px 6px; border-top: 1px solid var(--border); }
+.chart-board-cell-coords label { display: inline-flex; align-items: center; gap: 2px; color: var(--muted); font-size: 10px; }
+.chart-board-cell-coords input { width: 52px; padding: 1px 3px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--panel-bg); color: var(--text); font-size: 11px; }
+[data-theme="light"] .chart-empty-card, [data-theme="light"] .chart-canvas-area, [data-theme="light"] .chart-side-editor, [data-theme="light"] .chart-dataset { background: var(--pure-white); }
 /* 页签 hover 暗色阴影（页内页签与顶栏开关统一手感） */
 .preview-panel-tabs button:hover { box-shadow: 0 6px 14px rgba(0, 0, 0, 0.28); }
 /* 祖先状态（一半布局 / 最大化 / 浏览器全屏）优先级高于页签宽度接管（同特异性、靠后声明） */
