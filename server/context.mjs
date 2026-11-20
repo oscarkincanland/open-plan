@@ -12,7 +12,10 @@ import { RUNTIME_FLAGS } from "./运行开关.mjs";
 const execFileAsync = promisify(execFile);
 const MAX_READ_CHARS = 50000;
 // CAD agent 读取（开关 cadAgent，默认关）：开启后 DXF/DWG 可被 @引用/context_read 读取（CAD 方案 AC3）
-const SUPPORTED = new Set(["docx", "xlsx", "pptx", "pdf", "csv", "json", "md", "markdown", "txt", "html", "htm", ...(RUNTIME_FLAGS.cadAgent ? ["dxf", "dwg"] : [])]);
+// 调用期求值（2026-11-19-002 阶段1）：cadAgent 热更后新的 @引用/context_read 即时生效。
+export function supportedDocumentExts() {
+  return new Set(["docx", "xlsx", "pptx", "pdf", "csv", "json", "md", "markdown", "txt", "html", "htm", ...(RUNTIME_FLAGS.cadAgent ? ["dxf", "dwg"] : [])]);
+}
 const MAX_DOCUMENT_CACHE_ENTRIES = 32;
 const MAX_DOCUMENT_CACHE_CHARS = 2_000_000;
 const documentReadCache = new Map();
@@ -100,11 +103,13 @@ export function parseReferences(text = "") {
   for (const m of source.matchAll(/&会话\[([^\]]+)\]/g)) add(makeRef("session", m[1], { source: m[0] }));
   // 创作画布：`@画布[designs/<slug>/project/<boardPath>#element=<id>]`。
   for (const m of source.matchAll(/@画布\[([^\]]+)\]/g)) add(makeRef("canvas", m[1], { source: m[0] }));
+  // 图表工作台（2026-11-19-001，ADR 0041）：`@图表[charts/<slug>/project/<chartId>.json]`。
+  for (const m of source.matchAll(/@图表\[([^\]]+)\]/g)) add(makeRef("chart", m[1], { source: m[0] }));
   // @引用裸写法扩展名识别：CAD 开启时把 dxf/dwg 也当文件引用（与 SUPPORTED 同步门控）
   const ext = new RegExp(`\\.(docx|xlsx|pptx|pdf|csv|json|md|markdown|txt|html|htm${RUNTIME_FLAGS.cadAgent ? "|dxf|dwg" : ""})$`, "i");
   for (const m of source.matchAll(/(^|[\s(])@([^\s@，。！？\]}]+)/g)) {
     const target = m[2].replace(/[),;。！？]+$/, "");
-    if (/^(?:文件|知识库|知识库目录|模板|模板目录|技能|插件|会话|画布)\[/.test(target)) continue;
+    if (/^(?:文件|知识库|知识库目录|模板|模板目录|技能|插件|会话|画布|图表)\[/.test(target)) continue;
     if (target.includes("/") || target.includes("\\") || ext.test(target)) add(makeRef("file", target, { source: `@${target}` }));
   }
   return out;
