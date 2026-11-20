@@ -51,8 +51,7 @@ test("send 在压缩进行中直接返回，并给出可读提示", () => {
 test("send 的压缩守卫位于实际构造消息之前", () => {
   const sendSource = sliceBetween(chatPanel, "const send = async", "const stop = async");
   const guardAt = sendSource.indexOf("if (compacting)");
-  // 2026-11-09 /team 改造：rawText 需要剥掉 /team 前缀，const 改为 let 初始构造。
-  const rawTextAt = sendSource.indexOf("let rawText");
+  const rawTextAt = sendSource.indexOf("rawText = String(");
   assert.ok(guardAt >= 0 && rawTextAt > guardAt, "压缩守卫必须在 rawText 构造之前");
 });
 

@@ -24,7 +24,7 @@ import { RUNTIME_FLAGS, officeGateActiveFor } from "./运行开关.mjs";
 // Qoder P0-2：单帧体积护栏（纯函数；开关关闭时不参与任何逻辑）
 import { 工具输出分片, 工具输出帧上限 } from "./流连接.mjs";
 import { canonicalFromEnvelope } from "./事件规范化.mjs";
-import { RUN_RECORDED_TYPES } from "./事件注册表.mjs";
+import { RUN_RECORDED_TYPES, validateEventPayload } from "./事件注册表.mjs";
 import { isToolGateRejection } from "./pi-extensions/工作台把关.mjs";
 import { createSidecarBashOperations, getBashSidecar } from "./内核侧车.mjs";
 import { AGENT_DIR, PROJECT_DIR, WORKSPACE_DIR, OFFICECLI, getWorkspace, normalizeWorkspace, isInside } from "./workspace.mjs";
@@ -83,6 +83,7 @@ export function buildOutputPolicyLines() {
     "  正文必须覆盖这些**必答项**（内容要齐，形式你自己定）：结果结论 / 关键数据或依据 / 产物位置 / 怎么验证的 / 没做完或风险。",
     "  **结构自由**：小标题、表格、编号列表、纯叙述都可以；小标题用内容词（例如「这次动了三处」「为什么不用模板法」「还差什么」），**不要**用「关键结果 / 产物 / 验证 / 风险与未完成」这类空模板词；加粗只做行内强调，不得当标题；没内容的节直接省略，不要留空标题。",
     "  **Markdown 硬约束**：标题必须写成 `## 标题`（井号后有空格）——`##结论` 这类写法不会渲染成标题，会原样显示成正文；超过三节时用 `## 一、…` / `## 二、…` 这类编号分节（或统一用有序列表），同一轮只用一个编号体系；每个标题必须概括它下面那段内容，标题与内容对不上比没有标题更糟。",
+    "  **图片引用**：涉及截图、示意图、图表、生成物预览时，用 `![说明](工作区相对路径)` 直接内嵌图片（如 `![运行截图](回报/截图/2026-11-19-run.png)`），不要只给一行路径文本；路径写相对当前工作区的路径，前端会改写为可访问地址并支持点击放大。",
     "  结尾给一句下一步建议或征询（例如「标注样式还没迁移，要不要下一轮补上」）。",
     "  **纪律**：不要复述工具调用流水；不得把「进度小结 / 本轮无剩余动作 / 接下来我将」等过程口吻写进终稿；终稿语言与用户一致，不得混入英文内部推理。",
     "- **结论文档（仅研究型轮次）**: 如果本轮属于研究、评估、方案对比或审查，且结论值得以后复用，把完整结论写成一份 Markdown 文档放进当前工作区 `回报/` 目录（文件名 `YYYY-MM-DD-<主题>.md`），最终答复里用一句话指路即可；纯执行轮次（跑命令、改错别字、单文件小改）不要写文档，避免工作区堆满一次性文件。",
@@ -3709,6 +3710,37 @@ execute: async (_toolCallId, params, signal) => {
       },
     });
 
+    // 状态回读（方案 2026-11-18-002 G，只读）：agent 生成草稿/固化后核对地图真实状态，
+    // 消除"agent 报成功但地图空白"的静默失败（CARTO deck.gl AI-ready 实证）。
+    const mapReadStateTool = defineTool({
+      name: "map_read_state",
+      label: "回读地图状态",
+      description:
+        "只读回读地图项目当前状态：正式图层清单（id/名称/类型/要素数/锁定）与草稿层清单（id/名称/要素数/几何类型/批次/演示标记）。在生成草稿（map_draft_layer）或固化（map_fixate_layer）之后使用，核对地图真实状态——事件渲染可能失败或被样式热更清掉，不得仅凭工具返回值假定地图已正确呈现。不做任何写操作、不需要审批。",
+      parameters: Type.Object({
+        project: Type.Optional(Type.String({ description: "项目名，默认当前地图项目" })),
+      }),
+      execute: async (_toolCallId, params) => {
+        const map = await import("./map.mjs");
+        const name = String(params.project || entry.task?.mapProject || map.DEFAULT_PROJECT);
+        const registry = map.listLayerRegistry(name);
+        const drafts = map.listDrafts(name);
+        const layers = (registry?.layers || []);
+        const lines = [`项目：${name}${registry ? `（schema v${registry.schemaVersion}）` : "（无注册表，可能不是工程化项目）"}`];
+        lines.push(`正式图层 ${layers.length} 个：`);
+        for (const l of layers) {
+          lines.push(`- ${l.id}（${l.name || "?"}·${l.type || "?"}）要素 ${l.stats?.features ?? "?"}${l.locked ? " 已锁定" : ""}`);
+        }
+        if (!layers.length) lines.push("（无正式图层）");
+        lines.push(`草稿层 ${drafts.length} 条（待确认固化）：`);
+        for (const d of drafts) {
+          lines.push(`- ${d.id}（${d.name || "未命名"}·${d.geometryType}）要素 ${d.features}${d.demo ? " · 演示数据" : ""}${d.batchId ? ` · 批次 ${String(d.batchId).slice(0, 12)}` : ""}`);
+        }
+        if (!drafts.length) lines.push("（无待确认草稿）");
+        return { content: [{ type: "text", text: lines.join("\n") }], details: { project: name, layers: layers.length, drafts: drafts.length } };
+      },
+    });
+
     // 三级重置（Work，需审批）：tree / temp / baseline。
     const mapResetTool = defineTool({
       name: "map_reset",
@@ -3770,7 +3802,8 @@ execute: async (_toolCallId, params, signal) => {
         name: Type.Optional(Type.String({ description: "草稿名称（create 建议填写）" })),
         geometryType: Type.Optional(Type.String({ description: "几何类型：point / line / polygon" })),
         geojson: Type.Optional(Type.String({ description: "GeoJSON FeatureCollection 字符串（WGS84，中国范围内）" })),
-        style: Type.Optional(Type.String({ description: "可选样式 JSON 字符串，如 {\"line-color\":\"#2563eb\"}" })),
+        style: Type.Optional(Type.String({ description: "可选样式 JSON 字符串（用户显式指定的颜色/线宽等）；颜色建议改用 palette 参数引用预注册色阶，不要自造 hex" })),
+        palette: Type.Optional(Type.String({ description: "预注册色阶名（推荐，方案 D2）：sequential.heat-flow / sequential.density / diverging.od-balance / qualitative.road-class / qualitative.mode-family；主色自动取自色阶，未知名称会被拒绝" })),
         visible: Type.Optional(Type.Boolean({ description: "草稿是否可见，默认 true" })),
         expectedCount: Type.Optional(Type.Number({ description: "期望记录数；与实际要素数不一致时拒绝（OD/客流导入用）" })),
         demo: Type.Optional(Type.Boolean({ description: "是否为演示数据；固化后会保留演示标记" })),
@@ -3781,6 +3814,22 @@ execute: async (_toolCallId, params, signal) => {
         const name = String(params.project || entry.task?.mapProject || map.DEFAULT_PROJECT);
         const action = String(params.action || "create");
         try {
+          // 配色约束（方案 2026-11-18-002 D2）：palette 只能引用预注册色阶词汇表；
+          // 未知名称明确拒绝并列出可用项（CARTO 实证：放任 agent 自由选色必产出万金油色带）。
+          const 色板 = await import("../client/src/地图/色板.js");
+          let paletteName = "";
+          if (params.palette) {
+            const 色阶 = 色板.解析色阶(params.palette);
+            if (!色阶) {
+              return { content: [{ type: "text", text: `未知色阶名「${params.palette}」。可用色阶：${色板.色阶名称列表.join("、")}；也可省略 palette 使用默认琥珀待确认色。` }], details: { available: 色板.色阶名称列表 } };
+            }
+            paletteName = params.palette;
+          }
+          const 应用色阶 = (style) => {
+            if (!paletteName) return style;
+            const 主色 = 色板.色阶主色(paletteName);
+            return { ...(style || {}), ...(主色 && !(style && style.color) ? { color: 主色 } : {}), palette: paletteName };
+          };
           if (action === "list") {
             const drafts = map.listDrafts(name);
             const text = drafts.length
@@ -3794,6 +3843,7 @@ execute: async (_toolCallId, params, signal) => {
             const r = map.deleteDraft(name, id, { actor: "agent", reason: "agent" });
             if (!r.ok) return { content: [{ type: "text", text: "草稿不存在或已丢弃" }], details: r };
             emitChannelSafe(entry, "map_draft_changed", { project: name, draftId: r.id, action: "remove" });
+            // 审计事件：草稿被真正丢弃（与实时刷新事件分开，便于回放追溯）。
             emitChannelSafe(entry, "map_draft_discarded", { project: name, draftId: String(r.id), reason: "agent" });
             return { content: [{ type: "text", text: `已丢弃草稿 ${r.id}（正式图层未受影响）。` }], details: r };
           }
@@ -3808,7 +3858,7 @@ execute: async (_toolCallId, params, signal) => {
               name: params.name,
               geojson: params.geojson,
               geometryType: params.geometryType,
-              style,
+              style: 应用色阶(style),
               visible: params.visible,
               demo: params.demo,
               expectedCount: params.expectedCount,
@@ -3829,7 +3879,7 @@ execute: async (_toolCallId, params, signal) => {
             name: params.name,
             geometryType: params.geometryType,
             geojson: params.geojson,
-            style,
+            style: 应用色阶(style),
             visible: params.visible,
             expectedCount: params.expectedCount,
             actor: "agent",
@@ -5993,7 +6043,7 @@ execute: async (_toolCallId, params, signal) => {
         sessionPath: writableSessionPath,
         sessionStore: SESSION_STORE,
         model: initialModel || undefined,
-        customTools: [managedReadTool, managedGrepTool, managedFindTool, managedLsTool, managedBashTool, managedEditTool, managedWriteTool, reviewCopyTool, askUserTool, officeTool, todoTool, envProbeTool, jobStatusTool, jobCancelTool, kbSearchTool, kbReadTool, reviewSourceApplyTool, skillsSearchTool, skillsReadTool, skillDraftTool, contextReadTool, mapReadTool, mapDatasetsTool, mapLayerInfoTool, mapResetTool, mapProjectCreateTool, mapExportTool, mapDraftLayerTool, mapFixateLayerTool, mapEditTool, mapImportTool, mapAnalyzeTool, mapTemplateTool, mapSaveAnalysisTool, mapClearAnalysisTool, cadReadTool, cadEditTool, canvasReadTool, canvasWriteTool, canvasDeleteTool, canvasImportTool, canvasExportTool, chartReadTool, chartWriteTool, chartSetDataTool, chartDeleteTool, chartExportTool, boardReadTool, boardWriteTool, boardDeleteTool, boardExportTool, dataReadTool, dataWriteTool, dataDeleteTool, memoryUpdateTool, webSearchTool, webFetchTool, wrapBrowserStepTool("open", browserOpenTool), wrapBrowserStepTool("snapshot", browserSnapshotTool), wrapBrowserStepTool("click", browserClickTool), wrapBrowserStepTool("type", browserTypeTool), wrapBrowserStepTool("press", browserPressTool), wrapBrowserStepTool("scroll", browserScrollTool), wrapBrowserStepTool("screenshot", browserScreenshotTool), wrapBrowserStepTool("tabs", browserTabsTool), wrapBrowserStepTool("back", browserBackTool), wrapBrowserStepTool("close", browserCloseTool), wrapBrowserStepTool("wait", browserWaitForTool), wrapBrowserStepTool("act", browserActTool), wrapBrowserStepTool("extract", browserExtractTool), wrapBrowserStepTool("select", browserSelectOptionTool), subagentTool, ...teamTools, editorialPipelineTool, ...mcpToolDefinitions].map((tool) => wrapCustomTool(tool, { getEntry: () => entry, emit: writeEvent })),
+        customTools: [managedReadTool, managedGrepTool, managedFindTool, managedLsTool, managedBashTool, managedEditTool, managedWriteTool, reviewCopyTool, askUserTool, officeTool, todoTool, envProbeTool, jobStatusTool, jobCancelTool, kbSearchTool, kbReadTool, reviewSourceApplyTool, skillsSearchTool, skillsReadTool, skillDraftTool, contextReadTool, mapReadTool, mapDatasetsTool, mapLayerInfoTool, mapReadStateTool, mapResetTool, mapProjectCreateTool, mapExportTool, mapDraftLayerTool, mapFixateLayerTool, mapEditTool, mapImportTool, mapAnalyzeTool, mapTemplateTool, mapSaveAnalysisTool, mapClearAnalysisTool, cadReadTool, cadEditTool, canvasReadTool, canvasWriteTool, canvasDeleteTool, canvasImportTool, canvasExportTool, chartReadTool, chartWriteTool, chartSetDataTool, chartDeleteTool, chartExportTool, boardReadTool, boardWriteTool, boardDeleteTool, boardExportTool, dataReadTool, dataWriteTool, dataDeleteTool, memoryUpdateTool, webSearchTool, webFetchTool, wrapBrowserStepTool("open", browserOpenTool), wrapBrowserStepTool("snapshot", browserSnapshotTool), wrapBrowserStepTool("click", browserClickTool), wrapBrowserStepTool("type", browserTypeTool), wrapBrowserStepTool("press", browserPressTool), wrapBrowserStepTool("scroll", browserScrollTool), wrapBrowserStepTool("screenshot", browserScreenshotTool), wrapBrowserStepTool("tabs", browserTabsTool), wrapBrowserStepTool("back", browserBackTool), wrapBrowserStepTool("close", browserCloseTool), wrapBrowserStepTool("wait", browserWaitForTool), wrapBrowserStepTool("act", browserActTool), wrapBrowserStepTool("extract", browserExtractTool), wrapBrowserStepTool("select", browserSelectOptionTool), subagentTool, ...teamTools, editorialPipelineTool, ...mcpToolDefinitions].map((tool) => wrapCustomTool(tool, { getEntry: () => entry, emit: writeEvent })),
         tools: sessionToolNames,
       }));
     } catch (error) {
@@ -7737,6 +7787,7 @@ promptWithContext(clientId, text, images = [], effort, references = [], runConte
         "- Word 批注：先 get/query 找真实 `/body/p[...]` 路径，再用 `add <file> /body/p[N] --type comment --prop author=\\\"规聚 Agent\\\" --prop initials=OA --prop text=\\\"...\\\" --json`，完成后 query comment 校验。仅在 sharing violation 或明确的进程占用错误时关闭 WPS/Word/OfficeCLI 预览；Access denied/is denied/EPERM/EACCES 应说明服务进程写权限受限。",
         bashWorkspaceRule(),
         "- **临时文件**: 中间工作文件（脚本、JSON 片段、解包目录、备份等）请集中放在工作区内以点开头的临时目录（如 `.work/`），并在任务收尾时删除；不要把中间文件留在用户的工作区里（用户目录只应留交付产物）。",
+        "- **地图（GIS，仅 Work）**: 地图项目位于 `" + ws + "/maps/{project}/`（当前任务指定 mapProject 时一律使用任务项目；缺省才回退 zhejiang-map 浙江省交通地图）。生成数据用 map_draft_layer（草稿层，免审批），用户确认后用 map_fixate_layer 固化；用 map_read/map_read_state/map_edit/map_import 处理正式层读写。生成草稿或固化后必须用 map_read_state 回读核对地图真实状态（图层/草稿清单与要素数），不得仅凭工具返回值假定已正确呈现；不要直接 write 地图 JSON。",
         "",
         "## 当前工作文件（用户正在查看/编辑的文档）",
         file ? `- 当前工作文件: ${file}` : "- 当前没有打开文档",
@@ -8151,6 +8202,15 @@ export async function removeApiKey(provider) {
 }
 
 function emitChannelSafe(entry, type, data, { persist = true } = {}) {
+  try {
+    // payload schema 校验执行（方案 2026-11-18-002 C6）：非持久事件（如 map_draft_changed）
+    // 此前不经事件存储的校验路径，schema 违规完全静默。此处对通道事件统一校验并告警——
+    // 只告警不阻断：事件照常投递（丢事件比字段违规危害更大），违规细节进服务端日志可查。
+    const check = validateEventPayload(type, data || {});
+    if (!check.ok && !check.skipped) {
+      console.warn(`[事件注册表] ${type} payload 违反 schema：缺 ${JSON.stringify(check.missing)}；类型不符 ${JSON.stringify(check.wrongType)}`);
+    }
+  } catch { /* 校验自身异常不影响事件投递 */ }
   try {
     const id = ++entry.channel.seq;
     const at = new Date().toISOString();

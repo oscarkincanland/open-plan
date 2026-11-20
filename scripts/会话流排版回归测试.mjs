@@ -163,14 +163,18 @@ await test("文档表：只保留横线，不再全网格 + 表头实底", () =>
   assert.doesNotMatch(thRule, /background:/, "表头不应再铺实底");
 });
 
-await test("结论区文档化：目录条 + 复制 Markdown", () => {
+await test("结论区文档化能力保留在 MarkdownBody；对话内结论不带目录条（2026-11-18-001 D1）", () => {
   const md = read("client/src/components/MarkdownBody.jsx");
+  // 能力仍在组件层（md 文档预览 DocViewer 等场景继续使用）
   assert.match(md, /function extractTopSections/);
   assert.match(md, /className="md-doc-bar"/);
   assert.match(md, /className="md-doc-toc"/);
   assert.match(md, /navigator\.clipboard\.writeText/);
-  assert.match(summaryBlock, /docToc copyable/);
   assert.match(styles, /\.md-doc-toc-item/);
+  // 对话内结论（SummaryBlock / SafeMarkdown 终稿路径）不再传 docToc/copyable：
+  // 目录条横排铺开与 md 文档预览同款，观感像"打开了 md 文件"（用户 2026-11-18 反馈）。
+  assert.doesNotMatch(summaryBlock, /docToc/, "SummaryBlock 不得再传 docToc");
+  assert.doesNotMatch(summaryBlock, /copyable/, "SummaryBlock 不得再传 copyable");
 });
 
 await test("表格数字列使用等宽数字", () => {
@@ -362,7 +366,7 @@ await test("运行中直铺时间流，终态才折叠", () => {
   assert.match(chatPanel, /<RunFoldBar state=\{runFold\.state\} label=\{runFold\.label\} steps=\{runTimeline\.length\}/);
   assert.match(chatPanel, /const runFold = describeRunFold\(\{/);
   // 规范 §2 / ADR 0014 §4.2：失败与取消也默认折叠，可执行动作靠折叠体外「需行动提示」承载。
-  assert.match(chatPanel, /defaultOpen=\{false\}/, "失败/取消轮也必须默认折叠");
+  assert.match(chatPanel, /defaultOpen=\{Boolean\(executionFlow\?\.defaultExpanded\)\}/, "折叠默认开合由用户「活动显示」设置决定，不随终态变化");
   assert.doesNotMatch(chatPanel, /defaultOpen=\{runFold\.state/, "不得按终态决定默认展开");
 });
 
@@ -444,8 +448,9 @@ await test("会话流 v3 渲染契约（2026-11-17-001 B/C/D 项）", () => {
   // C：v3 折叠体内过程旁白正文 13px/1.7，且 :not(.tl-list-replies) 排除终稿（结论保持 14px）。
   assert.match(styles, /\[data-transcript-v3="1"\] \.tl-list:not\(\.tl-list-replies\) \.textblock \.markdown-body \{[^}]*font-size: 13px;/, "v3 过程旁白正文应为 13px");
   assert.match(styles, /font-size: 13px;[\s\S]{0,40}?line-height: 1\.7;/, "v3 过程旁白行高 1.7");
-  // D：v3 终稿走文档化通道（分节编号 + 目录条 + 复制 Markdown），与非时间线路径对齐。
-  assert.match(chatPanel, /className="textblock flow-markdown assistant-final-answer"[\s\S]{0,120}?numberSections docToc/, "v3 终稿应带 numberSections docToc");
+  // D：v3 终稿保留分节编号；目录条/复制按钮按 2026-11-18-001 D1 去掉（对话内结论不做文档页眉形态）。
+  assert.match(chatPanel, /className="textblock flow-markdown assistant-final-answer"[\s\S]{0,120}?numberSections/, "v3 终稿应带 numberSections 编号");
+  assert.doesNotMatch(chatPanel, /numberSections docToc/, "对话内终稿不得再传 docToc（目录条/复制按钮已移除）");
   assert.match(chatPanel, /\{showTimelineSummary && !transcriptV3 && \([\s\S]{0,80}?<SummaryBlock/, "v3 下不得渲染「本轮总结」卡片");
 });
 
@@ -454,6 +459,55 @@ await test("已完成轮次内缺终态的工具行中性显示（2026-11-17-001
   assert.match(chatPanel, /settled=\{!isTaskLive\}/, "时间流工具行应按消息运行态传入 settled");
   assert.match(chatPanel, /\{pendingUnknown && <span className="tool-recovered"[^>]*>未结转<\/span>\}/, "未结转标识");
   assert.match(styles, /\.tool-icon\.unknown \{ color: var\(--dim\); animation: none; \}/, "未结转图标不得跑动画");
+});
+
+await test("v3 折叠体内旁白与组头同轴对齐（2026-11-19-001 统一网格）", () => {
+  // 2026-11-19：旁白文字左缘不再用 0 / 38px，统一取 --tl-lead（12 chevron + 8 + 16 icon + 8），
+  // 与组头 label、思考 verb、工具 phrase 共用同一网格。
+  assert.match(styles, /\[data-transcript-v3="1"\] \.tl-list:not\(\.tl-list-replies\) \.textblock \{\s*padding: 2px 8px 4px var\(--tl-lead\);\s*\}/, "v3 折叠体内旁白左内边距应为 var(--tl-lead)");
+});
+
+await test("过程行统一网格 --tl-lead 与三层左缘（2026-11-19-001）", () => {
+  assert.match(styles, /--tl-lead: 44px;/, "应有统一网格令牌 --tl-lead: 44px");
+  // 组头：12px chevron 占位 + 16px 圆点槽 + gap 8
+  assert.match(styles, /\[data-transcript-v3="1"\] \.tl-group-head \{[^}]*?gap: 8px;/, "组头 gap 应为 8px");
+  assert.match(styles, /\[data-transcript-v3="1"\] \.tl-group-chev-lead \{ flex: 0 0 12px; width: 12px; \}/, "组头需 12px chevron 占位");
+  assert.match(styles, /\[data-transcript-v3="1"\] \.tl-group-dot-slot \{[^}]*?width: 16px;[^}]*?height: 16px;/, "圆点需包进 16px 居中槽");
+  assert.match(styles, /\[data-transcript-v3="1"\] \.tl-group-dot \{[^}]*?margin-left: 0;/, "圆点不再自带 margin-left");
+  // 工具行：12px 占位 + 状态/语义并入 16px 图标列
+  assert.match(styles, /\.tool-chevron-lead \{ flex: 0 0 12px; width: 12px; \}/, "工具行需 12px chevron 占位");
+  assert.match(styles, /\[data-transcript-v3="1"\] \.tool-header \{[^}]*?gap: 8px;/, "工具行 gap 应为 8px");
+  assert.match(chatPanel, /\{v3 && <span className="tool-chevron-lead" aria-hidden="true" \/>\}/, "v3 工具行应渲染左侧占位");
+  // 完成态/失败态语义图标与运行态 spinner 共用同一图标列
+  assert.match(chatPanel, /tool-icon \$\{done \? \(isError \? "err" : ""\)/, "v3 图标列应同时承担状态与语义");
+});
+
+await test("过程区两层竖线均已去掉（2026-11-19 用户口径）", () => {
+  const listRule = styles.match(/^\.tl-list \{[^}]*\}/m)?.[0] || "";
+  assert.ok(listRule, "未找到 .tl-list 规则");
+  assert.doesNotMatch(listRule, /border-left/, "外层 .tl-list 不得再画竖线");
+  assert.match(styles, /\[data-transcript-v3="1"\] \.tl-group-body \{\s*border-left: 0;\s*margin-left: 0;\s*padding-left: 0;\s*\}/, "组体不得再缩进或画竖线");
+});
+
+await test("思考预览不跟随多彩配色（2026-11-19-001）", () => {
+  assert.match(styles, /\.tl-think-preview \.marquee \{ --marquee-a: currentColor; --marquee-b: currentColor; \}/, "思考预览的跑马灯两端色应取 currentColor");
+});
+
+await test("v3 过程流不显示横向分割线（2026-11-18 用户口径）", () => {
+  assert.doesNotMatch(styles, /\[data-transcript-v3="1"\] \.tl-row-head \{[^}]*border-bottom/, "v3 行头不得有横向分割线");
+  assert.doesNotMatch(styles, /\[data-transcript-v3="1"\] \.tool-card \{[^}]*border-bottom/, "v3 工具卡不得有横向分割线");
+  // 基线 .tool-detail 自带 border-top:1px，v3 必须显式归零（只删自己的规则会让基线露出来）。
+  assert.match(styles, /\[data-transcript-v3="1"\] \.tool-detail \{[^}]*border-top: 0;/, "v3 工具明细必须显式去掉基线 border-top");
+});
+
+await test("v3 思考行与工具行同色（2026-11-18 用户口径）", () => {
+  assert.match(styles, /\[data-transcript-v3="1"\] \.tl-row-think \.tl-verb,\s*\[data-transcript-v3="1"\] \.tl-row-think \.tl-obj \{ color: var\(--muted\); font-size: 12\.5px; \}/, "思考行动作词应与工具行同色（--muted）");
+  assert.doesNotMatch(styles, /\[data-transcript-v3="1"\] \.tl-row-think[^}]*color: var\(--dim\)/, "思考行不得再用 --dim 区分");
+});
+
+await test("工具行完成态不显示对勾（2026-11-18 用户口径）", () => {
+  assert.match(chatPanel, /done \? \(isError && \(\s*<span className="tool-icon err">/, "完成态只保留失败标记，成功不再渲染对勾");
+  assert.match(chatPanel, /blockIndex <= stopIndex/, "终稿之后的块不得再进入过程流");
 });
 
 await test("结论区本地图片走文件服务地址（2026-11-17-002）", () => {
@@ -470,6 +524,18 @@ await test("结论区本地图片走文件服务地址（2026-11-17-002）", () 
   assert.match(chatPanel, /sessionId=\{sessionId\} workspace=\{workspace\}/, "ChatPanel 应把 workspace 传给 Message");
   // 灯箱用改写后的地址（本地路径点击放大不再破图）
   assert.match(md, /setLightbox\(\{ src: shown, alt/, "灯箱应使用改写后的地址");
+});
+
+await test("结论区两条渲染路径都透传 cwd，图片尺寸有上限（2026-11-19-001）", () => {
+  // 非 v3 路径：SummaryBlock 自身接收 cwd 并传给 MarkdownBody；ChatPanel 调用点传入 workspace。
+  assert.match(summaryBlock, /export default function SummaryBlock\(\{ body = "", onOpenFile = null, artifacts = null, cwd = "" \}\)/, "SummaryBlock 应接收 cwd");
+  assert.match(summaryBlock, /numberSections cwd=\{cwd\}/, "SummaryBlock 应把 cwd 透传给 MarkdownBody");
+  assert.match(chatPanel, /<SummaryBlock[\s\S]{0,220}?cwd=\{workspace\}/, "ChatPanel 调用 SummaryBlock 时应传 cwd={workspace}");
+  // 尺寸契约：宽度跟随内容列，单图不超过 60vh。
+  assert.match(styles, /\.md-img \{ max-width: 100%; max-height: 60vh;/, "结论区图片应有 max-width 100% + max-height 60vh");
+  // 提示词：涉及截图/示意图时用 Markdown 图片引用，不只给路径文本。
+  const agent = read("server/agent.mjs");
+  assert.match(agent, /图片引用[^\n]*!\[[^\]]*\]\(工作区相对路径\)/, "输出规范应要求用 Markdown 图片引用");
 });
 
 await test("结论与产物卡不在折叠体内", () => {
@@ -520,7 +586,7 @@ await test("旧过程折叠与 Run 折叠头同形态：无边框 / 背景 / 字
 
 console.log("\n▶ 字号档位（规范 v2.0 §4）");
 
-await test("会话流字号只允许 12 / 14 / 16", () => {
+await test("会话流字号只允许 12 / 14 / 16（v3 另允许 12.5 / 13）", () => {
   const start = styles.indexOf("/* 时间流 */");
   const end = styles.indexOf("/* 本轮产物卡 */");
   assert.ok(start > 0 && end > start, "未找到会话流样式段");
@@ -528,6 +594,21 @@ await test("会话流字号只允许 12 / 14 / 16", () => {
   assert.ok(sizes.length > 0, "会话流段应声明字号");
   for (const size of sizes) {
     assert.ok(["12px", "14px", "16px"].includes(size), `会话流出现了档位外的字号：${size}`);
+  }
+});
+
+// 2026-11-18：v3 段一直落在上一段扫描范围之外，导致 11px 越档长期"假绿"（审查 P0-5）。
+await test("会话流 v3 段字号只允许 12 / 12.5 / 13 / 14 / 16", () => {
+  const start = styles.indexOf("/* ===== 会话流 v3");
+  const end = styles.indexOf("/* ==========================================================================", start);
+  assert.ok(start > 0 && end > start, "未找到会话流 v3 样式段");
+  const sizes = [...styles.slice(start, end).matchAll(/font-size:\s*([0-9.]+px)/g)].map((m) => m[1]);
+  assert.ok(sizes.length > 0, "会话流 v3 段应声明字号");
+  for (const size of sizes) {
+    assert.ok(
+      ["12px", "12.5px", "13px", "14px", "16px"].includes(size),
+      `会话流 v3 出现了档位外的字号：${size}（规范 §4）`,
+    );
   }
 });
 

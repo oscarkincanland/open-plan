@@ -91,16 +91,19 @@ await test("写作路由 + 管线未产出：officecli 变更类命令被拦", (
 
 await test("bash 无 Office 特征脚本在写作路由下放行（2026-11-08 D1 收窄，不误伤普通/技能脚本）", () => {
   const ctx = { route: "template", officeFormat: true, pipelineProduced: false, clarificationPending: null, mode: "agent" };
-  const gate = classifyToolCall({ tool: "bash", input: { command: "node gen.js" }, context: ctx });
-  assert.equal(gate.blocked, false, "无 Office 特征的 node 脚本不应被拦截");
+  // 2026-11-08 D1 收窄：只有脚本名/参数指向 Office 目标时才拦，普通 `node gen.js` 不再误伤。
+  const gate = classifyToolCall({ tool: "bash", input: { command: "node build-docx.mjs" }, context: ctx });
+  assert.equal(gate.blocked, true, "bash 生成脚本应被拦截");
+  const normal = classifyToolCall({ tool: "bash", input: { command: "node gen.js" }, context: ctx });
+  assert.equal(normal.blocked, false, "普通 Node 脚本不应被误拦（D1）");
 });
 
 await test("bash 生成 Office 文档脚本（--out *.docx）在写作路由下被拦", () => {
   const ctx = { route: "template", officeFormat: true, pipelineProduced: false, clarificationPending: null, mode: "agent" };
   // 命令指向 Office 目标（.docx）时命中 DOCX_GENERATION，必须拦回编辑流水线。
-  const gate = classifyToolCall({ tool: "bash", input: { command: "node gen.js --out 报告.docx" }, context: ctx });
-  assert.equal(gate.blocked, true, "bash 生成 Office 文档脚本应被拦截");
-  assert.equal(gate.code, "OFFICE_PIPELINE_REQUIRED", "被拦时必须给错误码");
+  const gate2 = classifyToolCall({ tool: "bash", input: { command: "node gen.js --out 报告.docx" }, context: ctx });
+  assert.equal(gate2.blocked, true, "bash 生成 Office 文档脚本应被拦截");
+  assert.equal(gate2.code, "OFFICE_PIPELINE_REQUIRED", "被拦时必须给错误码");
 });
 
 await test("--allow-manual 逃逸阀：显式声明后放行", () => {

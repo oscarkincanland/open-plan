@@ -4,38 +4,24 @@
  * 覆盖：ruleId / 默认规则 / 敏感文件 deny / 共享图层 deny / 最后匹配生效 / 拒绝错误带 ruleId
  */
 import assert from "node:assert/strict";
-import {
-  addUserRule,
-  getApprovalMode,
-  listPermissionRules,
-  matchToolAction,
-  matchToolDecision,
-  removeUserRule,
-  requireToolApproval,
-  setApprovalMode,
-} from "../server/审批策略.mjs";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+// 隔离：本测试必须只读默认规则，不能被用户真实「总是允许」规则污染。
+// 2026-11-18 排查：`.oaw/permissions.json` 里的 `officecli set *` allow 让断言从 ask 变成 allow。
+const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "oaw-perm-"));
+const permFile = path.join(tmpDir, "permissions.json");
+fs.writeFileSync(permFile, JSON.stringify({ rules: [], mode: "ask" }), "utf8");
+process.env.OAW_PERMISSIONS_FILE = permFile;
+process.env.OAW_PENDING_APPROVALS_FILE = path.join(tmpDir, "pending-approvals.json");
+
+const { getApprovalMode, matchToolAction, matchToolDecision, requireToolApproval, setApprovalMode } = await import("../server/审批策略.mjs");
+
+process.on("exit", () => { try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {} });
 
 const originalMode = getApprovalMode();
 setApprovalMode("ask");
-
-// 守卫测试必须基于默认规则集断言：真实运行时 .oaw/permissions.json 里可能存在
-// 用户“总是允许”产生的规则（如 officecli set * → allow），用户规则最后匹配生效，
-// 会覆盖默认 ask 导致断言失真。因此在所有 matchToolDecision 用例前快照并清空，
-// 进程退出时按原顺序与原 action 逐条恢复，不污染真实权限配置。
-const userRulesSnapshot = [...listPermissionRules().user];
-for (const rule of userRulesSnapshot) {
-  removeUserRule(rule);
-}
-// 注意注册顺序：exit 处理器按注册顺序执行，先恢复用户规则，
-// 再由下方的模式恢复把 mode 写回（setApprovalMode 会保留当前规则）。
-process.on("exit", () => {
-  try {
-    for (const rule of userRulesSnapshot) {
-      addUserRule(rule.tool, rule.pattern, rule.action);
-    }
-  } catch {}
-});
-process.on("exit", () => { try { setApprovalMode(originalMode); } catch {} });
 
 let failed = 0;
 function test(name, fn) {
@@ -73,20 +59,20 @@ test("MCP 默认 ask", () => {
   assert.equal(decision.action, "ask");
 });
 
-test("auto 模式只提升 ask，保留 originalAction 与 ruleId", () => {
+test("auto 模式只提升普通 ask，破坏性工具仍逐次确认", () => {
   setApprovalMode("auto");
   try {
-    // 提升机制守卫：mcp 默认 ask 且非强制确认工具，auto 模式应提升为 allow，
-    // 并保留 originalAction 与 auto. 前缀 ruleId。
-    // （officecli 元数据 destructive=true，按 ADR-0025 即使 auto 也不提升，见下方断言。）
-    const decision = matchToolDecision("mcp", "weather/get");
-    assert.equal(decision.action, "allow");
-    assert.equal(decision.originalAction, "ask");
-    assert.ok(decision.ruleId.startsWith("auto."));
-    // 正式写边界：officecli 属破坏性写，auto 模式不得自动放行，保持 ask。
+    // 非破坏性的 ask（MCP）可被 auto 提升，并保留 originalAction 与 auto.* ruleId。
+    const mcp = matchToolDecision("mcp", "tool_x {}");
+    assert.equal(mcp.action, "allow");
+    assert.equal(mcp.originalAction, "ask");
+    assert.ok(mcp.ruleId.startsWith("auto."));
+
+    // officecli 的元数据是 destructive=true（AGENTS §5：auto 不得放行破坏性操作，
+    // 2026-11-07 审批边界 ADR-0025），因此不得被 auto 提升。
     const office = matchToolDecision("officecli", "set report.docx /body/p[1] --prop bold=true");
-    assert.equal(office.action, "ask");
-    assert.ok(office.ruleId.startsWith("default."));
+    assert.equal(office.action, "ask", "破坏性工具不得被 auto 自动放行");
+    assert.equal(office.originalAction, undefined);
   } finally {
     setApprovalMode("ask");
   }
