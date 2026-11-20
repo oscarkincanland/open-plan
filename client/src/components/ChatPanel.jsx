@@ -1720,7 +1720,15 @@ export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "
       // 旧实现 setMessages(normalizedHistory) 直接替换，正在流式的 thinking / 运行中工具行
       // （JSONL 里还没写）会整块消失 —— 用户看到的就是「点击会话后思考栏和跑马灯没了」。
       // 处理：保留当前 streaming 气泡追加到末尾，并按 toolCallId / 文本重叠去重已落盘内容。
-      const liveStreaming = (messagesRef.current || []).find((item) => item?.role === "assistant" && item?.status === "streaming");
+      // 2026-11-20 串页修复：streaming 气泡必须携带 threadId 归属标记；切换会话的提交里
+      // 水合先于线程 effect 执行，messagesRef 此刻仍是上一个会话的消息，不校验归属会把
+      // 上一会话的运行中气泡并入当前会话（实测复现的跨会话泄漏）。无标记的旧气泡按
+      // 「非当前会话」丢弃（安全默认：实时气泡均经 4 个创建点打标）。
+      const liveStreaming = (messagesRef.current || []).find((item) => (
+        item?.role === "assistant"
+        && item?.status === "streaming"
+        && String(item?.threadId || "") === String(threadId || "")
+      ));
       let mergedHistory = normalizedHistory;
       let keptLiveId = null;
       if (liveStreaming) {
@@ -1889,6 +1897,7 @@ export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "
                 images: [],
                 createdAt: Date.now(),
                 runId: question.runId || null,
+                threadId, // 归属标记：水合合并按它判定气泡属于哪个会话（串页修复）
               });
             }
           }
@@ -2961,7 +2970,7 @@ export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "
       const recoveredRunId = activeRunIdRef.current || runState.runId || null;
       setMessages((ms) => ms.some((message) => message.id === recoveredId)
         ? ms
-        : [...ms, { id: recoveredId, role: "assistant", runId: recoveredRunId || undefined, runStatus: runState.status || undefined, blocks: [], status: "streaming", images: [], createdAt: Date.now() }]);
+        : [...ms, { id: recoveredId, role: "assistant", runId: recoveredRunId || undefined, runStatus: runState.status || undefined, blocks: [], status: "streaming", images: [], createdAt: Date.now(), threadId: threadId || undefined }]);
       aid = recoveredId;
       return recoveredId;
     };
@@ -3597,6 +3606,7 @@ case "runtime_connecting":
             setMessages((ms) => [...ms, {
               id: retryAid, role: "assistant", blocks: [],
               status: "streaming", images: [], createdAt: Date.now(),
+              threadId, // 归属标记：水合合并按它判定气泡属于哪个会话（串页修复）
             }]);
           }
         } else {
@@ -4552,6 +4562,7 @@ case "runtime_connecting":
       model: model || "",
       status: "streaming", images: [],
       createdAt: Date.now(),
+      threadId, // 归属标记：水合合并按它判定气泡属于哪个会话（串页修复）
     }]);
     clearInput();
     setImages([]);

@@ -283,6 +283,7 @@
     "test:css-syntax": "node scripts/样式语法测试.mjs",
     "test:file-list-churn": "node scripts/文件列表抖动测试.mjs",
     "test:session-switch": "node scripts/会话切换稳定性测试.mjs",
+    "test:session-leak": "node scripts/会话切换串页回归测试.mjs",
     "test:run-summary": "node scripts/运行流摘要测试.mjs",
     "test:chat-layout-columns": "node scripts/对话区布局测试.mjs",
     "test:file-type-icons": "node scripts/文件类型图标测试.mjs",
