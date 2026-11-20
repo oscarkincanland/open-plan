@@ -94,6 +94,20 @@ const DEFAULT_RULES = [
   { tool: "canvas_delete", pattern: "*", action: "ask" },
   { tool: "canvas_import", pattern: "*", action: "ask" },
   { tool: "canvas_export", pattern: "*", action: "ask" },
+  // 图表工作台（2026-11-19，ADR 0041）：读写/改数据与 write 同类（默认 allow）；
+  // 删除（软删 .trash）与导出（交付产物）逐次确认，对齐 canvas_* 边界。
+  { tool: "chart_read", pattern: "*", action: "allow" },
+  { tool: "chart_write", pattern: "*", action: "allow" },
+  { tool: "chart_set_data", pattern: "*", action: "allow" },
+  { tool: "chart_delete", pattern: "*", action: "ask" },
+  { tool: "chart_export", pattern: "*", action: "ask" },
+  { tool: "board_read", pattern: "*", action: "allow" },
+  { tool: "board_write", pattern: "*", action: "allow" },
+  { tool: "board_delete", pattern: "*", action: "ask" },
+  { tool: "board_export", pattern: "*", action: "ask" },
+  { tool: "data_read", pattern: "*", action: "allow" },
+  { tool: "data_write", pattern: "*", action: "allow" },
+  { tool: "data_delete", pattern: "*", action: "ask" },
   // 地图图层按归属细分（最后匹配生效，故置于上面的 catch-all 之后）：
   //   shared/*    —— 共享数据集（高速公路、国省道等公共图层）只读，改样式需逐次授权，
   //                  不允许往里新增文件（避免污染所有人共用的数据）。

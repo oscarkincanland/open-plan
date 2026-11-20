@@ -714,6 +714,18 @@ function stepTitleForTool(name) {
     memory_update: "整理记忆建议",
     todo: "更新任务清单",
     env_probe: "探测环境",
+    chart_read: "读取图表工作台",
+    chart_write: "编辑图表",
+    chart_set_data: "更新图表数据",
+    chart_export: "导出图表",
+    chart_delete: "删除图表",
+    board_read: "读取展板",
+    board_write: "编辑展板",
+    board_export: "导出展板",
+    board_delete: "删除展板",
+    data_read: "读取数据表",
+    data_write: "编辑数据表",
+    data_delete: "删除数据表",
   };
   return labels[name] || (name ? `执行 ${name}` : "执行 Agent 任务");
 }
@@ -875,6 +887,17 @@ export function isCanvasInternalArtifactPath(relativePath) {
   if (!value.startsWith("designs/")) return false;
   if (/^designs\/[^/]+\/operations\.jsonl$/i.test(value)) return true;
   return /^designs\/[^/]+\/project\//i.test(value);
+}
+
+/**
+ * 图表工作台内部文件判定（2026-11-19-001，ADR 0041）：`charts/<slug>/project/**` 与
+ * operations.jsonl 同画布口径——不是交付物（交付物是 exports/ 导出文件）。
+ */
+export function isChartInternalArtifactPath(relativePath) {
+  const value = String(relativePath || "").replace(/\\/g, "/").trim();
+  if (!value.startsWith("charts/")) return false;
+  if (/^charts\/[^/]+\/operations\.jsonl$/i.test(value)) return true;
+  return /^charts\/[^/]+\/project\//i.test(value);
 }
 
 function trackedPathMatches(tracked, candidate) {
@@ -1310,7 +1333,7 @@ export function listRunArtifacts(run, root = "") {
  */
 export function validatableRunArtifacts(run, root = "") {
   return listRunArtifacts(run, root)
-    .filter((item) => item?.status !== "deleted" && !isCanvasInternalArtifactPath(item?.path))
+    .filter((item) => item?.status !== "deleted" && !isCanvasInternalArtifactPath(item?.path) && !isChartInternalArtifactPath(item?.path))
     .map((item) => item.path);
 }
 
@@ -1614,7 +1637,7 @@ export function finishRun(id, { status = "completed", error = null, summary = ""
     const finishedData = {
       status: finalStatus,
       artifacts: artifacts.slice(0, 50)
-        .filter((item) => !isCanvasInternalArtifactPath(item?.path))
+        .filter((item) => !isCanvasInternalArtifactPath(item?.path) && !isChartInternalArtifactPath(item?.path))
         .map((item) => ({
         artifactId: item?.artifactId || null,
         path: String(item?.path || "").replace(/\\/g, "/"),
@@ -1623,7 +1646,7 @@ export function finishRun(id, { status = "completed", error = null, summary = ""
         deliverable: item?.deliverable === true,
         size: Number.isFinite(item?.size) ? item.size : null,
       })),
-      artifactCount: artifacts.filter((item) => !isCanvasInternalArtifactPath(item?.path)).length,
+      artifactCount: artifacts.filter((item) => !isCanvasInternalArtifactPath(item?.path) && !isChartInternalArtifactPath(item?.path)).length,
       materializeSkipped,
       verificationStatus: run.verificationStatus,
       completion: run.completion || null,
@@ -1864,7 +1887,7 @@ function publicRunView(run, { includeEvents = true, eventByteBudget = 0 } = {}) 
   // 2026-11-11-010：画布内部文件（project/**、operations.jsonl）同样不进产物视图——
   // 交付物是导出文件与数据产物；画布本体经画布模块与版本时间线呈现。
   if (Array.isArray(publicRun.artifacts)) {
-    publicRun.artifacts = publicRun.artifacts.filter((item) => !isNoiseArtifactPath(item?.path) && !isCanvasInternalArtifactPath(item?.path));
+    publicRun.artifacts = publicRun.artifacts.filter((item) => !isNoiseArtifactPath(item?.path) && !isCanvasInternalArtifactPath(item?.path) && !isChartInternalArtifactPath(item?.path));
   }
   if (Array.isArray(publicRun.events) && !includeEvents) {
     publicRun.eventCount = publicRun.events.length;

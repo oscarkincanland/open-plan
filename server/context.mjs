@@ -243,6 +243,42 @@ function resolveCanvasReference(ref, workspace = getWorkspace()) {
   };
 }
 
+/** 图表引用（2026-11-19-001，ADR 0041）：charts/<slug>/project/(chart-<id>.json | datasets/<id>.json)。 */
+function resolveChartReference(ref, workspace = getWorkspace()) {
+  const target = String(ref.target || "").replace(/\\/g, "/");
+  const parts = target.split("/").filter(Boolean);
+  if (parts[0] !== "charts" || parts.length < 4 || parts[2] !== "project") {
+    return { ...ref, status: "missing", metadata: null, message: "图表引用必须指向 charts/<slug>/project/ 下的 chart-*.json 或 datasets/*.json 文件" };
+  }
+  const slug = parts[1];
+  const relParts = parts.slice(3).join("/");
+  const file = resolvePath(target, workspace);
+  if (!file || !fs.existsSync(file)) {
+    return { ...ref, status: "missing", metadata: null, message: `图表文件不存在：${target}` };
+  }
+  let payload = null;
+  try { payload = JSON.parse(fs.readFileSync(file, "utf8")); } catch { payload = null; }
+  if (!payload || typeof payload !== "object") {
+    return { ...ref, status: "missing", metadata: null, message: `图表文件无法解析：${target}` };
+  }
+  const isDataset = /^datasets\//i.test(relParts);
+  return {
+    ...ref,
+    status: "resolved",
+    metadata: {
+      path: file,
+      relativePath: target,
+      name: String(payload.title || path.basename(relParts)),
+      mime: "application/json",
+      chart: true,
+      chartSlug: slug,
+      chartId: isDataset ? "" : String(payload.id || ""),
+      datasetId: isDataset ? String(payload.id || "") : String(payload.data?.datasetId || ""),
+      internalPath: relParts,
+    },
+  };
+}
+
 export function resolveReference(input, workspace = getWorkspace()) {
   const ref = typeof input === "string" ? makeRef("file", input) : { ...input };
   ref.id ||= idFor(ref);
@@ -256,6 +292,7 @@ export function resolveReference(input, workspace = getWorkspace()) {
       : { ...ref, status: "missing", metadata: null, message: "未找到该历史会话" };
   }
   if (ref.kind === "canvas") return resolveCanvasReference(ref, workspace);
+  if (ref.kind === "chart") return resolveChartReference(ref, workspace);
   const file = resolveFile(ref, workspace);
   if (!file) return { ...ref, status: "missing", metadata: null, message: "文件不存在或不在已登记目录内" };
   const stat = fs.statSync(file);
@@ -430,6 +467,47 @@ export async function readReference(input, query = "", range = null, workspace =
       ...resolved,
       status: "resolved",
       metadata: { ...meta, parser: "canvas", readAt: new Date().toISOString() },
+      text: text.slice(0, 4000),
+      truncated: text.length > 4000,
+    };
+  }
+  if (resolved.kind === "chart") {
+    const charts = await import("./图表工作台.mjs");
+    const meta = resolved.metadata || {};
+    let text = "";
+    try {
+      if (meta.datasetId && !meta.chartId) {
+        const read = charts.readDataset(workspace, meta.chartSlug, meta.datasetId);
+        const d = read.dataset || {};
+        const preview = (d.rows || []).slice(0, 20).map((row) => row.join(" | ")).join("\n");
+        text = `【数据表引用】${d.title || meta.datasetId}（slug=${meta.chartSlug}，datasetId=${meta.datasetId}，${(d.fields || []).length} 列 × ${(d.rows || []).length} 行${(d.rows || []).length > 20 ? "，仅预览前 20 行" : ""}）\n`
+          + `字段：${(d.fields || []).map((f) => `${f.name}:${f.type}`).join(", ")}\n${preview || "（空表）"}`
+          + `\n\n修改约束：修改数据请用 data_write（全量写，slug=${meta.chartSlug}，id=${meta.datasetId}），行数/行宽/类型必须与 fields 一致；删除用 data_delete（需审批）。`;
+      } else {
+        const read = charts.readChart(workspace, meta.chartSlug, meta.chartId);
+        const chart = read.chart || {};
+        let dataDescription = "";
+        if (chart.data?.kind === "dataset") {
+          try {
+            const ds = charts.readDataset(workspace, meta.chartSlug, chart.data.datasetId).dataset || {};
+            dataDescription = `绑定数据表 ${chart.data.datasetId}「${ds.title}」（${(ds.fields || []).length} 列 × ${(ds.rows || []).length} 行）`;
+          } catch {
+            dataDescription = `绑定数据表 ${chart.data.datasetId}（已删除，渲染将标记 missing）`;
+          }
+        } else {
+          dataDescription = `内联数据（${JSON.stringify(chart.data?.inline ?? null).length} 字节）`;
+        }
+        text = `【图表引用】${chart.title || meta.chartId}（slug=${meta.chartSlug}，${meta.chartId}）\n`
+          + `option：\n${JSON.stringify(chart.option ?? {}, null, 2).slice(0, 3000)}\n数据：${dataDescription}${chart.note ? `\n备注：${chart.note}` : ""}`
+          + `\n\n修改约束：改 option/标题用 chart_write（slug=${meta.chartSlug}，id=${meta.chartId}）；只改数据用 chart_set_data；改数据表内容用 data_write。绑定数据表的图表 series 不得直连 data、不得自带 option.dataset。`;
+      }
+    } catch (e) {
+      return { ...resolved, status: "missing", message: `图表引用读取失败：${e?.message || e}` };
+    }
+    return {
+      ...resolved,
+      status: "resolved",
+      metadata: { ...meta, parser: "chart", readAt: new Date().toISOString() },
       text: text.slice(0, 4000),
       truncated: text.length > 4000,
     };

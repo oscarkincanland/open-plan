@@ -5664,6 +5664,210 @@ async function handleContinuation(req, res, action) {
 app.post("/api/runs/:id/resume", (req, res) => handleContinuation(req, res, "resume"));
 app.post("/api/runs/:id/retry", (req, res) => handleContinuation(req, res, "retry"));
 
+/**
+ * 目标推进轮（2026-11-19-010 P2 路径 B）。
+ *
+ * 上一轮 completed 但目标未达成 → **新开 Run**，不复用恢复通道：
+ * completed 不在 CONTINUABLE_RUN_STATUSES 内（见 startContinuation 首行断言），
+ * 强行复用会抛错或写成"继续自 Run X"的错误语义（对抗审查 M1/R2）。
+ */
+async function startGoalRound(goal, lastRun) {
+  if (!goal || !lastRun) throw new Error("目标推进缺少目标或上一轮 Run");
+  const goalText = String(goal.text || "").trim();
+  if (!goalText) throw new Error("目标文本为空，无法自动推进");
+  const { key, entry } = await ensureContinuationAgent(lastRun);
+  const workspace = entry.workspace || lastRun.cwd || getWorkspace();
+  const oldTask = lastRun.task || {};
+  const references = resolveReferences(oldTask.references || lastRun.references || [], goalText, workspace);
+  const workflowId = oldTask.workflowId || null;
+  const skills = scanSkills(workspace);
+  const workflow = workflowId ? getWorkflow(workflowId, skills) : null;
+  const capabilityPlan = planTaskCapabilities({ text: goalText, task: { ...oldTask, mode: oldTask.mode, workflowId }, references });
+  requireWorkspaceWriteForTask(capabilityPlan, workspace);
+  if (capabilityPlan.routing.officecli === "preferred") {
+    capabilityPlan.officecli = await checkOfficecli();
+    if (!capabilityPlan.officecli.available) {
+      const error = new Error(`Office CLI 预检失败：${capabilityPlan.officecli.message}`);
+      error.code = "OFFICE_PREFLIGHT_FAILED";
+      throw error;
+    }
+  } else if (capabilityPlan.routing.officecli === "lazy") {
+    capabilityPlan.officecli = { available: null, deferred: true, message: "生成类任务：原生直写优先，Office CLI 预检延后" };
+    void checkOfficecli().then((info) => { capabilityPlan.officecli = info; }).catch(() => {});
+  }
+  const round = Number(goal.turns) || 0;
+  const maxTurns = effectiveMaxTurns(goal, RUNTIME_FLAGS.goalMaxRounds);
+  const task = createTaskEnvelope({
+    ...oldTask,
+    id: undefined,
+    goal: goalText,
+    text: goalText,
+    threadId: lastRun.threadId,
+    references,
+    workflowId,
+    capabilityPlan,
+    recoveryOf: null,
+    recoveryAction: null,
+    constraints: [...(oldTask.constraints || []), `目标自动推进第 ${round + 1} 轮`, `goal:${goal.goalId}`],
+  });
+  const project = projectManager.getProjectForWorkspace(workspace);
+  const run = beginRun({
+    clientId: lastRun.clientId,
+    threadId: lastRun.threadId,
+    sessionId: entry.session?.sessionId || lastRun.sessionId,
+    cwd: workspace,
+    task,
+    references,
+    workflow,
+    projectId: project?.id || lastRun.projectId || null,
+    capabilityPlan,
+    runtimeSnapshot: agentManager.runtimeSnapshot(key, {
+      profile: task.agentProfile,
+      taskMode: task.mode,
+      capabilityPlanVersion: capabilityPlan?.version || null,
+    }),
+  });
+  recordRunEvent(run.id, "goal_round_started", {
+    goalId: goal.goalId,
+    sessionId: goal.sessionId,
+    round: round + 1,
+    maxTurns,
+    sourceRunId: lastRun.id,
+  });
+  noteRoundAttempt(goal.goalId);
+  // 记录"上一轮"的进展签名，供下一 tick 判断新的一轮有没有推进目标。
+  noteRoundProgress(goal.goalId, lastRun);
+  void executeContinuation({
+    key,
+    entry,
+    run,
+    task,
+    references,
+    workflow,
+    promptText: goalRoundPrompt(goal, lastRun, { round, maxTurns }),
+  });
+  return run;
+}
+
+const GOAL_ROUND_TICK_MS = 15_000;
+const GOAL_ROUND_NOTICE_THROTTLE_MS = 5 * 60_000;
+const PROCESS_STARTED_AT = Date.now();
+const goalRoundNoticeAt = new Map();
+let goalRoundRunning = false;
+
+function goalRoundNoticeAllowed(goalId, reason) {
+  const key = `${goalId}:${reason}`;
+  const now = Date.now();
+  const last = goalRoundNoticeAt.get(key) || 0;
+  if (now - last < GOAL_ROUND_NOTICE_THROTTLE_MS) return false;
+  goalRoundNoticeAt.set(key, now);
+  return true;
+}
+
+function emitGoalRoundEvent(type, goal, payload = {}) {
+  try {
+    appendEvent({
+      type,
+      data: {
+        goalId: goal?.goalId || null,
+        sessionId: goal?.sessionId || null,
+        status: goal?.status || null,
+        turns: Number(goal?.turns) || 0,
+        ...payload,
+      },
+    });
+  } catch { /* 事件失败不影响推进 */ }
+}
+
+/**
+ * 空闲推进 tick（2026-11-19-010 P2）。
+ *
+ * 全部输入都来自既有轻量接口：goal 文件（goal.mjs）、run 索引（listRunSummaries 带 sessionId）、
+ * 会话忙闲（agentManager.listSessionStates）、待审批/待答（listPendingApprovals / pendingAsk）。
+ * **不构造完整 Run 列表**——index.mjs 曾因 50 条完整视图同步 1976ms 拖垮健康检查（审查 M2）。
+ */
+async function tickGoalRounds() {
+  if (goalRoundRunning) return;
+  if (!RUNTIME_FLAGS.goalAutoContinue) return;
+  goalRoundRunning = true;
+  try {
+    const goals = listGoals().filter((goal) => goal && goal.status === "active");
+    if (!goals.length) return;
+    const states = agentManager.listSessionStates();
+    const stateByKey = new Map(states.map((item) => [String(item.key || ""), item]));
+    const approvals = listPendingApprovals();
+    for (const goal of goals) {
+      const sessionId = String(goal.sessionId || "");
+      const lastSummary = listRunSummaries({ limit: 1, sessionId })[0] || null;
+      const lastRun = lastSummary ? getRun(lastSummary.id) : null;
+      const agentKeyOfRun = lastRun ? agentKey(lastRun.clientId, lastRun.threadId) : "";
+      const live = agentKeyOfRun ? stateByKey.get(agentKeyOfRun) : null;
+      const sessionBusy = Boolean(
+        live && (live.busy || live.compacting || (live.queuedCount || 0) > 0 || (live.chainDepth || 0) > 0),
+      );
+      const approvalsForSession = approvals.filter((item) => (
+        String(item.sessionId || "") === sessionId
+        || (lastRun && String(item.threadId || "") === String(lastRun.threadId || ""))
+      )).length;
+      const pendingAsks = lastRun && agentManager.pendingAsk(lastRun.clientId) ? 1 : 0;
+      const decision = decideGoalRound({
+        goal,
+        lastRun,
+        sessionBusy,
+        pendingApprovals: approvalsForSession,
+        pendingAsks,
+        enabled: Boolean(RUNTIME_FLAGS.goalAutoContinue),
+        globalMaxTurns: RUNTIME_FLAGS.goalMaxRounds,
+        processStartedAt: PROCESS_STARTED_AT,
+      });
+      if (decision.action === "none") {
+        // 只在"卡在等人/等审批"这类需要用户知情的跳过上发一次，冷却类不刷事件。
+        if (["awaiting_approval", "awaiting_user"].includes(decision.reason) && goalRoundNoticeAllowed(goal.goalId, decision.reason)) {
+          emitGoalRoundEvent("goal_round_skipped", goal, { reason: decision.reason, round: decision.round });
+        }
+        continue;
+      }
+      if (decision.action === "block") {
+        const status = decision.reason === "max_turns" ? "max_turns"
+          : decision.reason === "budget_limited" ? "budget_limited" : "blocked";
+        markGoalStatus(goal.sessionId, status, {}, { threadId: lastRun?.threadId || goal.sessionId });
+        emitGoalRoundEvent("goal_auto_blocked", goal, { reason: decision.reason, round: decision.round });
+        console.log(`[goal] 目标自动推进已停止（${decision.reason}）：${goal.goalId}`);
+        continue;
+      }
+      try {
+        const run = decision.action === "resume"
+          ? await startContinuation(lastRun, "resume")
+          : await startGoalRound(goal, lastRun);
+        if (decision.action === "resume") {
+          recordRunEvent(run.id, "goal_round_started", {
+            goalId: goal.goalId,
+            sessionId: goal.sessionId,
+            round: decision.round + 1,
+            action: "resume",
+            sourceRunId: lastRun.id,
+          });
+          noteRoundAttempt(goal.goalId);
+          noteRoundProgress(goal.goalId, lastRun);
+        }
+        console.log(`[goal] 目标自动推进已启动（${decision.action}，第 ${decision.round + 1} 轮）：${goal.goalId}`);
+      } catch (error) {
+        const failures = noteRoundFailure(goal.goalId);
+        const message = String(error?.message || error).slice(0, 200);
+        emitGoalRoundEvent("goal_round_skipped", goal, { reason: "start_failed", round: decision.round, failures, error: message });
+        console.warn(`[goal] 目标自动推进启动失败（第 ${failures} 次）：${message}`);
+      }
+    }
+  } catch (error) {
+    console.warn(`[goal] 自动推进巡检失败：${String(error?.message || error).slice(0, 160)}`);
+  } finally {
+    goalRoundRunning = false;
+  }
+}
+
+const goalRoundTimer = setInterval(() => { void tickGoalRounds(); }, GOAL_ROUND_TICK_MS);
+goalRoundTimer.unref?.();
+
 app.post("/api/agent/new", async (req, res) => {
   const { client, thread, cwd, projectId, label, agentId } = req.body || {};
   if (!client || !thread) return res.status(400).json({ error: "client and thread required" });
@@ -6459,6 +6663,240 @@ function canvasEvent(type, data) {
     // 事件失败不影响已成功的文件写入；页面可手动刷新兜底。
   }
 }
+
+// ---------- 图表工作台（计划 2026-11-19-001，flag OAW_CHART_WORKBENCH，ADR 0041） ----------
+// 数据以工作区 charts/<slug>/ 为事实来源；本段只做路由、校验与错误映射，
+// 文件读写/校验/限额/SSR 导出全部在 server/图表工作台.mjs。事件与画布同款广播。
+function chartFeature(res) {
+  return res.status(404).json({ ok: false, error: "not found" });
+}
+
+function chartError(res, error) {
+  const code = String(error?.code || "");
+  const message = String(error?.message || error || "图表工作台操作失败");
+  if (code === "CHART_NOT_FOUND") return res.status(404).json({ ok: false, error: message, code });
+  if (code === "CHART_CONFLICT_DATA_FORM") return res.status(409).json({ ok: false, error: message, code });
+  if (["CHART_PATH_OUT", "CHART_INVALID", "CHART_LIMIT", "CHART_EXPORT_UNSUPPORTED"].includes(code)) {
+    return res.status(400).json({ ok: false, error: message, code });
+  }
+  if (code === "DATA_INTEGRITY_FAILED") return res.status(422).json({ ok: false, error: message, code });
+  return res.status(500).json({ ok: false, error: message, code });
+}
+
+function chartWorkspaceFrom(req) {
+  return normalizeWorkspace(String(req.body?.workspace || req.query?.workspace || "")) || getWorkspace();
+}
+
+function chartEvent(type, data) {
+  try {
+    appendEvent({ type, data });
+  } catch {
+    // 事件失败不影响已成功的文件写入；页面可手动刷新兜底。
+  }
+}
+
+async function chartsModule() {
+  return import("./图表工作台.mjs");
+}
+
+app.get("/api/charts/workbenches", async (req, res) => {
+  if (!RUNTIME_FLAGS.chartWorkbench) return chartFeature(res);
+  try {
+    const charts = await chartsModule();
+    res.json({ ok: true, ...charts.listWorkbenches(chartWorkspaceFrom(req)) });
+  } catch (e) { chartError(res, e); }
+});
+
+app.post("/api/charts/workbenches", async (req, res) => {
+  if (!RUNTIME_FLAGS.chartWorkbench) return chartFeature(res);
+  try {
+    const charts = await chartsModule();
+    const ws = chartWorkspaceFrom(req);
+    const created = await charts.createWorkbench(ws, { slug: req.body?.slug, title: req.body?.title, actor: "ui" });
+    if (created.created) chartEvent("chart_created", { slug: created.slug, title: created.title, workspace: ws, actor: "ui", runId: "" });
+    res.json({ ok: true, ...created });
+  } catch (e) { chartError(res, e); }
+});
+
+// 字面量路由必须注册在 /api/charts/:slug 之前
+app.get("/api/charts/:slug/summary", async (req, res) => {
+  if (!RUNTIME_FLAGS.chartWorkbench) return chartFeature(res);
+  try {
+    const charts = await chartsModule();
+    const ws = chartWorkspaceFrom(req);
+    const chartList = charts.readChart(ws, req.params.slug);
+    const datasets = charts.readDataset(ws, req.params.slug);
+    const boards = charts.readBoardFile(ws, req.params.slug);
+    res.json({ ok: true, slug: req.params.slug, charts: chartList.charts, datasets: datasets.datasets, boards: boards.boards });
+  } catch (e) { chartError(res, e); }
+});
+
+app.post("/api/charts/:slug/chart", async (req, res) => {
+  if (!RUNTIME_FLAGS.chartWorkbench) return chartFeature(res);
+  try {
+    const charts = await chartsModule();
+    const ws = chartWorkspaceFrom(req);
+    const created = await charts.createWorkbench(ws, { slug: req.params.slug, title: req.params.slug, actor: "ui" });
+    const result = await charts.writeChart(ws, req.params.slug, {
+      id: req.body?.id, title: req.body?.title, option: req.body?.option, data: req.body?.data, note: req.body?.note, actor: "ui",
+    });
+    if (created.created) chartEvent("chart_created", { slug: req.params.slug, title: req.params.slug, workspace: ws, actor: "ui", runId: "" });
+    chartEvent("chart_changed", { slug: req.params.slug, chartId: result.chart.id, action: result.created ? "create" : "update", revision: result.revision, actor: "ui", workspace: ws, runId: "" });
+    res.json({ ok: true, ...result });
+  } catch (e) { chartError(res, e); }
+});
+
+app.put("/api/charts/:slug/chart/:chartId", async (req, res) => {
+  if (!RUNTIME_FLAGS.chartWorkbench) return chartFeature(res);
+  try {
+    const charts = await chartsModule();
+    const ws = chartWorkspaceFrom(req);
+    const patch = {};
+    if (req.body?.title !== undefined) patch.title = req.body.title;
+    if (req.body?.option !== undefined) patch.option = req.body.option;
+    if (req.body?.data !== undefined) patch.data = req.body.data;
+    if (req.body?.note !== undefined) patch.note = req.body.note;
+    let result;
+    if (patch.option !== undefined) {
+      result = await charts.writeChart(ws, req.params.slug, { id: req.params.chartId, ...patch, actor: "ui" });
+    } else if (patch.data !== undefined) {
+      result = await charts.setChartData(ws, req.params.slug, req.params.chartId, { data: patch.data, actor: "ui" });
+    } else {
+      return res.status(400).json({ ok: false, error: "需要 option 或 data 之一", code: "CHART_INVALID" });
+    }
+    chartEvent("chart_changed", { slug: req.params.slug, chartId: result.id || result.chart?.id, action: patch.option !== undefined ? "update" : "set_data", revision: result.revision, actor: "ui", workspace: ws, runId: "" });
+    res.json({ ok: true, ...result });
+  } catch (e) { chartError(res, e); }
+});
+
+app.get("/api/charts/:slug/chart/:chartId", async (req, res) => {
+  if (!RUNTIME_FLAGS.chartWorkbench) return chartFeature(res);
+  try {
+    const charts = await chartsModule();
+    res.json({ ok: true, ...charts.readChart(chartWorkspaceFrom(req), req.params.slug, req.params.chartId) });
+  } catch (e) { chartError(res, e); }
+});
+
+app.delete("/api/charts/:slug/chart/:chartId", async (req, res) => {
+  if (!RUNTIME_FLAGS.chartWorkbench) return chartFeature(res);
+  if (req.body?.confirmed !== true && req.query?.confirmed !== "true") {
+    return res.status(409).json({ ok: false, error: "删除图表需要 confirmed:true", code: "CHART_CONFIRM_REQUIRED" });
+  }
+  try {
+    const charts = await chartsModule();
+    const ws = chartWorkspaceFrom(req);
+    const result = await charts.deleteChart(ws, req.params.slug, req.params.chartId, { actor: "ui" });
+    chartEvent("chart_changed", { slug: req.params.slug, chartId: result.id, action: "delete", revision: result.revision, actor: "ui", workspace: ws, runId: "" });
+    res.json({ ok: true, ...result });
+  } catch (e) { chartError(res, e); }
+});
+
+app.post("/api/charts/:slug/chart/:chartId/export", async (req, res) => {
+  if (!RUNTIME_FLAGS.chartWorkbench) return chartFeature(res);
+  try {
+    const charts = await chartsModule();
+    const ws = chartWorkspaceFrom(req);
+    const result = await charts.exportChart(ws, req.params.slug, req.params.chartId, {
+      format: req.body?.format || "svg", outputName: req.body?.outputName,
+      width: req.body?.width, height: req.body?.height, actor: "ui",
+    });
+    chartEvent("chart_exported", { slug: req.params.slug, format: result.format, files: result.files, workspace: ws, actor: "ui", runId: "" });
+    res.json({ ok: true, ...result });
+  } catch (e) { chartError(res, e); }
+});
+
+app.get("/api/charts/:slug/dataset/:datasetId", async (req, res) => {
+  if (!RUNTIME_FLAGS.chartWorkbench) return chartFeature(res);
+  try {
+    const charts = await chartsModule();
+    res.json({ ok: true, ...charts.readDataset(chartWorkspaceFrom(req), req.params.slug, req.params.datasetId) });
+  } catch (e) { chartError(res, e); }
+});
+
+app.post("/api/charts/:slug/dataset", async (req, res) => {
+  if (!RUNTIME_FLAGS.chartWorkbench) return chartFeature(res);
+  try {
+    const charts = await chartsModule();
+    const ws = chartWorkspaceFrom(req);
+    const created = await charts.createWorkbench(ws, { slug: req.params.slug, title: req.params.slug, actor: "ui" });
+    let result;
+    if (req.body?.csvPath) {
+      result = await charts.importCsvAsDataset(ws, req.params.slug, {
+        csvPath: req.body.csvPath, title: req.body?.title, id: req.body?.id,
+        expectRows: req.body?.expectRows, note: req.body?.note, actor: "ui",
+      });
+    } else {
+      result = await charts.writeDataset(ws, req.params.slug, {
+        id: req.body?.id, title: req.body?.title, fields: req.body?.fields, rows: req.body?.rows, note: req.body?.note, actor: "ui",
+      });
+    }
+    if (created.created) chartEvent("chart_created", { slug: req.params.slug, title: req.params.slug, workspace: ws, actor: "ui", runId: "" });
+    chartEvent("chart_changed", { slug: req.params.slug, datasetId: result.dataset.id, action: "dataset_write", revision: result.revision, actor: "ui", workspace: ws, runId: "" });
+    res.json({ ok: true, ...result });
+  } catch (e) { chartError(res, e); }
+});
+
+app.delete("/api/charts/:slug/dataset/:datasetId", async (req, res) => {
+  if (!RUNTIME_FLAGS.chartWorkbench) return chartFeature(res);
+  if (req.body?.confirmed !== true && req.query?.confirmed !== "true") {
+    return res.status(409).json({ ok: false, error: "删除数据表需要 confirmed:true", code: "CHART_CONFIRM_REQUIRED" });
+  }
+  try {
+    const charts = await chartsModule();
+    const ws = chartWorkspaceFrom(req);
+    const result = await charts.deleteDataset(ws, req.params.slug, req.params.datasetId, { actor: "ui" });
+    chartEvent("chart_changed", { slug: req.params.slug, datasetId: result.id, action: "dataset_delete", revision: result.revision, actor: "ui", workspace: ws, runId: "" });
+    res.json({ ok: true, ...result });
+  } catch (e) { chartError(res, e); }
+});
+
+app.get("/api/charts/:slug/board/:boardId", async (req, res) => {
+  if (!RUNTIME_FLAGS.chartWorkbench) return chartFeature(res);
+  try {
+    const charts = await chartsModule();
+    res.json({ ok: true, ...charts.boardView(chartWorkspaceFrom(req), req.params.slug, req.params.boardId) });
+  } catch (e) { chartError(res, e); }
+});
+
+app.post("/api/charts/:slug/board", async (req, res) => {
+  if (!RUNTIME_FLAGS.chartWorkbench) return chartFeature(res);
+  try {
+    const charts = await chartsModule();
+    const ws = chartWorkspaceFrom(req);
+    const result = await charts.writeBoard(ws, req.params.slug, {
+      id: req.body?.id, title: req.body?.title, layout: req.body?.layout, theme: req.body?.theme, actor: "ui",
+    });
+    chartEvent("chart_changed", { slug: req.params.slug, boardId: result.board.id, action: "board_write", revision: result.revision, actor: "ui", workspace: ws, runId: "" });
+    res.json({ ok: true, ...result });
+  } catch (e) { chartError(res, e); }
+});
+
+app.delete("/api/charts/:slug/board/:boardId", async (req, res) => {
+  if (!RUNTIME_FLAGS.chartWorkbench) return chartFeature(res);
+  if (req.body?.confirmed !== true && req.query?.confirmed !== "true") {
+    return res.status(409).json({ ok: false, error: "删除展板需要 confirmed:true", code: "CHART_CONFIRM_REQUIRED" });
+  }
+  try {
+    const charts = await chartsModule();
+    const ws = chartWorkspaceFrom(req);
+    const result = await charts.deleteBoard(ws, req.params.slug, req.params.boardId, { actor: "ui" });
+    chartEvent("chart_changed", { slug: req.params.slug, boardId: result.id, action: "board_delete", revision: result.revision, actor: "ui", workspace: ws, runId: "" });
+    res.json({ ok: true, ...result });
+  } catch (e) { chartError(res, e); }
+});
+
+app.post("/api/charts/:slug/board/:boardId/export", async (req, res) => {
+  if (!RUNTIME_FLAGS.chartWorkbench) return chartFeature(res);
+  try {
+    const charts = await chartsModule();
+    const ws = chartWorkspaceFrom(req);
+    const result = await charts.exportBoard(ws, req.params.slug, req.params.boardId, {
+      format: req.body?.format || "html", outputName: req.body?.outputName, actor: "ui",
+    });
+    chartEvent("chart_exported", { slug: req.params.slug, format: result.format, files: result.files, workspace: ws, actor: "ui", runId: "" });
+    res.json({ ok: true, ...result });
+  } catch (e) { chartError(res, e); }
+});
 
 app.get("/api/canvas/list", async (req, res) => {
   if (!RUNTIME_FLAGS.creativeCanvas) return canvasFeature(res);

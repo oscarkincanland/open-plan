@@ -4864,6 +4864,448 @@ execute: async (_toolCallId, params, signal) => {
       },
     });
 
+    // ---- 图表工作台工具（chartWorkbench 开关，ADR 0043 起默认开；仅 Work）----
+    // 工具只做参数校验、审批、事件与文本投影；文件读写/校验/限额全部在 server/图表工作台.mjs。
+    // 方案：docs/plans/2026-11-19-001-ECharts图表工作台与展板方案.md（v2）。
+    // 2026-11-20-003：slug 复用 server/图表工作台.mjs 的 slugifyWorkbench（与创作画布同修）。
+    const chartSlugify = (charts, title) => {
+      const slug = typeof charts?.slugifyWorkbench === "function" ? charts.slugifyWorkbench(title) : "";
+      return slug || (String(title || "").trim().replace(/\s+/g, "-").slice(0, 60) || "charts");
+    };
+    const parseChartJson = (value, fallback) => {
+      if (value === undefined || value === null || value === "") return fallback;
+      try { return JSON.parse(String(value)); } catch { throw Object.assign(new Error("JSON 参数解析失败"), { code: "CHART_INVALID" }); }
+    };
+
+    const chartReadTool = defineTool({
+      name: "chart_read",
+      label: "图表工作台读取",
+      description:
+        "读取图表工作台：不传 slug 时列出工作区内全部工作台（图表/数据表/展板数量）；传 slug 不传 chartId 返回该工作台的图表/数据表/展板清单；传 chartId 返回单个图表的 option 与数据绑定 JSON。只读，不写工作区。",
+      parameters: Type.Object({
+        slug: Type.Optional(Type.String({ description: "图表工作台 slug；省略则列出全部" })),
+        chartId: Type.Optional(Type.String({ description: "图表 id（chart-xxx 或短 id）；省略则返回清单" })),
+        workspace: Type.Optional(Type.String({ description: "工作区绝对路径；缺省使用当前会话工作区" })),
+      }),
+      execute: async (_toolCallId, params) => {
+        try {
+          const charts = await import("./图表工作台.mjs");
+          const ws = String(params.workspace || entry.workspace || getWorkspace());
+          if (!params.slug) {
+            const list = charts.listWorkbenches(ws);
+            const text = list.workbenches.length
+              ? list.workbenches.map((w) => `- ${w.slug}（${w.title} · 图表 ${w.charts} / 数据表 ${w.datasets} / 展板 ${w.boards}）`).join("\n")
+              : "（当前工作区没有图表工作台）";
+            return { content: [{ type: "text", text: `图表工作台（${list.workbenches.length}）：\n${text}` }], details: { workbenches: list.workbenches } };
+          }
+          const read = charts.readChart(ws, params.slug, params.chartId);
+          if (params.chartId) {
+            return {
+              content: [{ type: "text", text: `图表 ${read.chart.id}「${read.chart.title}」：\n${JSON.stringify({ option: read.chart.option, data: read.chart.data, note: read.chart.note }, null, 2)}` }],
+              details: { slug: params.slug, chart: read.chart },
+            };
+          }
+          const datasets = charts.readDataset(ws, params.slug);
+          const boards = charts.readBoardFile(ws, params.slug);
+          const text = [
+            `图表（${read.charts.length}）：${read.charts.map((c) => c.id).join(", ") || "（无）"}`,
+            `数据表（${datasets.datasets.length}）：${datasets.datasets.map((d) => d.id).join(", ") || "（无）"}`,
+            `展板（${boards.boards.length}）：${boards.boards.map((b) => b.id).join(", ") || "（无）"}`,
+          ].join("\n");
+          return { content: [{ type: "text", text: `工作台 ${params.slug}：\n${text}` }], details: { charts: read.charts, datasets: datasets.datasets, boards: boards.boards } };
+        } catch (e) {
+          return { content: [{ type: "text", text: `图表工作台读取失败：${e?.message || e}` }], details: { code: e?.code || "" } };
+        }
+      },
+    });
+
+    const chartWriteTool = defineTool({
+      name: "chart_write",
+      label: "图表编辑",
+      description:
+        "创建或全量更新一个 ECharts 图表（写工作区 charts/<slug>）。option 为 ECharts option JSON 字符串；data 描述数据来源：{\"kind\":\"inline\",\"inline\":<数组|对象>}（ECharts dataset.source 兼容形态）或 {\"kind\":\"dataset\",\"datasetId\":\"ds-xxx\"}（绑定数据表；此时 series 不得直连 data、option 不得自带 dataset，渲染时由数据表合并 source）。slug 不存在时自动建工作台。写后前端按 chart_changed 事件刷新。",
+      parameters: Type.Object({
+        slug: Type.Optional(Type.String({ description: "图表工作台 slug（省略时由 title 生成）" })),
+        id: Type.Optional(Type.String({ description: "图表 id（chart-xxx 或短 id）；省略自动生成" })),
+        title: Type.String({ description: "图表标题" }),
+        option: Type.String({ description: "ECharts option JSON 字符串（≤512KB）" }),
+        data: Type.Optional(Type.String({ description: "数据来源 JSON 字符串：{kind:\"inline\",inline:...} 或 {kind:\"dataset\",datasetId:\"ds-xxx\"}；缺省 inline" })),
+        note: Type.Optional(Type.String({ description: "备注；演示数据必须标注「演示数据」" })),
+        workspace: Type.Optional(Type.String({ description: "工作区绝对路径；缺省使用当前会话工作区" })),
+      }),
+      execute: async (_toolCallId, params) => {
+        try {
+          if (!RUNTIME_FLAGS.chartWorkbench) {
+            return { content: [{ type: "text", text: "图表工作台未开启（OAW_CHART_WORKBENCH=0 可回退）。" }], details: { code: "CHART_FEATURE_OFF" } };
+          }
+          const charts = await import("./图表工作台.mjs");
+          const ws = String(params.workspace || entry.workspace || getWorkspace());
+          const ctx = activeWriteContext("chart_write");
+          const slug = String(params.slug || "").trim() || chartSlugify(charts, params.title);
+          const created = await charts.createWorkbench(ws, { slug, title: slug, actor: "agent" });
+          const result = await charts.writeChart(ws, slug, {
+            id: params.id, title: params.title, option: params.option, data: params.data, note: params.note, actor: "agent",
+          });
+          if (created.created) {
+            writeEvent("chart_created", { slug, title: slug, workspace: ws, actor: "agent", runId: ctx.runId || "" });
+          }
+          writeEvent("chart_changed", { slug, chartId: result.chart.id, action: result.created ? "create" : "update", revision: result.revision, actor: "agent", workspace: ws, runId: ctx.runId || "" });
+          return {
+            content: [{ type: "text", text: `图表 ${result.chart.id}「${result.chart.title}」已${result.created ? "创建" : "更新"}（slug=${slug}，数据形态=${result.chart.data.kind}）。` }],
+            details: { slug, chart: result.chart, revision: result.revision },
+          };
+        } catch (e) {
+          return { content: [{ type: "text", text: `图表写入失败：${e?.message || e}` }], details: { code: e?.code || "" } };
+        }
+      },
+    });
+
+    const chartSetDataTool = defineTool({
+      name: "chart_set_data",
+      label: "图表数据更新",
+      description:
+        "仅更新指定图表的数据绑定/内联数据，不改动 option（改 option 请用 chart_write）。data 语义与 chart_write 一致：inline 或 dataset 绑定。",
+      parameters: Type.Object({
+        slug: Type.String({ description: "图表工作台 slug" }),
+        chartId: Type.String({ description: "图表 id（chart-xxx 或短 id）" }),
+        data: Type.String({ description: "数据来源 JSON 字符串：{kind:\"inline\",inline:...} 或 {kind:\"dataset\",datasetId:\"ds-xxx\"}" }),
+        workspace: Type.Optional(Type.String({ description: "工作区绝对路径；缺省使用当前会话工作区" })),
+      }),
+      execute: async (_toolCallId, params) => {
+        try {
+          if (!RUNTIME_FLAGS.chartWorkbench) {
+            return { content: [{ type: "text", text: "图表工作台未开启（OAW_CHART_WORKBENCH=0 可回退）。" }], details: { code: "CHART_FEATURE_OFF" } };
+          }
+          const charts = await import("./图表工作台.mjs");
+          const ws = String(params.workspace || entry.workspace || getWorkspace());
+          const ctx = activeWriteContext("chart_set_data");
+          const result = await charts.setChartData(ws, params.slug, params.chartId, { data: params.data, actor: "agent" });
+          writeEvent("chart_changed", { slug: params.slug, chartId: result.id, action: "set_data", revision: result.revision, actor: "agent", workspace: ws, runId: ctx.runId || "" });
+          return { content: [{ type: "text", text: `图表 ${result.id} 数据已更新（形态=${result.dataKind}）。` }], details: { slug: params.slug, ...result } };
+        } catch (e) {
+          return { content: [{ type: "text", text: `图表数据更新失败：${e?.message || e}` }], details: { code: e?.code || "" } };
+        }
+      },
+    });
+
+    const chartDeleteTool = defineTool({
+      name: "chart_delete",
+      label: "图表删除",
+      description: "软删除指定图表（移入 charts/<slug>/.trash，可恢复窗口内不物理删除）；展板对该图的引用渲染时标记 missing。需用户审批。",
+      parameters: Type.Object({
+        slug: Type.String({ description: "图表工作台 slug" }),
+        chartId: Type.String({ description: "图表 id（chart-xxx 或短 id）" }),
+        workspace: Type.Optional(Type.String({ description: "工作区绝对路径；缺省使用当前会话工作区" })),
+      }),
+      execute: async (_toolCallId, params) => {
+        try {
+          if (!RUNTIME_FLAGS.chartWorkbench) {
+            return { content: [{ type: "text", text: "图表工作台未开启（OAW_CHART_WORKBENCH=0 可回退）。" }], details: { code: "CHART_FEATURE_OFF" } };
+          }
+          const charts = await import("./图表工作台.mjs");
+          const ws = String(params.workspace || entry.workspace || getWorkspace());
+          const ctx = activeWriteContext("chart_delete");
+          await requireToolApproval({
+            entry, tool: "chart_delete", input: `${params.slug}/${params.chartId}`,
+            runId: ctx.runId, threadId: ctx.threadId, workspace: ctx.workspace, emit: writeEvent,
+          });
+          const result = await charts.deleteChart(ws, params.slug, params.chartId, { actor: "agent" });
+          writeEvent("chart_changed", { slug: params.slug, chartId: result.id, action: "delete", revision: result.revision, actor: "agent", workspace: ws, runId: ctx.runId || "" });
+          return { content: [{ type: "text", text: `图表 ${result.id} 已软删除（.trash）。` }], details: { slug: params.slug, ...result } };
+        } catch (e) {
+          return { content: [{ type: "text", text: `图表删除失败：${e?.message || e}` }], details: { code: e?.code || "" } };
+        }
+      },
+    });
+
+    const chartExportTool = defineTool({
+      name: "chart_export",
+      label: "图表导出",
+      description: "导出图表为 SVG 到 charts/<slug>/exports/（服务端 SSR 渲染，绑定数据表的图表自动合并数据；产物进产物台账）。上画布路径：随后用 read 读取该 SVG 文本，再经 canvas_write 以 svg 元素 markup 写入画布（画布只收静态 SVG）。format 当前仅支持 svg（PNG 走前端截图链路，阶段 3 收口）。需用户审批。",
+      parameters: Type.Object({
+        slug: Type.String({ description: "图表工作台 slug" }),
+        chartId: Type.String({ description: "图表 id（chart-xxx 或短 id）" }),
+        format: Type.Union([Type.Literal("svg"), Type.Literal("png")]),
+        outputName: Type.Optional(Type.String({ description: "输出文件名（不含扩展名，可选）" })),
+        width: Type.Optional(Type.Number({ description: "导出宽度 px（默认 1280，200–8000）" })),
+        height: Type.Optional(Type.Number({ description: "导出高度 px（默认 720，200–8000）" })),
+        workspace: Type.Optional(Type.String({ description: "工作区绝对路径；缺省使用当前会话工作区" })),
+      }),
+      execute: async (_toolCallId, params) => {
+        try {
+          if (!RUNTIME_FLAGS.chartWorkbench) {
+            return { content: [{ type: "text", text: "图表工作台未开启（OAW_CHART_WORKBENCH=0 可回退）。" }], details: { code: "CHART_FEATURE_OFF" } };
+          }
+          const charts = await import("./图表工作台.mjs");
+          const ws = String(params.workspace || entry.workspace || getWorkspace());
+          const ctx = activeWriteContext("chart_export");
+          await requireToolApproval({
+            entry, tool: "chart_export", input: `${params.slug}/${params.chartId}/${params.format}`,
+            runId: ctx.runId, threadId: ctx.threadId, workspace: ctx.workspace, emit: writeEvent,
+          });
+          if (params.format === "png") {
+            return { content: [{ type: "text", text: "PNG 导出走前端截图链路（阶段 3 收口）；当前请使用 format=svg。" }], details: { code: "CHART_EXPORT_UNSUPPORTED" } };
+          }
+          const result = await charts.exportChart(ws, params.slug, params.chartId, {
+            format: params.format, outputName: params.outputName, width: params.width, height: params.height, actor: "agent",
+          });
+          writeEvent("chart_exported", { slug: params.slug, format: result.format, files: result.files, workspace: ws, actor: "agent", runId: ctx.runId || "" });
+          const lines = result.files.map((f) => `- ${f.path}（${Math.round((f.bytes || 0) / 1024)} KB）`).join("\n");
+          return {
+            content: [{ type: "text", text: `已导出 ${result.format.toUpperCase()}：\n${lines}\n需要上画布时，可继续调用 canvas_write 以 svg 元素引用该文件。` }],
+            details: { slug: params.slug, format: result.format, files: result.files, chartId: result.chartId },
+          };
+        } catch (e) {
+          return { content: [{ type: "text", text: `图表导出失败：${e?.message || e}` }], details: { code: e?.code || "" } };
+        }
+      },
+    });
+
+    const boardReadTool = defineTool({
+      name: "board_read",
+      label: "展板读取",
+      description:
+        "读取展板：不传 boardId 返回工作台内展板清单；传 boardId 返回布局渲染视图（每格含 chartId/坐标/图表内容/missing 标记——引用的图表或其数据表被删时 missing=true）。",
+      parameters: Type.Object({
+        slug: Type.String({ description: "图表工作台 slug" }),
+        boardId: Type.Optional(Type.String({ description: "展板 id；省略则返回清单" })),
+        workspace: Type.Optional(Type.String({ description: "工作区绝对路径；缺省使用当前会话工作区" })),
+      }),
+      execute: async (_toolCallId, params) => {
+        try {
+          const charts = await import("./图表工作台.mjs");
+          const ws = String(params.workspace || entry.workspace || getWorkspace());
+          if (!params.boardId) {
+            const list = charts.readBoardFile(ws, params.slug);
+            const text = list.boards.length ? list.boards.map((b) => `- ${b.id}（${b.title}）`).join("\n") : "（无展板）";
+            return { content: [{ type: "text", text: `展板（${list.boards.length}）：\n${text}` }], details: { boards: list.boards } };
+          }
+          const view = charts.boardView(ws, params.slug, params.boardId);
+          const lines = view.board.layout.map((cell) => `- ${cell.chartId} @(${cell.x},${cell.y} ${cell.w}×${cell.h})${cell.missing ? " [missing]" : ""}`).join("\n");
+          return {
+            content: [{ type: "text", text: `展板 ${view.board.id}「${view.board.title}」（rev ${view.revision}）：\n${lines || "（空）"}` }],
+            details: { slug: params.slug, board: view.board, revision: view.revision },
+          };
+        } catch (e) {
+          return { content: [{ type: "text", text: `展板读取失败：${e?.message || e}` }], details: { code: e?.code || "" } };
+        }
+      },
+    });
+
+    const boardWriteTool = defineTool({
+      name: "board_write",
+      label: "展板编辑",
+      description:
+        "创建或全量更新展板布局（charts/<slug>/boards/<boardId>.json）。layout 为 JSON 数组字符串：[{\"chartId\":\"chart-xxx\",\"x\":0,\"y\":0,\"w\":640,\"h\":480}]；引用不存在/已删除的图表不拒绝——渲染时该格标记 missing。展板导出在阶段 2 交付。",
+      parameters: Type.Object({
+        slug: Type.String({ description: "图表工作台 slug" }),
+        id: Type.Optional(Type.String({ description: "展板 id（board-xxx 或短 id）；省略自动生成" })),
+        title: Type.String({ description: "展板标题" }),
+        layout: Type.String({ description: "布局 JSON 数组字符串（≤24 图）" }),
+        theme: Type.Optional(Type.String({ description: "展板主题（可选）" })),
+        workspace: Type.Optional(Type.String({ description: "工作区绝对路径；缺省使用当前会话工作区" })),
+      }),
+      execute: async (_toolCallId, params) => {
+        try {
+          if (!RUNTIME_FLAGS.chartWorkbench) {
+            return { content: [{ type: "text", text: "图表工作台未开启（OAW_CHART_WORKBENCH=0 可回退）。" }], details: { code: "CHART_FEATURE_OFF" } };
+          }
+          const charts = await import("./图表工作台.mjs");
+          const ws = String(params.workspace || entry.workspace || getWorkspace());
+          const ctx = activeWriteContext("board_write");
+          const layout = parseChartJson(params.layout, []);
+          const result = await charts.writeBoard(ws, params.slug, { id: params.id, title: params.title, layout, theme: params.theme, actor: "agent" });
+          writeEvent("chart_changed", { slug: params.slug, boardId: result.board.id, action: "board_write", revision: result.revision, actor: "agent", workspace: ws, runId: ctx.runId || "" });
+          return { content: [{ type: "text", text: `展板 ${result.board.id}「${result.board.title}」已${result.created ? "创建" : "更新"}（${layout.length} 格）。` }], details: { slug: params.slug, board: result.board, revision: result.revision } };
+        } catch (e) {
+          return { content: [{ type: "text", text: `展板写入失败：${e?.message || e}` }], details: { code: e?.code || "" } };
+        }
+      },
+    });
+
+    const boardDeleteTool = defineTool({
+      name: "board_delete",
+      label: "展板删除",
+      description: "软删除指定展板（移入 charts/<slug>/.trash）。需用户审批。",
+      parameters: Type.Object({
+        slug: Type.String({ description: "图表工作台 slug" }),
+        boardId: Type.String({ description: "展板 id" }),
+        workspace: Type.Optional(Type.String({ description: "工作区绝对路径；缺省使用当前会话工作区" })),
+      }),
+      execute: async (_toolCallId, params) => {
+        try {
+          if (!RUNTIME_FLAGS.chartWorkbench) {
+            return { content: [{ type: "text", text: "图表工作台未开启（OAW_CHART_WORKBENCH=0 可回退）。" }], details: { code: "CHART_FEATURE_OFF" } };
+          }
+          const charts = await import("./图表工作台.mjs");
+          const ws = String(params.workspace || entry.workspace || getWorkspace());
+          const ctx = activeWriteContext("board_delete");
+          await requireToolApproval({
+            entry, tool: "board_delete", input: `${params.slug}/${params.boardId}`,
+            runId: ctx.runId, threadId: ctx.threadId, workspace: ctx.workspace, emit: writeEvent,
+          });
+          const result = await charts.deleteBoard(ws, params.slug, params.boardId, { actor: "agent" });
+          writeEvent("chart_changed", { slug: params.slug, boardId: result.id, action: "board_delete", revision: result.revision, actor: "agent", workspace: ws, runId: ctx.runId || "" });
+          return { content: [{ type: "text", text: `展板 ${result.id} 已软删除（.trash）。` }], details: { slug: params.slug, ...result } };
+        } catch (e) {
+          return { content: [{ type: "text", text: `展板删除失败：${e?.message || e}` }], details: { code: e?.code || "" } };
+        }
+      },
+    });
+
+    const boardExportTool = defineTool({
+      name: "board_export",
+      label: "展板导出",
+      description: "导出展板为静态 HTML（逐图 SSR SVG + 网格布局）到 charts/<slug>/exports/，产物进产物台账。format 当前仅支持 html（PNG 走前端截图链路）。展板引用缺失图表时该格以占位框呈现。需用户审批。",
+      parameters: Type.Object({
+        slug: Type.String({ description: "图表工作台 slug" }),
+        boardId: Type.String({ description: "展板 id" }),
+        format: Type.Union([Type.Literal("html"), Type.Literal("png")]),
+        outputName: Type.Optional(Type.String({ description: "输出文件名（不含扩展名，可选）" })),
+        workspace: Type.Optional(Type.String({ description: "工作区绝对路径；缺省使用当前会话工作区" })),
+      }),
+      execute: async (_toolCallId, params) => {
+        try {
+          if (!RUNTIME_FLAGS.chartWorkbench) {
+            return { content: [{ type: "text", text: "图表工作台未开启（OAW_CHART_WORKBENCH=0 可回退）。" }], details: { code: "CHART_FEATURE_OFF" } };
+          }
+          const charts = await import("./图表工作台.mjs");
+          const ws = String(params.workspace || entry.workspace || getWorkspace());
+          const ctx = activeWriteContext("board_export");
+          await requireToolApproval({
+            entry, tool: "board_export", input: `${params.slug}/${params.boardId}/${params.format}`,
+            runId: ctx.runId, threadId: ctx.threadId, workspace: ctx.workspace, emit: writeEvent,
+          });
+          if (params.format === "png") {
+            return { content: [{ type: "text", text: "PNG 导出走前端截图链路；当前请使用 format=html。" }], details: { code: "CHART_EXPORT_UNSUPPORTED" } };
+          }
+          const result = await charts.exportBoard(ws, params.slug, params.boardId, {
+            format: params.format, outputName: params.outputName, actor: "agent",
+          });
+          writeEvent("chart_exported", { slug: params.slug, format: result.format, files: result.files, workspace: ws, actor: "agent", runId: ctx.runId || "" });
+          const lines = result.files.map((f) => `- ${f.path}（${Math.round((f.bytes || 0) / 1024)} KB）`).join("\n");
+          return { content: [{ type: "text", text: `已导出展板 ${params.boardId}：\n${lines}` }], details: { slug: params.slug, format: result.format, files: result.files, boardId: result.boardId } };
+        } catch (e) {
+          return { content: [{ type: "text", text: `展板导出失败：${e?.message || e}` }], details: { code: e?.code || "" } };
+        }
+      },
+    });
+
+    const dataReadTool = defineTool({
+      name: "data_read",
+      label: "数据表读取",
+      description:
+        "读取数据表：不传 datasetId 返回工作台内数据表清单；传 datasetId 返回字段定义与行数据（≤5000 行×64 列，受限额截断提示）。",
+      parameters: Type.Object({
+        slug: Type.String({ description: "图表工作台 slug" }),
+        datasetId: Type.Optional(Type.String({ description: "数据表 id；省略则返回清单" })),
+        workspace: Type.Optional(Type.String({ description: "工作区绝对路径；缺省使用当前会话工作区" })),
+      }),
+      execute: async (_toolCallId, params) => {
+        try {
+          const charts = await import("./图表工作台.mjs");
+          const ws = String(params.workspace || entry.workspace || getWorkspace());
+          const read = charts.readDataset(ws, params.slug, params.datasetId);
+          if (params.datasetId) {
+            const d = read.dataset;
+            const preview = d.rows.slice(0, 20).map((row) => row.join(" | ")).join("\n");
+            return {
+              content: [{ type: "text", text: `数据表 ${d.id}「${d.title}」（${d.fields.length} 列 × ${d.rows.length} 行${d.rows.length > 20 ? "，仅预览前 20 行" : ""}）\n字段：${d.fields.map((f) => `${f.name}:${f.type}`).join(", ")}\n${preview}` }],
+              details: { slug: params.slug, dataset: d },
+            };
+          }
+          const text = read.datasets.length ? read.datasets.map((d) => `- ${d.id}（${d.title}）`).join("\n") : "（无数据表）";
+          return { content: [{ type: "text", text: `数据表（${read.datasets.length}）：\n${text}` }], details: { datasets: read.datasets } };
+        } catch (e) {
+          return { content: [{ type: "text", text: `数据表读取失败：${e?.message || e}` }], details: { code: e?.code || "" } };
+        }
+      },
+    });
+
+    const dataWriteTool = defineTool({
+      name: "data_write",
+      label: "数据表编辑",
+      description:
+        "创建或全量更新数据表（agent 改记录的主通道）。两种用法：\n1) fields+rows 直写：fields=[{\"name\":\"城市\",\"type\":\"string\"},{\"name\":\"客流\",\"type\":\"number\"}]，rows=[[\"杭州\",1200],...]（行数/行宽/类型服务端校验，number 列要 JSON 数字，date 列要 ISO 8601）。\n2) csvPath 导入：给工作区内 CSV 路径（UTF-8/gb18030 自动探测，BOM 归一），服务端解析落成数据表并推断列类型；expectRows 校验记录数 expected vs actual，不一致拒绝（data_integrity_failed）。",
+      parameters: Type.Object({
+        slug: Type.String({ description: "图表工作台 slug" }),
+        id: Type.Optional(Type.String({ description: "数据表 id（ds-xxx 或短 id）；省略自动生成" })),
+        title: Type.String({ description: "数据表标题" }),
+        fields: Type.Optional(Type.String({ description: "字段定义 JSON 数组字符串 [{name,type}]，type ∈ number|string|date" })),
+        rows: Type.Optional(Type.String({ description: "行数据 JSON 数组的数组字符串" })),
+        csvPath: Type.Optional(Type.String({ description: "工作区内 CSV 文件相对路径；提供时走导入并忽略 fields/rows" })),
+        expectRows: Type.Optional(Type.Number({ description: "csvPath 导入时的期望记录数（不含表头）" })),
+        note: Type.Optional(Type.String({ description: "备注；演示数据必须标注「演示数据」" })),
+        workspace: Type.Optional(Type.String({ description: "工作区绝对路径；缺省使用当前会话工作区" })),
+      }),
+      execute: async (_toolCallId, params) => {
+        try {
+          if (!RUNTIME_FLAGS.chartWorkbench) {
+            return { content: [{ type: "text", text: "图表工作台未开启（OAW_CHART_WORKBENCH=0 可回退）。" }], details: { code: "CHART_FEATURE_OFF" } };
+          }
+          const charts = await import("./图表工作台.mjs");
+          const ws = String(params.workspace || entry.workspace || getWorkspace());
+          const ctx = activeWriteContext("data_write");
+          const created = await charts.createWorkbench(ws, { slug: params.slug, title: params.slug, actor: "agent" });
+          let result;
+          if (params.csvPath) {
+            result = await charts.importCsvAsDataset(ws, params.slug, { csvPath: params.csvPath, title: params.title, id: params.id, expectRows: params.expectRows, note: params.note, actor: "agent" });
+          } else {
+            result = await charts.writeDataset(ws, params.slug, {
+              id: params.id, title: params.title,
+              fields: parseChartJson(params.fields, null),
+              rows: parseChartJson(params.rows, null),
+              note: params.note, actor: "agent",
+            });
+          }
+          if (created.created) {
+            writeEvent("chart_created", { slug: params.slug, title: params.slug, workspace: ws, actor: "agent", runId: ctx.runId || "" });
+          }
+          writeEvent("chart_changed", { slug: params.slug, datasetId: result.dataset.id, action: "dataset_write", revision: result.revision, actor: "agent", workspace: ws, runId: ctx.runId || "" });
+          return {
+            content: [{ type: "text", text: `数据表 ${result.dataset.id}「${result.dataset.title}」已${result.created ? "创建" : "更新"}（${result.dataset.fields.length} 列 × ${result.dataset.rows.length} 行${result.encoding ? `，编码 ${result.encoding}` : ""}）。绑定它的图表会自动刷新。` }],
+            details: { slug: params.slug, dataset: result.dataset, revision: result.revision },
+          };
+        } catch (e) {
+          const code = e?.code || "";
+          if (code === "DATA_INTEGRITY_FAILED") {
+            try { writeEvent("data_integrity_failed", { runId: entry?.activeRunId || "", message: String(e?.message || e).slice(0, 300) }); } catch {}
+          }
+          return { content: [{ type: "text", text: `数据表写入失败：${e?.message || e}` }], details: { code } };
+        }
+      },
+    });
+
+    const dataDeleteTool = defineTool({
+      name: "data_delete",
+      label: "数据表删除",
+      description: "软删除指定数据表（移入 charts/<slug>/.trash）；绑定它的图表渲染时标记 missing，不阻塞展板。需用户审批。",
+      parameters: Type.Object({
+        slug: Type.String({ description: "图表工作台 slug" }),
+        datasetId: Type.String({ description: "数据表 id" }),
+        workspace: Type.Optional(Type.String({ description: "工作区绝对路径；缺省使用当前会话工作区" })),
+      }),
+      execute: async (_toolCallId, params) => {
+        try {
+          if (!RUNTIME_FLAGS.chartWorkbench) {
+            return { content: [{ type: "text", text: "图表工作台未开启（OAW_CHART_WORKBENCH=0 可回退）。" }], details: { code: "CHART_FEATURE_OFF" } };
+          }
+          const charts = await import("./图表工作台.mjs");
+          const ws = String(params.workspace || entry.workspace || getWorkspace());
+          const ctx = activeWriteContext("data_delete");
+          await requireToolApproval({
+            entry, tool: "data_delete", input: `${params.slug}/${params.datasetId}`,
+            runId: ctx.runId, threadId: ctx.threadId, workspace: ctx.workspace, emit: writeEvent,
+          });
+          const result = await charts.deleteDataset(ws, params.slug, params.datasetId, { actor: "agent" });
+          writeEvent("chart_changed", { slug: params.slug, datasetId: result.id, action: "dataset_delete", revision: result.revision, actor: "agent", workspace: ws, runId: ctx.runId || "" });
+          return { content: [{ type: "text", text: `数据表 ${result.id} 已软删除（.trash）。` }], details: { slug: params.slug, ...result } };
+        } catch (e) {
+          return { content: [{ type: "text", text: `数据表删除失败：${e?.message || e}` }], details: { code: e?.code || "" } };
+        }
+      },
+    });
+
     // ---- 记忆工具（agent 完成任务后自主沉淀经验/偏好） ----
     const memoryUpdateTool = defineTool({
       name: "memory_update",
