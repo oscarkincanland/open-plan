@@ -307,7 +307,9 @@
     "test:flags-e2e": "node scripts/开关设置端到端测试.mjs",
     "test:known-failures": "node scripts/已知失败校验.mjs",
     "check:commit-gate": "node scripts/提交门禁检查.mjs",
-    "verify:flow": "node scripts/已知失败校验.mjs && node scripts/提交门禁检查.mjs && node scripts/聊天界面冒烟检查.mjs"
+    "verify:flow": "node scripts/已知失败校验.mjs && node scripts/提交门禁检查.mjs && node scripts/聊天界面冒烟检查.mjs",
+    "test:goal-round": "node scripts/目标续轮测试.mjs",
+    "test:context-compaction": "node scripts/上下文压缩诊断测试.mjs"
   },
   "dependencies": {
     "@codemirror/commands": "^6.11.1",

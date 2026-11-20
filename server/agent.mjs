@@ -620,7 +620,7 @@ function ensureRunBudget(entry) {
   if (!entry) return null;
   const runId = entry.activeRunId || null;
   if (!entry.runBudget || entry.runBudgetRunId !== runId) {
-    entry.runBudget = createRunBudget({ runId, unlimited: RUNTIME_FLAGS.runBudgetUnlimited });
+    entry.runBudget = createRunBudget({ runId, unlimited: RUNTIME_FLAGS.runBudgetUnlimited, limits: { failureLimit: RUNTIME_FLAGS.toolFailureLimit } });
     entry.runBudgetRunId = runId;
     entry.budgetStopped = false;
     entry.toolArgsById = entry.toolArgsById || new Map();
@@ -6738,7 +6738,9 @@ execute: async (_toolCallId, params, signal) => {
               if (entry.toolArgsById.size > 400) entry.toolArgsById.clear();
               entry.toolArgsById.set(String(ev.toolCallId), ev.args ?? null);
             }
-            const gate = evaluateToolGate(budget, { toolName: ev.toolName, args: ev.args });
+            // 2026-11-19-010 P1：破坏性工具用更严的失败阈值（默认 2），事实源是工具元数据。
+            const destructiveTool = Boolean(getToolMetadata(String(ev.toolName || ""))?.destructive);
+            const gate = evaluateToolGate(budget, { toolName: ev.toolName, args: ev.args, destructive: destructiveTool });
             if (gate.level || !gate.allow) {
               emitBudgetEvent(entry, emit, gate.level, gate.code, gate.reason);
               if (!gate.allow) stopRunByBudget(entry);
@@ -6857,13 +6859,24 @@ execute: async (_toolCallId, params, signal) => {
             followUp: Boolean(ev.followUp),
           });
           break;
-        case "compaction_start":
+        case "compaction_start": {
           emit("context_compacting", {
             source: "pi-sdk",
             automatic: entry?.compactionKind !== "manual",
             runId: entry?.compactionRunId || entry?.activeRunId || null,
           });
+          // 2026-11-19-010 P3.3：扩展钩子算好的"将丢掉什么"在这里发成事件；
+          // 取不到（未开工具门禁扩展/超时）就不发，避免出现空诊断。
+          const plan = takeCompactionPlan();
+          if (plan) {
+            emit("context_compaction_plan", {
+              source: "pi-sdk",
+              runId: entry?.compactionRunId || entry?.activeRunId || null,
+              ...plan,
+            });
+          }
           break;
+        }
         case "compaction_end":
           if (entry) {
             entry.promptChars = 0;

@@ -61,7 +61,8 @@ import { PI_PACKAGE_VERSION, piRuntimeManager } from "./Pi运行时管理.mjs";
 import { createPiNetworkAdapter } from "./Pi网络代理.mjs";
 import { listMcpServers, saveMcpServer, updateMcpServer, deleteMcpServer, testMcpServer, closeMcpConnections } from "./mcp管理.mjs";
 import { listPiExtensions, addPiExtension, updatePiExtension, checkPiExtension, deletePiExtension } from "./pi扩展管理.mjs";
-import { readGoal, setGoal as setSessionGoalRecord, actOnGoal, clearGoal, goalPromptContext } from "./goal.mjs";
+import { readGoal, setGoal as setSessionGoalRecord, actOnGoal, clearGoal, goalPromptContext, listGoals, markGoalStatus } from "./goal.mjs";
+import { decideGoalRound, goalRoundPrompt, noteRoundAttempt, noteRoundProgress, noteRoundFailure, effectiveMaxTurns } from "./目标续轮.mjs";
 import { searchPiPackageCatalog, resolveInstalledPiPackage } from "./pi包目录.mjs";
 import { registerServerStream, releaseServerStream, noteStreamWrite, listServerStreams, serverStreamStats, closeServerStreams, sweepServerStreams, streamQuotaOf, rejectStreamQuota } from "./流连接.mjs";
 // P1-1 统一执行句柄：执行 / 中断 / 响应交互 / 释放 / 订阅 / 可用性 / 能力
@@ -4739,7 +4740,12 @@ app.get("/api/sessions/:id/goal", (req, res) => {
   const session = goalSessionForRequest(req);
   if (!session) return res.status(404).json({ ok: false, code: "SESSION_NOT_FOUND", error: "not found" });
   try {
-    res.json({ ok: true, goal: readGoal(session.key) });
+    // 2026-11-19-010 P2：把自动推进开关与轮次上限随目标一起下发（只增字段，不改语义）。
+    const current = readGoal(session.key);
+    res.json({
+      ok: true,
+      goal: current ? { ...current, autoAdvance: Boolean(RUNTIME_FLAGS.goalAutoContinue), maxRounds: RUNTIME_FLAGS.goalMaxRounds } : null,
+    });
   } catch (e) {
     res.status(500).json({ ok: false, code: "GOAL_WRITE_FAILED", error: e.message });
   }
@@ -5526,10 +5532,11 @@ async function ensureContinuationAgent(run) {
   return { key, entry: await agentManager.getOrCreate(key, { threadId: run.threadId, cwd: run.cwd || getWorkspace() }) };
 }
 
-async function executeContinuation({ key, entry, run, task, references, workflow }) {
+async function executeContinuation({ key, entry, run, task, references, workflow, promptText = "" }) {
   const before = snapshotWorkspace(entry.workspace || run.cwd || getWorkspace());
   try {
-    await agentManager.promptWithContext(key, continuationPrompt(task, task.recoveryAction), [], undefined, references, { runId: run.id, task, workflow });
+    // 2026-11-19-010 P2：目标推进轮用 goalRoundPrompt 预置提示词；恢复路径仍用 continuationPrompt。
+    await agentManager.promptWithContext(key, promptText || continuationPrompt(task, task.recoveryAction), [], undefined, references, { runId: run.id, task, workflow });
     if (entry?.lastFinalText) recordRunEvent(run.id, "assistant_final", { text: entry.lastFinalText });
     const continuationWorkspace = entry.workspace || run.cwd || getWorkspace();
     await waitForFlush(before, continuationWorkspace);
