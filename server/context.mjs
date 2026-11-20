@@ -309,13 +309,13 @@ export function resolveReference(input, workspace = getWorkspace()) {
         if (entry.name.startsWith(".")) continue;
         const p = path.join(dir, entry.name);
         if (entry.isDirectory()) walk(p, depth + 1);
-        else if (SUPPORTED.has(path.extname(entry.name).slice(1).toLowerCase())) files.push(metadata(p, ref.rootId || null, workspace));
+        else if (supportedDocumentExts().has(path.extname(entry.name).slice(1).toLowerCase())) files.push(metadata(p, ref.rootId || null, workspace));
       }
     };
     walk(file);
     return { ...ref, status: "resolved", metadata: { ...metadata(file, ref.rootId || null, workspace), isDirectory: true, files } };
   }
-  return { ...ref, status: SUPPORTED.has(path.extname(file).slice(1).toLowerCase()) ? "resolved" : "unsupported", metadata: metadata(file, ref.rootId || null, workspace) };
+  return { ...ref, status: supportedDocumentExts().has(path.extname(file).slice(1).toLowerCase()) ? "resolved" : "unsupported", metadata: metadata(file, ref.rootId || null, workspace) };
 }
 
 export function resolveReferences(references = [], text = "", workspace = getWorkspace()) {

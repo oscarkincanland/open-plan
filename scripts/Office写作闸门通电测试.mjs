@@ -169,10 +169,14 @@ await test("写作路由提示包含五步流程与样式禁令", () => {
 
 await test("officecli 工具描述含写作流程与错误速查", () => {
   const source = fs.readFileSync(path.join(ROOT, "server/agent.mjs"), "utf8");
+  const errorCodes = fs.readFileSync(path.join(ROOT, "server/错误码表.mjs"), "utf8");
   assert.ok(source.includes("WRITING PLAYBOOK"), "工具描述缺少写作流程");
   assert.ok(source.includes("STYLE BAN"), "工具描述缺少样式禁令");
   assert.ok(source.includes("Image file not found"), "工具描述缺少图片缺失速查");
-  assert.ok(source.includes("Malformed XML"), "工具描述缺少 XML 损坏速查");
+  // 2026-11-19 起常见失败由散文改为错误码表渲染（renderErrorCodeTable），
+  // XML 损坏速查落在 server/错误码表.mjs 的 OOXML_MALFORMED 条目。
+  assert.ok(source.includes("renderErrorCodeTable"), "工具描述应渲染错误码表");
+  assert.ok(errorCodes.includes("Malformed XML"), "错误码表缺少 XML 损坏速查");
 });
 
 await test("能力计划：写作路由声明 editorial_pipeline 且状态为 preferred", () => {

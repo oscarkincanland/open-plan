@@ -2073,13 +2073,18 @@ function sameRunWorkspace(a, b) {
 
 // 只读 Run 元数据索引，供会话列表/项目统计等只依赖状态字段的场景使用：
 // 这些接口过去为了几个状态字段也要解析全部 Run（含 events/快照），是首屏慢的主因。
-export function listRunSummaries({ limit = 200 } = {}) {
+export function listRunSummaries({ limit = 200, sessionId = "", threadId = "" } = {}) {
   ensureDir(RUNS_DIR);
   const ids = fs.readdirSync(RUNS_DIR).filter((n) => n.endsWith(".json")).map((n) => path.basename(n, ".json"));
   pruneRunIndex(ids);
+  // 2026-11-19-010 P2：目标自动推进需要"某会话最近一条 Run"，
+  // 走索引元数据即可（含 status/sessionId/finishedAt），不必构造完整 Run 视图。
+  const wantedSession = String(sessionId || "");
+  const wantedThread = String(threadId || "");
   return ids
     .map((id) => runIndexEntry(id))
     .filter(Boolean)
+    .filter((meta) => (!wantedSession || meta.sessionId === wantedSession) && (!wantedThread || meta.threadId === wantedThread))
     .sort((a, b) => String(b.startedAt).localeCompare(String(a.startedAt)))
     .slice(0, Math.max(1, Math.min(500, limit)));
 }

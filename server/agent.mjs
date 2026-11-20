@@ -3109,7 +3109,7 @@ execute: async (_toolCallId, params, signal) => {
             empty: false,
             stopAutoSearch,
             attempts,
-            skills: results.map(({ name, description, source, score, matchReason }) => ({ name, description, source, score, matchReason })),
+            skills: results.map(({ name, description, source, score, matchReason, aliases }) => ({ name, description, source, score, matchReason, aliases: aliases || [] })),
           },
         };
       },

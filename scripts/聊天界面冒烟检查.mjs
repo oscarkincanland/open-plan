@@ -236,6 +236,52 @@ try {
   const fold = await measureFoldDrift(page);
   const fonts = await measureFonts(page);
   const fontViolations = fonts.filter((item) => !FONT_WHITELIST.includes(item.size));
+  // 图表工作台冒烟（2026-11-19-001，ADR 0041）：+ 菜单开工作台标签，渲染无错误边界即通过；
+  // flag 未下发/菜单无入口时报告跳过，不算失败。
+  const chartSmokeBefore = pageErrors.length;
+  const chartSmoke = await page.evaluate(async () => {
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+    const plus = document.querySelector("button[title='打开新视图']");
+    if (!plus) return { skipped: true, reason: "未找到画布标签栏 + 菜单入口" };
+    plus.click();
+    await wait(400);
+    const item = [...document.querySelectorAll(".canvas-plus-menu [role=menuitem]")]
+      .find((el) => (el.textContent || "").includes("图表工作台"));
+    if (!item) {
+      document.body.click();
+      return { skipped: true, reason: "菜单无图表工作台项（chartWorkbench 开关未开启）" };
+    }
+    item.click();
+    await wait(1800);
+    const boundary = (document.querySelector(".chat-error-boundary")?.innerText || "").trim();
+    const opened = Boolean(document.querySelector(".chart-workbench"));
+    const visible = (() => {
+      const body = document.querySelector(".canvas-body-chart");
+      return Boolean(body && !body.classList.contains("canvas-hidden"));
+    })();
+    return { skipped: false, opened, visible, boundary };
+  });
+  const chartSmokeErrors = pageErrors.length - chartSmokeBefore;
+  // 功能开关分区冒烟（2026-11-19-002 阶段3）：设置模块视图 → 功能开关 → 分区渲染无错误边界即通过；
+  // env 锁定态/restartRequired 徽标随本机环境变化，交给 test:flags-e2e（隔离实例）确定性断言。
+  const flagsSmokeBefore = pageErrors.length;
+  const flagsSmoke = await page.evaluate(async () => {
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+    const btn = document.querySelector("button[title='设置（含记忆）']");
+    if (!btn) return { skipped: true, reason: "未找到设置入口" };
+    btn.click();
+    await wait(1200);
+    const nav = [...document.querySelectorAll(".module-view .settings-nav-item")].find((el) => (el.textContent || "").includes("功能开关"));
+    if (!nav) { document.querySelector(".module-view .module-back")?.click(); return { skipped: true, reason: "设置导航无功能开关项" }; }
+    nav.click();
+    await wait(1200);
+    const row = document.querySelector("#settings-flags [data-flag-key='creativeCanvas']");
+    const boundary = (document.querySelector(".chat-error-boundary")?.innerText || "").trim();
+    document.querySelector(".module-view .module-back")?.click();
+    await wait(600);
+    return { skipped: false, row: Boolean(row), boundary };
+  });
+  const flagsSmokeErrors = pageErrors.length - flagsSmokeBefore;
   await page.screenshot({ path: SHOT });
 
   const lines = [];
@@ -258,6 +304,16 @@ try {
       lines.push(`  越档明细（规范 §4 只允许 ${FONT_WHITELIST.join("/")}px）：${fontViolations.map((f) => `${f.selector}=${f.size}px`).join("，")}`);
     }
   }
+  if (chartSmoke.skipped) {
+    lines.push(`图表工作台: - ${chartSmoke.reason}`);
+  } else {
+    lines.push(`图表工作台: ${chartSmoke.opened && chartSmoke.visible && !chartSmoke.boundary && chartSmokeErrors === 0 ? "✓" : "✗"} 开签=${chartSmoke.opened} 可见=${chartSmoke.visible} 边界=${chartSmoke.boundary || "无"} 运行时错误=${chartSmokeErrors}`);
+  }
+  if (flagsSmoke.skipped) {
+    lines.push(`功能开关分区: - ${flagsSmoke.reason}`);
+  } else {
+    lines.push(`功能开关分区: ${flagsSmoke.row && !flagsSmoke.boundary && flagsSmokeErrors === 0 ? "✓" : "✗"} 行渲染=${flagsSmoke.row} 边界=${flagsSmoke.boundary || "无"} 运行时错误=${flagsSmokeErrors}`);
+  }
   lines.push(`截图: ${SHOT}`);
   console.log(lines.join("\n"));
 
@@ -270,6 +326,12 @@ try {
   if (!fold.skipped && (fold.expandDrift > 2 || fold.collapseDrift > 2)) hardFailures.push("折叠开合位置漂移 > 2px");
   if (state.legacyExecutionFlow !== 0) hardFailures.push(`旧执行流通道残留 ×${state.legacyExecutionFlow}`);
   if (!state.groups && !state.folds && !state.toolCards) hardFailures.push("过程区/时间线未渲染");
+  if (!chartSmoke.skipped && (!chartSmoke.opened || !chartSmoke.visible || chartSmoke.boundary || chartSmokeErrors > 0)) {
+    hardFailures.push(`图表工作台开签异常（opened=${chartSmoke.opened} visible=${chartSmoke.visible} boundary=${chartSmoke.boundary || "无"} errors=${chartSmokeErrors}）`);
+  }
+  if (!flagsSmoke.skipped && (!flagsSmoke.row || flagsSmoke.boundary || flagsSmokeErrors > 0)) {
+    hardFailures.push(`功能开关分区异常（row=${flagsSmoke.row} boundary=${flagsSmoke.boundary || "无"} errors=${flagsSmokeErrors}）`);
+  }
 
   if (hardFailures.length) {
     console.error(`\n✗ 界面冒烟失败：${hardFailures.join("；")}`);
