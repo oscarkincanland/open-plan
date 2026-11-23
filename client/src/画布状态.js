@@ -9,7 +9,7 @@
  * - 只持久化标签身份，不持久化文档正文。
  */
 
-import { workspaceKey } from "./画布/画布模型.js";
+import { workspaceKey, designTabId } from "./画布/画布模型.js";
 
 export const MAX_CANVAS_TABS = 12;
 export const CANVAS_STORAGE_KEY = "oaw_canvas_v2";
@@ -67,28 +67,13 @@ export function createViewTab(kind, payload = {}) {
 }
 
 /**
- * 创作画布标签身份（2026-11-09）：一画布一标签，按工作区 + slug 去重；
- * 多画布可并行打开（不是单例）。slug 为空表示“新建画布”占位标签。
+ * 创作画布 / 图表工作台标签身份：**只在 `画布/画布模型.js` 实现一份**，此处仅转发。
  *
- * 2026-11-20-003：工作区身份键改为复用 `画布/画布模型.js` 的 `workspaceKey`（单一事实源）。
- * 历史缺陷：本文件曾用「只取末两段」的私有算法，`D:\前端\a\project` 与 `E:\后端\a\project`
- * 会得到同一个键 `a-project`——两个工作区的同名画布共用标签 id，切工作区后画布互相顶替。
- * 现在与 `画布模型.js` 的 `designTabId({ workspace, slug })` 输出完全一致（测试有断言）。
+ * 2026-11-21-001（对抗审查 M3）：此前本文件另有一份同名实现（位置参数），与模型层的
+ * 对象参数版公式重复；调用方两种都在用，谁改一处漏一处就静默拼出 `design:…:[object Object]`。
+ * 现在唯一实现是模型层的对象参数版，这里保持转发以兼容既有 import。
  */
-export function designTabId(workspace = "", slug = "") {
-  return `design:${workspaceKey(workspace)}:${String(slug ?? "").trim()}`;
-}
-
-export function createDesignTab({ workspace = "", slug = "", title = "" } = {}) {
-  return {
-    id: designTabId(workspace, slug),
-    kind: "design",
-    title: title || slug || "创作画布",
-    icon: "grid",
-    closable: true,
-    payload: { workspace, slug, path: slug ? `designs/${slug}` : "" },
-  };
-}
+export { designTabId };
 
 /**
  * 图表工作台标签身份（2026-11-19-001，ADR 0041）：一工作台一标签，按工作区 + slug 去重；
@@ -96,6 +81,17 @@ export function createDesignTab({ workspace = "", slug = "", title = "" } = {}) 
  */
 export function chartTabId(workspace = "", slug = "") {
   return `chart:${workspaceKey(workspace)}:${String(slug ?? "").trim()}`;
+}
+
+export function createDesignTab({ workspace = "", slug = "", title = "" } = {}) {
+  return {
+    id: designTabId({ workspace, slug }),
+    kind: "design",
+    title: title || slug || "创作画布",
+    icon: "grid",
+    closable: true,
+    payload: { workspace, slug, path: slug ? `designs/${slug}` : "" },
+  };
 }
 
 export function createChartTab({ workspace = "", slug = "", title = "" } = {}) {

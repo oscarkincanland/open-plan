@@ -714,6 +714,41 @@ try {
     assert.equal(readCanvas(workspace, "overlap-canvas").boards.find((item) => item.path === third.boardPath).x, 2800);
   });
 
+  check("新板落位边界（对抗审查 M5）：未给 y 走最下方、负坐标合法、纵向到顶不静默重叠", () => {
+    createCanvas(workspace, { title: "落位边界", slug: "place-edge", kind: "board", template: "blank" });
+
+    // 1) 不传 layout：应落在一张空画布首板的下方而不是 (0,0)，且不算「被挪动」。
+    const auto = createBoard(workspace, "place-edge", { title: "自动落位", actor: "ui" });
+    assert.equal(auto.layoutMoved, false, "未给 y 属正常路径，不应回报 layoutMoved");
+    const autoBoard = readCanvas(workspace, "place-edge").boards.find((item) => item.path === auto.boardPath);
+    assert.ok(autoBoard.y > 0, `未给 y 时应排在已有板下方，实际 y=${autoBoard.y}`);
+
+    // 2) 负坐标必须原样保留（画布允许板放在原点左上方）。
+    const negative = createBoard(workspace, "place-edge", {
+      title: "负坐标", layout: { x: -3000, y: -2000, w: 1280, h: 720 }, actor: "agent",
+    });
+    assert.equal(negative.layoutMoved, false, "负坐标不与他人重叠时不得改动");
+    const negativeBoard = readCanvas(workspace, "place-edge").boards.find((item) => item.path === negative.boardPath);
+    assert.equal(negativeBoard.x, -3000);
+    assert.equal(negativeBoard.y, -2000);
+
+    // 3) 纵向已到坐标上限 + 与已有板重叠：必须报错，不得静默产出一块叠上去的板。
+    //    构造：把一块板放到 y 上限，再要求新板落在同一处（y 会被钳到上限，落位后必然重叠）。
+    const limitCanvas = "place-limit";
+    createCanvas(workspace, { title: "上限落位", slug: limitCanvas, kind: "board", template: "blank" });
+    const pinned = readCanvas(workspace, limitCanvas).boards[0];
+    updateCanvas(workspace, limitCanvas, {
+      boards: { [pinned.path]: { x: 0, y: 100000, w: 1280, h: 720 } },
+    });
+    expectCode(
+      () => createBoard(workspace, limitCanvas, { title: "顶到上限", layout: { x: 0, y: 100000, w: 1280, h: 720 } }),
+      "CANVAS_LIMIT",
+      "纵向无空间时必须显式报错",
+    );
+    // 报错后不得留下半块板（createBoard 失败即无新增）
+    assert.equal(readCanvas(workspace, limitCanvas).boards.length, 1, "落位失败不得留下新板");
+  });
+
   check("slug 单一事实源：slugifyTitle 导出，且标题→slug 可被 createCanvas 复现", () => {
     assert.equal(typeof cvsSlugify, "function", "slugifyTitle 必须导出，供 agent 工具复用");
     for (const title of ["Q1 汇报_v2", "Open Plan（规聚）项目介绍", "规聚 10分钟汇报"]) {

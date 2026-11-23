@@ -29,7 +29,12 @@ const 样式 = read("client/src/styles.css");
 
 let failed = 0;
 let 通过数 = 0;
+const 待定 = []; // 异步用例排队，收尾统一 await（否则 async 函数里的断言会被静默跳过）
 const test = (名, 函数) => {
+  if (函数.constructor && 函数.constructor.name === "AsyncFunction") {
+    待定.push({ 名, 函数 });
+    return;
+  }
   try {
     函数();
     通过数 += 1;
@@ -39,6 +44,20 @@ const test = (名, 函数) => {
     console.error(`  ✗ ${名}: ${错误.message}`);
   }
 };
+
+/** 异步用例收尾：必须在打印总结前调用。 */
+async function 跑完异步用例() {
+  for (const { 名, 函数 } of 待定) {
+    try {
+      await 函数();
+      通过数 += 1;
+      console.log(`  ✓ ${名}`);
+    } catch (错误) {
+      failed = 1;
+      console.error(`  ✗ ${名}: ${错误.message}`);
+    }
+  }
+}
 
 /* ───────────────────── 1) 纯函数 ───────────────────── */
 
@@ -54,26 +73,77 @@ test("标签 id：同一工作区+slug 稳定，换工作区或换 slug 不冲�
   assert.equal(模型.workspaceKey(""), "", "空工作区的身份键为空");
 });
 
-test("标签 id 单一事实源：画布状态.js 与 画布模型.js 输出一致，且跨工作区不撞 id", () => {
-  const 状态 = read("client/src/画布状态.js");
-  // 状态.js 必须 import 模型层的 workspaceKey，而不是自带一份「只取末两段」的私有算法。
-  assert.match(状态, /import \{ workspaceKey \} from "\.\/画布\/画布模型\.js"/, "画布状态.js 必须复用模型层 workspaceKey（单一事实源）");
-  assert.doesNotMatch(状态, /slice\(-2\)/, "画布状态.js 不得再用「只取末两段」的私有工作区键算法");
+test("标签 id 单一事实源：画布状态.js 与 画布模型.js 是同一个函数（真跑对比，非文本断言）", async () => {
+  // 对抗审查 M3：本用例此前只 read() 源码再 assert.match 一句 import——把 import 改成注释、
+  // 把函数体改成 return "X" 都能通过。现在**真的 import 两个模块并实跑比对**。
+  const 状态模块 = await import("../client/src/画布状态.js");
+  const 身份 = { workspace: "D:\\office-workspace", slug: "规聚-汇报" };
+
+  assert.equal(typeof 状态模块.designTabId, "function", "画布状态.js 必须导出 designTabId");
+  // 二者必须给出完全相同的 id（含：状态层是转发还是重写都行，但结果不许有第二套公式）。
+  assert.equal(
+    状态模块.designTabId(身份),
+    模型.designTabId(身份),
+    "画布状态.js 的 designTabId 必须与 画布模型.js 输出一致（单一事实源）",
+  );
+  assert.equal(
+    状态模块.designTabId({ workspace: "D:/office-workspace/", slug: "规聚-汇报" }),
+    模型.designTabId(身份),
+    "两条实现都必须做同样的分隔符/尾斜杠归一",
+  );
+  // createDesignTab 走的是同一个 id（避免「标签 id 与 payload 各算一次」）。
+  assert.equal(状态模块.createDesignTab(身份).id, 模型.designTabId(身份), "createDesignTab 必须复用同一个 designTabId");
 
   // 事故回归：D:\\前端\\a\\project 与 E:\\后端\\a\\project 曾被算成同一个键 a-project。
   const 甲 = 模型.designTabId({ workspace: "D:\\前端\\a\\project", slug: "汇报" });
   const 乙 = 模型.designTabId({ workspace: "E:\\后端\\a\\project", slug: "汇报" });
   assert.notEqual(甲, 乙, "末两段相同的不同工作区不得共用标签 id（否则画布标签互相顶替）");
+  assert.notEqual(
+    状态模块.designTabId({ workspace: "D:\\前端\\a\\project", slug: "汇报" }),
+    状态模块.designTabId({ workspace: "E:\\后端\\a\\project", slug: "汇报" }),
+    "状态层同样不得撞 id",
+  );
 });
 
-test("隐藏画布不得抢键盘：统一可见性判据覆盖 visibility:hidden", () => {
-  assert.match(画布源码, /function 画布可见\(/, "必须有统一的画布可见性判据");
-  assert.match(画布源码, /getClientRects\(\)\.length === 0/, "必须用 getClientRects 判「没有盒子」（display:none）");
-  assert.match(画布源码, /checkVisibility/, "必须叠 checkVisibility 挡住 visibility:hidden（地图模块遮罩形态）");
-  // 两处键盘入口都必须走同一判据，不能再各写一份 offsetParent 判断。
-  const 键处 = 画布源码.match(/if \(!画布可见\([^)]*\)\) return/g) || [];
-  assert.ok(键处.length >= 2, `Ctrl/Cmd+S 与主快捷键都必须走 画布可见（当前 ${键处.length} 处）`);
-  assert.doesNotMatch(画布源码, /面板\.offsetParent === null\) return;/, "Ctrl+S 不得再用 offsetParent 单判据");
+test("画布可见：visibility:hidden / display:none 都判为不可见（真调函数，非文本断言）", async () => {
+  // 对抗审查 M3：本用例此前全是正则断言，函数体改成 return true 仍绿。
+  // 直接把 `画布可见` 的判定逻辑在假节点上跑一遍。
+  const src = 画布源码;
+  const start = src.indexOf("function 画布可见(");
+  assert.ok(start > 0, "必须有 画布可见 判据");
+  const bodyStart = src.indexOf("{", src.indexOf(")", start));
+  // 截取函数体（到同级 } 为止），拼成可执行函数。
+  let depth = 0, end = bodyStart;
+  for (let i = bodyStart; i < src.length; i += 1) {
+    if (src[i] === "{") depth += 1;
+    else if (src[i] === "}") { depth -= 1; if (depth === 0) { end = i + 1; break; } }
+  }
+  const fnSrc = src.slice(start, end).replace("function 画布可见(", "function 画布可见(");
+  const 画布可见 = new Function(`${fnSrc}; return 画布可见;`)();
+
+  const 节点 = (over) => ({ isConnected: true, offsetParent: {}, getClientRects: () => [{}], checkVisibility: () => true, ...over });
+
+  assert.equal(画布可见(节点({})), true, "正常挂载且可见的节点必须判可见");
+  assert.equal(画布可见(null), false, "null 不可见");
+  assert.equal(画布可见(节点({ isConnected: false })), false, "已卸载节点不可见");
+  assert.equal(画布可见(节点({ getClientRects: () => [] })), false, "display:none（无盒子）不可见");
+  assert.equal(
+    画布可见(节点({ checkVisibility: () => false })),
+    false,
+    "visibility:hidden 必须判不可见（地图模块遮罩形态，旧 offsetParent 判据在此失效）",
+  );
+  // 没有 checkVisibility 的老环境：靠 offsetParent + 非 fixed 兜底。
+  // （Node 环境本就没有全局 getComputedStyle，函数内已做 typeof 保护，正好覆盖这条降级路径。）
+  assert.equal(
+    画布可见(节点({ checkVisibility: undefined, offsetParent: null })),
+    false,
+    "无 checkVisibility 时，offsetParent 为 null 且非 fixed 也必须判不可见",
+  );
+  assert.equal(
+    画布可见(节点({ checkVisibility: undefined, offsetParent: {} })),
+    true,
+    "无 checkVisibility 时，正常挂载（offsetParent 存在）仍须判可见",
+  );
 });
 
 test("板归一化：类型白名单、尺寸钳制、id 去重、文本上限", () => {
@@ -830,5 +900,43 @@ test("导出轮询：任务号跨重启失效时不误报「导不出来」（20
   assert.match(画布源码, /不存在\|已重启\|404/, "应按任务不存在类错误单独处理，而不是笼统显示查询失败");
 });
 
+test("canvas_write 契约（对抗审查 M4/M6）：slug 优先级 + 推不出 slug 时必须报错而非回落 \"canvas\"", () => {  const 代理源码 = read("server/agent.mjs");
+  // 1) 绝不回落到字面量 "canvas"（否则 designs/canvas/ 存在时会静默改错画布）
+  assert.doesNotMatch(
+    代理源码,
+    /slice\(0,\s*60\)\s*\|\|\s*"canvas"/,
+    "canvas_* 工具不得用字面量 \"canvas\" 兜底 slug",
+  );
+  assert.match(代理源码, /CANVAS_SLUG_REQUIRED/, "推不出 slug 时必须显式报错");
+  // 2) 优先级：显式入参 > 会话绑定 > 标题推导（绑定优先于标题推导）
+  const 排序 = 代理源码.indexOf("|| (action !== \"create_canvas\" && boundCanvas)");
+  assert.ok(排序 > 0, "会话绑定必须在标题推导之前参与 slug 解析");
+  const 绑定 = 代理源码.indexOf("entry.task?.creativeCanvas");
+  assert.ok(绑定 > 0 && 绑定 < 排序, "必须从任务信封读当前创作画布");
+  // 3) 信封字段与摘要行都要在（跨为零件的单点契约）
+  const 任务源码 = read("server/task.mjs");
+  assert.match(任务源码, /creativeCanvas: input\.creativeCanvas \|\| null/, "任务信封必须携带 creativeCanvas");
+  assert.match(任务源码, /当前创作画布：\$\{task\.creativeCanvas\}/, "任务摘要必须写明当前创作画布");
+  // 4) 前端全链路：App 派生 → ChatPanel 下发
+  assert.match(read("client/src/App.jsx"), /const boundCanvasSlug = /, "App 必须派生 boundCanvasSlug");
+  assert.match(read("client/src/components/ChatPanel.jsx"), /creativeCanvas: creativeCanvas \|\| null/, "ChatPanel 必须把 creativeCanvas 放进 task");
+});
+
+test("画布容器必须有 flex 高度规则（2026-11-23-001：第二个画布整块空白）", () => {
+  // 事故：.canvas-body-design / .canvas-body-chart 漏在 flex 组外，`.app-canvas-body` 的
+  // flex:1 被默认 min-height:auto 破坏 → viewport 量到 0 高度 → boardsFitViewport 返回 null
+  // → 不自动适配、板全落在可视区外，表现为「第二个及以后的创作画布空白」。
+  const 起点 = 样式.indexOf(".canvas-body-doc, .canvas-body-artifacts");
+  assert.ok(起点 > 0, "找不到画布容器的 flex 类组");
+  const 组 = 样式.slice(起点, 样式.indexOf("}", 起点) + 1);
+  for (const 类 of ["canvas-body-design", "canvas-body-chart"]) {
+    assert.ok(组.includes(`.${类}`), `.${类} 必须在 flex 组内（否则画布拿不到高度）`);
+  }
+  assert.match(组, /flex:\s*1/, "组内必须有 flex:1");
+  assert.match(组, /min-height:\s*0/, "组内必须有 min-height:0（否则 flex 子项被内容撑高、viewport 塌成 0）");
+});
+
+
+await 跑完异步用例();
 console.log(failed ? "\n创作画布界面接线测试：存在失败项" : `\n创作画布界面接线测试：全部通过（${通过数} 例）`);
 process.exit(failed ? 1 : 0);

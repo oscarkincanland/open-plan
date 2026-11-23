@@ -615,7 +615,7 @@ export function createTaskEnvelope(input = {}) {
     recoveryAction: input.recoveryAction || null,
     projectId: input.projectId || null,
     mapProject: input.mapProject || null,
-    // 2026-11-20-003：当前创作画布 slug（与 mapProject 同款会话绑定）。
+    // 2026-11-21-001：当前创作画布 slug（与 mapProject 同款会话绑定）。
     // 事故背景：agent 侧只有 canvas_read 列全部画布、靠标题猜 slug，「画布理解出入」由此而来。
     creativeCanvas: input.creativeCanvas || null,
     agentProfile: input.agentProfile || "通用 Agent",
@@ -661,7 +661,7 @@ export function taskSummary(task) {
 }
 
 /**
- * 创作画布能力提示（2026-11-20-003）。
+ * 创作画布能力提示（2026-11-21-001）。
  *
  * 只在 Work 且开关打开、且本轮能力计划声明了 canvas 时注入——和 mapCapabilityHint 同一口径。
  * 目的：让 agent 知道「画布 slug 必须来自 canvas_read 或任务信封的当前创作画布」，

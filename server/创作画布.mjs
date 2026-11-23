@@ -339,22 +339,46 @@ function rectsOverlap(a, b) {
  * 导致每块新板都压在首板上（真实产物见 office-workspace/designs/od-linkage-test）。
  * 兜底放在服务端而不是各入口：UI/agent/模板导入都写同一份 canvas.json，规则必须一份。
  *
+ * 2026-11-21-001（对抗审查 M5）：下移后会**复检**。因为落位结果还要过
+ * `normalizeBoardEntry` 的 `clampNumber(y, -100000, 100000)`，已有板 `y=100000`（合法上限）
+ * 时 `bottom + 120` 会被钳回 100000 而重新重叠。复检不通过就继续下推，推到上限仍冲突则报错，
+ * 不静默产出一块叠上去的板。
+ *
  * @param {{x:number,y:number,w:number,h:number}[]} existing 已有板条目
  * @returns {{x:number,y:number,moved:boolean}}
  */
 function placeWithoutOverlap(existing, wanted) {
+  const limit = 100000; // 必须与 normalizeBoardEntry 的钳制上限一致
+  const list = (Array.isArray(existing) ? existing : [])
+    .map((item) => (item && Number.isFinite(Number(item.x))
+      ? { x: Number(item.x), y: Number(item.y), w: Number(item.w) || 0, h: Number(item.h) || 0 }
+      : null))
+    .filter(Boolean);
+  const bottomOf = (fallback) => list.reduce((acc, item) => Math.max(acc, item.y + item.h), fallback);
+  // 调用方没给 y（NaN）＝「放在最下方」，这是 UI 新建画板与 add_board 缺省路径的统一口径。
+  const givenY = Number(wanted?.y);
   const rect = {
-    x: Math.round(clampNumber(wanted?.x, -100000, 100000, 0)),
-    y: Math.round(clampNumber(wanted?.y, -100000, 100000, 0)),
+    x: Math.round(clampNumber(wanted?.x, -limit, limit, 0)),
+    y: Math.round(clampNumber(Number.isFinite(givenY) ? givenY : bottomOf(0) + BOARD_GAP_Y, -limit, limit, 0)),
     w: Math.round(clampNumber(wanted?.w, CANVAS_LIMITS.boardMin, CANVAS_LIMITS.boardMax, 1280)),
     h: Math.round(clampNumber(wanted?.h, CANVAS_LIMITS.boardMin, CANVAS_LIMITS.boardMax, 720)),
   };
-  const list = (Array.isArray(existing) ? existing : []).filter((item) => item && Number.isFinite(Number(item.x)));
-  if (!list.some((item) => rectsOverlap(rect, { x: Number(item.x), y: Number(item.y), w: Number(item.w) || 0, h: Number(item.h) || 0 }))) {
-    return { ...rect, moved: false };
+  const hits = (candidate) => list.some((item) => rectsOverlap(candidate, item));
+  // 「没给 y」是正常路径（UI 新建画板 / add_board 缺省），不算 moved；
+  // 只有调用方给了 y 却因冲突被挪开，才回报 moved=true 让上层提示。
+  if (!Number.isFinite(givenY)) return { ...rect, moved: false };
+  if (!hits(rect)) return { ...rect, moved: false };
+
+  // 每次从「当前候选的下方」继续推，直到不重叠或抵达坐标上限。
+  let y = rect.y;
+  for (let guard = 0; guard < 64; guard += 1) {
+    const next = Math.round(clampNumber(bottomOf(y) + BOARD_GAP_Y, -limit, limit, y));
+    if (next <= y) break; // 已到上限，推不动了
+    y = next;
+    const candidate = { ...rect, y };
+    if (!hits(candidate)) return { ...candidate, moved: true };
   }
-  const bottom = list.reduce((acc, item) => Math.max(acc, Number(item.y) + (Number(item.h) || 0)), 0);
-  return { ...rect, y: bottom + BOARD_GAP_Y, moved: true };
+  fail("CANVAS_LIMIT", "新板无法避让已有板：画布纵向空间已到坐标上限，请先整理画板（工具条「整理画板」）或缩小板尺寸");
 }
 
 /** 严格校验 boards 坐标补丁（写路径用；w/h 越界 → CANVAS_INVALID）。 */
@@ -1700,7 +1724,7 @@ export function createCanvas(workspace, options = {}) {
   }
   const dir = canvasDirOf(root, slug);
   if (fs.existsSync(dir)) {
-    // 2026-11-20-003：同标题已存在时把「已有画布」一并说清，别再让调用方以为是新建成功。
+    // 2026-11-21-001：同标题已存在时把「已有画布」一并说清，别再让调用方以为是新建成功。
     // 事故背景：slug 曾有两套推导规则，agent 推出 server 不认的 slug 时会静默建出第二张画布。
     fail("CANVAS_EXISTS", `画布已存在：${slug}（复用请直接传该 slug；要新建请换标题）`);
   }
@@ -2072,15 +2096,16 @@ export function writeBoard(workspace, slug, boardPath, board, options = {}) {
       const layout = options?.layout && typeof options.layout === "object" ? options.layout : {};
       const boardsRaw = raw.boards && typeof raw.boards === "object" && !Array.isArray(raw.boards) ? { ...raw.boards } : {};
       const entries = Object.entries(boardsRaw).map(([key, value]) => normalizeBoardEntry(value, key));
-      // 新板落位（2026-11-20-003）：layout 只当「意图坐标」，一旦与会话已有板重叠就下移到最下方板底 + 间距。
+      // 新板落位（2026-11-21-001）：layout 只当「意图坐标」，一旦与会话已有板重叠就下移到最下方板底 + 间距。
       // 事故背景：agent 的 canvas_write add_board 曾用 {x:0,y:0} 当缺省值，每块新板都压在封面板上
-      // （office-workspace/designs/od-linkage-test 真实产物两块板同为 0,0,1280,720）；
-      // UI 创建不传 layout 反而走 maxBottom 分支是正常的。坐标兜底必须由服务端一人负责。
-      const maxBottom = entries.reduce((acc, item) => Math.max(acc, item.y + item.h), 0);
+      // （office-workspace/designs/od-linkage-test 真实产物两块板同为 0,0,1280,720）。
+      // 坐标兜底必须由服务端一人负责：「最下方板底 + 间距」只在 placeWithoutOverlap 内部算一次
+      // （对抗审查 M5：这里曾另有一份 maxBottom，两处公式重复，改一处必漏一处）。
       const wantedW = Number(layout.w) || validated.w;
       const wantedH = Number(layout.h) || validated.h;
       const wantX = Number.isFinite(Number(layout.x)) ? Number(layout.x) : 0;
-      const wantY = Number.isFinite(Number(layout.y)) ? Number(layout.y) : maxBottom + 120;
+      // 没给 y 时用 NaN 之外的哨兵：交给 placeWithoutOverlap 按「最下方 + 间距」处理。
+      const wantY = Number.isFinite(Number(layout.y)) ? Number(layout.y) : Number.NaN;
       const placed = placeWithoutOverlap(entries, { x: wantX, y: wantY, w: wantedW, h: wantedH });
       const { x: nextX, y: nextY } = placed;
       layoutMoved = placed.moved;

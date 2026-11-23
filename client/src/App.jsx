@@ -518,7 +518,7 @@ export default function App() {
   const objectsOpen = canvasTabs.some((tab) => tab.kind === "objects");
   const workflowsOpen = canvasTabs.some((tab) => tab.kind === "workflows");
   const mapPreviewTab = canvasTabs.find((tab) => tab.kind === "mapPreview") || null;
-  // 2026-11-20-003：当前激活的创作画布 slug（类比 mapProject）。供任务信封下发，
+  // 2026-11-21-001：当前激活的创作画布 slug（类比 mapProject）。供任务信封下发，
   // 让 agent 不必靠标题猜 slug。画布槽收起/激活的不是 design 标签时给 null。
   const boundCanvasSlug = (() => {
     const tab = canvasTabs.find((item) => item.id === canvasActiveId);
@@ -995,7 +995,7 @@ export default function App() {
     agentActiveSlugRef.current = slug;
     if (!flag("creativeCanvas") || !currentWorkspace) return;
     if (Date.now() - canvasTabManualAtRef.current < 10000) return;
-    const tabId = designTabId(currentWorkspace, slug);
+    const tabId = designTabId({ workspace: currentWorkspace, slug });
     const existing = (canvasTabsRef.current || []).find((tab) => tab.id === tabId);
     if (existing) {
       if (canvasActiveId !== tabId) {
@@ -2852,7 +2852,7 @@ export default function App() {
       onMapAction={(action) => {
         // 创建即交付（2026-11-11-004 §3.1 / ADR-0038）：agent 新建**地图项目**后，
         // 自动绑定当前会话并被动打开地图预览；绑定失败不打断 Run（可手动切换）。
-        // 2026-11-20-003 术语订正：这里说的是「地图项目」（maps/<project>/），
+        // 2026-11-21-001 术语订正：这里说的是「地图项目」（maps/<project>/），
         // 与 §8.4「创作画布」（designs/<slug>/）是两件事，旧注释写成「地图画布」会误导人。
         if (action?.action === "project_created" && String(action.project || "")) {
           const sid = currentSessionId || "";
@@ -2894,7 +2894,7 @@ export default function App() {
        currentDoc={activeModule === "map" ? null : current?.name}
        mapContext={boundMapProject ? currentMapContext : null}
        mapProject={boundMapProject || null}
-       // 2026-11-20-003：当前创作画布 slug 随任务下发（与 mapProject 同款会话绑定）。
+       // 2026-11-21-001：当前创作画布 slug 随任务下发（与 mapProject 同款会话绑定）。
        // 地图模块遮住画布槽时画布不可操作，不能把隐藏画布当上下文。
        creativeCanvas={activeModule === "map" ? null : boundCanvasSlug}
       models={models}

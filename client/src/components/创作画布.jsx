@@ -131,7 +131,7 @@ function 是只读错误(错误) {
 }
 
 /**
- * 画布是否真正对用户可见（2026-11-20-003）。
+ * 画布是否真正对用户可见（2026-11-21-001）。
  *
  * 只判 `offsetParent === null` 是不够的：地图模块用 `visibility: hidden`（styles.css
  * `.app.map-module-active > .app-canvas-slot`）遮住画布槽，元素**仍在布局里**，
@@ -143,16 +143,25 @@ function 是只读错误(错误) {
  */
 function 画布可见(节点) {
   if (!节点 || !节点.isConnected) return false;
-  if (节点.getClientRects().length === 0) return false;
+  // 没有盒子（display:none / 未挂载）——最硬的判据，与浏览器能力无关。
+  if (typeof 节点.getClientRects === "function" && 节点.getClientRects().length === 0) return false;
+  // 有 checkVisibility 就用它挡 visibility/opacity/content-visibility。
   if (typeof 节点.checkVisibility === "function") {
     try {
-      if (!节点.checkVisibility({ checkVisibilityCSS: true, checkOpacity: true })) return false;
+      return Boolean(节点.checkVisibility({ checkVisibilityCSS: true, checkOpacity: true }));
     } catch {
-      // 老浏览器参数不支持时退回 offsetParent 判定，但不改变上面的硬判据。
-      if (节点.offsetParent === null) return false;
+      // 参数不被支持（老浏览器）时落到下面的降级判据，不改变上面的硬判据。
     }
-  } else if (节点.offsetParent === null && getComputedStyle(节点).position !== "fixed") {
-    return false;
+  }
+  // 降级：无 offsetParent 且不是 fixed 定位 → 不可见。
+  // （地图遮罩用 visibility:hidden，offsetParent 仍非 null，由 checkVisibility 那一条兜住。）
+  if (节点.offsetParent === null) {
+    try {
+      if (typeof getComputedStyle !== "function") return false;
+      return getComputedStyle(节点).position === "fixed";
+    } catch {
+      return false;
+    }
   }
   return true;
 }
@@ -925,7 +934,7 @@ export default function 创作画布({
     const 按下 = (事件) => {
       if (!(事件.ctrlKey || 事件.metaKey) || 事件.altKey) return;
       if (String(事件.key || "").toLowerCase() !== "s") return;
-      // 2026-11-20-003：用统一可见性判据（visibility:hidden 也算不可见），避免被地图遮住的画布抢保存键。
+      // 2026-11-21-001：用统一可见性判据（visibility:hidden 也算不可见），避免被地图遮住的画布抢保存键。
       if (!画布可见(外壳引用.current)) return;
       事件.preventDefault();
       立即保存全部();
@@ -1809,7 +1818,7 @@ export default function 创作画布({
     const 可用 = () => {
       const 节点 = 外壳引用.current;
       // 画布标签被 canvas-hidden 隐藏、或被地图模块 visibility:hidden 遮住时组件仍挂载，
-      // 不能抢别的面板的快捷键（2026-11-20-003：统一走 画布可见）。
+      // 不能抢别的面板的快捷键（2026-11-21-001：统一走 画布可见）。
       if (!画布可见(节点)) return false;
       const 焦点 = document.activeElement;
       return 节点.contains(焦点) || 焦点 === document.body || 焦点 === null;
