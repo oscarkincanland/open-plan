@@ -152,8 +152,9 @@ function buildRuntimeFlags() {
   /** ask 默认假设（2026-11-08 D0-7，默认关）：开启后澄清/预览类提问超时缩短为
       askAssumeTimeoutMs，并按模型给出的 assumption 继续；高风险 confirm 不受影响。 */
   askAssumption: readFlagDefault("OAW_ASK_ASSUMPTION", true),
-  /** ask 默认假设的等待窗口（毫秒，默认 90 秒；仅 askAssumption 开启时生效）。 */
-  askAssumeTimeoutMs: readPositiveInt("OAW_ASK_ASSUME_TIMEOUT_MS", 90_000),
+  /** ask 默认假设的等待窗口（毫秒）。2026-11-23：默认 90 秒 → 24 小时（用户拍板「一直等待」）——
+      正常场景等于无限等，24 小时无回答才按假设继续（防永久死锁兜底）；仅 askAssumption 开启时生效。 */
+  askAssumeTimeoutMs: readPositiveInt("OAW_ASK_ASSUME_TIMEOUT_MS", 86_400_000),
   /** 技能依赖安装（2026-11-08 D1，默认关）：开启后允许用户在技能广场点击「安装依赖」
       写入 `<workspace>/.oaw/skill-deps/`；关闭时只读预检仍可用，安装/卸载接口返回 403。
       Agent 侧任何时候都不得自动安装。 */

@@ -136,9 +136,10 @@ const DEFAULT_CONTEXT_WINDOW = 128000;
 const PI_COMPACTION_RESERVE_TOKENS = 16384;
 const PI_COMPACTION_KEEP_RECENT_TOKENS = 20000;
 const LIVE_RUN_STATUSES = new Set(["running", "queued", "waiting_user", "recovering", "cancel_requested", "finishing"]);
-// 提问卡片的时间窗口兜底（服务端 ASK_TIMEOUT_MS = 30 分钟，正常由事件里的 expiresAt 给出）：
+// 提问卡片的时间窗口兜底（服务端 ASK_TIMEOUT_MS = 24 小时，正常由事件里的 expiresAt 给出）：
 // 缺少 expiresAt 时按同一口径计时，到期把卡片置为已超时，不再留下点得动却必然 404 的死卡片。
-const ASK_TIMEOUT_FALLBACK_MS = 30 * 60 * 1000;
+// 2026-11-23：30 分钟 → 24 小时（用户拍板「一直等待」，与 askAssumeTimeoutMs 对齐）。
+const ASK_TIMEOUT_FALLBACK_MS = 24 * 60 * 60 * 1000;
 const MAX_VISIBLE_MESSAGES = 120;
 const MESSAGE_PAGE_SIZE = 80;
 const COMPOSER_COMMANDS = [
@@ -3284,6 +3285,9 @@ case "runtime_connecting":
               block.status = String(data.status || "completed");
               if (data.deliverable) block.deliverable = String(data.deliverable);
               if (Array.isArray(data.issues)) block.issues = data.issues.slice(0, 8);
+              if (data.verdict) block.verdict = String(data.verdict);
+              if (data.verdictLabel) block.verdictLabel = String(data.verdictLabel);
+              block.reviseFailed = Boolean(data.reviseFailed);
             }
             return { ...m, blocks };
           });
@@ -5977,6 +5981,15 @@ case "runtime_connecting":
                 settleApprovalById(block, decision);
                 setAgentPhase(decision === "deny" ? "操作已被拒绝" : "审批已通过，继续执行");
               } catch (error) {
+                // 2026-11-23-002 v2：409 = 磁盘仍有 pending，但本进程不持有 Promise。
+                // 既不假装成功、也不断言「未执行」——执行结果未知，保留卡片让用户自查。
+                if (Number(error?.status) === 409) {
+                  notifyError(
+                    "本次审批未能确认送达（可能服务已重启或运行在其他实例），该操作是否执行未知；"
+                    + "请先查看本轮状态，再决定是否重发。",
+                  );
+                  return;
+                }
                 if (Number(error?.status) === 404) {
                   settleApprovalById(block, "expired");
                   notifyError("该审批已失效（已超时或已在别处处理）");
@@ -8178,12 +8191,26 @@ function PipelineCard({ block, onOpenFile }) {
   const [expanded, setExpanded] = useState(block.status === "running");
   const stages = Array.isArray(block.stages) ? block.stages : [];
   const runningStage = stages.find((stage) => stage.status === "running");
-  const failed = stages.some((stage) => ["failed", "revise_failed", "error"].includes(String(stage.status))) || block.status === "failed";
-  const statusText = block.status === "completed" ? "已交付" : block.status === "failed" ? "未通过验收" : block.status === "cancelled" ? "已取消" : runningStage ? `进行中：${runningStage.label || runningStage.stage}` : "进行中";
+  const failed = stages.some((stage) => ["failed", "error"].includes(String(stage.status))) || block.status === "failed";
+  const needsAttention = !failed && (block.reviseFailed || block.verdict === "revise" || stages.some((stage) => String(stage.status) === "revise_failed"));
+  const statusText = block.status === "failed"
+    ? "未通过验收"
+    : block.status === "cancelled"
+      ? "已取消"
+      : block.reviseFailed
+        ? "已生成首稿（修订未完成）"
+        : block.status === "completed" && block.verdict === "revise"
+          ? "已交付（有未通过项）"
+          : block.status === "completed"
+            ? "已交付"
+            : runningStage
+              ? `进行中：${runningStage.label || runningStage.stage}`
+              : "进行中";
+  const statusIcon = failed ? "close" : needsAttention ? "warning" : block.status === "completed" ? "check" : "flow";
   return (
     <section className={`pipeline-card ${block.status || "running"}`} aria-label={`编辑流水线（${block.format === "pptx" ? "PPT" : "Word"}）`}>
       <button type="button" className="pipeline-card-head" onClick={() => setExpanded((value) => !value)} aria-expanded={expanded}>
-        <span className="pipeline-card-icon"><Icon name={failed ? "close" : block.status === "completed" ? "check" : "flow"} size={14} /></span>
+        <span className="pipeline-card-icon"><Icon name={statusIcon} size={14} /></span>
         <span className="pipeline-card-title">
           <strong>编辑流水线 · {block.format === "pptx" ? "PPT" : "Word"}</strong>
           <small>{stages.length ? stages.map((stage) => stage.label || stage.stage).join(" → ") : "规划 → 撰写 → 排版 → 验收"}</small>
@@ -8202,6 +8229,9 @@ function PipelineCard({ block, onOpenFile }) {
                   <b>{stage.label || stage.stage}</b>
                   <em>{meta.label}{stage.artifact ? ` · ${stage.artifact}` : ""}</em>
                   {stage.issues?.length > 0 && <span className="pipeline-stage-issues">{stage.issues.slice(0, 3).join("；")}</span>}
+                  {Array.isArray(stage.checks) && stage.checks.includes("qa_skipped_environment") && (
+                    <span className="pipeline-stage-issues">验收跳过：环境不可用</span>
+                  )}
                 </div>
               </li>
             );
@@ -8536,6 +8566,12 @@ function ApprovalBlock({ block, onExpire }) {
       // 成功也立刻收起：不等 tool_approval_resolved 回传（重连/丢帧时可能漏发）。
       onExpire?.(block, String(decision));
     } catch (e) {
+      if (Number(e?.status) === 409) {
+        // 磁盘仍有 pending，但当前进程不持有 Promise（2026-11-23-002 v2）。
+        // 保留卡片：执行结果未知，不能宣告成功、也不能断言未执行。
+        setError("本次审批未能确认送达（可能服务已重启或运行在其他实例），该操作是否执行未知；请先查看本轮状态，再决定是否重发。");
+        return;
+      }
       if (Number(e?.status) === 404) {
         // 审批已超时/已在别处结算（服务端 APPROVAL_TIMEOUT_MS 5 分钟）。此时 Agent 侧
         // 早已 reject，点与不点都不会执行——直接收起卡片，避免用户反复点、每次都撞 404。

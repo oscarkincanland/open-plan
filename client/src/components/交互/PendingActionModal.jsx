@@ -1,6 +1,17 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import Icon from "../Icon.jsx";
 
+/** 倒计时文案：窗口拉长到 24 小时后不再显示「86400s」，按小时/分钟自适应。 */
+function formatCountdown(remain) {
+  const seconds = Math.ceil(remain / 1000);
+  if (seconds >= 3600) {
+    const hours = Math.ceil(seconds / 3600);
+    return `${hours} 小时后失效`;
+  }
+  if (seconds >= 60) return `${Math.ceil(seconds / 60)} 分钟后失效`;
+  return `${seconds}s 后失效`;
+}
+
 /**
  * 待处理动作弹窗（2026-11-23-001）。
  *
@@ -103,7 +114,7 @@ export default function PendingActionModal({
 
   if (!visible) return null;
 
-  const countdown = remain == null ? "" : (expired ? "已超时" : `${Math.ceil(remain / 1000)}s 后失效`);
+  const countdown = remain == null ? "" : (expired ? "已超时" : formatCountdown(remain));
   const toolName = String(item.tool || "");
   const title = isApproval ? `需要你审批：${toolName || "工具"}` : "Agent 需要你确认";
 
