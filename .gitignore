@@ -5,6 +5,8 @@ client/node_modules/
 # 构建产物
 client/dist/
 dist/
+# GuiJu 桌面目录包交付产物（2026-11-22，ADR 0044 P5；win-unpacked 复制件约 1GB 不入库）
+/release/
 
 # 运行日志
 server_out.log
