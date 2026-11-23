@@ -235,5 +235,97 @@ test("package.json 注册 test:interaction-ui", () => {
   assert.equal(pkg.scripts?.["test:interaction-ui"], "node scripts/交互前端契约测试.mjs");
 });
 
+/* ===== 2026-11-23-001：待处理动作弹窗（用户：审批/提问卡片一直留在对话栏）===== */
+console.log("\n▸ 待处理动作弹窗（2026-11-23-001）");
+
+const modalPath = "client/src/components/交互/PendingActionModal.jsx";
+const stylesPath = "client/src/styles.css";
+
+test("弹窗组件存在且覆盖对话栏（fixed + 高层级 + 不点遮罩关闭）", () => {
+  assert.ok(exists(modalPath), "PendingActionModal.jsx 不存在");
+  const src = read(modalPath);
+  assert.match(src, /pending-modal-mask/, "必须有遮罩类");
+  const styles = read(stylesPath);
+  const maskRule = styles.slice(styles.indexOf(".pending-modal-mask"), styles.indexOf(".pending-modal-mask") + 400);
+  assert.match(maskRule, /position:\s*fixed/, "遮罩必须 fixed 才能覆盖对话栏");
+  assert.match(maskRule, /inset:\s*0/, "遮罩必须铺满视口");
+  assert.match(maskRule, /z-index:\s*var\(--z-confirm\)/, "弹窗层级必须高于对话栏（走 --z-confirm 令牌，不写死数字）");
+  // 阻塞式动作：点遮罩不得关闭（只有显式放弃才收起），否则用户会误以为已处理。
+  assert.doesNotMatch(src, /pending-modal-mask[^>]*onClick/, "点击遮罩不得关闭弹窗");
+});
+
+test("弹窗结算后自动收起：approval/ask 变空即不渲染", () => {
+  const src = read(modalPath);
+  assert.match(src, /const visible = Boolean\(id\)/, "可见性必须由待处理项驱动");
+  assert.match(src, /if \(!visible\) return null/, "结算后必须返回 null（自动收起，不留空壳）");
+});
+
+test("回答超过时限自动放弃：Esc 需二次确认（防误触把阻塞动作当已处理）", () => {
+  const src = read(modalPath);
+  assert.match(src, /confirmLeave/, "Esc 必须有二次确认");
+  assert.match(src, /确认放弃/, "二次确认要有明确文案");
+});
+
+test("审批卡不残留：expire 同时处理 ask 与 approval，且失败/超时即收起", () => {
+  const chat = read(chatPath);
+  // 1) 清理函数必须同时覆盖 approval（原实现只处理 ask → 卡片永久停留）
+  assert.match(chat, /const expireOpenInteractions = useCallback/, "必须有统一清理函数");
+  const expireBlock = chat.slice(chat.indexOf("const expireOpenInteractions"), chat.indexOf("const expireOpenAsks = expireOpenInteractions"));
+  assert.match(expireBlock, /"approval"[\s\S]*?!block\.decision/, "清理函数必须处理未结算的 approval");
+  assert.match(expireBlock, /decision: "expired"/, "未结算审批必须落定为 expired，否则 !block.decision 永远为真");
+  // 2) 审批结算必须区分「已失效(404)」与「网络失败」：前者收起卡片，后者保留可重试。
+  //    2026-11-23-001 收口后改走 api.js 通道（组件不再自己 fetch，架构边界棘轮不涨），
+  //    因此断言认两种等价形态：`error.status === 404` 或旧的 `res.status === 404`。
+  const approvalBlock = chat.slice(chat.indexOf("function ApprovalBlock"), chat.indexOf("function ApprovalBlock") + 3000);
+  assert.match(approvalBlock, /=== 404/, "审批提交必须区分 404（已失效）");
+  assert.match(approvalBlock, /resolveAgentApproval/, "审批结算必须走 api.js 通道");
+  assert.match(approvalBlock, /onExpire\?\.\(block/, "审批结算后必须回调收起");
+});
+
+test("服务端两个分支都必须发结算事件（前端收不到就只能留着卡片）", () => {
+  const policy = read("server/审批策略.mjs");
+  // 超时分支
+  const timeoutIdx = policy.indexOf("const timer = setTimeout(");
+  const timeoutBlock = policy.slice(timeoutIdx, timeoutIdx + 900);
+  assert.match(timeoutBlock, /tool_approval_resolved[\s\S]*?decision: "expired"/, "超时分支必须发 decision=expired 的结算事件");
+  // 恢复分支（服务重启后由持久化记录结算）
+  const recoverIdx = policy.indexOf("item.status = allow ? \"approved\" : \"rejected\"");
+  const recoverBlock = policy.slice(recoverIdx, recoverIdx + 700);
+  assert.match(recoverBlock, /tool_approval_resolved/, "恢复分支必须发结算事件");
+  // resolveToolApproval 没有 emit 作用域，需模块级发射器
+  assert.match(policy, /approvalEmitter/, "必须有兜底发射器供 resolveToolApproval 使用");
+  assert.match(policy, /registerApprovalEmitter\(emit\)/, "requireToolApproval 必须登记发射器");
+});
+
+test("旧窄条 PendingActionBar 不再挂载（避免与弹窗重复提交同一审批）", () => {
+  const chat = read(chatPath);
+  const mounts = chat.match(/<PendingActionBar\b/g) || [];
+  assert.equal(mounts.length, 0, "PendingActionBar 不得再挂载（会与弹窗各发一次 fetch）");
+  assert.match(chat, /<PendingActionModal\b/, "必须挂载弹窗");
+});
+
+test("弹窗按钮不得被外部 busy 禁用（实测「允许一次」是灰的、点不动）", () => {
+  const src = read(modalPath);
+  // 事故：ChatPanel 在收到 tool_approval_request 时 setBusy(true) 并保持整轮，
+  // 弹窗用 busy 禁用三个按钮 → 等待审批的整段时间里按钮永久灰掉。
+  // 禁止重复点击必须靠弹窗自己的 sending 态。
+  assert.doesNotMatch(src, /disabled=\{busy/, "弹窗按钮不得绑定外部 busy");
+  assert.match(src, /const \[sending, setSending\] = useState\(false\)/, "弹窗必须自带提交态");
+  assert.match(src, /disabled=\{sending/, "按钮禁用必须走弹窗自己的 sending");
+  // 只允许在注释里提到 busy（解释事故原因），不允许出现在 props 解构里
+  const decl = src.slice(src.indexOf("export default function PendingActionModal"), src.indexOf("const [answer, setAnswer]"));
+  assert.doesNotMatch(decl, /busy\s*=\s*false/, "弹窗不再接收 busy prop");
+  // ChatPanel 也不得再传
+  const chat = read(chatPath);
+  const mount = chat.slice(chat.indexOf("<PendingActionModal"), chat.indexOf("<PendingActionModal") + 900);
+  assert.doesNotMatch(mount, /busy=\{busy\}/, "ChatPanel 不得向弹窗传 busy");
+});
+
+test("弹窗不得重复声明提交态（曾导致 esbuild 构建失败）", () => {
+  const src = read(modalPath);
+  const decls = src.match(/const \[sending, setSending\] = useState\(false\)/g) || [];
+  assert.equal(decls.length, 1, `sending 只能声明一次（实际 ${decls.length} 次）`);
+});
+
 console.log(failed ? "\n交互前端契约测试：存在失败项" : "\n交互前端契约测试：全部通过");
 process.exit(failed ? 1 : 0);
