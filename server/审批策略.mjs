@@ -313,6 +313,8 @@ export function normalizeOwner(owner) {
  * `session`（会话）。仅在传入且合法时进入 `tool_approval_request` 载荷。
  */
 export function requireToolApproval({ entry, tool, input, runId, threadId, workspace, emit, owner = null }) {
+  // 2026-11-23-001：登记结算事件发射器，供 resolveToolApproval（无 emit 作用域）复用。
+  registerApprovalEmitter(emit);
   const decision = matchToolDecision(tool, input);
   const action = decision.action;
   const audit = (payload) => {
@@ -350,6 +352,12 @@ export function requireToolApproval({ entry, tool, input, runId, threadId, works
     const timer = setTimeout(() => {
       pendingApprovals.delete(approvalId);
       updatePersistedApproval(approvalId, { status: "expired", decision: "expired" });
+      // 2026-11-23-001：超时原本**不发** tool_approval_resolved，前端拿不到结算信号，
+      // 审批卡因 block.decision 一直为空而永久停留在对话栏（用户：「卡片一直留着」）。
+      // 结算事件是前端收起卡片的唯一信号，超时与拒绝同属"已结算"，必须发。
+      try {
+        emit?.("tool_approval_resolved", { id: approvalId, tool, input: item.input, runId: item.runId, decision: "expired" });
+      } catch {}
       const error = new Error(`工具审批等待超过 ${Math.round(APPROVAL_TIMEOUT_MS / 60000)} 分钟未获批准，已取消本次操作`);
       error.code = "APPROVAL_TIMEOUT";
       error.ruleId = decision.ruleId;
@@ -400,6 +408,19 @@ export function requireToolApproval({ entry, tool, input, runId, threadId, works
   });
 }
 
+/**
+ * 审批结算事件的兜底发射器（2026-11-23-001）。
+ *
+ * `requireToolApproval` 自带 `emit`，但 `resolveToolApproval` 是同步 HTTP 路由
+ * （`POST /api/agent/approval`）调用的，作用域里没有 emit。恢复/超时两条路径若不发
+ * `tool_approval_resolved`，前端审批卡永远收不到结算信号而卡在对话栏。
+ * 由第一个带 emit 的审批请求登记，后续结算复用（同一进程内事件总线一致）。
+ */
+let approvalEmitter = null;
+export function registerApprovalEmitter(emit) {
+  if (typeof emit === "function") approvalEmitter = emit;
+}
+
 /** 前端提交审批决定。decision: allow（允许一次）/ always（总是允许）/ deny（拒绝）。 */
 export function resolveToolApproval(id, decision = "allow") {
   const pending = pendingApprovals.get(String(id || ""));
@@ -418,6 +439,10 @@ export function resolveToolApproval(id, decision = "allow") {
       item.decision = allow ? "allow" : "deny";
       item.resolvedAt = new Date().toISOString();
       savePendingApprovals(items);
+      // 2026-11-23-001：恢复分支原本直接 return、不发结算事件 → 前端卡片永久停留。
+      try {
+        approvalEmitter?.("tool_approval_resolved", { id, tool: item.tool, input: item.input, runId: item.runId || null, decision: allow ? "allow" : "deny", recovered: true });
+      } catch {}
       return { ok: true, recovered: true, id, decision: allow ? "allow" : "deny" };
     }
     return { ok: false, error: "approval not found or already resolved" };

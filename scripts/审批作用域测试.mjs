@@ -19,7 +19,8 @@ const 设置面板 = read("../client/src/components/SettingsPanel.jsx");
 
 // 1. 持久化范围 = 应用全局
 assert.match(工作区, /export const PROJECT_DIR = path\.resolve\(__dirname, "\.\."\)/, "PROJECT_DIR 应为应用根目录");
-assert.match(策略, /const PERMISSIONS_FILE = path\.join\(PROJECT_DIR, "\.oaw", "permissions\.json"\)/, "权限规则应落在应用全局配置");
+// 724ed680 起 PERMISSIONS_FILE 支持 OAW_PERMISSIONS_FILE 环境变量覆盖，缺省仍落应用全局配置
+assert.match(策略, /: path\.join\(PROJECT_DIR, "\.oaw", "permissions\.json"\)/, "权限规则应落在应用全局配置");
 
 // 2. 撤销能力
 assert.match(策略, /export function removeUserRule\(/, "应能撤销用户规则");
