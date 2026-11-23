@@ -59,9 +59,9 @@
   /* 时间流竖线缩进（唯一来源）：时间流条目、已决 ask 事件行共用。
      未决 ask 卡片是全宽交互块，与输入框同宽，不参与这个缩进。 */
   --tl-indent: 12px;
-  /* 过程行统一网格（计划 2026-11-19-001）：12px chevron 列 + 8px + 16px 图标列 + 8px。
-     组头、时间线行、工具行、过程旁白的文字左缘都取这个值，保证同轴。 */
-  --tl-lead: 44px;
+  /* 过程行统一网格（计划 2026-11-19-001）：12px chevron 列 + 8px + 16px 图标列 + 8px，
+     组头、时间线行、工具行的文字左缘按此隐式求和（44px）。
+     过程旁白 2026-11-20-003 起对齐明细正文轴（22px，与 .tl-detail 同轴），不再引用该网格。 */
   /* 加粗字体栈：拉丁字母/数字由系统字体（Segoe UI）承担，与系统界面观感一致；
      中文回落 OPPO Sans 4.0（100–700 可变字体，600 为真实字重，不需要合成加粗）。
      保留系统栈兜底，字体加载失败时仍能显示清晰加粗。 */
@@ -6675,7 +6675,7 @@ button.msg-reference-chip:hover { background: color-mix(in srgb, var(--accent) 1
 .sp-toggle-label input { accent-color: var(--accent); }
 /* 开关样式（2026-11-20）：布尔设置用药丸形 switch 呈现；保留 checkbox 语义，仅视觉替换 */
 .sp-switch { appearance: none; -webkit-appearance: none; width: 34px; height: 20px; border-radius: 999px; background: color-mix(in srgb, var(--dim) 40%, transparent); position: relative; cursor: pointer; transition: background .18s ease; flex: 0 0 auto; margin: 0; vertical-align: middle; }
-.sp-switch::before { content: ""; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%; background: #fff; box-shadow: 0 1px 3px rgb(0 0 0 / 25%); transition: transform .18s ease; }
+.sp-switch::before { content: ""; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%; background: var(--file-icon-fg); box-shadow: 0 1px 3px rgb(0 0 0 / 25%); transition: transform .18s ease; }
 .sp-switch:checked { background: var(--accent); }
 .sp-switch:checked::before { transform: translateX(14px); }
 .sp-switch:disabled { opacity: .45; cursor: not-allowed; }
@@ -12469,16 +12469,22 @@ button.run-result-chip:hover { border-color: var(--accent); color: var(--accent)
 [data-transcript-v3="1"] .tl-list-replies .textblock { padding: 2px 0 6px; }
 /* v3：折叠体内过程旁白正文降为 13px/1.7（2026-11-17-001 C 项）——
    结论保持 14px/1.75，过程文本与结论拉开字号层级（DSH 过程行同档）。
-   tl-list-replies 同时带 tl-list 类，必须 :not 排除，否则终稿会跟着变小。 */
+   tl-list-replies 同时带 tl-list 类，必须 :not 排除，否则终稿会跟着变小。
+   颜色 2026-11-20-003 补齐规范 §4 表要求的 --muted（此前只改字号漏了颜色，
+   已完成的澄清旁白一直亮色）；流式打字中的旁白由 .flow-stream-text 规则保持亮色。 */
 [data-transcript-v3="1"] .tl-list:not(.tl-list-replies) .textblock .markdown-body {
   font-size: 13px;
   line-height: 1.7;
+  color: var(--muted);
 }
-/* v3：折叠体内旁白左缘与组头/行头同轴（计划 2026-11-19-001）——
-   基线的 padding-left:38px 锚定旧卡片列；行式化后改用统一网格 --tl-lead，
-   旁白文字与组头 label、思考 verb、工具 phrase 共用同一左缘。 */
+[data-transcript-v3="1"] .tl-list:not(.tl-list-replies) .textblock .flow-stream-text {
+  color: var(--text);
+}
+/* v3：折叠体内旁白左缘与思考/工具明细正文同轴（2026-11-20-003 修订计划 2026-11-19-001）——
+   基线的 padding-left:38px 锚定旧卡片列；行式化后曾对齐组头标签轴（--tl-lead 44px），
+   用户实测读感是「正文轴」（思考/工具明细 .tl-detail 均为 22px），按用户截图箭头定为准。 */
 [data-transcript-v3="1"] .tl-list:not(.tl-list-replies) .textblock {
-  padding: 2px 8px 4px var(--tl-lead);
+  padding: 2px 8px 4px 22px;
 }
 
 /* 过程组（阶段 5）：组头摘要 + 组体缩进；只有显隐，不做高度动画 */
@@ -12496,7 +12502,7 @@ button.run-result-chip:hover { border-color: var(--accent); color: var(--accent)
   background: none;
   color: var(--dim);
   font: inherit;
-  font-size: 13px;
+  font-size: 12.5px;
   text-align: left;
   cursor: pointer;
   transition: color var(--dur-fast) var(--ease-out);
@@ -12525,6 +12531,10 @@ button.run-result-chip:hover { border-color: var(--accent); color: var(--accent)
 [data-transcript-v3="1"] .tl-group-dot.done { background: var(--success); }
 [data-transcript-v3="1"] .tl-group.is-live .tl-group-label { color: var(--text); }
 [data-transcript-v3="1"] .tl-group-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 运行态组头跑马灯（2026-11-20-003）：摘要超宽时滚动展示完整文本；
+   灯效颜色随分态 currentColor（live=--text、done=--dim），与思考行预览同模式。 */
+[data-transcript-v3="1"] .tl-group-label-marquee { display: block; min-width: 0; max-width: 100%; }
+[data-transcript-v3="1"] .tl-group-label-marquee .marquee { max-width: 100%; --marquee-a: currentColor; --marquee-b: currentColor; }
 [data-transcript-v3="1"] .tl-group-count { flex: none; font-size: 12px; color: var(--dim); font-variant-numeric: tabular-nums; }
 [data-transcript-v3="1"] .tl-group-chev {
   flex: none;
@@ -13968,7 +13978,11 @@ button.run-result-chip:hover { border-color: var(--accent); color: var(--accent)
 }
 .canvas-side-resizer { flex: 0 0 4px; }
 .canvas-body-doc, .canvas-body-artifacts, .canvas-body-changes, .canvas-body-browser,
-.canvas-body-objects, .canvas-body-workflows, .canvas-body-subagent, .canvas-body-start {
+.canvas-body-objects, .canvas-body-workflows, .canvas-body-subagent, .canvas-body-start,
+/* 2026-11-23-001：design / chartWorkbench 曾漏在本组外——`.app-canvas-body` 的 flex:1 被
+   默认 min-height:auto 破坏，画布 viewport 量到 0 高度 → boardsFitViewport 返回 null →
+   不自动适配、板全落在可视区外。表现为「第二个及以后的创作画布整块空白」。 */
+.canvas-body-design, .canvas-body-chart {
   flex: 1;
   min-height: 0;
   background: var(--panel-bg);
@@ -15494,3 +15508,113 @@ button.run-result-chip:hover { border-color: var(--accent); color: var(--accent)
   opacity: 0;
 }
 [data-transcript-v3="1"] .run-activity-fold > summary { color: var(--muted); }
+
+/* ===== 待处理动作弹窗（2026-11-23-001）=====
+   用户诉求：审批 / 提问卡片不要一直躺在对话栏里。
+   形态：覆盖对话栏的模态弹层，结算（成功/失败/超时/放弃）即收起。
+   层级走 --z-confirm（高于对话栏与画布），点击遮罩不关闭——这是阻塞式动作。 */
+.pending-modal-mask {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-confirm);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: color-mix(in srgb, var(--body-bg) 74%, transparent);
+  backdrop-filter: blur(2px);
+}
+.pending-modal {
+  display: flex;
+  flex-direction: column;
+  width: min(560px, 100%);
+  max-height: min(70vh, 640px);
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--panel-bg);
+  color: var(--text);
+  box-shadow: 0 24px 60px color-mix(in srgb, var(--body-bg) 72%, transparent);
+}
+.pending-modal-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 0 auto;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--border);
+  font-size: var(--font-sm);
+}
+.pending-modal-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pending-modal-countdown {
+  flex: 0 0 auto;
+  padding: 1px 6px;
+  border-radius: var(--radius-xs);
+  background: color-mix(in srgb, var(--warning) 16%, transparent);
+  color: var(--warning);
+  font-size: var(--font-micro);
+}
+.pending-modal-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 12px 14px;
+}
+.pending-modal-command {
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--panel2-bg);
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: var(--font-xs);
+  line-height: 1.6;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+.pending-modal-question { font-size: var(--font-sm); line-height: 1.7; }
+.pending-modal-note { color: var(--muted); font-size: var(--font-xs); line-height: 1.7; }
+.pending-modal-options { display: flex; flex-wrap: wrap; gap: 6px; }
+.pending-modal-input {
+  width: 100%;
+  box-sizing: border-box;
+  resize: vertical;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--panel2-bg);
+  color: var(--text);
+  font: inherit;
+  font-size: var(--font-sm);
+  line-height: 1.6;
+}
+.pending-modal-input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.pending-modal-error { color: var(--error); font-size: var(--font-xs); }
+.pending-modal-confirm {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 8px 10px;
+  border: 1px solid color-mix(in srgb, var(--warning) 40%, var(--border));
+  border-radius: var(--radius-md);
+  background: color-mix(in srgb, var(--warning) 10%, transparent);
+  font-size: var(--font-xs);
+}
+.pending-modal-actions {
+  display: flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 6px;
+  flex: 0 0 auto;
+  padding: 10px 14px;
+  border-top: 1px solid var(--border);
+}
+@media (max-width: 768px) {
+  .pending-modal-mask { padding: 12px; align-items: flex-end; }
+  .pending-modal { width: 100%; max-height: 82vh; }
+  .pending-modal-actions { justify-content: stretch; }
+  .pending-modal-actions .btn { flex: 1 1 auto; }
+}

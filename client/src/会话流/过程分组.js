@@ -192,7 +192,9 @@ export function groupLabel({ members = [], running = false, counts = null } = {}
     }
     if (live?.text) {
       const firstLine = String(live.text).split(/\r?\n/).map((line) => line.trim()).find(Boolean) || "";
-      if (firstLine) return `正在分析请求 · ${firstLine.slice(0, 40)}`;
+      // 2026-11-20-003：运行态组头改跑马灯滚动展示，截断上限 40→120（防超长行拖累渲染）；
+      // 不足部分由组头 CSS ellipsis 静态兜底，历史行为（非运行态摘要）不变。
+      if (firstLine) return `正在分析请求 · ${firstLine.slice(0, 120)}`;
     }
     return "正在分析请求";
   }

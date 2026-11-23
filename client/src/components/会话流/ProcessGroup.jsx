@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import Icon from "../Icon.jsx";
+import 跑马灯文本 from "../跑马灯文本.jsx";
 
 let groupSeq = 0;
 
@@ -46,7 +47,13 @@ export default function ProcessGroup({ label = "", count = 0, running = false, d
         <span className="tl-group-dot-slot" aria-hidden="true">
           <span className={`tl-group-dot${running ? "" : " done"}`} />
         </span>
-        <span className="tl-group-label">{label}</span>
+        <span className="tl-group-label">
+          {running
+            // 运行态摘要跑马灯滚动（2026-11-20-003）：完整展示"正在… · 详情"，不静态截断；
+            // 短摘要不溢出时跑马灯自动保持静止。结束后回退纯文本（CSS ellipsis 截断）。
+            ? <span className="tl-group-label-marquee"><跑马灯文本 text={label} active title={label} /></span>
+            : label}
+        </span>
         {count > 0 && <span className="tl-group-count">{count} 次</span>}
         <span className="tl-group-chev" aria-hidden="true"><Icon name="chevronRight" size={12} /></span>
       </button>

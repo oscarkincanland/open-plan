@@ -461,14 +461,16 @@ await test("已完成轮次内缺终态的工具行中性显示（2026-11-17-001
   assert.match(styles, /\.tool-icon\.unknown \{ color: var\(--dim\); animation: none; \}/, "未结转图标不得跑动画");
 });
 
-await test("v3 折叠体内旁白与组头同轴对齐（2026-11-19-001 统一网格）", () => {
-  // 2026-11-19：旁白文字左缘不再用 0 / 38px，统一取 --tl-lead（12 chevron + 8 + 16 icon + 8），
-  // 与组头 label、思考 verb、工具 phrase 共用同一网格。
-  assert.match(styles, /\[data-transcript-v3="1"\] \.tl-list:not\(\.tl-list-replies\) \.textblock \{\s*padding: 2px 8px 4px var\(--tl-lead\);\s*\}/, "v3 折叠体内旁白左内边距应为 var(--tl-lead)");
+await test("v3 折叠体内旁白与思考/工具明细正文同轴（2026-11-20-003 修订）", () => {
+  // 2026-11-19-001：旁白曾对齐组头标签轴（--tl-lead 44px）；2026-11-20-003 按用户截图口径
+  // 修订为「正文轴」——与思考/工具明细 .tl-detail（22px）同轴。
+  assert.match(styles, /\[data-transcript-v3="1"\] \.tl-list:not\(\.tl-list-replies\) \.textblock \{\s*padding: 2px 8px 4px 22px;\s*\}/, "v3 折叠体内旁白左内边距应为 22px（明细正文轴）");
 });
 
-await test("过程行统一网格 --tl-lead 与三层左缘（2026-11-19-001）", () => {
-  assert.match(styles, /--tl-lead: 44px;/, "应有统一网格令牌 --tl-lead: 44px");
+await test("过程行三层左缘网格（2026-11-19-001；--tl-lead 令牌已随 2026-11-20-003 移除）", () => {
+  // 2026-11-20-003：旁白改对齐明细正文轴，--tl-lead（定义与引用）一并移除，防止死令牌回流。
+  assert.doesNotMatch(styles, /--tl-lead:/, "--tl-lead 令牌定义应已移除");
+  assert.doesNotMatch(styles, /var\(--tl-lead\)/, "--tl-lead 引用应已移除");
   // 组头：12px chevron 占位 + 16px 圆点槽 + gap 8
   assert.match(styles, /\[data-transcript-v3="1"\] \.tl-group-head \{[^}]*?gap: 8px;/, "组头 gap 应为 8px");
   assert.match(styles, /\[data-transcript-v3="1"\] \.tl-group-chev-lead \{ flex: 0 0 12px; width: 12px; \}/, "组头需 12px chevron 占位");
@@ -498,6 +500,23 @@ await test("v3 过程流不显示横向分割线（2026-11-18 用户口径）", 
   assert.doesNotMatch(styles, /\[data-transcript-v3="1"\] \.tool-card \{[^}]*border-bottom/, "v3 工具卡不得有横向分割线");
   // 基线 .tool-detail 自带 border-top:1px，v3 必须显式归零（只删自己的规则会让基线露出来）。
   assert.match(styles, /\[data-transcript-v3="1"\] \.tool-detail \{[^}]*border-top: 0;/, "v3 工具明细必须显式去掉基线 border-top");
+});
+
+await test("运行态组头跑马灯与旁白分态配色（2026-11-20-003）", () => {
+  // 组头字号与思考行头同档（12.5px）
+  assert.match(styles, /\[data-transcript-v3="1"\] \.tl-group-head \{[^}]*?font-size: 12\.5px;/, "组头应为 12.5px（与思考行头同档）");
+  // 旁白正文补齐规范 §4 的 --muted（已完成即浅灰）；流式打字中的旁白保持亮色
+  assert.match(styles, /\[data-transcript-v3="1"\] \.tl-list:not\(\.tl-list-replies\) \.textblock \.markdown-body \{[^}]*?color: var\(--muted\);/, "已完成旁白应为 --muted");
+  assert.match(styles, /\[data-transcript-v3="1"\] \.tl-list:not\(\.tl-list-replies\) \.textblock \.flow-stream-text \{\s*color: var\(--text\);\s*\}/, "流式旁白应保持 --text");
+  // 运行态组头跑马灯：ProcessGroup 运行态包 marquee，灯效取 currentColor（随分态色阶）
+  const pg = read("client/src/components/会话流/ProcessGroup.jsx");
+  assert.match(pg, /tl-group-label-marquee"><跑马灯文本 text=\{label\} active title=\{label\} \/><\/span>/, "运行态组头应跑马灯滚动，非运行态保持纯文本");
+  assert.match(styles, /\.tl-group-label-marquee \{ display: block; min-width: 0; max-width: 100%; \}/, "组头跑马灯应有宽度约束（与计数/chevron 共存）");
+  assert.match(styles, /\.tl-group-label-marquee \.marquee \{ max-width: 100%; --marquee-a: currentColor; --marquee-b: currentColor; \}/, "组头跑马灯灯效应取 currentColor");
+  // 运行态摘要截断上限 40→120（滚动展示完整文本）
+  const grouping = read("client/src/会话流/过程分组.js");
+  assert.match(grouping, /firstLine\.slice\(0, 120\)/, "运行态摘要截断上限应为 120");
+  assert.doesNotMatch(grouping, /firstLine\.slice\(0, 40\)/, "旧的 40 字截断应已移除");
 });
 
 await test("v3 思考行与工具行同色（2026-11-18 用户口径）", () => {
