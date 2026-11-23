@@ -386,6 +386,11 @@ App.jsx（总编排：会话、工作区、模式、三栏布局、懒加载）
 - **页面与间距**：工具条“页面”打开设置面板：当前画板背景（默认纸白/面板色/表面色，可应用到全部对象板）、网格间距、板间距（“整理画板”按此重排并写回 `canvas.json`）、安全边距（仅画布内辅助线，不参与导出）；本机偏好保存到 localStorage（按工作区 + slug）。
 - **版本管理**：画布级时间线（`designs/<slug>/.history/index.json` + `objects/`，内容寻址去重）。一次保存批次/Agent 一轮 = 一条版本，同 runId/短窗口合并；记录 actor、runId、文件级 changes（含删除）、restoredFrom。工具条“版本”列出时间线，支持文件级 diff、整画布/当前板恢复；恢复前自动留存当前版本；最近 20 条不清理，最多 200 条/90 天。
 - **添加到对话**：工具条“对话”优先插入当前选中元素的 `@画布[designs/<slug>/project/<boardPath>#element=<id>]`，其次当前板，最后整画布 `canvas.json`；服务端解析为结构化上下文并约束 Agent 只改引用范围。最大化状态下自动恢复布局，避免输入框不可见。
+- **当前画布上下文（2026-11-21-001）**：当前激活的 `design` 标签 slug 随任务信封下发（`task.creativeCanvas`，与地图 `mapProject` 同构），任务摘要显示「当前创作画布：<slug>」并由 `canvasCapabilityHint` 约束「slug 以 canvas_read 或任务信封为准，不得用标题自拼」。`canvas_write` 的 slug 优先级 = 显式入参 > 会话绑定 > 标题推导（`create_canvas` 不沿用绑定）。地图模块遮罩画布槽时不下发，避免把不可操作的隐藏画布当上下文。
+- **画布 slug 与标签身份（2026-11-21-001）**：slug 推导只有一份规则（server `创作画布.mjs` 的 `slugifyTitle` / `图表工作台.mjs` 的 `slugifyWorkbench`），agent 工具复用而不再内联；`create_canvas` 命中同名时幂等复用并明确告知。标签 id 由 `画布/画布模型.js` 的 `workspaceKey` 统一生成，不再「只取工作区末两段」（否则不同工作区同名画布共用标签而互相顶替）。
+- **新板落位（2026-11-21-001）**：`add_board` 的 layout 只当意图坐标；服务端 `placeWithoutOverlap` 保证新板不与已有板相交，冲突时下移到最下方板底 +120px，并通过返回值 `layoutMoved` 回报。UI「新建画板」（不传 layout）走同一条自动落位。
+- **键盘与可见性（2026-11-21-001）**：Ctrl/Cmd+S、Space、`H`、Delete、Ctrl+Z 只在画布**真的可见**时生效；判据为 `getClientRects().length > 0` 且 `checkVisibility`（`visibility:hidden` 的地图遮罩下画布不抢键）。
+- **待处理动作弹窗（2026-11-23-001）**：Agent 的审批（`tool_approval_request`）与提问（`ask_user`）不再以窄条或消息卡片长期停留，改为覆盖对话栏的模态弹窗（`.pending-modal-mask`，`position:fixed; inset:0`，层级走 `--z-confirm`）。审批给「允许一次 / 总是允许 / 拒绝」，提问给「选项 + 输入框 + 跳过」。结算（成功 / 拒绝 / 超时 / 放弃）即收起——`approval` 与 `ask` 变空时组件返回 `null`，不留空壳。点击遮罩**不关闭**（阻塞式动作，误触会被当成已处理）；`Esc` 需二次确认后才放弃。已结算的动作在对话流/时间流里只留**一行只读回执**，未结算的不在对话流重复渲染。
 - **对象编辑**：单选 → 拖动/八向缩放；双击文本进入行内编辑（Enter 换行、Esc 提交、失焦保存，粘贴转纯文本）；属性条改字号/粗细/颜色/对齐/行高/填充/圆角；Delete 删除；`Ctrl+Z/Ctrl+Shift+Z` 撤销/重做；保存去抖 400ms + CAS 冲突提示（刷新/覆盖二选一）。
 - **deck 模式**：`kind=deck` 时按 `order` 与 `role=slide` 生成幻灯片缩略条，支持拖拽排序并写回 `order`。
 - **兼容板**：`.dc.html` 板在沙箱 iframe 中只读渲染，显示“只读·兼容板”角标；可移动/缩放/重命名/整页导出，不提供内部对象编辑，不改写原文件。
