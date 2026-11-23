@@ -84,21 +84,26 @@ export default function PendingActionModal({
     return () => window.removeEventListener("keydown", onKey, true);
   }, [visible, confirmLeave]);
 
+  // 时间窗口已过就禁用提交/跳过：Agent 已按默认假设继续，再点必然失败
+  // （2026-11-23 桌面端反馈：countdown 走完还能点，提交必失败）。「放弃本次」保持可用，便于关闭弹窗。
+  // 注意：expired 必须在下方 useCallback 之前计算（deps 引用它，放后面会触发 TDZ 崩溃）。
+  const remain = Number(item?.expiresAt || 0) ? Math.max(0, Number(item?.expiresAt) - now) : null;
+  const expired = remain != null && remain <= 0;
+
   const submitAnswer = useCallback(() => {
     const value = String(answer || "").trim();
-    if (!value || sending) return;
+    if (!value || sending || expired) return;
     void run(() => onAnswer?.(item, value));
-  }, [answer, sending, item, onAnswer, run]);
+  }, [answer, sending, expired, item, onAnswer, run]);
 
   const submitSkip = useCallback(() => {
-    if (sending) return;
+    if (sending || expired) return;
     void run(() => onSkip?.(item));
-  }, [sending, item, onSkip, run]);
+  }, [sending, expired, item, onSkip, run]);
 
   if (!visible) return null;
 
-  const remain = Number(item.expiresAt || 0) ? Math.max(0, Number(item.expiresAt) - now) : null;
-  const countdown = remain == null ? "" : `${Math.ceil(remain / 1000)}s 后失效`;
+  const countdown = remain == null ? "" : (expired ? "已超时" : `${Math.ceil(remain / 1000)}s 后失效`);
   const toolName = String(item.tool || "");
   const title = isApproval ? `需要你审批：${toolName || "工具"}` : "Agent 需要你确认";
 
@@ -145,7 +150,7 @@ export default function PendingActionModal({
                       type="button"
                       key={String(option)}
                       className="btn-xs"
-                      disabled={sending}
+                      disabled={sending || expired}
                       onClick={() => void run(() => onAnswer?.(item, String(option)))}
                     >
                       {String(option)}
@@ -157,8 +162,9 @@ export default function PendingActionModal({
                 className="pending-modal-input"
                 rows={3}
                 value={answer}
-                placeholder="输入回答后按 Ctrl+Enter 提交…"
+                placeholder={expired ? "已超时：Agent 已按默认假设继续" : "输入回答后按 Ctrl+Enter 提交…"}
                 aria-label="回答内容"
+                disabled={expired}
                 onChange={(event) => setAnswer(event.target.value)}
                 onKeyDown={(event) => {
                   if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
@@ -196,10 +202,10 @@ export default function PendingActionModal({
             </>
           ) : (
             <>
-              <button type="button" className="btn primary" disabled={sending || !answer.trim()} onClick={submitAnswer}>
-                {sending ? "…" : "提交回答"}
+              <button type="button" className="btn primary" disabled={sending || expired || !answer.trim()} onClick={submitAnswer}>
+                {sending ? "…" : (expired ? "已超时" : "提交回答")}
               </button>
-              <button type="button" className="btn" disabled={sending} onClick={submitSkip}>跳过（按专业判断继续）</button>
+              <button type="button" className="btn" disabled={sending || expired} onClick={submitSkip}>跳过（按专业判断继续）</button>
               <button type="button" className="btn danger" disabled={sending} onClick={() => void run(() => onExpire?.(item))}>放弃本次</button>
             </>
           )}

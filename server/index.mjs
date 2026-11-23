@@ -9,7 +9,7 @@ import { computeChatWindowStart } from "./会话窗口.mjs";
 import { listSkillCatalog } from "./技能目录.mjs";
 import { parseRequires, probeSkillDeps } from "./技能依赖.mjs";
 import { startSkillDepsInstall, cancelSkillDepsInstall, skillInstallJob, uninstallSkillDeps } from "./技能安装.mjs";
-import { listActiveInteractions, getInteraction, settleInteraction, assumeInteraction, expireStaleInteractions, migrateLegacyAsks } from "./交互中枢.mjs";
+import { listActiveInteractions, getInteraction, settleInteraction, assumeInteraction, expireInteraction, expireStaleInteractions, migrateLegacyAsks } from "./交互中枢.mjs";
 import { teamMetricsSnapshot } from "./团队指标.mjs";
 import { ACTIVE_SESSION_STATUSES, archiveHeaderPatch, shouldIncludeArchived, sortArchivedSessions } from "./会话归档.mjs";
 import { initializeWorkspace } from "./工作区初始化.mjs";
@@ -5168,7 +5168,28 @@ app.post("/api/interactions/:id/settle", (req, res) => {
     if (!answerText) return res.status(400).json({ error: "answer or values required" });
     result = 执行句柄.响应交互(client, answerText, { thread: record.threadId });
   }
-  if (!result?.ok) return res.status(409).json({ error: "交互已失效或 Agent 不再等待", detail: result });
+  if (!result?.ok) {
+    // 409 = Agent 不再等待：90s 按假设超时 / 已在别处结算 / sidecar 重启丢内存态。
+    // 记录必须就地收敛（与超时定时器同语义：有假设 settled/assumed，confirm 无假设 expired），
+    // 否则 GET /api/interactions 对账会反复把死卡推回前端，用户重复提交只会反复撞 409
+    // （2026-11-23 桌面端反馈：「补充信息没提交，还继续污染显示」）。
+    const outcome = expireInteraction(record.interactionId, { assumption: String(record.assumption || "") });
+    try {
+      const assumed = outcome?.interaction?.settledReason === "assumed";
+      appendEvent({
+        clientId: record.clientId,
+        threadId: record.threadId,
+        runId: record.runId || null,
+        type: assumed ? "interaction_settled" : "interaction_expired",
+        data: {
+          interactionId: record.interactionId,
+          reason: assumed ? "assumed" : "expired",
+          assumption: assumed ? String(outcome?.interaction?.assumption || "") : "",
+        },
+      });
+    } catch {}
+    return res.status(409).json({ error: "交互已失效或 Agent 不再等待", detail: result, interaction: outcome?.interaction || null });
+  }
   const settled = settleInteraction(record.interactionId, {
     reason: skip === true ? "skipped" : "answered",
     answer: answerText || null,

@@ -4987,9 +4987,15 @@ case "runtime_connecting":
       });
       const result = await response.json().catch(() => ({}));
       if (response.status === 409) {
-        // 服务端已结算/已超时：从列表移除并提示，避免留下点得动却必然 409 的死卡片。
+        // 服务端已就地结算该交互（响应带 settled 后的记录）：移除卡片 + 落一行持久回执，
+        // 不再只弹一闪而过的 toast——用户需要看到「Agent 已按假设继续、回答未进入上下文」。
         setInteractions((list) => list.filter((item) => item.interactionId !== id));
-        notifyError("该交互已失效（可能已超时或已在别处处理）");
+        const settled = result?.interaction ? normalizeInteraction(result.interaction) : null;
+        if (settled?.interactionId) {
+          setInteractionReceipts((list) => [...list.filter((item) => item.interactionId !== settled.interactionId), settled].slice(-6));
+        }
+        notifyError("回答窗口已关闭：Agent 已按默认假设继续，本次回答没有进入上下文；如需补充请直接发送新消息");
+        refreshInteractionsRef.current?.();
         return { ok: false, expired: true };
       }
       if (!response.ok) {
@@ -5994,9 +6000,11 @@ case "runtime_connecting":
                 await answerAgentQuestion(clientId, threadId, { answer: value });
                 handleMessageAskAnswered(block.messageId, block.id, value);
               } catch (error) {
-                if (Number(error?.status) === 404) {
+                // 404（弹窗通道）/409（坞通道）：等待窗口已关闭，Agent 已按假设继续——
+                // 卡片必须收起并给明确提示，否则用户重复提交只会反复失败（2026-11-23 桌面端反馈）。
+                if (Number(error?.status) === 404 || Number(error?.status) === 409) {
                   markAskExpired(block.messageId, block.id);
-                  notifyError("该问题已失效（超时或已在别处回答）");
+                  notifyError("该问题已失效：Agent 已按默认假设继续，回答没有提交；如需补充请直接发送新消息");
                   return;
                 }
                 notifyError(`回答失败：${error?.message || error}`);
@@ -6008,8 +6016,10 @@ case "runtime_connecting":
                   await answerAgentQuestion(clientId, threadId, { skip: true });
                   handleMessageAskAnswered(block.messageId, block.id, "（已跳过，按专业判断继续）");
                 } catch (error) {
-                  if (Number(error?.status) === 404) markAskExpired(block.messageId, block.id);
-                  else notifyError(`跳过失败：${error?.message || error}`);
+                  if (Number(error?.status) === 404 || Number(error?.status) === 409) {
+                    markAskExpired(block.messageId, block.id);
+                    notifyError("该问题已失效：Agent 已按默认假设继续，无需再跳过");
+                  } else notifyError(`跳过失败：${error?.message || error}`);
                 }
               })();
             }}
