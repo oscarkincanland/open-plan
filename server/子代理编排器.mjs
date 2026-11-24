@@ -51,12 +51,28 @@ export function resolveRoleTimeoutMs(role = "scout", env = process.env) {
   return Math.min(SUBAGENT_TIMEOUT_MAX_MS, Math.max(SUBAGENT_TIMEOUT_MIN_MS, fallback));
 }
 
+/**
+ * 子代理输出纪律（计划 2026-11-24-001 F）。
+ *
+ * 只加两句，都是"少制造垃圾"和"别编造"，不涉及工具白名单：
+ *   - 不写报告文件：父代理读子代理的**文本回复**，不读它写的文件；子代理写 .md 报告
+ *     只会把中间产物丢进用户工作区（实测反馈过）。用户明确要的交付物（docx/xlsx/pptx）不受限。
+ *   - 不编造未返回的结果：子代理常被并行派发，"还没回来"必须说"还在跑"。
+ *
+ * 刻意**不加**"每次 bash 之间 cwd 会重置，只用绝对路径"——
+ * worker 持有 officecli，而 officecli 硬规则是"必须工作区相对路径，绝对路径被拒绝"
+ * （agent.mjs 的 STRICT RULES），加了会让 worker 稳定报错。
+ */
+export const SUBAGENT_OUTPUT_DISCIPLINE = Object.freeze({
+  common: "不要编造或预测尚未返回的结果；结果没到就说\"还在跑\"。",
+  noReportFile: "结论直接作为最终回复返回；不要写 report/summary/findings/analysis 类的 .md 文件（父代理读你的文本，不读你写的文件）。用户明确要的交付物（docx/xlsx/pptx/画布）不受此限。",
+});
 export const SUBAGENT_ROLES = Object.freeze({
   scout: { label: "资料探索", readOnly: true, tools: ["read", "grep", "find", "ls"], timeoutMs: 60000, prompt: "资料探索者，优先寻找证据并归纳要点。" },
   reviewer: { label: "审阅", readOnly: true, tools: ["read", "grep", "find", "ls"], timeoutMs: 120000, prompt: "审阅者，逐条给出证据与问题，不做推测。" },
   planner: { label: "方案拆解", readOnly: true, tools: ["read", "grep", "find", "ls"], timeoutMs: 60000, prompt: "方案拆解者，输出简短、可执行的步骤。" },
   verifier: { label: "独立核验", readOnly: true, tools: ["read", "grep", "find", "ls"], timeoutMs: 120000, prompt: "独立核验者，对抗式检查结论是否成立、证据是否充分，给出 pass/revise/fail 判定。" },
-  worker: { label: "执行", readOnly: false, tools: ["read", "grep", "find", "ls", "write", "edit", "officecli"], timeoutMs: 180000, prompt: "执行者，按子任务产出结果（写操作需审批）；完成后给出简明交付说明。" },
+  worker: { label: "执行", readOnly: false, tools: ["read", "grep", "find", "ls", "write", "edit", "officecli"], timeoutMs: 180000, prompt: "执行者，按子任务产出结果（写操作需审批）；完成后给出简明交付说明。" + SUBAGENT_OUTPUT_DISCIPLINE.noReportFile },
   // 编辑流水线的内部只读角色（不暴露给 run_subagent 的 role 枚举）。
   // 此前 Planner/Writer 都借用 planner 角色，Writer 会继承「输出简短、可执行的步骤」
   // 的规划者人设，整篇正文容易被写短或中途收束，最终 JSON 不可解析。
