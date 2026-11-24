@@ -1,5 +1,8 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Icon from "../Icon.jsx";
+import OverlayPortal from "../OverlayPortal.jsx";
+import 问题分页器 from "./问题分页器.jsx";
+import { batchDraftValues, batchSummary, interactionQuestions } from "./交互模型.js";
 
 /** 倒计时文案：窗口拉长到 24 小时后不再显示「86400s」，按小时/分钟自适应。 */
 function formatCountdown(remain) {
@@ -34,6 +37,10 @@ function formatCountdown(remain) {
 export default function PendingActionModal({
   approval = null,
   ask = null,
+  // 2026-11-24-005：人机协作中枢路径的待处理交互（批次追问 / 单问）。
+  // hub 开启时 ask_user 事件不再插旧 ask 块，待答项只能从 interactions 列表来；
+  // 不接这个口子，批次卡就只能在消息流里滚动寻找（用户反馈「很容易看不到」）。
+  interaction = null,
   now = Date.now(),
   error = "",
   onApprove,
@@ -42,15 +49,22 @@ export default function PendingActionModal({
   onSkip,
   onExpire,
   onOpenFile,
+  onSettleInteraction,
 }) {
   const [answer, setAnswer] = useState("");
   const [confirmLeave, setConfirmLeave] = useState(false);
   const [sending, setSending] = useState(false);
+  const [batchDraft, setBatchDraft] = useState({});
   const inputRef = useRef(null);
 
+  // hub 交互：优先按批次/单问渲染；审批仍走独立安全语义。
+  const hubItem = interaction && typeof interaction === "object" ? interaction : null;
+  const hubQuestions = useMemo(() => (hubItem ? interactionQuestions(hubItem) : []), [hubItem]);
+  const isHub = Boolean(hubItem && hubQuestions.length > 0);
+
   const isApproval = Boolean(approval);
-  const item = isApproval ? approval : ask;
-  const id = String(item?.id || "");
+  const item = isApproval ? approval : (ask || hubItem);
+  const id = String(isApproval ? (approval?.id || "") : (hubItem?.interactionId || ask?.id || ""));
   const visible = Boolean(id);
   // 禁止重复点击必须靠**弹窗自己的**提交态，不能用外部 busy。
   // 事故：ChatPanel 在收到 tool_approval_request 时 `setBusy(true)` 并一直保持到本轮结束，
@@ -112,15 +126,36 @@ export default function PendingActionModal({
     void run(() => onSkip?.(item));
   }, [sending, expired, item, onSkip, run]);
 
+  // hub 路径：批次/单问统一走 values 通道（键 = 题目 id，留空即跳过）。
+  // 全部留空时等价于整卡跳过，与 InteractionCard 的 submitBatch 同语义。
+  const submitHub = useCallback(() => {
+    if (!hubItem || sending || expired) return;
+    const values = hubQuestions.length > 1 ? batchDraftValues(hubQuestions, batchDraft) : null;
+    if (!values) {
+      const single = String(answer || "").trim();
+      if (!single) return;
+      void run(() => onSettleInteraction?.(hubItem, { answer: single }));
+      return;
+    }
+    const summary = batchSummary(hubQuestions, values);
+    void run(() => onSettleInteraction?.(hubItem, summary.answered ? { values } : { skip: true }));
+  }, [hubItem, hubQuestions, batchDraft, answer, sending, expired, onSettleInteraction, run]);
+
   if (!visible) return null;
 
   const countdown = remain == null ? "" : (expired ? "已超时" : formatCountdown(remain));
   const toolName = String(item.tool || "");
-  const title = isApproval ? `需要你审批：${toolName || "工具"}` : "Agent 需要你确认";
+  const title = isApproval
+    ? `需要你审批：${toolName || "工具"}`
+    : (isHub && hubQuestions.length > 1 ? `Agent 需要你补充（${hubQuestions.length} 题）` : "Agent 需要你确认");
 
   return (
-    <div className="pending-modal-mask" role="presentation">
-      <div
+    /* 2026-11-24-005：portal 到 body。弹窗原先挂在对话区内部，虽然自身是 fixed，
+       但祖先 .center-area 在「画布最大化」时是 display:none，fixed 后代同样不渲染
+       ——实测遮罩宽高都是 0，用户完全看不到（复用 OverlayPortal 解决的正是同类层叠问题）。 */
+    <OverlayPortal>
+      <div className="pending-modal-mask" role="presentation">
+        <div
         className="pending-modal"
         role="dialog"
         aria-modal="true"
@@ -142,6 +177,62 @@ export default function PendingActionModal({
                 「总是允许」会把规则写入本机全局配置（跨会话、跨项目、跨工作区生效），可在「设置 → 审批与权限」随时撤销。
                 自动批准不会覆盖显式拒绝。
               </div>
+            </>
+          ) : isHub ? (
+            /* hub 路径：批次走题内分页器；单问沿用下方文本/选项形态。 */
+            <>
+              {String(hubItem.assumption || "") && (
+                <div className="pending-modal-note">默认假设：{hubItem.assumption}（不回答将按此继续）</div>
+              )}
+              {hubQuestions.length > 1 ? (
+                <问题分页器
+                  questions={hubQuestions}
+                  draft={batchDraft}
+                  onChange={(qid, entry) => setBatchDraft((previous) => ({ ...previous, [qid]: entry }))}
+                  onSubmit={submitHub}
+                  sending={sending}
+                  error={error}
+                />
+              ) : (
+                <>
+                  <div className="pending-modal-question">{String(item.question || item.text || "请补充信息")}</div>
+                  {String(item.previewFile || "") && (
+                    <button type="button" className="btn-xs" onClick={() => onOpenFile?.(item.previewFile)}>
+                      <Icon name="eye" size={12} /> 查看草稿预览
+                    </button>
+                  )}
+                  {Array.isArray(item.options) && item.options.length > 0 && (
+                    <div className="pending-modal-options">
+                      {item.options.map((option) => (
+                        <button
+                          type="button"
+                          key={String(option)}
+                          className="btn-xs"
+                          disabled={sending || expired}
+                          onClick={() => void run(() => onSettleInteraction?.(hubItem, { answer: String(option) }))}
+                        >
+                          {String(option)}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                  <textarea
+                    className="pending-modal-input"
+                    rows={3}
+                    value={answer}
+                    placeholder={expired ? "已超时：Agent 已按默认假设继续" : "输入回答后按 Ctrl+Enter 提交…"}
+                    aria-label="回答内容"
+                    disabled={expired}
+                    onChange={(event) => setAnswer(event.target.value)}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
+                        event.preventDefault();
+                        submitHub();
+                      }
+                    }}
+                  />
+                </>
+              )}
             </>
           ) : (
             <>
@@ -211,6 +302,18 @@ export default function PendingActionModal({
               <button type="button" className="btn" disabled={sending} onClick={() => void run(() => onApprove?.(item, "always"))}>总是允许</button>
               <button type="button" className="btn danger" disabled={sending} onClick={() => void run(() => onDeny?.(item))}>拒绝</button>
             </>
+          ) : isHub ? (
+            /* hub 路径：批次的分页器已自带「提交全部」；这里只留整卡跳过与放弃，
+               避免与分页器重复一个提交入口（InteractionCard 同样只在单题时给按钮）。 */
+            <>
+              {hubQuestions.length > 1 ? null : (
+                <button type="button" className="btn primary" disabled={sending || expired || !answer.trim()} onClick={submitHub}>
+                  {sending ? "…" : (expired ? "已超时" : "提交回答")}
+                </button>
+              )}
+              <button type="button" className="btn" disabled={sending || expired} onClick={() => void run(() => onSettleInteraction?.(hubItem, { skip: true }))}>跳过（按专业判断继续）</button>
+              <button type="button" className="btn danger" disabled={sending} onClick={() => void run(() => onSettleInteraction?.(hubItem, { skip: true }))}>放弃本次</button>
+            </>
           ) : (
             <>
               <button type="button" className="btn primary" disabled={sending || expired || !answer.trim()} onClick={submitAnswer}>
@@ -222,6 +325,7 @@ export default function PendingActionModal({
           )}
         </div>
       </div>
-    </div>
+      </div>
+    </OverlayPortal>
   );
 }

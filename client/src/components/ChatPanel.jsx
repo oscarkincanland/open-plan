@@ -5484,6 +5484,13 @@ case "runtime_connecting":
     () => (interactionHub ? interactionReceipts.slice(-3) : []),
     [interactionHub, interactionReceipts],
   );
+  // 2026-11-24-005：弹窗与消息流只由一方展示同一待处理交互，避免两份独立题号/草稿。
+  // hub 开启时待答项从 interactions 列表来（ask_user 事件不再插旧 ask 块）。
+  const pendingModalInteraction = useMemo(
+    () => (interactionHub ? (interactionCards[0] || null) : null),
+    [interactionHub, interactionCards],
+  );
+  const pendingModalInteractionId = String(pendingModalInteraction?.interactionId || "");
   // 新审批到达时只在用户本来就跟在底部时自动定位，避免把正在回看历史的用户拽走。
   const locatedApprovalRef = useRef("");
   useEffect(() => {
@@ -5832,10 +5839,13 @@ case "runtime_connecting":
               </React.Fragment>
             );
            }); })()}
-          {/* 人机协作中枢：未决交互卡常驻折叠体外（ADR 0014），已决交互收一行回执。开关关闭时不渲染、不占位。 */}
+          {/* 人机协作中枢：未决交互卡常驻折叠体外（ADR 0014），已决交互收一行回执。开关关闭时不渲染、不占位。
+              2026-11-24-005：弹窗已展示当前待处理交互时，消息流不再重复渲染同一张卡——
+              两份分页器各有独立题号与草稿，用户点到隐藏那份会看起来"点了没反应"。 */}
           {interactionHub && (interactionCards.length > 0 || interactionReceiptViews.length > 0) && (
             <div className="interaction-card-list" aria-label="人机协作交互">
               {interactionCards.map((item) => (
+                item.interactionId === pendingModalInteractionId ? null : (
                 <InteractionCard
                   key={item.interactionId}
                   interaction={item}
@@ -5844,6 +5854,7 @@ case "runtime_connecting":
                   onAssume={assumeHubInteraction}
                   onOpenFile={onOpenFile}
                 />
+                )
               ))}
               {interactionReceiptViews.map((item) => (
                 <InteractionCard
@@ -5969,9 +5980,15 @@ case "runtime_connecting":
           <PendingActionModal
             approval={pendingApprovalRef}
             ask={pendingAsk}
+            // 2026-11-24-005：hub 开启时 ask_user 事件不再插旧 ask 块，待答项只能从
+            // interactions 列表来。不接这个口子，批次卡就埋在消息流里要滚动找
+            // （用户反馈「很容易看不到」）。取优先级最高的活动交互。
+            interaction={pendingModalInteraction}
             now={Date.now()}
             // 注意：不传 `busy`。它在等待审批期间恒为 true（Agent 正在跑），
             // 会把这弹窗的三个按钮永久禁用（用户实测「允许一次是灰的、点不动」）。
+            // 弹窗自带发送态防重复点击。
+            onSettleInteraction={settleHubInteraction}
             // 弹窗自带发送态防重复点击。
             onApprove={async (block, decision) => {
               // 走 api.js 通道（2026-11-23-001）：组件不再自己拼 URL，架构边界棘轮不涨。

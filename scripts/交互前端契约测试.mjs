@@ -295,6 +295,35 @@ test("弹窗结算后自动收起：approval/ask 变空即不渲染", () => {
   assert.match(src, /if \(!visible\) return null/, "结算后必须返回 null（自动收起，不留空壳）");
 });
 
+/* 2026-11-24-005：hub 路径的待处理交互必须覆盖对话栏，不能只埋在消息流里
+   （用户反馈「很容易看不到」——实测批次卡在 chat-body 滚动区内 top=603，需滚动才可见）。 */
+test("hub 待处理交互走覆盖对话栏的弹窗，并复用题内分页器", () => {
+  const src = read(modalPath);
+  assert.match(src, /interaction = null/, "弹窗需接受 hub 交互");
+  assert.match(src, /interactionQuestions\(hubItem\)/, "需按 hub 交互归一化题目");
+  assert.match(src, /<问题分页器/, "批次必须在弹窗内复用分页器");
+  assert.match(src, /onSettleInteraction/, "结算回调由 ChatPanel 注入，弹窗不自拼接口");
+  const styles = read("client/src/styles.css");
+  const mask = styles.slice(styles.indexOf(".pending-modal-mask {"), styles.indexOf(".pending-modal-mask {") + 300);
+  assert.match(mask, /position:\s*fixed/, "遮罩必须 fixed 才能覆盖对话栏");
+  assert.match(mask, /inset:\s*0/, "遮罩必须铺满对话栏");
+});
+
+test("ChatPanel 把活动交互接进弹窗（hub 开启时）", () => {
+  const chat = read(chatPath);
+  assert.match(chat, /interaction=\{pendingModalInteraction\}/, "未接 hub 交互，批次卡会埋在消息流里");
+  assert.match(chat, /onSettleInteraction=\{settleHubInteraction\}/, "缺结算回调，弹窗提交无处去");
+});
+
+test("弹窗与消息流不重复渲染同一交互（避免两份独立题号/草稿）", () => {
+  const chat = read(chatPath);
+  assert.match(chat, /pendingModalInteractionId/, "缺少「当前弹窗展示的交互」标识");
+  assert.match(chat, /item\.interactionId === pendingModalInteractionId \? null/, "消息流未跳过弹窗已展示的那条");
+  // 弹窗消失后卡片应自动回来：跳过的判定只依赖该 id，不引入额外常驻状态。
+  assert.match(chat, /interactionHub \? \(interactionCards\[0\] \|\| null\) : null/, "弹窗数据源应取活动交互首项");
+});
+
+
 test("回答超过时限自动放弃：Esc 需二次确认（防误触把阻塞动作当已处理）", () => {
   const src = read(modalPath);
   assert.match(src, /confirmLeave/, "Esc 必须有二次确认");
