@@ -218,6 +218,7 @@
     "test:structured-fold": "node scripts/结构化回复折叠回归测试.mjs",
     "test:session-convergence": "node scripts/会话收敛与流水线状态测试.mjs",
     "test:ask-timeout": "node scripts/ask超时与跳过测试.mjs",
+    "test:ask-batch": "node scripts/问答批次测试.mjs",
     "test:background-jobs": "node scripts/后台任务测试.mjs",
     "test:background-notice": "node scripts/后台任务通知测试.mjs",
     "test:bash-locks": "node scripts/bash写锁测试.mjs",

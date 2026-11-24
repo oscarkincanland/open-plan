@@ -1,8 +1,12 @@
 import React, { useEffect, useMemo, useState } from "react";
 import Icon from "../Icon.jsx";
+import 问题分页器 from "./问题分页器.jsx";
 import {
   KIND_ICONS,
+  batchDraftValues,
+  batchSummary,
   countdownText,
+  interactionQuestions,
   isActiveInteraction,
   kindLabel,
   normalizeInteraction,
@@ -35,6 +39,10 @@ export default function InteractionCard({
   const [now, setNow] = useState(() => Date.now());
   const [editingAssumption, setEditingAssumption] = useState(false);
   const [assumptionDraft, setAssumptionDraft] = useState(String(item.assumption || ""));
+  // 2026-11-24-005：批量追问草稿（键 = 题目 id）；单问走原路，不读这里。
+  const [batchDraft, setBatchDraft] = useState({});
+  const questions = useMemo(() => interactionQuestions(item), [item]);
+  const isBatch = questions.length > 1;
 
   const active = isActiveInteraction(item);
   const countdown = countdownText(item, now);
@@ -137,6 +145,26 @@ export default function InteractionCard({
     void runSettle({ answer, values });
   };
 
+  /**
+   * 批量提交（2026-11-24-005）：走既有 `values` 通道（键 = 题目 id），
+   * 服务端 index.mjs:5203-5208 已有「values → key: value 文本」序列化，零新增格式化。
+   * 全部留空 = 整卡跳过，与既有 skip 语义一致（不产生空 values 被 400 拒绝）。
+   */
+  const submitBatch = () => {
+    if (!isBatch) return;
+    const values = batchDraftValues(questions, batchDraft);
+    const summary = batchSummary(questions, values);
+    if (!summary.answered) {
+      void runSettle({ skip: true });
+      return;
+    }
+    void runSettle({ values });
+  };
+
+  const updateBatchAnswer = (id, entry) => {
+    setBatchDraft((previous) => ({ ...previous, [id]: entry }));
+  };
+
   return (
     <div className={`interaction-card kind-${item.kind || "clarify"}`} data-interaction-id={item.interactionId} tabIndex={-1}>
       <div className="interaction-card-head">
@@ -145,7 +173,7 @@ export default function InteractionCard({
         {item.owner?.kind === "subagent" && <span className="interaction-owner">来自子代理</span>}
         {countdown && <span className="interaction-card-countdown" role="timer">{countdown}</span>}
       </div>
-      <div className="interaction-card-question">{questionText(item)}</div>
+      {!isBatch && <div className="interaction-card-question">{questionText(item)}</div>}
 
       {item.kind === "review" && item.previewFile && (
         <div className="interaction-card-preview">
@@ -160,6 +188,16 @@ export default function InteractionCard({
         <div className="interaction-card-approval-note" role="note">
           审批保留独立安全语义（允许一次 / 总是允许 / 拒绝），请在输入栏上方的审批入口处理；自动批准不会覆盖显式拒绝。
         </div>
+      ) : isBatch ? (
+        <问题分页器
+          questions={questions}
+          draft={batchDraft}
+          onChange={updateBatchAnswer}
+          onSubmit={submitBatch}
+          busy={busy}
+          sending={sending}
+          error={error}
+        />
       ) : fields.length ? (
         <div className="interaction-card-form">
           {fields.map((field) => (
@@ -255,7 +293,7 @@ export default function InteractionCard({
         </div>
       )}
 
-      {!isApproval && (
+      {!isApproval && !isBatch && (
         <div className="interaction-card-actions">
           {fields.length ? (
             <button type="button" className="btn primary" disabled={sending || busy} onClick={submitForm}>{sending ? "…" : "提交"}</button>

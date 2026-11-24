@@ -194,7 +194,7 @@ Office 文档、AI Agent 协作、对话流、知识库、地图/GIS、模板库
 - 技能策略：每轮注入当前可用技能目录（workspace/project 优先，按预算截断），模型按任务与 description 判断是否 `skills_read`；目录被截断或不确定时用 `skills_search`，不再按简单/复杂任务硬性禁用。技能草稿只写工作区 `.oaw/skill-drafts`，安装到技能库必须由用户确认；运行宪法（L0）内置只读，工作区 `AGENTS.md`（L1）只加载一次，记忆（L2）不重复规则。
 - 技能目录质量：frontmatter 支持 `description: >`/`|` 块标量；所有本地技能的名称与描述必须完整出现在 `/api/skills` 与每轮目录注入中（预算不足时截断描述而不是删除条目）。
 - 技能策略只有“开/关”两档：开启时每轮注入目录，由模型按任务与 description 自行判断是否 `skills_read`/`skills_search`；关闭时不注入目录（显式 `@技能` 仍可预检）；旧值 `auto/always` 读取映射为开。
-- 技能依赖：技能必须用 `requires` 声明运行时/包/平台/网络需求；缺失时返回 `ready/degraded/blocked` 与可执行替代方案；未获用户确认不得执行任何安装命令；确认后只允许安装到当前工作区 `.oaw/skill-deps/`。
+- 技能依赖：技能必须用 `requires` 声明运行时/包/平台/网络需求；缺失时返回 `ready/degraded/blocked` 与可执行替代方案；未获用户确认不得执行任何安装命令；确认后只允许安装到当前工作区 `.oaw/skill-deps/`。本机解释器与包已满足声明时可复用、不下载；依赖就绪时模型必须使用预检给出的解释器执行技能脚本。
 - 技能搜索：自然语言查询（含中文别名）必须命中并返回命中理由；同一 Run 搜索次数受限，无命中时直接执行主任务，不换词反复空搜。
 - 结构化工作流：服务端注册表声明依赖，启动前 preflight 校验，缺失依赖可解释拦截。
 - 支持创建/编辑/删除自定义 Agent，配置持久化。
@@ -210,6 +210,7 @@ Office 文档、AI Agent 协作、对话流、知识库、地图/GIS、模板库
 - 中文自然语言查询（`PPT 演示`、`生成PPT`、`幻灯片` 等 17 个查询）≥14 个有合理 top3 且带命中理由。
 - `/api/skills` 返回 `requires/depsStatus/aliases/descriptionComplete` 等字段；`skills_read` 不因字符截断丢失技能步骤（≤64KB 全文返回，更大返回目录 + 分段提示）。
 - 未获用户确认时 Run 内安装命令 = 0；确认后只安装到 `office-workspace/.oaw/skill-deps/`，manifest 与锁文件生成。
+- 本机已满足声明时安装为 0 下载（manifest `installStatus=reused`）；`skills_read`/`@技能` 给出的解释器路径与该轮 bash 实际使用的解释器一致；包存在性按 pip 分发名与 `>=` 下限判断，不因 import 名不同误报缺失。
 - 技能依赖状态 ready/degraded/blocked 三态可解释；blocked 时给出替代方案且不自动安装。
 - workspace 级技能热更新后缓存正确失效，无需重启。
 - 自定义 Agent 重启后仍在；工作流依赖校验有测试。
@@ -578,7 +579,7 @@ Office 文档、AI Agent 协作、对话流、知识库、地图/GIS、模板库
 | 需求 | 主要落点 | 主要验证 |
 |---|---|---|
 | R1 文档办公 | `client/src/components/DocViewer.jsx`、`DocxViewer.jsx`、`PptxViewer.jsx`、`ExcelGrid.jsx`、`server/文档引擎.mjs` | `test:doc-engine`、`test:preview-identity`、`npm run verify` |
-| R2 Agent 协作 | `server/agent.mjs`、`server/团队编排器.mjs`、`server/Pi运行时管理.mjs`、`server/交互中枢.mjs`、`client/src/components/ChatPanel.jsx`、`client/src/components/交互/*`、`TeamPanel.jsx`、`client/src/团队投影.js` | `test:capability-contract`、`test:team`、`test:team-panel`、`test:pi-config`、`test:abort-drain`、`test:interaction-hub`、`test:ava-question` |
+| R2 Agent 协作 | `server/agent.mjs`、`server/问答批次.mjs`、`server/团队编排器.mjs`、`server/Pi运行时管理.mjs`、`server/交互中枢.mjs`、`client/src/components/ChatPanel.jsx`、`client/src/components/交互/*`、`TeamPanel.jsx`、`client/src/团队投影.js` | `test:capability-contract`、`test:team`、`test:team-panel`、`test:pi-config`、`test:abort-drain`、`test:interaction-hub`、`test:ask-batch`、`test:ava-question` |
 | R3 对话流/运行 | `client/src/运行展示投影.js`、`ChatPanel.jsx`、`server/runs.mjs` | `test:chat-flow`、`test:conclusion`、`test:run-trace` |
 | R4 上下文引用 | `server/context.mjs`、`client/src/引用标记.js`、`client/src/components/输入区/*`、`client/src/App.jsx` | `test:main-flow`、`test:composer-refs`、`test:ref-parser`、`npm run verify` |
 | R5 会话管理 | `server/index.mjs` 会话路由、`SessionSidebar.jsx` | `test:startup`、`test:interaction-owner` |

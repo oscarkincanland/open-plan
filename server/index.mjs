@@ -10,6 +10,7 @@ import { listSkillCatalog } from "./技能目录.mjs";
 import { parseRequires, probeSkillDeps } from "./技能依赖.mjs";
 import { startSkillDepsInstall, cancelSkillDepsInstall, skillInstallJob, uninstallSkillDeps } from "./技能安装.mjs";
 import { listActiveInteractions, getInteraction, settleInteraction, assumeInteraction, expireInteraction, expireStaleInteractions, migrateLegacyAsks } from "./交互中枢.mjs";
+import { fitAnswerBudget } from "./问答批次.mjs";
 import { teamMetricsSnapshot } from "./团队指标.mjs";
 import { ACTIVE_SESSION_STATUSES, archiveHeaderPatch, shouldIncludeArchived, sortArchivedSessions } from "./会话归档.mjs";
 import { initializeWorkspace } from "./工作区初始化.mjs";
@@ -5159,13 +5160,21 @@ app.post("/api/interactions/:id/settle", (req, res) => {
   if (skip === true) {
     result = 执行句柄.跳过问答(client, { thread: record.threadId });
   } else {
-    if (!answerText && values && typeof values === "object") {
+    // 批次答案只走 values（question id 作键）→ 既有序列化；answer 优先的旧语义保持不变。
+    const fromValues = !answerText && values && typeof values === "object";
+    if (fromValues) {
       answerText = Object.entries(values)
         .map(([key, value]) => `${key}: ${Array.isArray(value) ? value.join("、") : value ?? ""}`)
         .join("\n")
         .trim();
     }
     if (!answerText) return res.status(400).json({ error: "answer or values required" });
+    // 2026-11-24-005：执行句柄会对答案做 2000 字硬截断且静默；批量答案先按题均分主动截断并注明。
+    // 只对 values 路径生效——answer 旧路径保持原样，避免重建文本改变既有行为。
+    const batchQuestions = Array.isArray(record.payload?.questions) ? record.payload.questions : [];
+    if (fromValues && batchQuestions.length > 1) {
+      answerText = fitAnswerBudget(answerText, values, batchQuestions).text;
+    }
     result = 执行句柄.响应交互(client, answerText, { thread: record.threadId });
   }
   if (!result?.ok) {

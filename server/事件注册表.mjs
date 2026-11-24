@@ -112,7 +112,9 @@ const REGISTRY = [
   { type: "pipeline_finished", lifecycle: true, persist: true, note: "编辑流水线结束（交付产物/回环/失败终态）" },
 
   // ---- 审批 / 提问 ----
-  { type: "ask_user", lifecycle: true, runEvent: true, persist: true, note: "向用户提问", schema: { required: ["askId", "question"], types: { askId: "string", question: "string", options: "array" } } },
+  // 2026-11-24-005：questions 为批量追问的可选附加字段（1–5 题）；question 仍是首题问句，
+  // 保持 required 不变以兼容旧回放与运行展示投影。
+  { type: "ask_user", lifecycle: true, runEvent: true, persist: true, note: "向用户提问（question=首题；questions=批量题目）", schema: { required: ["askId", "question"], types: { askId: "string", question: "string", options: "array", questions: "array", intent: "string", assumption: "string", waitMs: "number", expiresAt: "string" } } },
   { type: "tool_approval_request", lifecycle: true, persist: true, note: "工具审批请求", schema: { required: ["id", "tool"], types: { id: "string", tool: "string", action: "string" } } },
   { type: "interaction_owner_changed", lifecycle: true, persist: true, note: "交互归属变更（Qoder P1-4 子代理接管，默认关）", schema: { required: ["owner"], types: { owner: "object", status: "string" } } },
   { type: "tool_approval_resolved", lifecycle: true, persist: true, note: "工具审批结果" },

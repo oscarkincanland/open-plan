@@ -14700,6 +14700,36 @@ button.run-result-chip:hover { border-color: var(--accent); color: var(--accent)
 .interaction-card-assumption { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
 .interaction-card-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
 .interaction-card-skip { color: var(--muted); }
+/* ===== 批量追问：题内分页器（2026-11-24-005，方案 docs/plans/2026-11-24-005 §4.5） =====
+   一批 1–5 题在同一张卡内逐题翻页；「第 n/N 题」与 Dock 的跨交互「第 n/m 个」区分措辞。
+   控件复用 .interaction-field-options / .interaction-card-input，不新增表单外观。 */
+.interaction-pager { display: flex; flex-direction: column; gap: 8px; margin-top: 4px; }
+.interaction-pager-head { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; font-size: 12px; color: var(--muted); }
+.interaction-pager-index { font-variant-numeric: tabular-nums; }
+.interaction-pager-header { color: var(--text); font-weight: 600; }
+.interaction-pager-dots { display: inline-flex; align-items: center; gap: 4px; margin-left: auto; }
+.interaction-pager-dot { width: 5px; height: 5px; border-radius: 50%; background: var(--border); }
+.interaction-pager-dot.active { background: var(--warning); }
+.interaction-pager-question { font-size: 14px; color: var(--text); line-height: 1.55; overflow-wrap: anywhere; }
+.interaction-pager-options { flex-direction: column; align-items: stretch; gap: 6px; }
+.interaction-pager-option {
+  display: flex;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  cursor: pointer;
+}
+.interaction-pager-option:hover { border-color: var(--warning); }
+.interaction-pager-option input { margin-top: 2px; }
+.interaction-pager-option-label { font-size: 14px; color: var(--text); }
+.interaction-pager-option-desc { flex: 1 1 100%; font-size: 12px; color: var(--muted); line-height: 1.5; }
+.interaction-pager-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 2px; }
+.interaction-pager-actions .btn.primary { margin-left: auto; display: inline-flex; align-items: center; gap: 4px; }
+.interaction-pager-skip { color: var(--muted); }
+.interaction-pager-hint { font-size: 12px; color: var(--muted); line-height: 1.5; }
 .interaction-receipt {
   display: flex;
   align-items: center;

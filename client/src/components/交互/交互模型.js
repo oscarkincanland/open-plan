@@ -119,6 +119,8 @@ export function normalizeInteraction(input) {
     threadId: source.threadId ? String(source.threadId) : "",
     question: text(payload.question ?? source.question),
     options: list(payload.options ?? source.options).map(String),
+    // 2026-11-24-005：批量题目原样带出（形状由 interactionQuestions 归一化）。
+    questions: list(payload.questions ?? source.questions),
     fields,
     previewFile: String(payload.previewFile || source.previewFile || ""),
     assumption: String(source.assumption || ""),
@@ -163,6 +165,7 @@ export function dedupeInteractions(items) {
       ...next,
       question: next.question || existing.question,
       options: next.options.length ? next.options : existing.options,
+      questions: next.questions.length ? next.questions : existing.questions,
       fields: next.fields.length ? next.fields : existing.fields,
       previewFile: next.previewFile || existing.previewFile,
       assumption: next.assumption || existing.assumption,
@@ -279,6 +282,12 @@ export function receiptText(interaction) {
       ? ""
       : text(interaction?.answer);
   if (reason === "expired") return "已超时（未继续）";
+  // 批量：回执按题数结算，不把整段序列化文本塞进一行（2026-11-24-005）。
+  const questions = interactionQuestions(interaction);
+  if (questions.length > 1) {
+    const summary = batchSummary(questions, interaction?.values);
+    return `${label}：${summary.answered}/${summary.total} 题已答`;
+  }
   return detail ? `${label}：${detail}` : label;
 }
 
@@ -289,4 +298,101 @@ export function dockSummary(interactions, limit = DOCK_LIMIT) {
     items: items.slice(0, Math.max(0, Number(limit) || DOCK_LIMIT)),
     total: items.length,
   };
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// 批量追问（2026-11-24-005，方案 docs/plans/2026-11-24-005 §4.5 / §8）
+//
+// 纯函数放这里而不是组件里：仓库无 DOM 测试环境（no jsdom/playwright），
+// 只有纯函数才能在 node 里被真实断言；组件侧只留源码契约 + ui-smoke。
+// ─────────────────────────────────────────────────────────────────────────────
+
+/** 一批最多几题（与服务端 ASK_BATCH_MAX 一致）。 */
+export const ASK_BATCH_MAX = 5;
+
+/** 把 payload.questions 归一化成题目数组；旧回放（只有 question）合成单元素数组。 */
+export function interactionQuestions(interaction) {
+  const raw = list(interaction?.questions ?? interaction?.payload?.questions);
+  const questions = raw.map((item, index) => {
+    const source = item && typeof item === "object" ? item : {};
+    const id = String(source.id || `q${index + 1}`);
+    const options = list(source.options).map((option) => (typeof option === "string"
+      ? { label: option, description: "" }
+      : {
+        label: String(option?.label ?? ""),
+        description: String(option?.description ?? ""),
+      })).filter((option) => option.label);
+    return {
+      id,
+      question: text(source.question),
+      header: text(source.header),
+      options,
+      multiSelect: Boolean(source.multiSelect),
+    };
+  }).filter((item) => item.question);
+  if (questions.length > 1) return questions;
+  // 单题：统一走「单元素批次」，让旧卡片与分页器共用同一份数据形状。
+  const single = text(interaction?.question);
+  if (questions.length === 1) return questions;
+  if (!single) return []; // 首帧：interaction_open 不带 payload，卡片应显示「正在加载题目…」
+  return [{
+    id: "q1",
+    question: single,
+    header: "",
+    options: list(interaction?.options).map((option) => ({ label: String(option), description: "" })),
+    multiSelect: false,
+  }];
+}
+
+/** 题内分页标签：用「题」不用「个」，与 Dock 的跨交互「第 n/m 个」区分。 */
+export function pageLabel(index, total) {
+  const count = Math.max(1, Number(total) || 1);
+  const current = Math.min(Math.max(0, Number(index) || 0), count - 1);
+  return `第 ${current + 1}/${count} 题`;
+}
+
+/** 分页主按钮文案。 */
+export function pageActionLabel(index, total) {
+  const count = Math.max(1, Number(total) || 1);
+  const current = Math.min(Math.max(0, Number(index) || 0), count - 1);
+  return current + 1 >= count ? "提交全部" : "下一个";
+}
+
+/**
+ * 草稿 → 结算 values（键 = 题目 id）。
+ *
+ * 与服务端既有序列化对齐（index.mjs:5203-5208：`key: value`，数组用「、」连接）。
+ * **留空 = 跳过 = 缺键**：`selected: []` 无法区分「多选没选 / 文本没填 / 主动跳过」。
+ */
+export function batchDraftValues(questions = [], draft = {}) {
+  const values = {};
+  const source = draft && typeof draft === "object" ? draft : {};
+  for (const question of list(questions)) {
+    const id = String(question?.id || "");
+    if (!id) continue;
+    const entry = source[id];
+    if (!entry || typeof entry !== "object") continue;
+    const custom = text(entry.custom);
+    const selected = list(entry.selected).map((item) => text(item)).filter(Boolean);
+    if (custom) {
+      values[id] = question.multiSelect && selected.length ? [...selected, custom] : custom;
+      continue;
+    }
+    if (!selected.length) continue;
+    values[id] = question.multiSelect ? selected : selected[0];
+  }
+  return values;
+}
+
+/** 作答统计：回执「3 题中 2 题已答」用。 */
+export function batchSummary(questions = [], values = {}) {
+  const items = list(questions).filter((item) => item && item.id);
+  const map = values && typeof values === "object" ? values : {};
+  const answered = items.filter((item) => Object.prototype.hasOwnProperty.call(map, String(item.id))).length;
+  return { total: items.length, answered, skipped: items.length - answered };
+}
+
+/** 是否还有任何一题作答（全空时走整卡跳过语义）。 */
+export function hasAnyBatchAnswer(questions = [], draft = {}) {
+  return Object.keys(batchDraftValues(questions, draft)).length > 0;
 }

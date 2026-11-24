@@ -62,6 +62,8 @@ import { persistPlanFromTodo } from "./计划文件.mjs";
 import { renderErrorCodeTable } from "./错误码表.mjs";
 // 2026-11-24-001 A：后台任务完成后回注模型（中文 + [系统提醒] 前缀，防漏成用户气泡）。
 import { buildBackgroundNotice, shouldInjectNotice, MAX_NOTICES_PER_RUN } from "./后台通知.mjs";
+// 2026-11-24-005：批量追问纯函数（归一化/校验/答案组装/长度预算），独立成模块以便直接单测。
+import { ASK_BATCH_MAX, normalizeAskItems, describeWarnings, ASK_BATCH_CODES } from "./问答批次.mjs";
 
 /** OfficeCLI 工具约束（O-28）：Work/Review 两处 prompt 共用同一常量，避免措辞分叉。 */
 const OFFICE_TOOL_RULE = "- ALWAYS operate on office documents through the `officecli` tool — it resolves file names relative to the current workspace and runs on Windows natively. NEVER try to run `officecli` via the bash tool.";
@@ -1548,7 +1550,7 @@ class AgentManager extends EventEmitter {
               "- **知识库（kb）**: 本地知识库索引了多个 Markdown 根目录（如 柬埔寨公交项目/义乌物流专题资料/_knowledge_base）。可用 kb_search 搜索、kb_read 读取全文。用户引用格式 `@知识库[路径@根目录名]`——例如 `@知识库[OD出行分析报告_完整版.md@柬埔寨公交项目]`，分析知识库内容时优先调用这两个工具，不要靠猜测。",
               "- **地图（GIS，仅 Work）**: 地图项目位于 `当前工作区/maps/{project}/`（当前任务指定 `mapProject` 时一律使用任务项目；缺省才回退 zhejiang-map 浙江省交通地图，含高速公路/国省道/农村公路/收费站/枢纽/市县边界图层，矢量瓦片 + MapLibre 渲染）。生成/修改地图数据时按“草稿层 → 用户确认 → 固化”流程：用 map_draft_layer 生成点/线/面草稿（只写 agent/drafts，不落正式库、免审批），把草稿 id 与摘要告诉用户，请用户在地图面板确认；用户明确要求固化/保存正式图层时，用 map_fixate_layer（需审批）。用 map_read 查看项目状态与图层清单；用 map_edit 修改正式图层样式（需审批）。**不要用 write/edit 直接改 style.json / map.config.json / layers/*.geojson 或 agent/drafts/*.json**——那会绕过锁定、审批、备份、操作日志与瓦片重建；也不要用 bash 重建瓦片，地图工具会处理。底图源：gaode/osm/carto/esri 等运行时配置。",
               "- **地图分析**: 用户说“在义乌生成热力图/等时圈”、要求 OD 期望线或公交分析时，优先使用 map_analyze；结果作为草稿层呈现，没有真实数据时必须明确标注演示数据，固化后仍保留演示标记。",
-              "- **主动询问（提问预算，2026-11-08）**: 只在“关键信息缺失、不猜会做错”时调用 ask_user：文档类型/产物格式/必须包含的数据/覆盖范围。**禁止提问**：是否继续、下一步、是否写回、是否满意等收尾确认；篇幅、受众、风格、章节顺序等非阻塞项——一律给默认假设并在结果中注明。每次只问一张卡、一个最阻塞的问题；提问必须带 `assumption`（默认怎么做）。高风险不可逆动作才用 `intent=confirm`；澄清/预览用默认 clarify/review。只缺 1 项时按默认值继续。",
+              "- **主动询问（提问预算，2026-11-24 批量版）**: 只在“关键信息缺失、不猜会做错”时调用 ask_user。**先查后问**：能通过读文件、grep、看配置查到的（代码在哪、现在怎么实现、字段叫什么）一律自己查，不得拿来问用户；只有**属于用户的选择**才问——文档类型/产物格式/必须包含的数据/覆盖范围/方案取舍。**禁止提问**：是否继续、下一步、是否写回、是否满意等收尾确认；篇幅、受众、风格、章节顺序等非阻塞项——一律给默认假设并在结果中注明。只缺 1 项时按默认值继续，不要为“确认一下”提问。**批量**：确实有多项相互独立的关键缺失时，用 `questions` 一次问掉（1–5 题，同一张卡逐题翻页），不要拆成多轮阻塞等待；每题把推荐项放第一个并在 label 末尾写「（推荐）」，用 description 一句话说清代价或影响。整批共用一条 `assumption`（默认怎么做），clarify/review 超时后按它继续。高风险不可逆动作才用 `intent=confirm`（超时不自动继续）；澄清/预览用默认 clarify/review；多题仅对 clarify 生效。",
               "- **模板优先（重要）**: 用户要求写工可/可研/规划/汇报/交评/预可/选址/物流园区/年度报告等交通规划文体时，先用 read 读取 `" + PROJECT_DIR + "/templates/traffic-material/` 下对应模板（14 个），按其章节骨架、必备图表与格式规则写作；不要凭记忆自造结构。注意模板在项目目录而不在当前工作区，必须用这个绝对路径。",
               "- **改文档先读后改**: 修改既有 Office 文档时，先 `officecli view <file> text|outline` 确认内容，再 `get` 取真实路径，最后 `set/add`；禁止直接 set 未知路径。",
               "- **一次成稿（2026-11-08）**: 写作默认一次成稿：直接写完整 Markdown 正文 → 直通排版 → 预览即终稿；不需要独立“大纲确认/草稿确认”轮。只有用户明确要求先看大纲，或预计超过 8000 字时，才在正文前附可选大纲。生成草稿后用 ask_user 传 `previewFile` 让用户直接预览，不再为“是否继续写”提问。",
@@ -5488,9 +5490,22 @@ execute: async (_toolCallId, params, signal) => {
       name: "ask_user",
       label: "询问用户",
       description:
-        "当且仅当关键信息缺失、不猜会做错时，向用户提出一个具体问题并等待回答。提问预算（2026-11-08）：① 禁止问“是否继续/下一步/是否写回”这类收尾确认——直接执行默认动作；② 篇幅、受众、风格、章节顺序不提问，给默认假设并在结果中标注；③ 必须随提问给出 assumption（默认怎么做），clarify/review 超时后按 assumption 继续；④ 高风险不可逆动作才用 intent=confirm（超时不自动继续）。每次只问一个最关键的、阻塞后续工作的问题，可提供快捷选项。用户回答后继续执行。",
+        "当且仅当关键信息缺失、不猜会做错时，向用户提问并等待回答。提问预算（2026-11-24 批量版）：① **先查后问**——能通过读文件/grep/看配置查到的（代码在哪、现在怎么实现、字段叫什么）一律自己查，不得拿来问用户；只有属于用户的选择才问（产物形态、口径与受众、必须包含的数据、覆盖范围、方案取舍）。② 禁止问「是否继续/下一步/是否写回/是否满意」这类收尾确认——直接执行默认动作；篇幅、风格、章节顺序不提问，给默认假设并在结果中标注。③ 确实有多项相互独立的关键缺失时，用 questions 一次问掉（1–5 题，同一张卡逐题翻页），不要拆成多轮阻塞等待；推荐项放第一个并在 label 末尾写「（推荐）」，用 description 一句话说清代价。④ 必须随提问给出 assumption（整批共用），clarify/review 超时后按 assumption 继续；高风险不可逆动作才用 intent=confirm（超时不自动继续）。用户回答后继续执行。",
       parameters: Type.Object({
-        question: Type.String({ description: "向用户提出的问题（具体、聚焦、一次一个）" }),
+        question: Type.Optional(Type.String({ description: "单个问题（旧用法，与 questions 二选一；同时传时以 questions 为准）" })),
+        // 2026-11-24 批量追问（方案 docs/plans/2026-11-24-005）：1–5 题，卡片内逐题翻页。
+        questions: Type.Optional(Type.Array(Type.Object({
+          id: Type.String({ description: "稳定 id，答案里原样回传（同一调用内必须唯一）" }),
+          question: Type.String({ description: "具体问题" }),
+          header: Type.Optional(Type.String({ description: "短标题，如「输出形态」" })),
+          // 兼容两种传法：字符串数组 或 对象数组 {label, description}
+          options: Type.Optional(Type.Array(Type.Union([
+            Type.String({ description: "选项文本" }),
+            Type.Object({ label: Type.String(), description: Type.Optional(Type.String()) }),
+          ], { description: "快捷选项；推荐项放第一个并标注（推荐）" }))),
+          multiSelect: Type.Optional(Type.Boolean({ description: "是否可多选，默认 false" })),
+        }), { description: `1–${ASK_BATCH_MAX} 题；与 question 二选一` })),
+        // 2026-11-08 D0-7：交互语义 + 默认假设（计划 2026-11-08-001 §10）。
         // 2026-11-08 D0-7：交互语义 + 默认假设（计划 2026-11-08-001 §10）。
         intent: Type.Optional(Type.Union([
           Type.Literal("clarify"),
@@ -5530,16 +5545,36 @@ execute: async (_toolCallId, params, signal) => {
             details: { skipped: "after_memory_update" },
           };
         }
+        // 2026-11-24-005 批量追问：先归一化（单问退化成「长度 1 的批次」）。
+        // 校验失败一律返回**可读文本**而不是抛错——抛错会让模型当成工具失败后重试；
+        // 且此时尚未建交互，不会留下幽灵卡片（对抗审查阻断 6 的既有做法）。
+        const normalized = normalizeAskItems(params, { batchEnabled: RUNTIME_FLAGS.askBatch });
+        if (normalized.blocked) {
+          return {
+            content: [{ type: "text", text: describeWarnings(normalized.warnings, { max: ASK_BATCH_MAX }) }],
+            details: { code: normalized.warnings[0]?.code || ASK_BATCH_CODES.EMPTY },
+          };
+        }
+        const askItems = normalized.questions;
+        const primary = askItems[0];
+        const isBatch = askItems.length > 1;
+        // 多题仅对 clarify 生效：confirm/review 是单一高风险决策，拆成多题会稀释语义。
+        if (isBatch && (String(params.intent || "") === "confirm" || params.previewFile)) {
+          return {
+            content: [{ type: "text", text: "多题提问只支持 intent=clarify（补充信息）。confirm 高风险确认与 previewFile 草稿预览请一次只问一个问题。" }],
+            details: { code: "BATCH_UNSUPPORTED_INTENT" },
+          };
+        }
         // 单槽位保护（O-26）：同一会话同时只允许一个待回答问题。
         // 直接拒绝第二个，而不是覆盖第一个的 resolve（否则前者要挂满 30 分钟）。
         if (this.pendingAsks.has(clientId)) {
           return {
-            content: [{ type: "text", text: "已有一个待回答的问题：请等待用户回答后再提问（同一会话同时只能有一个问题）。" }],
+            content: [{ type: "text", text: "已有一个待回答的问题：请等待用户回答后再回答（同一会话同时只能有一批问题）。" }],
             isError: true,
           };
         }
-        // 归一化 options（对象 → 字符串）
-        const opts = (params.options || []).map((o) => (typeof o === "string" ? o : o.label || JSON.stringify(o)));
+        // 归一化 options（对象 → 字符串）；多题时首题的选项作为兼容字段。
+        const opts = (primary.options || []).map((label) => String(label || ""));
         // D0-7：默认假设。clarify/review 超时按 assumption 继续；confirm 不自动继续。
         const intent = ["clarify", "confirm", "review"].includes(String(params.intent || "")) ? String(params.intent) : "clarify";
         const assumption = String(params.assumption || "").trim().slice(0, 200)
@@ -5584,7 +5619,10 @@ execute: async (_toolCallId, params, signal) => {
             threadId: entry.threadId || "",
             runId: entry.activeRunId || null,
             payload: {
-              question: String(params.question || ""),
+              // 2026-11-24-005：questions 为批次题目；question/options 是兼容字段
+              // （交互模型.js:120 与 UI 摘要、回执、Dock 都读 question，缺了会打断 7 处消费点）。
+              ...(isBatch ? { questions: askItems } : {}),
+              question: String(primary.question || ""),
               options: opts,
               ...(fields.length ? { fields } : {}),
               ...(previewFile ? { previewFile } : {}),
@@ -5598,7 +5636,8 @@ execute: async (_toolCallId, params, signal) => {
             id: pendingAskId,
             clientId,
             runId: entry.activeRunId || null,
-            question: String(params.question || ""),
+            question: String(primary.question || ""),
+            ...(isBatch ? { questions: askItems } : {}),
             options: opts,
             ...(fields.length ? { fields } : {}),
             intent,
@@ -5621,7 +5660,7 @@ execute: async (_toolCallId, params, signal) => {
               resolve({
                 content: [{
                   type: "text",
-                  text: `(用户未在 ${waitMs >= 3_600_000 ? `${Math.round(waitMs / 3_600_000)} 小时` : `${Math.round(waitMs / 1000)} 秒`}内回答，已按假设继续：${assumption}。请在最终结果中如实注明该假设，便于用户核对或撤销。)`,
+                  text: `(用户未在 ${waitMs >= 3_600_000 ? `${Math.round(waitMs / 3_600_000)} 小时` : `${Math.round(waitMs / 1000)} 秒`}内回答${isBatch ? `（本批共 ${askItems.length} 题）` : ""}，已按假设继续：${assumption}。请在最终结果中如实注明该假设，便于用户核对或撤销。)`,
                 }],
               });
               return;
@@ -5664,11 +5703,14 @@ execute: async (_toolCallId, params, signal) => {
             resolve({ content: [{ type: "text", text: `用户回答：${answer}` }] });
           };
           this.pendingAsks.set(clientId, done);
-          const reviewConfirmation = entry.mode === "review" && /写回|原文|批注副本|确认/.test(String(params.question || ""));
+          const reviewConfirmation = entry.mode === "review" && /写回|原文|批注副本|确认/.test(String(primary.question || ""));
           entry.reviewAwaitingConfirmation = reviewConfirmation;
           const askPayload = {
             askId: pendingAskId,
-            question: params.question,
+            // 事件 schema（事件注册表.mjs:115）required 含 question：批次必须回填首题问句，
+            // 否则运行展示投影的「等待你回答 → 问句」为空、事件校验每批打一条告警。
+            question: primary.question,
+            ...(isBatch ? { questions: askItems } : {}),
             options: opts,
             ...(fields.length ? { fields } : {}),
             intent,

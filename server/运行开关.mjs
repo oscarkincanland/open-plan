@@ -155,6 +155,10 @@ function buildRuntimeFlags() {
   /** ask 默认假设的等待窗口（毫秒）。2026-11-23：默认 90 秒 → 24 小时（用户拍板「一直等待」）——
       正常场景等于无限等，24 小时无回答才按假设继续（防永久死锁兜底）；仅 askAssumption 开启时生效。 */
   askAssumeTimeoutMs: readPositiveInt("OAW_ASK_ASSUME_TIMEOUT_MS", 86_400_000),
+  /** 批量追问（2026-11-24，方案 docs/plans/2026-11-24-005）：一次 ask_user 可带 1–5 题，
+      卡片内逐题翻页、答完统一提交。默认按 2026-11-19 决策（新功能开关默认打开）开启；
+      关闭时多题返回可读文本要求单问，不静默丢弃。单问题径在任何取值下不变。 */
+  askBatch: readFlagDefault("OAW_ASK_BATCH", true),
   /** 技能依赖安装（2026-11-08 D1，默认关）：开启后允许用户在技能广场点击「安装依赖」
       写入 `<workspace>/.oaw/skill-deps/`；关闭时只读预检仍可用，安装/卸载接口返回 403。
       Agent 侧任何时候都不得自动安装。 */
@@ -427,6 +431,7 @@ export const USER_EDITABLE_FLAGS = Object.freeze([
   { key: "writingLeanContext", env: "OAW_WRITING_LEAN_CONTEXT", group: "高级", label: "写作精简上下文", description: "写作路由只注入写作类技能，目录预算 4KB" },
   { key: "writingBudget", env: "OAW_WRITING_BUDGET", group: "高级", label: "写作回合预算", description: "软 30 / 硬 60 回合，关闭每 6 轮进度播报" },
   { key: "askAssumption", env: "OAW_ASK_ASSUMPTION", group: "高级", label: "ask 默认假设", description: "澄清类提问超时后按模型假设继续（高风险 confirm 不受影响）" },
+  { key: "askBatch", env: "OAW_ASK_BATCH", group: "高级", label: "批量追问", description: "一次 ask 可带 1–5 题、卡片内逐题翻页；关闭后只允许单问" },
   { key: "officeFormat", env: "OAW_OFFICE_FORMAT", group: "高级", label: "Office 写作规范层", description: "模板路由/版式令牌/规则闸门（仅写作路由通电，ADR 0012）" },
   { key: "domainWorkflows", env: "OAW_DOMAIN_WORKFLOWS", group: "高级", label: "领域工作流", description: "声明式交通规划工作流注册表 + preflight 硬约束" },
   { key: "mapPack", env: "OAW_MAP_PACK", group: "高级", label: "地图项目打包导出", description: "zip 归档导出" },
@@ -547,6 +552,7 @@ export function runtimeFlagsSnapshot() {
     writingOneShot: RUNTIME_FLAGS.writingOneShot,
     writingLeanContext: RUNTIME_FLAGS.writingLeanContext,
     askAssumption: RUNTIME_FLAGS.askAssumption,
+    askBatch: RUNTIME_FLAGS.askBatch,
     writingBudget: RUNTIME_FLAGS.writingBudget,
     // 2026-11-09 专家团队按需触发
     teamSuggest: RUNTIME_FLAGS.teamSuggest,

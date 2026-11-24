@@ -207,6 +207,41 @@ test("Card：三形态 + 已决回执 + 必填校验", () => {
   assert.match(card, /kind === "confirm"[\s\S]*?跳过/, "confirm 不得提供假设跳过（安全约束）");
 });
 
+/* ===== 2026-11-24-005：批量追问（题内分页器）===== */
+console.log("\n▸ 批量追问（2026-11-24-005）");
+
+const pagerPath = "client/src/components/交互/问题分页器.jsx";
+
+test("分页器组件存在且复用既有控件/令牌，键盘不抢光标", () => {
+  assert.ok(exists(pagerPath), "问题分页器.jsx 不存在");
+  const pager = read(pagerPath);
+  assert.match(pager, /interaction-field-options/, "选项应复用既有表单控件样式");
+  assert.match(pager, /interaction-card-input/, "自定义输入应复用既有输入样式");
+  assert.match(pager, /pageLabel\(index, total\)/, "缺少「第 n/N 题」标签");
+  assert.match(pager, /pageActionLabel\(index, total\)/, "缺少翻页/提交按钮文案");
+  assert.match(pager, /tag === "input" \|\| tag === "textarea" \|\| tag === "select"/, "焦点在输入控件时必须让出方向键");
+  assert.match(pager, /isComposing/, "IME 组字期间 Enter 不得提交");
+});
+
+test("多题走分页器、单题走原路，批量时旧操作条不渲染", () => {
+  const card = read(cardPath);
+  assert.match(card, /const isBatch = questions\.length > 1;/, "缺少分流判定");
+  assert.match(card, /\) : isBatch \? \(/, "缺少分页器分支");
+  assert.match(card, /!isApproval && !isBatch && \(/, "批量时不得渲染旧操作条（防双提交）");
+  assert.match(card, /batchDraftValues\(questions, batchDraft\)/, "提交应走批量 values 组装");
+});
+
+test("分页器样式在人机协作中枢分节内且只用 14/12 字号档", () => {
+  const styles = read("client/src/styles.css");
+  const 中枢起 = styles.indexOf("/* ===== 人机协作中枢");
+  const 画布起 = styles.indexOf("/* ===== 创作画布", 中枢起);
+  assert.ok(中枢起 >= 0 && 画布起 > 中枢起, "缺少分节标记");
+  const slice = styles.slice(中枢起, 画布起);
+  assert.ok(slice.includes(".interaction-pager {"), "分页器样式必须落在中枢分节内（否则令牌守卫扫不到）");
+  assert.doesNotMatch(slice, /font-size: (10|11|13|16)px/, "字号只用 14/12 档");
+  assert.doesNotMatch(slice, /#[0-9a-fA-F]{3,8}\b/, "交互样式不得新增色值");
+});
+
 console.log("\n▶ 样式与脚本接线");
 
 test("styles.css 含交互坞/卡片样式且只用既有令牌", () => {
@@ -282,16 +317,28 @@ test("审批卡不残留：expire 同时处理 ask 与 approval，且失败/超�
   assert.match(approvalBlock, /onExpire\?\.\(block/, "审批结算后必须回调收起");
 });
 
-test("服务端两个分支都必须发结算事件（前端收不到就只能留着卡片）", () => {
+test("服务端结算契约：超时发事件；无法确认送达时不得假装成功（2026-11-23-002 v2）", () => {
   const policy = read("server/审批策略.mjs");
-  // 超时分支
+  // 超时分支仍须发结算事件
   const timeoutIdx = policy.indexOf("const timer = setTimeout(");
   const timeoutBlock = policy.slice(timeoutIdx, timeoutIdx + 900);
   assert.match(timeoutBlock, /tool_approval_resolved[\s\S]*?decision: "expired"/, "超时分支必须发 decision=expired 的结算事件");
-  // 恢复分支（服务重启后由持久化记录结算）
-  const recoverIdx = policy.indexOf("item.status = allow ? \"approved\" : \"rejected\"");
-  const recoverBlock = policy.slice(recoverIdx, recoverIdx + 700);
-  assert.match(recoverBlock, /tool_approval_resolved/, "恢复分支必须发结算事件");
+
+  // v2：磁盘有 pending 但本进程不持有 Promise 时，绝不能改状态、绝不能返回 ok:true。
+  // 旧实现会写 approved + 发结算事件 + return {ok:true,recovered:true}，
+  // 而 agent 端的 Promise 从未被唤醒 —— 用户看到「已批准」却无任何执行。
+  assert.match(policy, /APPROVAL_LOST/, "必须显式报告「无法确认送达」");
+  const lostIdx = policy.indexOf('code: "APPROVAL_LOST"');
+  assert.ok(lostIdx > 0, "必须返回 APPROVAL_LOST");
+  // 只截取该 return 语句本身（到分号为止），避免把相邻幂等分支的赋值算进来
+  const lostReturn = policy.slice(lostIdx, policy.indexOf(";", lostIdx) + 1);
+  assert.doesNotMatch(lostReturn, /item\.status\s*=/, "APPROVAL_LOST 返回前不得改写持久化状态");
+  assert.doesNotMatch(policy, /recovered:\s*true/, "不得再返回 recovered:true（假成功）");
+
+  // 幂等：已终态记录不得被重复提交覆盖（PRD「重复提交只生效一次」）
+  assert.match(policy, /via: "idempotent"/, "重复提交必须走幂等分支");
+  assert.match(policy, /via: "local"/, "本地持有必须可区分");
+
   // resolveToolApproval 没有 emit 作用域，需模块级发射器
   assert.match(policy, /approvalEmitter/, "必须有兜底发射器供 resolveToolApproval 使用");
   assert.match(policy, /registerApprovalEmitter\(emit\)/, "requireToolApproval 必须登记发射器");
