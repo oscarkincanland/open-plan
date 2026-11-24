@@ -590,7 +590,10 @@ export function 创建执行句柄(初始依赖 = {}) {
     const client = String(id || "");
     const thread = options.thread || "";
     const key = deps.agentKey(client, thread);
-    const result = 管理器().submitAnswer(key, String(answer ?? "").slice(0, 2000));
+    // 2026-11-24-005：批量追问的结构化答案（键 = 题目 id）随答案一起交给等待方，
+    // 由 ask_user 的结算回调写入交互记录；单问路径不传 values、行为不变。
+    const values = options.values && typeof options.values === "object" ? options.values : null;
+    const result = 管理器().submitAnswer(key, String(answer ?? "").slice(0, 2000), values);
     if (result?.ok) 通知("交互已响应", { key });
     return result;
   }

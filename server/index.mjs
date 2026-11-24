@@ -5060,7 +5060,11 @@ app.post("/api/agent/answer", (req, res) => {
   ).trim();
   if (!answerText) return res.status(400).json({ error: "client and answer required" });
   // P1-1：响应交互下沉到执行句柄（路由只做参数校验与响应封装）。
-  const result = 执行句柄.响应交互(client, answerText, { thread });
+  const result = 执行句柄.响应交互(client, answerText, {
+    thread,
+    // 2026-11-24-005：批量追问的 values 一并交给等待方（单问路径无 values，行为不变）。
+    ...(values && typeof values === "object" ? { values } : {}),
+  });
   if (!result.ok) return res.status(404).json({ error: "no pending question" });
   res.json(result);
 });
@@ -5175,7 +5179,10 @@ app.post("/api/interactions/:id/settle", (req, res) => {
     if (fromValues && batchQuestions.length > 1) {
       answerText = fitAnswerBudget(answerText, values, batchQuestions).text;
     }
-    result = 执行句柄.响应交互(client, answerText, { thread: record.threadId });
+    result = 执行句柄.响应交互(client, answerText, {
+      thread: record.threadId,
+      ...(fromValues ? { values } : {}),
+    });
   }
   if (!result?.ok) {
     // 409 = Agent 不再等待：90s 按假设超时 / 已在别处结算 / sidecar 重启丢内存态。
@@ -5204,8 +5211,11 @@ app.post("/api/interactions/:id/settle", (req, res) => {
     answer: answerText || null,
     values: values && typeof values === "object" ? values : null,
     assumption: String(assumption || ""),
+  // 2026-11-24-005：批量追问的 values 已在活链路首次结算点（resolvePendingAsk → done）
+  // 落库；此处 settleInteraction 会命中幂等并返回旧快照，因此改用回读的最新记录，
   });
-  res.json({ ok: true, interaction: settled.interaction });
+  const latest = getInteraction(record.interactionId) || settled.interaction;
+  res.json({ ok: true, interaction: latest });
 });
 app.post("/api/interactions/:id/assume", (req, res) => {
   const outcome = assumeInteraction(req.params.id, req.body?.assumption || "");

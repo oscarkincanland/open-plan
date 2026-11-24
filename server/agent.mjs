@@ -1226,7 +1226,7 @@ function persistPendingAsk(item) {
   items.push(item);
   savePendingAsks(items);
 }
-function resolvePendingAsk(clientId, answer, status = "answered") {
+function resolvePendingAsk(clientId, answer, status = "answered", values = null) {
   const items = readPendingAsks();
   const item = [...items].reverse().find((x) => x.clientId === clientId && x.status === "pending");
   if (item) {
@@ -1235,7 +1235,14 @@ function resolvePendingAsk(clientId, answer, status = "answered") {
     try {
       const reason = status === "skipped" ? "skipped" : status === "expired" ? "expired" : status === "assumed" ? "assumed" : status === "cancelled" || status === "queued" ? "cancelled" : "answered";
       const interactionId = `itx_${String(item.id).replace(/^ask_/, "")}`;
-      settleInteraction(interactionId, { reason, answer: answer || null, assumption: item.assumption || "" });
+      // 2026-11-24-005：批量追问的结构化 values 必须在这里一并落库——这是交互记录的
+      // 首次结算点，后置的 settleInteraction 只会命中幂等，再传 values 会被丢弃。
+      settleInteraction(interactionId, {
+        reason,
+        answer: answer || null,
+        assumption: item.assumption || "",
+        ...(values && typeof values === "object" ? { values } : {}),
+      });
     } catch {}
   }
   return item;
@@ -5676,11 +5683,17 @@ execute: async (_toolCallId, params, signal) => {
               content: [{ type: "text", text: `(用户未在 ${ASK_TIMEOUT_MS >= 3_600_000 ? `${Math.round(ASK_TIMEOUT_MS / 3_600_000)} 小时` : `${Math.round(ASK_TIMEOUT_MS / 60000)} 分钟`}内回答，请按专业判断继续，并在最终结果中注明你的假设)` }],
             });
           }, waitMs);
-          const done = (answer) => {
+          const done = (answer, settledValues = null) => {
             clearTimeout(timer);
-            resolvePendingAsk(clientId, String(answer || ""), "answered");
+            // 2026-11-24-005：values 在首次结算点（resolvePendingAsk）落库，
+            // 后置 settleInteraction 会命中幂等，因此必须从这里传下去。
+            resolvePendingAsk(clientId, String(answer || ""), "answered", settledValues);
             if (interactionId) {
-              settleInteraction(interactionId, { reason: "answered", answer: String(answer || "") });
+              settleInteraction(interactionId, {
+                reason: "answered",
+                answer: String(answer || ""),
+                ...(settledValues && typeof settledValues === "object" ? { values: settledValues } : {}),
+              });
               try {
                 emitChannelSafe(entry, "interaction_settled", {
                   interactionId,
