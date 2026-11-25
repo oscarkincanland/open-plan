@@ -421,9 +421,23 @@ export function registerApprovalEmitter(emit) {
   if (typeof emit === "function") approvalEmitter = emit;
 }
 
-/** 前端提交审批决定。decision: allow（允许一次）/ always（总是允许）/ deny（拒绝）。 */
+/**
+ * 前端提交审批决定。decision: allow（允许一次）/ always（总是允许）/ deny（拒绝）。
+ *
+ * 返回三态（2026-11-23-002 v2，方案 docs/plans/2026-11-23-002）：
+ *   - { ok:true, via:"local" }            本进程持有 Promise，已真正唤醒 agent。
+ *   - { ok:true, via:"idempotent" }       该审批早已结算（重复点击），不改写终态。
+ *   - { ok:false, code:"APPROVAL_LOST" }  磁盘有 pending 但无人持有 Promise，
+ *                                         即「无法确认送达」——不假装成功。
+ *
+ * 为什么不假装成功：`pendingApprovals` 是进程内存 Map，持有进程若不是收到点击的
+ * 进程（多实例/中途重启），改 JSON + 发事件只会让前端收起卡片，而 agent 端的
+ * `await requireToolApproval(...)` 无从被唤醒，最终等满 APPROVAL_TIMEOUT 才失败。
+ * 用户看到「已批准」却没有任何执行，属于误导。
+ */
 export function resolveToolApproval(id, decision = "allow") {
-  const pending = pendingApprovals.get(String(id || ""));
+  const approvalId = String(id || "");
+  const pending = pendingApprovals.get(approvalId);
   const decisionNorm = String(decision || "allow").toLowerCase();
   const allow = decisionNorm === "allow" || decisionNorm === "always";
   if (decisionNorm === "always" && pending?.item) {
@@ -433,22 +447,38 @@ export function resolveToolApproval(id, decision = "allow") {
   }
   if (!pending) {
     const items = readPendingApprovals();
-    const item = items.find((x) => x.id === id && x.status === "pending");
-    if (item) {
-      item.status = allow ? "approved" : "rejected";
-      item.decision = allow ? "allow" : "deny";
-      item.resolvedAt = new Date().toISOString();
-      savePendingApprovals(items);
-      // 2026-11-23-001：恢复分支原本直接 return、不发结算事件 → 前端卡片永久停留。
+    const item = items.find((x) => x.id === approvalId);
+    // 幂等：已有终态就不再改写（并发点击/重复提交不得互相覆盖，PRD REQUIREMENTS.md:115）。
+    if (item && item.status !== "pending") {
       try {
-        approvalEmitter?.("tool_approval_resolved", { id, tool: item.tool, input: item.input, runId: item.runId || null, decision: allow ? "allow" : "deny", recovered: true });
+        approvalEmitter?.("tool_approval_resolved", {
+          id: approvalId,
+          tool: item.tool,
+          input: item.input,
+          runId: item.runId || null,
+          decision: item.decision || (item.status === "approved" ? "allow" : "deny"),
+          idempotent: true,
+        });
       } catch {}
-      return { ok: true, recovered: true, id, decision: allow ? "allow" : "deny" };
+      return { ok: true, via: "idempotent", id: approvalId, decision: item.decision || null, status: item.status };
     }
-    return { ok: false, error: "approval not found or already resolved" };
+    if (item) {
+      // 磁盘仍是 pending，但本进程没有对应 Promise：无法确认谁在等待，也绝不代为宣布结果。
+      // 不改写 item.status —— 若持有实例仍在跑，它随时可能被真正唤醒（事件循环阻塞时
+      // 广播/判定都可能失真，误写 expired 会诱导用户重发而产生重复副作用）。
+      return {
+        ok: false,
+        code: "APPROVAL_LOST",
+        id: approvalId,
+        tool: item.tool,
+        runId: item.runId || null,
+        error: "approval_not_held_by_this_process",
+      };
+    }
+    return { ok: false, code: "APPROVAL_NOT_FOUND", id: approvalId, error: "approval not found" };
   }
   pending.resolve(allow ? "allow" : "deny");
-  return { ok: true, id, decision: allow ? "allow" : "deny", always: decisionNorm === "always" };
+  return { ok: true, via: "local", id: approvalId, decision: allow ? "allow" : "deny", always: decisionNorm === "always" };
 }
 
 export function listPendingApprovals() {

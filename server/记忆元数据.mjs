@@ -18,14 +18,43 @@ export const MEMORY_META_DEFAULTS = Object.freeze({
   scope: "workspace",
   confidence: null,
   lastVerified: null,
+  id: null,
+  expiresAt: null,
 });
 
-const META_PATTERN = /（(?:置信度\s*(0(?:\.\d+)?|1(?:\.0+)?)\s*·\s*)?核验\s*(\d{4}-\d{2}-\d{2})\s*·\s*适用\s*([A-Za-z_-]+)）\s*$/;
+// 行尾元数据：允许「置信度 / 核验 / 适用 / id / 到期」以 · 分隔，顺序固定但后两项可缺省。
+// 旧条目（无元数据）不匹配，按未核验处理。
+const META_PATTERN = /（([^（）]*核验\s*\d{4}-\d{2}-\d{2}[^（）]*)）\s*$/;
+const META_ID_PATTERN = /^[A-Za-z][A-Za-z0-9_-]{2,40}$/;
+const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
+
+function parseMetaFields(inner = "") {
+  const fields = { confidence: null, lastVerified: null, scope: "workspace", id: null, expiresAt: null };
+  for (const raw of String(inner || "").split("·")) {
+    const part = raw.trim();
+    if (!part) continue;
+    let match = part.match(/^置信度\s*(0(?:\.\d+)?|1(?:\.0+)?)$/);
+    if (match) { fields.confidence = match[1]; continue; }
+    match = part.match(/^核验\s*(\d{4}-\d{2}-\d{2})$/);
+    if (match) { fields.lastVerified = match[1]; continue; }
+    match = part.match(/^适用\s*([A-Za-z_-]+)$/);
+    if (match) { fields.scope = match[1]; continue; }
+    match = part.match(/^id\s*([A-Za-z][A-Za-z0-9_-]{2,40})$/i);
+    if (match) { fields.id = match[1]; continue; }
+    match = part.match(/^到期\s*(\d{4}-\d{2}-\d{2})$/);
+    if (match) { fields.expiresAt = match[1]; continue; }
+  }
+  return fields;
+}
 
 function 今天(now = new Date()) {
   const d = now instanceof Date ? now : new Date(now);
-  if (Number.isNaN(d.getTime())) return new Date().toISOString().slice(0, 10);
-  return d.toISOString().slice(0, 10);
+  const base = Number.isNaN(d.getTime()) ? new Date() : d;
+  // 本地日期（与 isMemoryExpired 的本地 23:59:59 口径一致），避免中国时区凌晨记成前一天。
+  const y = base.getFullYear();
+  const m = String(base.getMonth() + 1).padStart(2, "0");
+  const day = String(base.getDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
 }
 
 /** 归一化置信度：非法值返回 null（表示未标注），合法值夹在 0~1。 */
@@ -43,22 +72,29 @@ export function normalizeScope(value) {
 
 /**
  * 格式化一条记忆（带元数据后缀）。
- * @param {{content:string, scope?:string, confidence?:number|null, lastVerified?:string|null, now?:Date}} input
+ * @param {{content:string, scope?:string, confidence?:number|null, lastVerified?:string|null, id?:string|null, expiresAt?:string|null, now?:Date}} input
  */
-export function formatMemoryEntry({ content, scope, confidence, lastVerified, now } = {}) {
+export function formatMemoryEntry({ content, scope, confidence, lastVerified, id, expiresAt, now } = {}) {
   const body = String(content || "").replace(/\s+/g, " ").trim();
   if (!body) return "";
   const conf = normalizeConfidence(confidence);
-  const verified = /^\d{4}-\d{2}-\d{2}$/.test(String(lastVerified || "")) ? String(lastVerified) : 今天(now);
+  const verified = DATE_PATTERN.test(String(lastVerified || "")) ? String(lastVerified) : 今天(now);
   const scopeValue = normalizeScope(scope);
+  const idValue = META_ID_PATTERN.test(String(id || "")) ? String(id) : "";
+  const expiresValue = DATE_PATTERN.test(String(expiresAt || "")) ? String(expiresAt) : "";
   // 无置信度时不写"置信度"字段，避免伪造精度（只在有值时出现）。
-  if (conf === null) return `- ${body}（核验 ${verified} · 适用 ${scopeValue}）`;
-  return `- ${body}（置信度 ${conf} · 核验 ${verified} · 适用 ${scopeValue}）`;
+  const fields = [];
+  if (conf !== null) fields.push(`置信度 ${conf}`);
+  fields.push(`核验 ${verified}`);
+  fields.push(`适用 ${scopeValue}`);
+  if (idValue) fields.push(`id ${idValue}`);
+  if (expiresValue) fields.push(`到期 ${expiresValue}`);
+  return `- ${body}（${fields.join(" · ")}）`;
 }
 
 /**
  * 解析一行记忆。
- * @returns {{content:string, scope:string, confidence:number|null, lastVerified:string|null, hasMeta:boolean, raw:string}}
+ * @returns {{content:string, scope:string, confidence:number|null, lastVerified:string|null, id:string|null, expiresAt:string|null, hasMeta:boolean, raw:string}}
  */
 export function parseMemoryEntry(line) {
   const raw = String(line || "").trim();
@@ -68,11 +104,14 @@ export function parseMemoryEntry(line) {
     return { content: body, ...MEMORY_META_DEFAULTS, hasMeta: false, raw: body };
   }
   const content = body.slice(0, hit.index).trim();
+  const fields = parseMetaFields(hit[1]);
   return {
     content,
-    scope: normalizeScope(hit[3]),
-    confidence: normalizeConfidence(hit[1]),
-    lastVerified: hit[2],
+    scope: normalizeScope(fields.scope),
+    confidence: normalizeConfidence(fields.confidence),
+    lastVerified: fields.lastVerified,
+    id: fields.id,
+    expiresAt: fields.expiresAt,
     hasMeta: true,
     raw: body,
   };
@@ -82,12 +121,22 @@ export function parseMemoryEntry(line) {
 export function memoryAgeDays(entry, now = new Date()) {
   const verified = String(entry?.lastVerified || "");
   if (!/^\d{4}-\d{2}-\d{2}$/.test(verified)) return null;
-  const then = Date.parse(`${verified}T00:00:00Z`);
+  const then = Date.parse(`${verified}T00:00:00`);
   if (!Number.isFinite(then)) return null;
   const base = now instanceof Date ? now : new Date(now);
   const diff = base.getTime() - then;
   if (!Number.isFinite(diff)) return null;
   return Math.max(0, Math.floor(diff / 86400000));
+}
+
+/** 是否已到期（显式 到期 日期早于今天）。 */
+export function isMemoryExpired(entry, { now = new Date() } = {}) {
+  const expiresAt = String(entry?.expiresAt || "");
+  if (!DATE_PATTERN.test(expiresAt)) return false;
+  const expire = Date.parse(`${expiresAt}T23:59:59`);
+  if (!Number.isFinite(expire)) return false;
+  const base = now instanceof Date ? now : new Date(now);
+  return Number.isFinite(base.getTime()) && base.getTime() > expire;
 }
 
 /**
@@ -103,6 +152,7 @@ export function isMemoryStale(entry, { now = new Date(), maxAgeDays = 90 } = {})
 
 /** 过时原因（人类可读，用于召回提示）。 */
 export function staleReason(entry, { now = new Date(), maxAgeDays = 90 } = {}) {
+  if (isMemoryExpired(entry, { now })) return `已到期（${entry.expiresAt}）`;
   const age = memoryAgeDays(entry, now);
   if (age === null) return "未标注核验时间";
   if (age <= Math.max(1, Number(maxAgeDays) || 90)) return "";
@@ -118,6 +168,7 @@ export function annotateMemoryBody(text, { now = new Date(), maxAgeDays = 90 } =
   const lines = String(text || "").split(/\r?\n/);
   let total = 0;
   let stale = 0;
+  let expired = 0;
   const staleContents = [];
   const 已标注 = "（可能过时：";
   const out = lines.map((line) => {
@@ -125,12 +176,14 @@ export function annotateMemoryBody(text, { now = new Date(), maxAgeDays = 90 } =
     if (line.includes(已标注)) return line;
     total += 1;
     const entry = parseMemoryEntry(line);
-    if (!isMemoryStale(entry, { now, maxAgeDays })) return line;
+    const isExpired = isMemoryExpired(entry, { now });
+    if (!isExpired && !isMemoryStale(entry, { now, maxAgeDays })) return line;
     stale += 1;
+    if (isExpired) expired += 1;
     staleContents.push(entry.content.slice(0, 60));
     return `${line.trimEnd()}（可能过时：${staleReason(entry, { now, maxAgeDays })}）`;
   });
-  return { text: out.join("\n"), total, stale, staleContents };
+  return { text: out.join("\n"), total, stale, expired, staleContents };
 }
 
 /** 记忆健康度摘要（供诊断/前端展示）。 */
@@ -138,11 +191,14 @@ export function summarizeMemoryHealth(text, { now = new Date(), maxAgeDays = 90 
   const entries = String(text || "").split(/\r?\n/).filter((line) => /^\s*[-*]\s+\S/.test(line)).map(parseMemoryEntry);
   const withConfidence = entries.filter((entry) => entry.confidence !== null);
   const stale = entries.filter((entry) => isMemoryStale(entry, { now, maxAgeDays }));
+  const expired = entries.filter((entry) => isMemoryExpired(entry, { now }));
   return {
     total: entries.length,
     stale: stale.length,
+    expired: expired.length,
     fresh: entries.length - stale.length,
     withMeta: entries.filter((entry) => entry.hasMeta).length,
+    withId: entries.filter((entry) => entry.id).length,
     avgConfidence: withConfidence.length
       ? Math.round((withConfidence.reduce((sum, entry) => sum + entry.confidence, 0) / withConfidence.length) * 100) / 100
       : null,

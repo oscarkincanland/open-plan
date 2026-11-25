@@ -124,7 +124,7 @@ try {
   assert.match(chatPanelSource, /usage\?\.contextTokens \?\? usage\?\.context/, "上下文圈应优先使用服务端提供的上下文 token 数");
   assert.match(agentSource, /event\?\.message\?\.usage/, "服务端应读取 Pi message.usage 用量事件");
   assert.match(chatPanelSource, /approval-mode-control/, "每次询问/自动批准切换应始终可见");
-  assert.match(chatPanelSource, /body: JSON\.stringify\(\{ id: block\.id, decision \}\)/, "每次工具询问应提交用户的审批决定");
+  assert.match(chatPanelSource, /resolveAgentApproval\(block\.id, decision\)/, "每次工具询问应提交用户的审批决定");
   assert.match(appSource, /if \(switched !== false\) setConversationMode\(/, "模式切换失败时顶部状态不能误更新");
   assert.match(serverSource, /\/api\/agent\/approval-mode/, "审批模式应由服务端持久化");
   assert.match(agentSource, /windowInfo\.known && entry\?\.session\?\.autoCompactionEnabled !== false/, "已知模型应交给 Pi SDK 按模型上下文自动压缩");
@@ -171,9 +171,9 @@ try {
   assert.match(chatPanelSource, /onRunFinished\?\.\(data\)/, "前端应在 run_finished 后通知产物预览");
   assert.match(chatPanelSource, /className=\{`message-process-fold \$\{isTaskActivity \? "run-activity-fold" : ""\} \$\{isLiveFold \? "is-live" : ""\}`\}/, "思考、SSE 与工具归入同一个消息级折叠");
   // 输入栏待处理条：折叠过程收起时审批/提问仍可直接处理（计划 B01）
-  assert.match(chatPanelSource, /function PendingActionBar/, "输入栏应提供待处理入口组件");
+  assert.match(chatPanelSource, /import InteractionDock from "\.\/交互\/InteractionDock\.jsx"/, "输入栏应提供待处理交互坞组件");
   assert.match(chatPanelSource, /const pendingAsk = useMemo/, "应计算待回答项");
-  assert.match(chatPanelSource, /<PendingActionBar\s/, "待处理条应渲染进输入栏");
+  assert.match(chatPanelSource, /<InteractionDock\s/, "交互坞应渲染进输入栏");
   // 执行行去重：同一工具的调用/完成只保留一行；tool_start 不再重复工具名
   assert.match(chatPanelSource, /buildRunTimeline\(\{ blocks: timelineBlocks, trace: runTraceForTimeline \}\)/, "工具事件去重与聚合由时间线归约承担");
   assert.match(chatPanelSource, /className={`conn-status \$\{connectionNotice\.state\}`}/, "输入框旁应有连接状态点");
@@ -259,12 +259,12 @@ try {
   assert.match(widthStyles, /\.msg-main > \.msg-header \{ margin-bottom: 1px; order: -2; \}/, "标题应保持在最上方");
   // 规范 v2.0 §4：对话正文 14px / 行高 1.75（与 ZCode 同口径），不再压到 1.65。
   assert.match(widthStyles, /\.msg \.markdown-body \{ font-size: 14px; line-height: 1\.75; \}/, "对话正文应为 14px / 1.75");
-  assert.match(chatPanelSource, /待审批：\{approvalLabel\}/, "待审批应显示在输入栏");
-  assert.match(chatPanelSource, /待回答：\{String\(ask\.question/, "待回答应显示在输入栏");
-  assert.match(chatPanelSource, /\/api\/agent\/approval/, "输入栏可直接提交审批");
-  assert.match(chatPanelSource, /\/api\/agent\/answer/, "输入栏可直接提交回答");
-  assert.match(chatPanelSource, /messageId: messages\[index\]\.id/, "待回答应带所在消息 id");
-  assert.match(chatPanelSource, /onAnswered=\{\(blockId, answer\) => handleMessageAskAnswered\(pendingAsk\?\.messageId, blockId, answer\)\}/, "输入栏回答成功应标记已回答（待处理条消失）");
+  assert.match(chatPanelSource, /PendingActionModal/, "待审批/待回答应通过覆盖对话栏的弹窗");
+  assert.match(chatPanelSource, /ask=\{pendingAsk\}/, "弹窗应接收待回答项");
+  assert.match(chatPanelSource, /resolveAgentApproval\(/, "弹窗可直接提交审批");
+  assert.match(chatPanelSource, /answerAgentQuestion\(/, "弹窗可直接提交回答");
+  assert.match(chatPanelSource, /answerAgentQuestion\(clientId, threadId, \{ answer: value \}\)/, "弹窗回答应带客户端/线程上下文");
+  assert.match(chatPanelSource, /onAnswer=\{async \(block, value\) =>/, "弹窗回答成功应标记已回答（待处理交互消失）");
   assert.match(chatPanelSource, /const visibleMessages = useMemo\([\s\S]{0,100}associateRunMessages\(messages\.slice\(visibleStart\)\)/, "渲染层必须再次保障历史过程消息按 Run 归组");
   assert.doesNotMatch(chatPanelSource, /<span>\{activityCount\} 项/, "执行过程摘要不显示容易与模型轮次混淆的数量标签");
   // 唯一展示所有权：过程折叠（思考/工具/SSE）→ 小节结论 → 最终答复 → 结果与产物。

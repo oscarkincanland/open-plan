@@ -284,6 +284,12 @@ export const resolveContext = (references, text) => api("/api/context/resolve", 
 export const readContext = (reference, query, range) => api("/api/context/read", { method: "POST", body: JSON.stringify({ reference, query, range }) });
 
 export const listSkills = () => api("/api/skills");
+// 2026-11-24 计划 2026-11-24-003：技能依赖设备优先（只读探测 + 设置）。
+export const skillDeps = (name, workspace = "") =>
+  api(`/api/skills/${encodeURIComponent(name)}/deps${workspace ? `?workspace=${encodeURIComponent(workspace)}` : ""}`);
+export const skillDepsSettings = () => api("/api/skills/deps/settings");
+export const skillDepsSettingsSave = (settings) =>
+  api("/api/skills/deps/settings", { method: "PATCH", body: JSON.stringify(settings || {}) });
 // 2026-11-03 技能草稿：只写工作区；安装到技能库必须由用户显式确认。
 export const listSkillDrafts = (workspace = "") => api(`/api/skills/drafts${workspace ? `?workspace=${encodeURIComponent(workspace)}` : ""}`);
 export const installSkillDraft = (name, workspace = "", overwrite = false) =>
@@ -417,6 +423,29 @@ export const listMemoryProposals = (workspace = "", status = "", projectId = "")
   if (projectId) params.set("projectId", projectId);
   return api(`/api/memory/proposals?${params.toString()}`);
 };
+// 2026-11-23：记忆文件/健康度/复核/撤回/迁移都显式带 workspace，避免面板两半读不同工作区。
+export const listMemoryFiles = (workspace = "") => {
+  const params = new URLSearchParams();
+  if (workspace) params.set("workspace", workspace);
+  return api(`/api/memory?${params.toString()}`);
+};
+export const readMemoryFile = (rel, workspace = "") => {
+  const params = new URLSearchParams();
+  if (workspace) params.set("workspace", workspace);
+  return api(`/api/memory/${encodeURIComponent(rel)}?${params.toString()}`);
+};
+export const saveMemoryFile = (rel, content, workspace = "", extra = {}) => api(`/api/memory/${encodeURIComponent(rel)}`, {
+  method: "POST",
+  body: JSON.stringify({ content, workspace, ...extra }),
+});
+export const getMemoryHealth = (workspace = "") => {
+  const params = new URLSearchParams();
+  if (workspace) params.set("workspace", workspace);
+  return api(`/api/memory/health?${params.toString()}`);
+};
+export const verifyMemoryEntry = (payload = {}) => api("/api/memory/entries/verify", { method: "POST", body: JSON.stringify(payload || {}) });
+export const revokeMemoryEntry = (payload = {}) => api("/api/memory/entries/revoke", { method: "POST", body: JSON.stringify(payload || {}) });
+export const migrateMemoryLayout = (workspace = "") => api("/api/memory/migrate-layout", { method: "POST", body: JSON.stringify({ workspace }) });
 export const listPendingQuestions = (client, thread) => api(`/api/agent/pending?client=${encodeURIComponent(client)}&thread=${encodeURIComponent(thread)}`);
 
 export function getClientId() {

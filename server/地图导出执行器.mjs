@@ -11,6 +11,7 @@
  */
 import fs from "node:fs";
 import path from "node:path";
+import { appendApiToken } from "./导出鉴权.mjs";
 
 let activeOwner = ""; // 单飞闸门：同一浏览器会话串行复用，同一时刻只允许一个任务在跑
 
@@ -36,11 +37,11 @@ export function currentExportOwner() {
 }
 
 /** 导出视图地址：/?export=map&project=…（layers/title 可选）。port 缺省读进程环境（与 index.mjs 同源）。 */
-export function buildExportViewUrl(job, port) {
+export function buildExportViewUrl(job, port, { token = process.env.OAW_API_TOKEN } = {}) {
   const resolved = Number(port) || Number(process.env.PORT) || 3002;
   const qs = new URLSearchParams({ export: "map", project: job.project, title: job.title });
   if (job.layers?.length) qs.set("layers", job.layers.join(","));
-  return `http://127.0.0.1:${resolved}/?${qs.toString()}`;
+  return appendApiToken(`http://127.0.0.1:${resolved}/?${qs.toString()}`, token);
 }
 
 /**

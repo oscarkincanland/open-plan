@@ -9,7 +9,7 @@
  * officecli 不可用时返回 available:false，由调用方跳过，不阻断任务。
  */
 import { spawn } from "node:child_process";
-import { OFFICECLI } from "../workspace.mjs";
+import { officecliRuntime } from "../平台/外部二进制.mjs";
 import { STANDARD_DOCX_STYLE_IDS } from "../文档引擎.mjs";
 
 const DEFAULT_TIMEOUT_MS = 30000;
@@ -47,10 +47,11 @@ export function parseStyleNotFound(text) {
 }
 
 function runCli(args, { cwd, timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
+  const runtime = officecliRuntime();
   return new Promise((resolve) => {
     let child;
     try {
-      child = spawn(OFFICECLI, args, { cwd, windowsHide: true });
+      child = spawn(runtime.executable, args, { cwd, windowsHide: true, env: runtime.env });
     } catch (error) {
       resolve({ code: -1, stdout: "", stderr: String(error?.message || error), json: null });
       return;
@@ -103,25 +104,46 @@ export function normalizeOfficeIssues(payload) {
   }));
 }
 
+const TEMP_DENIED = /Access to the path .*(?:[\\/]Temp[\\/]|officecli-temp[\\/]).*is denied/i;
+
+function resultText(result) {
+  return `${result?.stderr || ""}\n${result?.stdout || ""}\n${result?.json ? JSON.stringify(result.json) : ""}`;
+}
+
+/** 临时目录不可写（低完整性/沙箱）：与文档内容无关，调用方应跳过而不是 revise。 */
+export function isOfficeEnvironmentFailure(result) {
+  return TEMP_DENIED.test(resultText(result));
+}
+
 /**
  * 运行 OfficeCLI 自带检查。
  * @param {string} file 绝对路径或相对 cwd 的路径
  * @param {{cwd?:string, timeoutMs?:number}} [options]
- * @returns {Promise<{available:boolean, issues:Array, checks:string[]}>}
+ * @returns {Promise<{available:boolean, environment:boolean, issues:Array, checks:string[]}>}
+ *   environment=true 表示临时目录不可写，validate 被跳过；issues 里只保留真实问题。
  */
 export async function collectOfficeCliIssues(file, { cwd, timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
   const issuesResult = await runCli(["view", file, "issues", "--json"], { cwd, timeoutMs });
   if (issuesResult.code === -1) {
-    return { available: false, issues: [], checks: [`officecli issues 跳过：${issuesResult.stderr.slice(0, 160)}`] };
+    return { available: false, environment: false, issues: [], checks: [`officecli issues 跳过：${issuesResult.stderr.slice(0, 160)}`] };
+  }
+  if (isOfficeEnvironmentFailure(issuesResult)) {
+    return {
+      available: false,
+      environment: true,
+      issues: [],
+      checks: ["officecli issues 跳过：临时目录不可写", "qa_skipped_environment"],
+    };
   }
   const issues = normalizeOfficeIssues(issuesResult.json);
   const checks = [`officecli issues ${issues.length} 条`];
 
   const validateResult = await runCli(["validate", file, "--json"], { cwd, timeoutMs });
-  if (validateResult.code === -1) {
-    checks.push("officecli validate 跳过");
+  if (validateResult.code === -1 || isOfficeEnvironmentFailure(validateResult)) {
+    checks.push("officecli validate 跳过：临时目录不可写");
+    checks.push("qa_skipped_environment");
     await runCli(["close", file, "--json"], { cwd, timeoutMs });
-    return { available: true, issues, checks };
+    return { available: true, environment: true, issues, checks };
   }
   if (Number(validateResult.code) === 0) {
     checks.push("officecli validate ok");
@@ -143,5 +165,5 @@ export async function collectOfficeCliIssues(file, { cwd, timeoutMs = DEFAULT_TI
   }
   // 释放 resident，避免调用方的临时目录清理被占用。
   await runCli(["close", file, "--json"], { cwd, timeoutMs });
-  return { available: true, issues, checks };
+  return { available: true, environment: false, issues, checks };
 }

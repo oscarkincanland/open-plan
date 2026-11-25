@@ -35,6 +35,9 @@ const test = async (名, 函数) => {
 };
 
 const 现在 = new Date("2026-11-19T10:00:00Z");
+// 2026-11-23：测试必须隔离候选库，避免每次 verify 向用户真实 .oaw/memory-proposals.json 追加。
+const 临时候选目录 = fs.mkdtempSync(path.join(os.tmpdir(), "oaw-mem-proposals-"));
+process.env.OAW_MEMORY_PROPOSALS_FILE = path.join(临时候选目录, "proposals.json");
 
 await test("格式与解析往返：内容/置信度/核验日期/适用范围都不丢", () => {
   const line = formatMemoryEntry({ content: "交通规划项目默认用 WGS84 坐标", scope: "project", confidence: 0.8, lastVerified: "2026-11-01" });
@@ -115,18 +118,27 @@ await test("健康度摘要：总数/过时/带元数据比例", () => {
 });
 
 await test("写入链路：落盘带元数据、同内容去重、批准透传 scope/confidence", async () => {
-  const { writeMemoryEntry, createMemoryProposal, approveMemoryProposal } = await import("../server/记忆管理.mjs");
+  const { writeMemoryEntry, createMemoryProposal, approveMemoryProposal, memoryProposalStoreInfo } = await import("../server/记忆管理.mjs");
+  assert.equal(
+    path.resolve(memoryProposalStoreInfo().file),
+    path.resolve(process.env.OAW_MEMORY_PROPOSALS_FILE),
+    "候选库必须隔离到临时文件，禁止写用户真实 .oaw/memory-proposals.json",
+  );
   const ws = fs.mkdtempSync(path.join(os.tmpdir(), "oaw-mem-"));
   try {
     const 一 = writeMemoryEntry({ workspace: ws, category: "项目事实", content: "默认坐标系 WGS84", scope: "project", confidence: 0.9 });
     assert.equal(一.ok, true);
-    const file = path.join(ws, "memory", "MEMORY.md");
-    const text = fs.readFileSync(file, "utf8");
-    assert.match(text, /默认坐标系 WGS84（置信度 0\.9 · 核验 \d{4}-\d{2}-\d{2} · 适用 project）/);
+    assert.match(一.id, /^mem_[0-9a-f]{8}$/);
+    // 2026-11-23：完整条目写入分类文件，MEMORY.md 只保留索引行。
+    const categoryFile = path.join(ws, "memory", "project_fact.md");
+    const indexFile = path.join(ws, "memory", "MEMORY.md");
+    const text = fs.readFileSync(categoryFile, "utf8");
+    assert.match(text, /默认坐标系 WGS84（置信度 0\.9 · 核验 \d{4}-\d{2}-\d{2} · 适用 project · id mem_[0-9a-f]{8}）/);
+    assert.match(fs.readFileSync(indexFile, "utf8"), /默认坐标系 WGS84（→ project_fact\.md）/);
 
     const 二 = writeMemoryEntry({ workspace: ws, category: "项目事实", content: "默认坐标系 WGS84", scope: "workspace", confidence: 0.4 });
     assert.equal(二.duplicate, true, "同内容不同元数据不应写第二条");
-    assert.equal((fs.readFileSync(file, "utf8").match(/默认坐标系 WGS84/g) || []).length, 1);
+    assert.equal((fs.readFileSync(categoryFile, "utf8").match(/默认坐标系 WGS84/g) || []).length, 1);
 
     const proposal = createMemoryProposal({
       workspace: ws,
@@ -139,8 +151,8 @@ await test("写入链路：落盘带元数据、同内容去重、批准透传 s
     assert.equal(proposal.confidence, 0.7);
     const approved = approveMemoryProposal(proposal.id, {});
     assert.equal(approved.ok, true);
-    const after = fs.readFileSync(file, "utf8");
-    assert.match(after, /写工可先读 04 模板（置信度 0\.7 · 核验 \d{4}-\d{2}-\d{2} · 适用 project）/);
+    const after = fs.readFileSync(path.join(ws, "memory", "lesson.md"), "utf8");
+    assert.match(after, /写工可先读 04 模板（置信度 0\.7 · 核验 \d{4}-\d{2}-\d{2} · 适用 project · id mem_[0-9a-f]{8}）/);
   } finally {
     fs.rmSync(ws, { recursive: true, force: true });
   }
@@ -165,6 +177,8 @@ await test("召回注入：过时条目被逐条标注并给出待复核数量",
     fs.rmSync(ws, { recursive: true, force: true });
   }
 });
+
+try { fs.rmSync(临时候选目录, { recursive: true, force: true }); } catch {}
 
 if (failed) {
   console.error("\n记忆元数据回归：存在失败");

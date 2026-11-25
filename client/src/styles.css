@@ -291,6 +291,9 @@ body.desktop-host .tpl { inset: 34px 0 0 0; }
 .app-refresh-bloom-mark .open-plan-logo-centers { opacity: .08; transition: opacity 320ms ease 300ms; }
 .app-refresh-bloom.is-open .open-plan-logo-centers { opacity: 1; }
 .load-recovery { position: fixed; z-index: var(--z-toast); top: 10px; left: 50%; transform: translateX(-50%); display: inline-flex; align-items: center; gap: 8px; max-width: min(680px, calc(100vw - 32px)); padding: 7px 12px; border: 1px solid color-mix(in srgb, var(--warning) 45%, var(--border)); border-radius: var(--radius-md); background: var(--panel-bg); color: var(--warning); box-shadow: 0 12px 30px rgba(0,0,0,.32); font-size: 11px; }
+/* 桌面壳顶部有 34px 自绘标题栏：新版本提示是 fixed top:10px 的 portal，会被标题栏
+   遮住（用户看到顶部一个空框）。桌面宿主下顺延到标题栏下方。 */
+body.desktop-host .load-recovery { top: 44px; }
 .load-recovery > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .load-recovery .btn-xs { flex: 0 0 auto; color: var(--text); }
 /* 启动未就绪区域的稳定骨架：静态占位、不闪烁，只对真正在加载的区域显示，
@@ -3345,6 +3348,16 @@ button.msg-reference-chip:hover { background: color-mix(in srgb, var(--accent) 1
 .memory-proposal-edit { width: 100%; min-height: 42px; resize: vertical; border: 1px solid var(--accent); border-radius: 4px; background: var(--panel-bg); color: var(--text); font: inherit; padding: 4px 5px; }
 .memory-proposal-history { display: flex; flex-direction: column; gap: 2px; padding: 4px 0; color: var(--dim); }
 .memory-proposal-history div { display: flex; justify-content: space-between; gap: 8px; }
+.memory-health { flex-shrink: 0; padding: 7px 10px; border-bottom: 1px solid var(--border); background: color-mix(in srgb, var(--accent) 5%, var(--panel-bg)); }
+.memory-health-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; color: var(--muted); font-size: 10px; font-weight: 600; margin-bottom: 4px; }
+.memory-health-head > span { display: inline-flex; align-items: center; gap: 5px; min-width: 0; }
+.memory-health-row { display: flex; align-items: center; gap: 7px; padding: 5px 0; border-top: 1px solid color-mix(in srgb, var(--border) 70%, transparent); font-size: 10px; }
+.memory-health-copy { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
+.memory-health-copy strong { color: var(--text); font-weight: 600; }
+.memory-health-copy span { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.memory-health-copy small { color: var(--dim); font-size: 10px; }
+.memory-health-actions { display: flex; align-items: center; gap: 3px; flex-shrink: 0; }
+.memory-all-ws { display: inline-flex; align-items: center; gap: 3px; color: var(--muted); font-size: 10px; font-weight: 400; white-space: nowrap; }
 .memory-proposal-history b { color: var(--muted); font-weight: 500; }
 .memory-proposal-msg { color: var(--error); font-size: 10px; padding: 3px 0; }
 .memory-proposal-empty { color: var(--dim); font-size: 10px; padding: 4px 0; }
@@ -14748,6 +14761,7 @@ button.run-result-chip:hover { border-color: var(--accent); color: var(--accent)
 .interaction-receipt-question { min-width: 0; flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .interaction-receipt-status { min-width: 0; flex: 1 1 auto; overflow: hidden; text-align: right; text-overflow: ellipsis; white-space: nowrap; }
 .interaction-receipt-revise { flex: 0 0 auto; color: var(--warning); }
+.interaction-receipt-dismiss { flex: 0 0 auto; color: var(--muted); }
 .interaction-assumption-edit { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; width: 100%; margin-top: 4px; }
 .interaction-assumption-input {
   flex: 1 1 160px;

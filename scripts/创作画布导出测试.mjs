@@ -17,6 +17,7 @@ import {
   sanitizeSvgMarkup,
   serializeBoardToSvg,
 } from "../server/创作画布导出.mjs";
+import { appendApiToken, isLoopbackExportUrl, redactApiToken } from "../server/导出鉴权.mjs";
 import {
   createCanvas,
   importCanvas,
@@ -302,6 +303,32 @@ try {
     const render = new URL(buildCanvasExportUrl({ workspace, slug: "s", boards: ["a.board.json"], render: "svg", element: "el-1" }));
     assert.equal(render.searchParams.get("render"), "svg");
     assert.equal(render.searchParams.get("element"), "el-1");
+  });
+
+  await check("导出视图 token：viewUrl 不带，打开浏览器时注入", async () => {
+    const view = buildCanvasExportUrl({ workspace, slug: "export-a", boards: ["boards/body.board.json"], format: "png" });
+    assert.equal(new URL(view).searchParams.get("token"), null, "viewUrl 不应携带 token");
+    assert.equal(isLoopbackExportUrl(view), true);
+    assert.equal(new URL(appendApiToken(view, "secret-token")).searchParams.get("token"), "secret-token");
+    assert.equal(new URL(appendApiToken(view, "")).searchParams.get("token"), null);
+    assert.equal(new URL(appendApiToken("https://example.com/?export=canvas", "secret-token")).searchParams.get("token"), null, "非回环不注入");
+    assert.equal(new URL(appendApiToken("http://127.0.0.1:1/other", "secret-token")).searchParams.get("token"), null, "非导出视图不注入");
+    assert.equal(redactApiToken("http://127.0.0.1:1/?export=map&token=a+b%26c"), "http://127.0.0.1:1/?export=map&token=***");
+    assert.equal(redactApiToken("no token here"), "no token here");
+
+    const previous = process.env.OAW_API_TOKEN;
+    process.env.OAW_API_TOKEN = "canvas-test-token";
+    try {
+      const fake = createFakeBrowser();
+      await runExport(workspace, "export-a", { format: "png", boards: ["boards/body.board.json"] }, { browser: fake });
+      const open = fake.calls.find((call) => call.op === "open");
+      assert.equal(new URL(open.url).searchParams.get("token"), "canvas-test-token", "导出浏览器打开 URL 应带 token");
+      const plan = planExport(workspace, "export-a", { format: "png", boards: ["boards/body.board.json"] });
+      assert.equal(new URL(plan.jobs[0].viewUrl).searchParams.get("token"), null, "导出计划返回的 viewUrl 仍不带 token");
+    } finally {
+      if (previous === undefined) delete process.env.OAW_API_TOKEN;
+      else process.env.OAW_API_TOKEN = previous;
+    }
   });
 
   await check("导出文件名清洗 + 同名自动加序", async () => {

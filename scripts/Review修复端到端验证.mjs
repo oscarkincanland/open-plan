@@ -15,19 +15,20 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { OFFICECLI } from "../server/workspace.mjs";
+import { officecliRuntime } from "../server/平台/外部二进制.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const BASE = "http://127.0.0.1:3002";
 
-const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "oaw-review-e2e-"));
+const office = officecliRuntime();
+const workspace = fs.mkdtempSync(path.join(office.tempDir, "oaw-review-e2e-"));
 const client = `e2e-review-${Date.now().toString(36)}`;
 const thread = `thread-e2e-${Date.now().toString(36)}`;
 const out = [];
 const log = (line) => { out.push(line); console.log(line); };
 
 const runOfficecli = (args) => new Promise((resolve) => {
-  execFile(OFFICECLI, args, { cwd: workspace, timeout: 60000, maxBuffer: 8 * 1024 * 1024 }, (error, stdout, stderr) => {
+  execFile(office.executable, args, { cwd: workspace, env: office.env, timeout: 60000, maxBuffer: 8 * 1024 * 1024 }, (error, stdout, stderr) => {
     resolve({ code: error?.code ?? 0, text: `${stdout || ""}${stderr || ""}` });
   });
 });

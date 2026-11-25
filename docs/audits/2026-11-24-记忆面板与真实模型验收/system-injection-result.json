@@ -1,0 +1,37 @@
+{
+  "startedAt": "2026-11-23T17:31:00.414Z",
+  "checks": {
+    "answerHasCode": true,
+    "processLine": true,
+    "sessionId": "01a20976-238f-74ad-96a1-46fd4ab1b605",
+    "entries": 5,
+    "userMessages": 1,
+    "userMessageHasMemoryEnvelope": false,
+    "userMessageHasMemoryContent": false,
+    "systemRoleHasMemory": true,
+    "rawEntriesHaveMemory": true,
+    "memoryEntryRoles": [
+      {
+        "type": "message",
+        "role": "system",
+        "hasSections": true,
+        "sectionKeys": [
+          "preamble",
+          "tools",
+          "rules",
+          "docs",
+          "project_context",
+          "cwd",
+          "memory"
+        ]
+      }
+    ],
+    "userSample": "[动态上下文]\n- 当前工作区（绝对路径）: C:\\Users\\jijec\\AppData\\Local\\Temp\\oaw-mem-sysui-YoDiuI\\workspace\n- 当前工作文件: （无）\n- 工作区上下文文件: .agent-context.thread-7f191f50-2a49-4657-a1d7-0730bb348323.md（权威版本；旧版 .agent-context.m",
+    "assistantSample": "",
+    "injectionTrace": [],
+    "stderrTail": "[runs] 已按 OAW_DISABLE_RECOVERY=1 跳过中断 Run 恢复。\n",
+    "pageErrors": []
+  },
+  "errors": [],
+  "finishedAt": "2026-11-23T17:31:17.073Z"
+}

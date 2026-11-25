@@ -7,18 +7,21 @@ import { fileURLToPath } from "node:url";
 import { listWorkspace, searchWorkspace, filePath, safeName, WORKSPACE_DIR, CLIENT_DIST, OFFICECLI, AGENT_DIR, getWorkspace, setWorkspace, normalizeWorkspace, resolvePath, PROJECT_DIR, listFileRoots, addFileRoot, removeFileRoot, resolveExternalPath, getHiddenWorkspaces, hideWorkspace, isInside } from "./workspace.mjs";
 import { computeChatWindowStart } from "./会话窗口.mjs";
 import { listSkillCatalog } from "./技能目录.mjs";
-import { parseRequires, probeSkillDeps } from "./技能依赖.mjs";
+import { parseRequires, probeSkillDeps, probePythonPath } from "./技能依赖.mjs";
 import { startSkillDepsInstall, cancelSkillDepsInstall, skillInstallJob, uninstallSkillDeps } from "./技能安装.mjs";
 import { listActiveInteractions, getInteraction, settleInteraction, assumeInteraction, expireInteraction, expireStaleInteractions, migrateLegacyAsks } from "./交互中枢.mjs";
+// 2026-11-24-005：批量追问答案长度预算（执行句柄.mjs:626 对答案硬截断 2000 字，需主动截断并注明）。
 import { fitAnswerBudget } from "./问答批次.mjs";
 import { teamMetricsSnapshot } from "./团队指标.mjs";
 import { ACTIVE_SESSION_STATUSES, archiveHeaderPatch, shouldIncludeArchived, sortArchivedSessions } from "./会话归档.mjs";
 import { initializeWorkspace } from "./工作区初始化.mjs";
 import { RUNTIME_CONSTITUTION_VERSION } from "./智能体运行宪法.mjs";
-import { runOfficecli, checkOfficecli, view, get, set, batch, renderHtml, queryComments, startWatch, stopWatch, stopAllWatches } from "./office.mjs";
+import { runOfficecli, checkOfficecli, peekOfficecliProbe, view, get, set, batch, renderHtml, queryComments, startWatch, stopWatch, stopAllWatches } from "./office.mjs";
+import { officecliRuntime } from "./平台/外部二进制.mjs";
 import { previewCache } from "./预览缓存.mjs";
 import { getApprovalMode, listPendingApprovals, listPermissionRules, removeUserRule, resolveToolApproval, setApprovalMode } from "./审批策略.mjs";
 import { agentManager, classifyAgentError, getCredentialErrors, isAbortLikeError, listAuth, setApiKey, removeApiKey } from "./agent.mjs";
+import { memoryHealth, verifyMemoryEntry, revokeMemoryEntry, migrateMemoryLayout } from "./记忆管理.mjs";
 import { bashEnvironmentInfo } from "./环境能力.mjs";
 import * as kb from "./kb.mjs";
 import * as tpl from "./tpl.mjs";
@@ -48,7 +51,7 @@ import { buildMapContextPatch } from "./会话地图上下文.mjs";
 import { listConnectors, getConnector, beginConnectorAuth, setConnectorStatus } from "./connectors.mjs";
 import * as projectManager from "./项目管理.mjs";
 import { listAgents, createAgent, updateAgent, deleteAgent } from "./智能体管理.mjs";
-import { writeWorkspaceFile, withWriteLockAsync } from "./写入协调.mjs";
+import { writeWorkspaceFile, withWriteLockAsync, acquireWriteLock, releaseWriteLock } from "./写入协调.mjs";
 import { evaluateWorkspaceWrite, runRuntimeEvaluation } from "./运行评测.mjs";
 import { normalizeOfficeFailure, normalizeWorkspaceWriteError, workspaceWriteHttpStatus } from "./文件权限错误.mjs";
 import { PREVIEW_PREVIEW_MAX_BYTES, codeLanguageFor, isCodeExt, isTextExt, readTextPreview } from "./预览类型.mjs";
@@ -86,7 +89,9 @@ import {
   writeModelsConfig,
   readNetworkSettings,
   readRuntimeSettings,
+  readSkillDepsSettings,
   saveNetworkSettings,
+  saveSkillDepsSettings,
   writeDefaultModel,
 } from "./Pi配置管理.mjs";
 import * as planCatalog from "./套餐目录.mjs";
@@ -97,6 +102,7 @@ import { fetchModelsDevCatalog, readModelsDevCache, writeModelsDevCache } from "
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 // 容错读取 package.json：历史文件可能带 UTF-8 BOM，JSON.parse 会直接抛错（导致服务无法启动）。
 const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "package.json"), "utf8").replace(/^\uFEFF/, ""));
+
 const app = express();
 // P1-1 统一执行句柄：把事件广播、诊断落盘与会话键注入句柄，
 // 句柄因此不必反向依赖 index.mjs（避免模块环）。
@@ -390,7 +396,10 @@ app.get("/api/status", (req, res) => {
     // 2026-11-16-008 C：事件循环延迟（毫秒，2s 采样）。健康检查超时到底是「进程卡死」
     // 还是「事件循环被同步工作占满」，看这个值就能定位，不必再靠“疑似卡住”猜。
     eventLoopLagMs: Math.round(eventLoopLagMs),
-    officecli: path.basename(OFFICECLI),
+    // officecli 保持字符串（SettingsPanel 直接渲染）；环境状态另放对象，避免 [object Object]。
+    officecli: (() => { try { return path.basename(officecliRuntime().executable); } catch { return path.basename(OFFICECLI); } })(),
+    officecliSource: (() => { try { return officecliRuntime().source; } catch { return null; } })(),
+    officecliEnvironment: peekOfficecliProbe()?.environment ?? null,
     version: pkg.version,
     // L0 运行宪法版本：设置里只做只读展示，不提供编辑入口。
     constitutionVersion: RUNTIME_CONSTITUTION_VERSION,
@@ -1287,7 +1296,7 @@ function requireWorkspaceWriteForTask(capabilityPlan, workspace) {
   capabilityPlan.workspaceWrite = writeAccess;
   if (writeAccess.status === "passed") return writeAccess;
   const failure = normalizeWorkspaceWriteError(Object.assign(new Error(writeAccess.message), { code: writeAccess.details?.code || undefined }));
-  if (!["WORKSPACE_PERMISSION_DENIED", "OFFICE_DOCUMENT_LOCKED"].includes(failure.code)) failure.code = "WORKSPACE_WRITE_UNAVAILABLE";
+  if (!["WORKSPACE_PERMISSION_DENIED", "OFFICE_DOCUMENT_LOCKED", "OFFICE_TEMP_DENIED", "OFFICE_EXTERNAL_PATH_DENIED"].includes(failure.code)) failure.code = "WORKSPACE_WRITE_UNAVAILABLE";
   failure.writeAccess = writeAccess;
   throw failure;
 }
@@ -1648,7 +1657,7 @@ app.post(/^\/api\/doc\/(.+)\/cells$/, async (req, res) => {
   try {
     const r = await withWriteLockAsync({ workspace: getWorkspace(), targetPath: p, runId: `ui_${crypto.randomUUID()}`, kind: "office_ui" }, () => batch(p, commands));
     if (r.json?.error || (r.code != null && Number(r.code) !== 0) || r.json?.data?.results?.some((item) => item.error)) {
-      return respondWorkspaceFileError(req, res, normalizeOfficeFailure(new Error(r.stderr || r.text || r.json?.error || "Excel 单元格保存失败"), commands, r));
+      return respondWorkspaceFileError(req, res, normalizeOfficeFailure(new Error(r.stderr || r.text || r.json?.error || "Excel 单元格保存失败"), commands, r, { workspace: getWorkspace() }));
     }
     res.json({ ok: !r.json?.error, result: r.json || r.text });
   } catch (e) {
@@ -1683,7 +1692,7 @@ app.post("/api/office", async (req, res) => {
     if (Number(r.code) !== 0) {
       const officeError = new Error(r.stderr || r.text || `Office CLI 退出码 ${r.code}`);
       officeError.exitCode = r.code;
-      return respondWorkspaceFileError(req, res, normalizeOfficeFailure(officeError, normalizedArgs, r));
+      return respondWorkspaceFileError(req, res, normalizeOfficeFailure(officeError, normalizedArgs, r, { workspace }));
     }
     res.json({ ok: true, code: r.code, stdout: r.stdout, stderr: r.stderr, json: r.json, requestId: req.requestId });
   } catch (e) {
@@ -1717,7 +1726,7 @@ app.post("/api/doc/edit", async (req, res) => {
     });
     const r = await withWriteLockAsync({ workspace: getWorkspace(), targetPath: p, runId: `ui_${crypto.randomUUID()}`, kind: "office_ui" }, () => batch(p, normalized));
     if (r.json?.error || (r.code != null && Number(r.code) !== 0) || r.json?.data?.results?.some((x) => x.error)) {
-      return respondWorkspaceFileError(req, res, normalizeOfficeFailure(new Error(r.stderr || r.text || r.json?.error || "编辑失败"), normalized, r));
+      return respondWorkspaceFileError(req, res, normalizeOfficeFailure(new Error(r.stderr || r.text || r.json?.error || "编辑失败"), normalized, r, { workspace: getWorkspace() }));
     }
     res.json({ ok: true, result: r.json || r.text });
   } catch (e) {
@@ -1782,7 +1791,11 @@ app.get(/^\/api\/doc\/([^\/]+)\/outline$/, async (req, res) => {
 function agentKey(client, thread) {
   const c = String(client || "").trim();
   const t = String(thread || "").trim();
-  return t ? `${c}::${t}` : c;
+  // 2026-11-24：Agent 工具上下文里的 clientId 可能已经是复合 agentKey（client::thread）。
+  // 交互结算/模型切换再传 thread 时不能重复拼接，否则 pendingAsks/sessions 全部 miss
+  // （表现为 ask 选项点了没反应、模型切换落到另一个 runtime）。
+  if (!t || c.endsWith(`::${t}`)) return c;
+  return `${c}::${t}`;
 }
 
 const MODEL_CONFIG_APIS = new Set([
@@ -2987,13 +3000,42 @@ app.get("/api/skills", (_req, res) => {
 // ---- 技能依赖（D1，计划 2026-11-08-001 §9）----
 // 只读预检：ready / degraded / blocked + 原因；安装只能由用户显式确认触发。
 function resolveSkillRequestContext(req) {
-  const workspace = String(req.body?.workspace || req.query?.workspace || getWorkspace());
+  // 2026-11-24-003：显式 workspace 先做 realpath/目录校验；非法值回落到当前工作区，
+  // 不让 deps 探测读到任意路径。
+  const requested = String(req.body?.workspace || req.query?.workspace || "").trim();
+  const workspace = (requested ? normalizeWorkspace(requested) : null) || getWorkspace() || "";
   const list = scanSkills(workspace);
   const key = String(req.params?.name || "").trim().toLowerCase();
   const skill = list.find((item) => item.name.toLowerCase() === key
     || (Array.isArray(item.aliases) && item.aliases.some((alias) => String(alias).toLowerCase() === key))) || null;
   return { workspace, skill };
 }
+
+// 2026-11-24-003：技能运行环境设置（Python 路径 / 镜像 / 默认隔离）。
+// 独立 skill-deps-settings.json；PATCH 保存后返回 detected，供设置页“保存并检测”。
+function detectSkillDepsPython(settings) {
+  const pythonPath = String(settings?.pythonPath || "").trim();
+  if (!pythonPath) return null;
+  try {
+    return probePythonPath(pythonPath);
+  } catch (error) {
+    return { usable: false, path: pythonPath, version: "", error: String(error?.message || error) };
+  }
+}
+
+app.get("/api/skills/deps/settings", (_req, res) => {
+  const settings = readSkillDepsSettings();
+  return res.json({ settings, detected: detectSkillDepsPython(settings) });
+});
+
+app.patch("/api/skills/deps/settings", (req, res) => {
+  try {
+    const settings = saveSkillDepsSettings(req.body || {});
+    return res.json({ ok: true, settings, detected: detectSkillDepsPython(settings) });
+  } catch (error) {
+    return res.status(400).json({ ok: false, error: String(error?.message || error), code: error?.code || "SKILL_DEPS_SETTINGS_INVALID" });
+  }
+});
 
 app.get("/api/skills/:name/deps", (req, res) => {
   const { workspace, skill } = resolveSkillRequestContext(req);
@@ -5179,6 +5221,8 @@ app.post("/api/interactions/:id/settle", (req, res) => {
     if (fromValues && batchQuestions.length > 1) {
       answerText = fitAnswerBudget(answerText, values, batchQuestions).text;
     }
+    // 2026-11-24-005：批量追问的结构化答案随答案一起交给等待方——ask_user 的结算回调
+    // 会把 values 写入交互记录，回执才能算出「2/3 题已答」。单问路径不传、行为不变。
     result = 执行句柄.响应交互(client, answerText, {
       thread: record.threadId,
       ...(fromValues ? { values } : {}),
@@ -5206,13 +5250,14 @@ app.post("/api/interactions/:id/settle", (req, res) => {
     } catch {}
     return res.status(409).json({ error: "交互已失效或 Agent 不再等待", detail: result, interaction: outcome?.interaction || null });
   }
+  // 2026-11-24-005：批量追问的 values 已在活链路首次结算点（resolvePendingAsk → done）
+  // 落库；此处 settleInteraction 会命中幂等并返回旧快照，因此改用回读的最新记录，
+  // 让前端与审计拿到含 values 的最终状态。单问路径无 values，行为不变。
   const settled = settleInteraction(record.interactionId, {
     reason: skip === true ? "skipped" : "answered",
     answer: answerText || null,
     values: values && typeof values === "object" ? values : null,
     assumption: String(assumption || ""),
-  // 2026-11-24-005：批量追问的 values 已在活链路首次结算点（resolvePendingAsk → done）
-  // 落库；此处 settleInteraction 会命中幂等并返回旧快照，因此改用回读的最新记录，
   });
   const latest = getInteraction(record.interactionId) || settled.interaction;
   res.json({ ok: true, interaction: latest });
@@ -5264,13 +5309,21 @@ app.patch("/api/agent/approval-mode", (req, res) => {
 });
 
 // 提交工具审批决定：allow（允许一次）/ always（总是允许）/ deny（拒绝）
+// 2026-11-23-002 v2：结算返回三态，失效与重复提交必须让前端可区分——
+//   409 APPROVAL_LOST    磁盘有 pending 但本进程不持有 Promise（无法确认送达）
+//   404 APPROVAL_NOT_FOUND 该审批不存在
+//   200 + via=local       真正唤醒了 agent
+//   200 + via=idempotent  早已结算，终态未被改写
 app.post("/api/agent/approval", (req, res) => {
   const { id, decision } = req.body || {};
   if (!id || !["allow", "always", "deny"].includes(String(decision || ""))) {
     return res.status(400).json({ error: "id and decision (allow/always/deny) required" });
   }
   const result = resolveToolApproval(id, decision);
-  if (!result.ok) return res.status(404).json(result);
+  if (!result.ok) {
+    const status = result.code === "APPROVAL_LOST" ? 409 : 404;
+    return res.status(status).json(result);
+  }
   res.json(result);
 });
 
@@ -5473,7 +5526,7 @@ app.post("/api/agent/prompt", async (req, res) => {
       res.status(409).json({ error: e.message, code: e.code, preflight, capabilityPlan, requestId: req.requestId });
       return;
     }
-    if (["WORKSPACE_PERMISSION_DENIED", "WORKSPACE_WRITE_UNAVAILABLE", "OFFICE_DOCUMENT_LOCKED"].includes(e?.code)) {
+    if (["WORKSPACE_PERMISSION_DENIED", "WORKSPACE_WRITE_UNAVAILABLE", "OFFICE_DOCUMENT_LOCKED", "OFFICE_TEMP_DENIED", "OFFICE_EXTERNAL_PATH_DENIED"].includes(e?.code)) {
       emitChannel(entry, "agent_error", { message: e.message, code: e.code, writeAccess: e.writeAccess || null });
       res.status(workspaceWriteHttpStatus(e)).json({ error: e.message, code: e.code, writeAccess: e.writeAccess || null, requestId: req.requestId });
       return;
@@ -6301,10 +6354,20 @@ function loadSettingsDefault() {
 // ---------- 记忆系统 API（Proma WorkspaceMemory 风格） ----------
 import { EventEmitter } from "node:events";
 const memoryEmitter = new EventEmitter();
-let memoryWatcher = null;
+const memoryWatchers = new Map(); // dir -> fs.FSWatcher（按工作区隔离，避免两窗口互相抢监听）
 
-function getMemoryDir() { return path.join(getWorkspace(), "memory"); }
-function getAgentsMd() { return path.join(getWorkspace(), "AGENTS.md"); }
+/**
+ * 解析记忆 API 的 workspace 参数。
+ * 显式传了 workspace 但目录不存在/不可访问 → 返回 null，调用方必须 400；
+ * 不允许静默回退到当前工作区（否则面板可能把 A 项目的记忆写进 B 项目）。
+ */
+function memoryRoot(workspace) {
+  const raw = String(workspace || "").trim();
+  if (!raw) return getWorkspace();
+  return normalizeWorkspace(raw);
+}
+function getMemoryDir(root = getWorkspace()) { return path.join(root, "memory"); }
+function getAgentsMd(root = getWorkspace()) { return path.join(root, "AGENTS.md"); }
 
 function ensureMemoryDir() {
   const dir = getMemoryDir();
@@ -6312,9 +6375,9 @@ function ensureMemoryDir() {
   return dir;
 }
 
-function listMemoryFiles() {
-  const dir = getMemoryDir();
-  const agentsMd = getAgentsMd();
+function listMemoryFiles(root = getWorkspace()) {
+  const dir = getMemoryDir(root);
+  const agentsMd = getAgentsMd(root);
   const files = [];
   if (fs.existsSync(agentsMd)) {
     const st = fs.statSync(agentsMd);
@@ -6344,49 +6407,111 @@ function listMemoryFiles() {
   });
 }
 
-function resolveMemoryPath(rel) {
-  const raw = String(rel || "").replace(/\\/g, "/").trim();
-  if (!raw || path.isAbsolute(raw) || raw.split("/").includes("..")) return null;
-  if (raw === "AGENTS.md") return getAgentsMd();
-  const base = path.resolve(getMemoryDir());
-  const target = path.resolve(base, raw);
-  return target === base || !target.startsWith(base + path.sep) ? null : target;
+function realPathLoose(target) {
+  try { return fs.realpathSync(target); }
+  catch {
+    try { return path.join(fs.realpathSync(path.dirname(target)), path.basename(target)); }
+    catch { return path.resolve(target); }
+  }
 }
 
-function startMemoryWatcher() {
-  if (memoryWatcher) return;
-  const dir = getMemoryDir();
+function resolveMemoryPath(rel, root = getWorkspace()) {
+  const raw = String(rel || "").replace(/\\/g, "/").trim();
+  if (!raw || path.isAbsolute(raw) || raw.split("/").includes("..")) return null;
+  const realRoot = realPathLoose(root);
+  if (raw === "AGENTS.md") {
+    const agents = getAgentsMd(root);
+    return isInside(realRoot, realPathLoose(agents)) ? agents : null;
+  }
+  const base = path.resolve(getMemoryDir(root));
+  const target = path.resolve(base, raw);
+  if (target === base || !target.startsWith(base + path.sep)) return null;
+  // 解析符号链接后再确认仍在 memory/ 内，避免 memory/link.md → 工作区外被读写。
+  const realBase = realPathLoose(base);
+  const realTarget = realPathLoose(target);
+  return isInside(realBase, realTarget) ? target : null;
+}
+
+function startMemoryWatcher(root = getWorkspace()) {
+  const dir = getMemoryDir(root);
+  if (memoryWatchers.has(dir)) return;
   if (!fs.existsSync(dir)) return;
   try {
-    memoryWatcher = fs.watch(dir, { recursive: false }, (eventType, filename) => {
+    const watcher = fs.watch(dir, { recursive: false }, (eventType, filename) => {
       if (!filename) return;
       const filePath = path.join(dir, filename);
       let content = null;
       try { content = fs.readFileSync(filePath, "utf8").slice(0, 2000); } catch {}
-      memoryEmitter.emit("change", { file: filename, event: eventType, preview: content, time: Date.now() });
+      memoryEmitter.emit("change", { file: filename, event: eventType, preview: content, time: Date.now(), workspace: root });
     });
-    memoryWatcher.on("error", (err) => {
+    watcher.on("error", (err) => {
       if (err.code === "EMFILE") {
-        try { memoryWatcher.close(); } catch {}
-        memoryWatcher = null;
+        try { watcher.close(); } catch {}
+        memoryWatchers.delete(dir);
       }
     });
-  } catch (err) {
-    memoryWatcher = null;
-  }
+    memoryWatchers.set(dir, watcher);
+  } catch {}
 }
 
-app.get("/api/memory", (_req, res) => {
+app.get("/api/memory", (req, res) => {
   try {
-    const files = listMemoryFiles();
-    res.json({ files, memoryDir: getMemoryDir() });
+    const root = memoryRoot(req.query?.workspace);
+    if (!root) return res.status(400).json({ error: "workspace invalid", code: "MEMORY_WORKSPACE_INVALID" });
+    const files = listMemoryFiles(root);
+    res.json({ files, memoryDir: getMemoryDir(root), workspace: root });
+  } catch (e) { res.status(500).json({ error: e.message, code: e.code || null, detail: e.detail || null }); }
+});
+
+app.get("/api/memory/health", (req, res) => {
+  try {
+    const root = memoryRoot(req.query?.workspace);
+    if (!root) return res.status(400).json({ error: "workspace invalid", code: "MEMORY_WORKSPACE_INVALID" });
+    res.json(memoryHealth(root));
+  } catch (e) { res.status(500).json({ error: e.message, code: e.code || null, detail: e.detail || null }); }
+});
+
+app.post("/api/memory/entries/verify", (req, res) => {
+  try {
+    const root = memoryRoot(req.body?.workspace);
+    if (!root) return res.status(400).json({ error: "workspace invalid", code: "MEMORY_WORKSPACE_INVALID" });
+    sendMemoryResult(res, verifyMemoryEntry({
+      workspace: root,
+      id: req.body?.id,
+      content: req.body?.content,
+      file: req.body?.file,
+    }));
+  } catch (e) { res.status(500).json({ error: e.message, code: e.code || null, detail: e.detail || null }); }
+});
+
+app.post("/api/memory/entries/revoke", (req, res) => {
+  try {
+    const root = memoryRoot(req.body?.workspace);
+    if (!root) return res.status(400).json({ error: "workspace invalid", code: "MEMORY_WORKSPACE_INVALID" });
+    sendMemoryResult(res, revokeMemoryEntry({
+      workspace: root,
+      id: req.body?.id,
+      content: req.body?.content,
+      file: req.body?.file,
+      reason: req.body?.reason,
+    }));
+  } catch (e) { res.status(500).json({ error: e.message, code: e.code || null, detail: e.detail || null }); }
+});
+
+app.post("/api/memory/migrate-layout", (req, res) => {
+  try {
+    const root = memoryRoot(req.body?.workspace);
+    if (!root) return res.status(400).json({ error: "workspace invalid", code: "MEMORY_WORKSPACE_INVALID" });
+    sendMemoryResult(res, migrateMemoryLayout(root));
   } catch (e) { res.status(500).json({ error: e.message, code: e.code || null, detail: e.detail || null }); }
 });
 
 app.get("/api/memory/stream", (req, res) => {
   if (enforceStreamQuota(res, "/api/memory/stream")) return;
+  const root = memoryRoot(req.query?.workspace);
+  if (!root) return res.status(400).json({ error: "workspace invalid", code: "MEMORY_WORKSPACE_INVALID" });
   res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache", Connection: "keep-alive" });
-  startMemoryWatcher();
+  startMemoryWatcher(root);
   let closed = false;
   let streamId = null;
   const cleanup = () => {
@@ -6416,13 +6541,15 @@ app.get("/api/memory/stream", (req, res) => {
   res.on("error", cleanup);
 });
 
-function workspaceInitHandler(_req, res) {
+function workspaceInitHandler(req, res) {
   try {
-    const result = initializeWorkspace(getWorkspace(), { create: false });
+    const root = memoryRoot(req.body?.workspace);
+    if (!root) return res.status(400).json({ error: "workspace invalid", code: "MEMORY_WORKSPACE_INVALID" });
+    const result = initializeWorkspace(root, { create: false });
     if (!result.ok) return res.status(400).json(result);
     appendEvent({ type: "workspace_initialized", data: { workspace: result.workspace, version: result.version, created: result.created, upgraded: result.upgraded || [], skipped: result.skipped } });
-    startMemoryWatcher();
-    res.json({ ...result, files: listMemoryFiles() });
+    startMemoryWatcher(result.workspace);
+    res.json({ ...result, files: listMemoryFiles(result.workspace) });
   } catch (e) { res.status(500).json({ error: e.message, code: e.code || null, detail: e.detail || null }); }
 }
 
@@ -6477,21 +6604,41 @@ app.post("/api/memory/proposals/:id/merge", (req, res) => {
 });
 
 app.get(/^\/api\/memory\/([^/]+)$/, (req, res) => {
-  const fp = resolveMemoryPath(req.params[0]);
+  const root = memoryRoot(req.query?.workspace);
+  if (!root) return res.status(400).json({ error: "workspace invalid", code: "MEMORY_WORKSPACE_INVALID" });
+  const fp = resolveMemoryPath(req.params[0], root);
   if (!fp || !fs.existsSync(fp)) return res.status(404).json({ error: "not found" });
-  try { res.json({ content: fs.readFileSync(fp, "utf8"), path: req.params[0] }); }
+  try { res.json({ content: fs.readFileSync(fp, "utf8"), path: req.params[0], workspace: root }); }
   catch (e) { res.status(500).json({ error: e.message }); }
 });
 
 app.post(/^\/api\/memory\/([^/]+)$/, (req, res) => {
-  const fp = resolveMemoryPath(req.params[0]);
+  const root = memoryRoot(req.body?.workspace);
+  if (!root) return res.status(400).json({ error: "workspace invalid", code: "MEMORY_WORKSPACE_INVALID" });
+  const fp = resolveMemoryPath(req.params[0], root);
   if (!fp) return res.status(400).json({ error: "invalid path" });
+  let lock = null;
   try {
     ensureDirectory(path.dirname(fp));
+    // 2026-11-23：面板保存也走写锁，避免与批准/复核并发时互相覆盖。
+    lock = acquireWriteLock({
+      workspace: root,
+      targetPath: fp,
+      runId: `memory_panel_${crypto.randomUUID()}`,
+      threadId: String(req.body?.thread || "") || null,
+      kind: "memory_approval",
+    });
     atomicWriteFile(fp, req.body?.content || "", "utf8");
-    appendEvent({ clientId: String(req.body?.client || "") || null, threadId: String(req.body?.thread || "") || null, type: "memory_file_edited", data: { workspace: getWorkspace(), path: req.params[0], source: "memory-panel" } });
-    res.json({ ok: true });
-  } catch (e) { res.status(500).json({ error: e.message, code: e.code || null, detail: e.detail || null }); }
+    appendEvent({ clientId: String(req.body?.client || "") || null, threadId: String(req.body?.thread || "") || null, type: "memory_file_edited", data: { workspace: root, path: req.params[0], source: "memory-panel" } });
+    res.json({ ok: true, workspace: root });
+  } catch (e) {
+    if (e?.code === "WRITE_CONFLICT" || e?.name === "WriteConflictError") {
+      return res.status(409).json({ ok: false, code: "MEMORY_WRITE_CONFLICT", retryable: true, error: "文件正在被其他任务写入，请稍后重试" });
+    }
+    res.status(500).json({ error: e.message, code: e.code || null, detail: e.detail || null });
+  } finally {
+    if (lock) { try { releaseWriteLock(lock); } catch {} }
+  }
 });
 
 // ---------- 地图项目（MapLibre 可视化） ----------

@@ -6,6 +6,7 @@ import { PROJECT_DIR } from "./workspace.mjs";
 import { loadNetworkSettings } from "./Pi配置管理.mjs";
 import { RUNTIME_FLAGS } from "./运行开关.mjs";
 import { currentBrowserDriver, getEmbeddedBrowserHost } from "./平台/浏览器驱动.mjs";
+import { redactApiToken } from "./导出鉴权.mjs";
 
 /**
  * 内置浏览器：Agent 可直接操作的可视化浏览器。
@@ -1014,7 +1015,8 @@ class BrowserSession {
   stateView() {
     return {
       active: this.state.active,
-      url: this.state.url,
+      // 导出视图 URL 可能带 OAW_API_TOKEN；状态对外只给脱敏地址，内部 state.url 仍保留原值供导航判断。
+      url: redactApiToken(this.state.url),
       title: this.state.title,
       loading: this.state.loading,
       // T5：长等待细分阶段（navigating | settling | waiting-condition），前端显示“在等什么”
@@ -1025,7 +1027,7 @@ class BrowserSession {
       navigation: this.state.navigation || null,
       hasFrame: Boolean(this.frame),
       // 面板“操作记录”（无摘要）：最近 20 步 + 站点聚合 + 总步数徽标
-      actions: this.actionLog || [],
+      actions: (this.actionLog || []).map((item) => ({ ...item, url: redactApiToken(item?.url) })),
       actionTotal: this.actionTotal || 0,
       actionSites: this.actionSites || [],
       // 接管仲裁状态：前端据此显示“你在操作/等待交还”，而不是本地布尔值
@@ -1058,7 +1060,10 @@ class BrowserSession {
    * 复活面板已存在但此前从未收到事件的 agent-action 渲染路径（内置浏览器面板.jsx agentAction）。
    */
   emitAgentAction(action) {
-    broadcast(this.key, "agent-action", { ...action, at: Date.now() });
+    const safe = action && typeof action === "object" && action.url
+      ? { ...action, url: redactApiToken(action.url) }
+      : action;
+    broadcast(this.key, "agent-action", { ...safe, at: Date.now() });
   }
 
   /** 探活：复用外部实例时没有 exit 事件可依赖，必须主动确认 CDP 连接仍可用。 */

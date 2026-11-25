@@ -345,8 +345,9 @@ function buildRuntimeFlags() {
   memoryRecall: readFlagDefault("OAW_MEMORY_RECALL", true) || HARNESS_ALIGN,
   /** H2-1 召回注入上限（字节，默认 60KB） */
   memoryRecallMaxBytes: readPositiveInt("OAW_MEMORY_RECALL_MAX_BYTES", 60 * 1024),
-  /** H2-2 记忆自动抽取 */
-  memoryExtract: readFlagDefault("OAW_MEMORY_EXTRACT", true) || HARNESS_ALIGN,
+  /** H2-2 记忆自动抽取：默认跟随 Harness 对齐，但 OAW_MEMORY_EXTRACT=0 必须能真正关闭
+   *  （此前 `|| HARNESS_ALIGN` 会把显式 0 覆盖成 true，用户无法关掉抽取器）。 */
+  memoryExtract: readFlagDefault("OAW_MEMORY_EXTRACT", HARNESS_ALIGN),
   /** H2-3 上下文分段组装 */
   contextSections: readFlagDefault("OAW_CONTEXT_SECTIONS", true) || HARNESS_ALIGN,
   /** H2-4 Skill 注入块与预算 */

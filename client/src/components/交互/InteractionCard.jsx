@@ -30,6 +30,7 @@ export default function InteractionCard({
   onSettle,
   onAssume,
   onOpenFile,
+  onDismiss,
 }) {
   const item = useMemo(() => normalizeInteraction(interaction), [interaction]);
   const [text, setText] = useState("");
@@ -92,6 +93,9 @@ export default function InteractionCard({
         <span className="interaction-receipt-status">{receipt || "已结算"}</span>
         {canRevise && (
           <button type="button" className="btn-xs interaction-receipt-revise" onClick={() => { setEditingAssumption(true); setAssumptionDraft(String(item.assumption || "")); }}>改一下</button>
+        )}
+        {onDismiss && (
+          <button type="button" className="btn-xs interaction-receipt-dismiss" onClick={() => onDismiss(item)} title="收起这条回执" aria-label="收起回执">收起</button>
         )}
         {editingAssumption && (
           <div className="interaction-assumption-edit">
@@ -173,6 +177,7 @@ export default function InteractionCard({
         {item.owner?.kind === "subagent" && <span className="interaction-owner">来自子代理</span>}
         {countdown && <span className="interaction-card-countdown" role="timer">{countdown}</span>}
       </div>
+      {/* 批量：分页器自己带题目标题，不再重复渲染首题（2026-11-24-005）。 */}
       {!isBatch && <div className="interaction-card-question">{questionText(item)}</div>}
 
       {item.kind === "review" && item.previewFile && (

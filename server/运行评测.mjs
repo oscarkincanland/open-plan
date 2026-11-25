@@ -1,8 +1,9 @@
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
-import { AGENT_DIR, OFFICECLI, PROJECT_DIR, getWorkspace, normalizeWorkspace } from "./workspace.mjs";
+import { AGENT_DIR, PROJECT_DIR, getWorkspace, normalizeWorkspace } from "./workspace.mjs";
 import { checkOfficecli } from "./office.mjs";
+import { officecliRuntime } from "./平台/外部二进制.mjs";
 import { isProtectedMemoryTarget, withWriteLock, writeCoordinatorInfo, writeWorkspaceFile } from "./写入协调.mjs";
 import { runtimeCapabilities } from "./Pi运行时管理.mjs";
 
@@ -109,10 +110,28 @@ export async function runRuntimeEvaluation({ workspace = getWorkspace(), runtime
   const skills = countSkills();
   checks.push(check("skills", "Skills 读取", skills.count > 0 ? "passed" : "warning", skills.count > 0 ? `已发现 ${skills.count} 个可读取的 Skill` : "没有发现可读取的 SKILL.md；Skills 调用会明确返回未找到", skills));
 
-  let office = { available: path.isAbsolute(OFFICECLI) ? fs.existsSync(OFFICECLI) : true, path: OFFICECLI };
+  const officeRuntime = officecliRuntime();
+  let office = {
+    available: path.isAbsolute(officeRuntime.executable) ? fs.existsSync(officeRuntime.executable) : true,
+    environment: null,
+    path: officeRuntime.executable,
+    source: officeRuntime.source,
+    tempDir: officeRuntime.tempDir,
+  };
   if (probeOffice) office = await checkOfficecli();
   const officeReady = office.available && workspaceWrite.status === "passed";
-  checks.push(check("office-output", "Office 产出", officeReady ? "passed" : "warning", officeReady ? "Office CLI 可执行，且当前服务进程可以写入工作区" : office.available ? "Office CLI 可执行，但当前服务进程不能写入工作区" : `Office CLI 当前不可用：${office.message || "未找到可执行文件"}`, office));
+  const envNote = office.environment === false ? "（临时目录不可写：批注/回读/验收不可用）" : "";
+  checks.push(check(
+    "office-output",
+    "Office 产出",
+    officeReady ? "passed" : "warning",
+    officeReady
+      ? `Office CLI 可执行，且当前服务进程可以写入工作区${envNote}`
+      : office.available
+        ? "Office CLI 可执行，但当前服务进程不能写入工作区"
+        : `Office CLI 当前不可用：${office.message || "未找到可执行文件"}`,
+    office,
+  ));
 
   const proposalFile = path.join(PROJECT_DIR, ".oaw", "memory-proposals.json");
   const memoryGuard = isProtectedMemoryTarget(root, path.join(root, "memory")) && isProtectedMemoryTarget(root, path.join(root, "AGENTS.md"));

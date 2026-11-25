@@ -4,7 +4,7 @@ import 模型设置页 from "./模型设置页.jsx";
 import { useTheme, SKINS } from "../theme.jsx";
 import 跑马灯文本 from "./跑马灯文本.jsx";
 import { ACTIVITY_DISPLAY_OPTIONS, ANSWER_DETAIL_OPTIONS, MARQUEE_COLORS, MARQUEE_SPEEDS, MARQUEE_STYLES, MOTION_LEVELS, PREVIEW_AUTO_OPEN_OPTIONS, useAppearance, useAppearanceSetter } from "../界面外观.js";
-import { agentDiagnostics, agentNetworkSettings, agentNetworkSettingsSave, archiveProject, archiveSession, archiveSessions, classifyProjects, createProject, createWorkspaceFolder, deleteSession, deleteSessions, getClientId, getPermissionRules, listSessions, mapSettings, mapSettingsSave, pinProject, pickWorkspace, removePermissionRule, runtimeFlagsGet, runtimeFlagsSave, searchSettings, searchSettingsSave, searchSettingsTest, updateProject, updateProjectSettings } from "../api.js";
+import { agentDiagnostics, agentNetworkSettings, agentNetworkSettingsSave, archiveProject, archiveSession, archiveSessions, classifyProjects, createProject, createWorkspaceFolder, deleteSession, deleteSessions, getClientId, getPermissionRules, listSessions, mapSettings, mapSettingsSave, pinProject, pickWorkspace, removePermissionRule, runtimeFlagsGet, runtimeFlagsSave, searchSettings, searchSettingsSave, searchSettingsTest, skillDepsSettings, skillDepsSettingsSave, updateProject, updateProjectSettings } from "../api.js";
 import { useRuntimeFlagsVersion } from "../运行开关.js";
 import { notifyError, askConfirm } from "./Feedback.jsx";
 
@@ -625,6 +625,11 @@ export default function SettingsPanel({ onReset, project = null, projects = [], 
   const [basemapStatus, setBasemapStatus] = useState({ tianditu: false, maptiler: false, geoapify: false });
   const [basemapMsg, setBasemapMsg] = useState("");
   const [basemapSaving, setBasemapSaving] = useState(false);
+  // 2026-11-24 计划 2026-11-24-003：技能运行环境（Python 路径 / 镜像 / 默认隔离）。
+  const [skillDepsDraft, setSkillDepsDraft] = useState({ pythonPath: "", mirror: "", preferIsolated: false });
+  const [skillDepsDetected, setSkillDepsDetected] = useState(null);
+  const [skillDepsMsg, setSkillDepsMsg] = useState("");
+  const [skillDepsSaving, setSkillDepsSaving] = useState(false);
   const [permissionRules, setPermissionRules] = useState(null); // { mode, defaults, user }
   const [permissionBusy, setPermissionBusy] = useState(false);
 
@@ -793,6 +798,17 @@ export default function SettingsPanel({ onReset, project = null, projects = [], 
         setBasemapStatus({ tianditu: !!b.tiandituKey, maptiler: !!b.maptilerKey, geoapify: !!b.geoapifyKey });
       })
       .catch(() => {});
+    skillDepsSettings()
+      .then((r) => {
+        const settings = r?.settings || {};
+        setSkillDepsDraft({
+          pythonPath: settings.pythonPath || "",
+          mirror: settings.mirror || "",
+          preferIsolated: settings.preferIsolated === true,
+        });
+        setSkillDepsDetected(r?.detected || null);
+      })
+      .catch(() => {});
   }, [loadPiConfiguration]);
 
   const saveBasemaps = async () => {
@@ -812,6 +828,32 @@ export default function SettingsPanel({ onReset, project = null, projects = [], 
     }
     setBasemapSaving(false);
     setTimeout(() => setBasemapMsg(""), 4000);
+  };
+
+  const saveSkillDeps = async () => {
+    if (skillDepsSaving) return;
+    setSkillDepsSaving(true);
+    setSkillDepsMsg("正在保存并检测…");
+    try {
+      const result = await skillDepsSettingsSave({
+        pythonPath: skillDepsDraft.pythonPath.trim(),
+        mirror: skillDepsDraft.mirror.trim(),
+        preferIsolated: skillDepsDraft.preferIsolated === true,
+      });
+      const settings = result?.settings || {};
+      setSkillDepsDraft({
+        pythonPath: settings.pythonPath || "",
+        mirror: settings.mirror || "",
+        preferIsolated: settings.preferIsolated === true,
+      });
+      setSkillDepsDetected(result?.detected || null);
+      setSkillDepsMsg("已保存 ✓");
+    } catch (error) {
+      setSkillDepsMsg(`保存失败：${error.message}`);
+    } finally {
+      setSkillDepsSaving(false);
+      setTimeout(() => setSkillDepsMsg(""), 5000);
+    }
   };
 
   const saveNetworkSettings = async () => {
@@ -1256,6 +1298,57 @@ export default function SettingsPanel({ onReset, project = null, projects = [], 
           <span className="sp-badge warn">需凭证</span>
         </div>
         <div className="sp-note">等时圈优先使用 Geoapify Key，也兼容服务端 AMAP_KEY；Key 保存后立即生效。</div>
+      </div>
+
+      <div className="sp-section" id="settings-skill-deps">
+        <div className="sp-section-title"><Icon name="layers" size={12} /> 技能运行环境</div>
+        <div className="sp-row">
+          <span className="sp-label">Python 解释器</span>
+          <input
+            className="sp-input"
+            placeholder="留空自动探测；填写绝对路径（如 C:\Python312\python.exe）"
+            value={skillDepsDraft.pythonPath}
+            onChange={(e) => setSkillDepsDraft((value) => ({ ...value, pythonPath: e.target.value }))}
+          />
+          <span className={`sp-badge ${skillDepsDetected?.usable ? "ok" : skillDepsDraft.pythonPath ? "warn" : ""}`}>
+            {skillDepsDetected?.usable
+              ? (skillDepsDetected.version ? `Python ${skillDepsDetected.version}` : "可用")
+              : skillDepsDraft.pythonPath ? "不可用" : "自动"}
+          </span>
+        </div>
+        <div className="sp-row">
+          <span className="sp-label">pip/npm 镜像</span>
+          <input
+            className="sp-input"
+            placeholder="留空使用官方源；如 https://pypi.tuna.tsinghua.edu.cn/simple"
+            value={skillDepsDraft.mirror}
+            onChange={(e) => setSkillDepsDraft((value) => ({ ...value, mirror: e.target.value }))}
+          />
+        </div>
+        <div className="sp-row">
+          <span className="sp-label">默认隔离安装</span>
+          <select
+            className="sp-select"
+            value={skillDepsDraft.preferIsolated ? "yes" : "no"}
+            onChange={(e) => setSkillDepsDraft((value) => ({ ...value, preferIsolated: e.target.value === "yes" }))}
+          >
+            <option value="no">否（本机满足就复用，不下载）</option>
+            <option value="yes">是（总是创建 venv 并下载）</option>
+          </select>
+        </div>
+        <div className="sp-row">
+          <button className="btn-sm primary" onClick={saveSkillDeps} disabled={skillDepsSaving}>
+            {skillDepsSaving ? "保存中…" : "保存并检测"}
+          </button>
+          {skillDepsMsg && <span className="sp-auth-msg">{skillDepsMsg}</span>}
+        </div>
+        <div className="sp-note">
+          {skillDepsDetected?.usable
+            ? `当前解释器：${skillDepsDetected.path}${skillDepsDetected.version ? `（Python ${skillDepsDetected.version}）` : ""}`
+            : skillDepsDetected?.error
+              ? `检测结果：${skillDepsDetected.error}`
+              : "留空时按“工作区 venv → 已复用解释器 → 本设置 → PATH”自动选择；桌面端 PATH 是启动时快照，装完 Python 建议在这里指定路径。"}
+        </div>
       </div>
       </>}
 

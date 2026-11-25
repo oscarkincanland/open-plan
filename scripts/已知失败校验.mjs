@@ -73,6 +73,12 @@ function runSuite(suite) {
 const baseline = loadBaseline();
 const suites = baseline.suites.filter((suite) => !ONLY || suite.id.includes(ONLY) || suite.script.includes(ONLY));
 if (!suites.length) {
+  // 2026-11-24 计划 2026-11-24-003：基线为空表示“没有登记在案的既有失败”，应视为通过；
+  // 但 --only 打错或基线整体缺失仍退出 2，避免把“没选中任何套件”误读成“全部通过”。
+  if (!ONLY && Array.isArray(baseline.suites) && baseline.suites.length === 0) {
+    console.warn("⚠ 基线为空：本门禁本次未校验任何套件（没有登记在案的既有失败）。");
+    process.exit(0);
+  }
   console.error(`没有匹配的套件：${ONLY}`);
   process.exit(2);
 }

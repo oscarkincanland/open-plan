@@ -29,6 +29,7 @@ import crypto from "node:crypto";
 import { isInside } from "./workspace.mjs";
 import { appendJsonLine, atomicWriteFile, atomicWriteJson, ensureDirectory, readJsonFile } from "./持久化工具.mjs";
 import { acquireWriteLockWithRetry, releaseWriteLock, withWriteLock } from "./写入协调.mjs";
+import { appendApiToken } from "./导出鉴权.mjs";
 import {
   CANVAS_CAPTURE_LIMIT,
   CANVAS_EXPORT_FORMATS,
@@ -2894,7 +2895,8 @@ async function prepareExportView(browser, key, url, width, height) {
   if (!browser || typeof browser.browserOpen !== "function") {
     fail("CANVAS_BROWSER_UNAVAILABLE", "内置浏览器不可用：缺少 browserOpen");
   }
-  await browser.browserOpen(key, url);
+  // 2026-11-24：导出浏览器是独立 profile，不带主界面 Cookie；只在真正打开导出视图时注入 token。
+  await browser.browserOpen(key, appendApiToken(url));
   if (typeof browser.browserResize === "function") await browser.browserResize(key, width, height);
   if (typeof browser.browserWaitForExpression === "function") {
     await browser.browserWaitForExpression(key, "window.__OAW_EXPORT_READY === true", { timeoutMs: 45000 });

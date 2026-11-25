@@ -32,7 +32,10 @@ import { getWorkspace, safeName, PROJECT_DIR } from "./workspace.mjs";
 import { piRuntimeManager } from "./Pi运行时管理.mjs";
 import { RUNTIME_FLAGS } from "./运行开关.mjs";
 import { parseExtractionResult, shouldExtract } from "./记忆抽取调度.mjs";
-import { createMemoryProposal } from "./记忆管理.mjs";
+import { createMemoryProposal, listMemoryProposals } from "./记忆管理.mjs";
+import { evaluateMemoryCandidate } from "./记忆准入.mjs";
+import { scanMemoryEntries } from "./记忆召回.mjs";
+import { getProjectForWorkspace } from "./项目管理.mjs";
 import { appendChatDiscussion } from "./讨论记录.mjs";
 
 // ---------- 从 index.mjs 迁入的执行域工具 ----------
@@ -360,6 +363,15 @@ export function 创建执行句柄(初始依赖 = {}) {
         deps.emit(entry, "memory_extraction_skipped", { runId, reason: decision.reason, words: decision.words });
         return;
       }
+      // 2026-11-23：自动抽取与 memory_update 工具走同一套项目策略与准入，不再绕过。
+      let memoryPolicy = "approval_required";
+      try {
+        memoryPolicy = getProjectForWorkspace(workspace)?.settings?.memoryPolicy || "approval_required";
+      } catch {}
+      if (memoryPolicy === "manual") {
+        deps.emit(entry, "memory_extraction_skipped", { runId, reason: "manual_policy", words: decision.words });
+        return;
+      }
       deps.emit(entry, "memory_extraction_started", { runId, words: decision.words });
       const text = await deps.agentManager.extractMemory?.({
         workspace,
@@ -374,6 +386,27 @@ export function 创建执行句柄(初始依赖 = {}) {
       const parsed = parseExtractionResult(text);
       if (parsed.action !== "save") {
         deps.emit(entry, "memory_extraction_skipped", { runId, reason: parsed.reason || parsed.action });
+        return;
+      }
+      let existing = [];
+      try {
+        existing = listMemoryProposals({ workspace }).filter((item) => ["pending", "approved"].includes(item.status));
+        existing = [...existing, ...scanMemoryEntries(workspace).map((entry) => ({ content: entry.content, status: "approved" }))];
+      } catch {}
+      const verdict = evaluateMemoryCandidate({
+        content: parsed.content,
+        category: parsed.category,
+        workspace,
+        existing,
+      });
+      if (!verdict.ok) {
+        // 事件不回显原文，只记规则码与原因。
+        deps.emit(entry, "memory_extraction_skipped", {
+          runId,
+          reason: verdict.code,
+          detail: verdict.reason,
+          contentChars: String(parsed.content || "").length,
+        });
         return;
       }
       const proposal = createMemoryProposal({

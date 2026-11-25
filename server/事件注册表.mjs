@@ -117,7 +117,7 @@ const REGISTRY = [
   { type: "ask_user", lifecycle: true, runEvent: true, persist: true, note: "向用户提问（question=首题；questions=批量题目）", schema: { required: ["askId", "question"], types: { askId: "string", question: "string", options: "array", questions: "array", intent: "string", assumption: "string", waitMs: "number", expiresAt: "string" } } },
   { type: "tool_approval_request", lifecycle: true, persist: true, note: "工具审批请求", schema: { required: ["id", "tool"], types: { id: "string", tool: "string", action: "string" } } },
   { type: "interaction_owner_changed", lifecycle: true, persist: true, note: "交互归属变更（Qoder P1-4 子代理接管，默认关）", schema: { required: ["owner"], types: { owner: "object", status: "string" } } },
-  { type: "tool_approval_resolved", lifecycle: true, persist: true, note: "工具审批结果" },
+  { type: "tool_approval_resolved", lifecycle: true, persist: true, note: "工具审批结果。decision 取值约定：allow/always/deny（用户决定）、expired（超时失效）；idempotent=true 表示重复提交命中既有终态、未改写状态", schema: { required: ["id"], types: { id: "string", tool: "string", decision: "string", runId: "string", idempotent: "boolean" } } },
 
   // ---- 通道与重试 ----
   { type: "model_request_started", lifecycle: true, persist: true, note: "向模型发起请求（回合锚点）" },
@@ -203,6 +203,12 @@ const REGISTRY = [
   { type: "memory_proposal_rejected", lifecycle: true, persist: true, note: "记忆建议拒绝" },
   { type: "memory_proposal_merged", lifecycle: true, persist: true, note: "记忆建议合并" },
   { type: "memory_proposal_failed", lifecycle: true, persist: true, note: "记忆建议失败" },
+  { type: "memory_proposal_expired", lifecycle: true, persist: true, note: "记忆建议超过 14 天未审核自动过期（不删除）", schema: { required: ["id", "status"], types: { id: "string", status: "string", count: "number", ids: "array" } } },
+  { type: "memory_proposals_archived", lifecycle: true, persist: true, note: "候选库超限，最旧终态候选归档（pending 不淘汰）", schema: { required: ["count", "file", "remaining"], types: { count: "number", file: "string", remaining: "number", pending: "number" } } },
+  { type: "memory_verified", lifecycle: true, persist: true, note: "记忆条目复核仍有效（更新 lastVerified）", schema: { required: ["workspace", "id"], types: { workspace: "string", id: "string", file: "string" } } },
+  { type: "memory_revoked", lifecycle: true, persist: true, note: "记忆条目撤回（从正式文件删除）", schema: { required: ["workspace", "id"], types: { workspace: "string", id: "string", file: "string", reason: "string" } } },
+  { type: "memory_layout_migrated", lifecycle: true, persist: true, note: "记忆布局迁移（MEMORY.md 旧条目 → 分类文件 + 索引）", schema: { required: ["workspace", "migrated"], types: { workspace: "string", migrated: "number", backup: "string", skipped: "number" } } },
+  { type: "user_input_truncated", lifecycle: true, persist: true, note: "用户输入超过段预算被截断（尾部未发送）", schema: { required: ["originalBytes", "keptBytes", "droppedBytes"], types: { originalBytes: "number", keptBytes: "number", droppedBytes: "number" } } },
   { type: "memory_written", lifecycle: true, persist: true, note: "记忆写入" },
   { type: "memory_file_edited", lifecycle: true, persist: true, note: "记忆文件编辑" },
   { type: "runtime_flags_changed", lifecycle: true, persist: true, note: "运行开关热更（设置页保存后携带发起页 clientId 广播全量快照）", schema: { required: ["flags"], types: { flags: "object" } } },
@@ -243,7 +249,7 @@ const REGISTRY = [
   { type: "skill_catalog_injected", lifecycle: true, persist: true, note: "每轮技能目录注入（数量/是否截断/预算）", schema: { required: ["count", "included", "truncated"], types: { count: "number", included: "number", truncated: "boolean", bytes: "number", nameOnlyCount: "number", policy: "string" } } },
   { type: "skill_search", lifecycle: true, persist: true, note: "技能检索（查询/命中数/Top 名称/是否空搜）", schema: { required: ["query", "hits"], types: { query: "string", hits: "number", topNames: "array", empty: "boolean", stopAutoSearch: "boolean", runId: "string" } } },
   { type: "skill_read", lifecycle: true, persist: true, note: "读取技能说明（字节/是否截断/哈希，flag 关闭也记录）", schema: { required: ["name", "bytes"], types: { name: "string", bytes: "number", fullBytes: "number", truncated: "boolean", hash: "string", source: "string" } } },
-  { type: "skill_preflight", lifecycle: true, persist: true, note: "技能依赖只读预检（ready/degraded/blocked）", schema: { required: ["name", "status"], types: { name: "string", status: "string", code: "string", missing: "array" } } },
+  { type: "skill_preflight", lifecycle: true, persist: true, note: "技能依赖只读预检（ready/degraded/blocked）", schema: { required: ["name", "status"], types: { name: "string", status: "string", code: "string", missing: "array", source: "string", python: "string", pythonVersion: "string", npmSource: "string" } } },
   { type: "skill_exec_allowed", lifecycle: true, persist: true, note: "显式技能脚本经白名单通道放行（写作路由）", schema: { required: ["tool"], types: { tool: "string", route: "string", command: "string" } } },
   // ---- 人机协作中枢（2026-11-08 D2；计划 2026-11-08-001 §11）----
   // 与 legacy ask_user/tool_approval_request 双发；新前端按 interaction_* 渲染，旧回放按旧事件。

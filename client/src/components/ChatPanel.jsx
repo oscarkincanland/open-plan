@@ -1092,6 +1092,10 @@ export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "
   useEffect(() => { onPhaseChange?.(busy ? (agentPhase || "正在处理") : ""); }, [agentPhase, busy, onPhaseChange]);
   const bodyRef = useRef(null);
   const followLatestRef = useRef(true);
+  // 2026-11-24：最近一次“程序跟底”的目标 scrollTop。程序滚动触发的 scroll 事件
+  // 不能反过来把跟尾意图判成阅读——流式内容在 scrollTop 落位后继续增高，onScroll
+  // 重算距离会超过 40px 阈值，导致每个 token 都退出跟尾（用户只能反复点“回到底部”）。
+  const lastPinTopRef = useRef(-1);
   // v0.12.5：历史分页状态随会话/服务端窗口重置；“加载更早”后恢复滚动锚点，
   // 避免用户正在看第 300 条时被新插入的旧消息顶到列表底部。
   // 切会话：完全重置分页状态与提示文案。
@@ -1109,6 +1113,7 @@ export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "
     const el = bodyRef.current;
     if (!anchor || !el) return;
     scrollAnchorRef.current = null;
+    lastPinTopRef.current = -1;
     el.scrollTop = el.scrollHeight - anchor.height + anchor.top;
   }, [messages, messageWindowSize]);
   // 切回历史会话时恢复上次阅读位置（在消息渲染完成后执行一次）。
@@ -1117,6 +1122,7 @@ export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "
     const el = bodyRef.current;
     if (target == null || !el) return;
     pendingScrollRestoreRef.current = null;
+    lastPinTopRef.current = -1;
     // 内容可能还没撑开（图片/表格），夹到有效范围避免被浏览器截断到 0。
     el.scrollTop = Math.min(target, Math.max(0, el.scrollHeight - el.clientHeight));
     // 2026-11-20 跟底修复：跟随意图改由滚动意图模块统一表达——
@@ -3974,7 +3980,10 @@ case "runtime_connecting":
           } else if (data.action === "project_created") {
             // 创建即交付（2026-11-11-004 §3.1）：不弹“地图分析已生成”，交 App 绑定会话并开预览。
           } else {
-            pushSystem(`地图分析已生成：${data.title || data.analysis || "分析结果"}${data.source === "demo" ? "（演示数据）" : ""}`, undefined, { sticky: true });
+            // 2026-11-24：地图分析提示属于信息性消息，不再 sticky 常驻；默认 6s 淡出并
+            // 从会话流移除，避免每生成一张图就堆一条永久系统卡片。地图结果本身在地图
+            // 面板/产物里，用户仍可查看。需要常驻的只有错误/需用户行动的消息。
+            pushSystem(`地图分析已生成：${data.title || data.analysis || "分析结果"}${data.source === "demo" ? "（演示数据）" : ""}`);
             // 阶段 4.4：记住最近一次地图可视化，结果区据此提示"临时，未保存"。
             // 数据源就是既有 map_action 事件（persist:false，不落盘），不新增 SSE。
             setMapVisualHint("");
@@ -4095,6 +4104,23 @@ case "runtime_connecting":
         onRunFinished?.(data);
         if (data.runId && !["cancelled", "aborted"].includes(data.status)) flushQueued(true);
         break;
+      case "memory_recall_selected": {
+        // 2026-11-24：把「本轮用了哪几条记忆」作为过程行显示（原来只登记了标签，实际没进过程流）。
+        const items = Array.isArray(data.items) ? data.items : [];
+        const preview = items.slice(0, 3).map((item) => String(item?.content || "").slice(0, 30)).filter(Boolean).join("；");
+        const fallback = Array.isArray(data.selected) ? data.selected.slice(0, 3).join("、") : "";
+        if (!preview && !fallback) break;
+        const targetRunId = data.runId || eventRunId || activeRunIdRef.current || runState.runId || null;
+        const blockId = `memory-recall:${targetRunId || "current"}`;
+        const note = `本轮记忆：${preview || fallback}${items.length > 3 ? ` 等 ${items.length} 条` : ""}`;
+        if (!aid) aid = ensureAssistant();
+        if (aid) {
+          patch(aid, (m) => m.blocks?.some((block) => block.id === blockId)
+            ? m
+            : ({ ...m, blocks: [...(m.blocks || []), { type: "process_note", id: blockId, text: note }] }));
+        }
+        break;
+      }
       case "memory_proposal": {
         // A03：记忆建议不再插入主消息流（会与任务结论争注意力），只挂到本轮结果卡的待审核入口；
         // 审核与状态在「设置 → 记忆」的待审核列表里进行。
@@ -5045,6 +5071,13 @@ case "runtime_connecting":
     }
   }, []);
 
+  // 已决交互回执只保留最近 3 条；用户可手动收起，避免 ask 回执长期占住会话流。
+  const dismissInteractionReceipt = useCallback((target) => {
+    const id = String(target?.interactionId || "");
+    if (!id) return;
+    setInteractionReceipts((list) => list.filter((item) => item.interactionId !== id));
+  }, []);
+
   // 消息列表把这些操作作为稳定回调传入 memo 子项；否则每个 SSE 事件都会
   // 生成一组新函数，抵消长历史消息的 memo 优化。
   const handleMessageAskAnswered = useCallback((messageId, blockId, answer) => {
@@ -5272,9 +5305,16 @@ case "runtime_connecting":
     // lock 冻结，阈值 40px 灰度）；followLatestRef 仅作镜像（既有写点与源码断言依赖）。
     // flag 关时 scrollIntentRef 为 null，保持基线 80px 判断不变。
     const intent = transcriptV3 ? scrollIntentRef.current : null;
-    const atBottom = intent
-      ? intent.onScroll({ scrollTop: el.scrollTop, scrollHeight: el.scrollHeight, clientHeight: el.clientHeight })
-      : el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+    // 贴住最近一次程序跟底目标时直接保持跟尾：滚动事件是程序触发的，不是用户上滚；
+    // 流式内容增高不应把意图翻成阅读。用户一旦上滚离开该目标，下面再走正常 onScroll。
+    const pinned = followLatestRef.current && lastPinTopRef.current >= 0
+      && el.scrollTop >= lastPinTopRef.current - 2;
+    if (pinned) intent?.toBottom();
+    const atBottom = pinned
+      ? true
+      : intent
+        ? intent.onScroll({ scrollTop: el.scrollTop, scrollHeight: el.scrollHeight, clientHeight: el.clientHeight })
+        : el.scrollHeight - el.scrollTop - el.clientHeight < 80;
     followLatestRef.current = atBottom;
     if (atBottom) scrollPositionsRef.current.delete(threadId);
     else scrollPositionsRef.current.set(threadId, el.scrollTop);
@@ -5286,6 +5326,7 @@ case "runtime_connecting":
     if (!el) return;
     scrollIntentRef.current?.toBottom(); // 跟底修复：回到底部 = 重建跟尾意图
     followLatestRef.current = true;
+    lastPinTopRef.current = el.scrollHeight - el.clientHeight;
     setShowScrollToBottom(false);
     setUnreadBelow(0);
     // 运行中内容还在持续增高：平滑滚动会被下一帧的新内容反复打断（观感就是"还在跳"），
@@ -5317,7 +5358,9 @@ case "runtime_connecting":
         v3PinFrameRef.current = null;
         const el = bodyRef.current;
         if (!el || !followLatestRef.current) return;
-        el.scrollTop = el.scrollHeight - el.clientHeight;
+        const target = el.scrollHeight - el.clientHeight;
+        lastPinTopRef.current = target;
+        el.scrollTop = target;
       });
       return;
     }
@@ -5330,6 +5373,7 @@ case "runtime_connecting":
       // 否则回复变长就会让滚动距离超过阈值，后续 token 留在视口外。
       // 2026-11-15-003：必须瞬时定位——CSS 的 scroll-behavior: smooth 会把
       // `behavior: "auto"` 也变成动画，60ms 一次的新跟随会不断打断上一次动画（"一直在跳"）。
+      lastPinTopRef.current = el.scrollHeight - el.clientHeight;
       jumpScrollTo(el, el.scrollHeight);
     }, 60);
   }, [messages]);
@@ -5861,6 +5905,7 @@ case "runtime_connecting":
                   key={`receipt:${item.interactionId}`}
                   interaction={item}
                   onAssume={assumeHubInteraction}
+                  onDismiss={dismissInteractionReceipt}
                 />
               ))}
             </div>
@@ -5989,7 +6034,6 @@ case "runtime_connecting":
             // 会把这弹窗的三个按钮永久禁用（用户实测「允许一次是灰的、点不动」）。
             // 弹窗自带发送态防重复点击。
             onSettleInteraction={settleHubInteraction}
-            // 弹窗自带发送态防重复点击。
             onApprove={async (block, decision) => {
               // 走 api.js 通道（2026-11-23-001）：组件不再自己拼 URL，架构边界棘轮不涨。
               // 404 = 已超时/已在别处结算 → 收起卡片并说明；网络失败保留卡片可重试。

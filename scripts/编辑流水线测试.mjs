@@ -16,6 +16,9 @@ import {
   PIPELINE_STAGES,
   safePipelineName,
   parseLooseJson,
+  decidePipelineVerdict,
+  shouldIgnoreHeading,
+  buildReviewDigest,
   diagnoseUnparsable,
   evaluateGeneratedFile,
   runEditorialPipeline,
@@ -37,6 +40,26 @@ test("parseLooseJson 容忍围栏/前后噪声/嵌套花括号", () => {
   assert.deepEqual(parseLooseJson('前缀 {"a":{"b":"含}括号"}} 后缀'), { a: { b: "含}括号" } });
   assert.equal(parseLooseJson("不是json"), null);
   assert.equal(parseLooseJson('{"截断'), null);
+});
+test("decidePipelineVerdict：结构 fail / 环境跳过 / reviseFailed", () => {
+  assert.equal(decidePipelineVerdict({ deterministic: { ok: false, structural: true } }), "fail");
+  assert.equal(decidePipelineVerdict({ deterministic: { ok: true }, qaPassed: false, qaEnvironment: true }), "revise");
+  assert.equal(decidePipelineVerdict({ deterministic: { ok: true }, qaPassed: true, qaEnvironment: true }), "pass");
+  assert.equal(decidePipelineVerdict({ deterministic: { ok: true }, qaPassed: true, reviseFailed: true }), "revise");
+});
+test("shouldIgnoreHeading 忽略收尾标题", () => {
+  assert.equal(shouldIgnoreHeading("汇报完毕 请各位领导批评指正"), true);
+  assert.equal(shouldIgnoreHeading("谢谢"), true);
+  assert.equal(shouldIgnoreHeading("第三章 措施建议"), false);
+});
+test("buildReviewDigest 覆盖全部章节且不截断到前 6000 字", () => {
+  const sections = Array.from({ length: 12 }, (_, index) => ({
+    title: `第${index + 1}章`,
+    blocks: [{ type: "paragraph", text: `内容${index + 1}` }],
+  }));
+  const digest = buildReviewDigest({ sections }, "docx");
+  assert.ok(digest.includes("第1章"));
+  assert.ok(digest.includes("第12章"));
 });
 test("safePipelineName 清洗非法字符", () => {
   assert.equal(safePipelineName("生成: 2026年*规划<报告>.docx"), "生成_ 2026年_规划_报告_");

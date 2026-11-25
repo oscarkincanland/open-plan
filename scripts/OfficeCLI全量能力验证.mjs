@@ -14,15 +14,19 @@ import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { officecliRuntime } from "../server/平台/外部二进制.mjs";
 
-const BIN = process.env.OFFICECLI_BIN || "C:/Users/jijec/AppData/Local/OfficeCLI/officecli.exe";
+const office = officecliRuntime();
+const BIN = office.executable;
 if (!fs.existsSync(BIN)) {
   console.log(`SKIP: 未找到 officecli（${BIN}）`);
   process.exit(0);
 }
 
-const ws = fs.mkdtempSync(path.join(os.tmpdir(), "oaw-cli-full-"));
-const run = (args, options = {}) => spawnSync(BIN, args, { cwd: ws, encoding: "utf8", timeout: 90000, ...options });
+// 测试工作区与 CLI temp 分开：staged/Medium 时用系统 Temp；回退态用 runtime temp。
+const wsBase = ["staged", "install-fallback", "env"].includes(office.source) ? os.tmpdir() : office.tempDir;
+const ws = fs.mkdtempSync(path.join(wsBase, "oaw-cli-full-"));
+const run = (args, options = {}) => spawnSync(BIN, args, { cwd: ws, env: office.env, encoding: "utf8", timeout: 90000, ...options });
 const parseJson = (result) => {
   const text = String(result.stdout || "").trim();
   if (!text.startsWith("{") && !text.startsWith("[")) return null;
@@ -222,7 +226,7 @@ await test("help mcp / skills / install 可用（不执行副作用）", () => {
 
 console.log("\n▶ watch / mark / marks / goto / unwatch");
 await test("watch 预览 + mark + marks + goto + unwatch", async () => {
-  const child = spawn(BIN, ["watch", docx, "--port", "26477"], { cwd: ws, windowsHide: true });
+  const child = spawn(BIN, ["watch", docx, "--port", "26477"], { cwd: ws, windowsHide: true, env: office.env });
   let output = "";
   child.stdout.on("data", (d) => (output += d));
   child.stderr.on("data", (d) => (output += d));

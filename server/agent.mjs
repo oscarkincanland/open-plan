@@ -161,7 +161,8 @@ import { createSerialLane, needsDangerousLane } from "./危险写车道.mjs";
 import { takeCompactionPlan } from "./上下文诊断.mjs";
 import { externalizeToolResultPayload, previewText } from "./工具结果外置.mjs";
 import { recordUsage } from "./用量归集.mjs";
-import { buildRecallContextSync } from "./记忆召回.mjs";
+import { buildRecallContextSync, composeMemoryInjection } from "./记忆召回.mjs";
+import { MEMORY_INJECTION_HEAD, MEMORY_INJECTION_TAIL, putMemoryInjection } from "./记忆注入桥.mjs";
 import { buildExtractionPrompt } from "./记忆抽取调度.mjs";
 import { buildContextSections, renderContextSections, sectionSummary } from "./上下文段落.mjs";
 import { dispatchHooks } from "./Hook事件层.mjs";
@@ -173,7 +174,13 @@ import { searchSkills, rankSkills } from "./技能检索.mjs";
 import { selectWritingSkills } from "./写作技能筛选.mjs";
 // 2026-11-19-001 批次 C：按域选择上下文（写作/地图/画布/研究）。
 import { resolveContextDomain, selectSkillsForDomain } from "./上下文分域.mjs";
-import { probeSkillDeps } from "./技能依赖.mjs";
+import {
+  probeSkillDepsCached,
+  renderSkillRequires,
+  collectSkillEnvDirs,
+  buildSkillDepsEnv,
+  skillDepsDir,
+} from "./技能依赖.mjs";
 import { shouldSuggestTeam } from "./团队建议.mjs";
 import { recordTeamBlocked, recordTeamClosed, recordTeamStarted, recordTeamSuggested, recordTeamTaskUpdate } from "./团队指标.mjs";
 import { createInteraction, settleInteraction, expireInteraction, assumeInteraction, cancelClientInteractions } from "./交互中枢.mjs";
@@ -195,6 +202,29 @@ import { RUNTIME_CONSTITUTION_VERSION, renderConstitution } from "./智能体运
 import { selectAgentsFiles, listContextFilePaths } from "./上下文文件.mjs";
 
 const HARNESS_WRAPPED = Symbol.for("oaw.harness.wrapped");
+
+/**
+ * 2026-11-24 计划 2026-11-24-003：把技能依赖探测结果固定到 run 级。
+ * skills_read 展示的解释器与 bash PATH 注入都只读这份 pin，避免中途重算导致
+ * “上下文说用 A、实际跑了 B”。
+ */
+function pinSkillDeps(entry, name, deps) {
+  const skillName = String(name || "").trim();
+  if (!entry || !skillName || !deps) return;
+  const interpreter = deps.resolvedInterpreter || deps.python || "";
+  if (!entry.skillDeps || typeof entry.skillDeps !== "object") entry.skillDeps = {};
+  const workspace = entry.workspace || getWorkspace();
+  const nodeDir = deps.npmSource === "workspace"
+    ? path.join(skillDepsDir(workspace, skillName), "node_modules")
+    : "";
+  entry.skillDeps[skillName] = {
+    interpreter,
+    pathDirs: interpreter ? [path.dirname(interpreter)] : [],
+    nodePaths: nodeDir ? [nodeDir] : [],
+    status: deps.status || "unknown",
+    at: Date.now(),
+  };
+}
 
 function safeToolJson(value) {
   try {
@@ -1119,8 +1149,21 @@ function readMemoryLayers(workspace = getWorkspace()) {
     };
     const memDir = path.join(ws, "memory");
     if (fs.existsSync(memDir)) {
-      for (const f of fs.readdirSync(memDir).filter((x) => x.endsWith(".md"))) {
-        const content = read(path.join(memDir, f), 1800);
+      // 2026-11-23：与面板可见范围对齐——递归读取子目录 .md（跳过点目录）。
+      const files = [];
+      const walk = (dir, prefix = "") => {
+        for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+          const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+          if (entry.isFile() && !entry.name.startsWith(".") && /\.(md|txt)$/i.test(entry.name)) {
+            files.push({ abs: path.join(dir, entry.name), rel });
+          } else if (entry.isDirectory() && !entry.name.startsWith(".")) {
+            walk(path.join(dir, entry.name), rel);
+          }
+        }
+      };
+      walk(memDir);
+      for (const { abs, rel } of files) {
+        const content = read(abs, 1800);
         if (!content) continue;
         const add = (bucket, value) => { layers[bucket] += `\n${value}`; };
         const sectionMatches = [...content.matchAll(/^##\s+(.+)\s*$/gm)];
@@ -1129,20 +1172,25 @@ function readMemoryLayers(workspace = getWorkspace()) {
             const title = match[1].trim();
             const start = match.index + match[0].length;
             const end = sectionMatches[index + 1]?.index ?? content.length;
-            const body = content.slice(start, end).trim();
+            // 2026-11-23：MEMORY.md 的新索引行不进入摘要（正文在分类文件里）。
+            const body = content.slice(start, end).trim()
+              .split(/\r?\n/)
+              .filter((line) => !/^-\s*\[[A-Za-z][A-Za-z0-9_-]{2,40}\]\s*.*（→\s*[^）]+）\s*$/.test(line.trim()))
+              .join("\n")
+              .trim();
             if (!body) return;
             if (/规则|准则/i.test(title)) add("rules", `### ${title}\n${body}`);
             else if (/偏好|preference/i.test(title)) add("preferences", `### ${title}\n${body}`);
             else if (/项目信息|项目事实|项目状态|project/i.test(title)) add("project", `### ${title}\n${body}`);
             else if (/经验|教训|lesson/i.test(title)) add("lessons", `### ${title}\n${body}`);
-            else layers.other.push({ file: `${f} / ${title}`, content: body });
+            else layers.other.push({ file: `${rel} / ${title}`, content: body });
           });
         } else {
-          const key = f.toLowerCase();
+          const key = rel.toLowerCase();
           if (key.includes("preference") || key.includes("用户偏好")) add("preferences", content);
           else if (key.includes("project") || key.includes("项目信息")) add("project", content);
           else if (key.includes("lesson") || key.includes("经验教训")) add("lessons", content);
-          else layers.other.push({ file: f, content });
+          else layers.other.push({ file: rel, content });
         }
       }
     }
@@ -1154,6 +1202,30 @@ function readMemoryLayers(workspace = getWorkspace()) {
     }
   } catch {}
   return layers;
+}
+
+/** 线程上下文文件名：只允许安全字符；异常 threadId 用短哈希，杜绝路径穿越。 */
+function contextFileStem(threadId) {
+  const raw = String(threadId || "").trim();
+  if (!raw) return "";
+  if (/^[A-Za-z0-9_-]{1,80}$/.test(raw)) return raw;
+  return `t_${crypto.createHash("sha1").update(raw).digest("hex").slice(0, 12)}`;
+}
+
+/** 清理历史上下文快照：保留最近 40 份，且只删 7 天以前的，避免工作区无限膨胀。 */
+function pruneContextSnapshots(workspace, keep = 40) {
+  try {
+    const files = fs.readdirSync(workspace)
+      .filter((name) => /^\.agent-context\..+\.md$/.test(name))
+      .map((name) => ({ name, mtimeMs: fs.statSync(path.join(workspace, name)).mtimeMs }))
+      .sort((a, b) => b.mtimeMs - a.mtimeMs);
+    const cutoff = Date.now() - 7 * 86400000;
+    for (const file of files.slice(keep)) {
+      if (file.mtimeMs < cutoff) {
+        try { fs.rmSync(path.join(workspace, file.name), { force: true }); } catch {}
+      }
+    }
+  } catch {}
 }
 
 /** 工作区/全局 AGENTS.md 的轻量签名：大小 + mtime，用于判断规则是否真的变了。 */
@@ -1383,7 +1455,7 @@ class AgentManager extends EventEmitter {
     });
   }
 
-  submitAnswer(clientId, answer) {
+  submitAnswer(clientId, answer, values = null) {
     // 取消后仍停在 ask_user 等待回答时，继续执行会与取消意图相反：
     // 这里直接把"已取消"作为回答回填，让模型收尾而不是继续扩大任务。
     if (this.isRunStopping(clientId)) {
@@ -1394,7 +1466,7 @@ class AgentManager extends EventEmitter {
       }
     }
     const live = this.askPending(clientId);
-    if (live) { live(String(answer || "")); return { ok: true, mode: "live" }; }
+    if (live) { live(String(answer || ""), values); return { ok: true, mode: "live" }; }
     const recovered = resolvePendingAsk(clientId, String(answer || ""), "queued");
     return recovered ? { ok: true, mode: "queued", questionId: recovered.id } : { ok: false };
   }
@@ -1521,9 +1593,12 @@ class AgentManager extends EventEmitter {
     const enabledExtensionConfig = enabledPiExtensionEntries();
     // U2+U6：把关扩展（工具级拦截 + 压缩失败可见化）。flag off（默认）时不加载，
     // 执行路径与历史基线一致；开启后扩展在 tool_call 阶段做单工具级硬拦截。
-    const builtInExtensionPaths = RUNTIME_FLAGS.piToolGateExtension
-      ? [path.join(PROJECT_DIR, "server", "pi-extensions")]
-      : [];
+    // 记忆上下文扩展始终加载（把记忆写进 system prompt，独立目录避免与工具门禁混载）；
+    // 工具门禁开启时再加载原 pi-extensions 目录。
+    const builtInExtensionPaths = [
+      path.join(PROJECT_DIR, "server", "pi-extensions-memory", "记忆上下文.js"),
+      ...(RUNTIME_FLAGS.piToolGateExtension ? [path.join(PROJECT_DIR, "server", "pi-extensions")] : []),
+    ];
     const loader = new DefaultResourceLoader({
       cwd: workspace,
       agentDir: AGENT_DIR,
@@ -1576,8 +1651,18 @@ class AgentManager extends EventEmitter {
               "- **模板引用（@模板）**: 用户以 `@模板[文件名或相对路径]` 引用模板库中的模板时，优先使用本轮结构化引用里的 `context_read(refId)` 读取，避免只凭模板标题猜路径；若需兼容旧版本，再用 find 在 `templates/`、`_报告模板/` 和 `.claude/skills/` 下按文件名包含匹配搜索，找到后用 read 读取全文，作为撰写文档的结构与风格参考。产出保存到当前工作区（见 .agent-context.md）。用户以 `@模板目录[相对路径]` 引用整个模板目录时（如 `@模板目录[templates/opendesign/templates/html-ppt-tech-sharing]`），用 find 列出该目录下所有文件并逐个 read 理解其风格与结构，产出时保持该风格。",
               "- **规划素材库（traffic-material）**: 模板库在**项目目录**下（不在当前工作区）：绝对路径 `" + PROJECT_DIR + "/templates/traffic-material/`，内置 13 份交通规划写作模板（00_总览通用规范、01_年度工作报告、02_五年发展规划、03_规划文本条文式、04_工程可行性研究报告、05_线位论证预可、06_选址用地预审、07_交通影响评价、08_汇报材料、09_物流园区规划、10_规划研究报告、11_PPT汇报）+ 1 份素材库维护文档（12_素材库深挖：句式素材与蒸馏 backlog，不是写作模板）。用户要求撰写交通规划/工可/汇报/年度报告等文档时，**用 read 工具读取该绝对路径下的对应模板作为结构参考**（如 04_工程可行性研究报告模板.md、08_汇报材料模板.md），产出保存到当前工作区。完整列表可用 GET /api/templates?category=sucaiku 查看。",
               "- **模板库（OpenDesign HTML PPT）**: 项目 `templates/opendesign/` 内置 90 个模板目录（87 个含 example.html 可直接预览；其中 html-ppt-* 演示风格 47 款，另有 landing/dashboard/海报/原型等通用网页模板），2026-11-11 已移除与交通规划无关及无法预览的 24 个目录。用户要求生成 PPT/演示/海报/网页作品时，优先用 read 工具读取 `templates/opendesign/<模板名>/example.html` 作为风格与结构参考（如 html-ppt-zhangzara-studio、html-ppt-tech-sharing、html-ppt-pitch-deck、html-ppt-taste-editorial），产出应保存到当前工作区。",
-              "- **技能策略（2026-11-08）**: 每轮动态上下文会给出当前可用技能目录（workspace/project 优先；预算不足时可能截断描述，但会保留全部技能名）。是否需要技能由你判断：用户点名 → 先 `skills_read(name)` 读全文再动手；任务明显匹配某条 description → 先 `skills_read`；不确定时用 `skills_search`（同一 Run 最多 3 次，空结果不要换词反复搜）。没有匹配或不需要时直接执行主任务，不要为“保险”空搜，也不要根据摘要脑补技能正文。技能依赖状态为 blocked 时不得自行安装依赖，改用产品能力并说明原因。",
+              "- **技能策略（2026-11-08）**: 每轮动态上下文会给出当前可用技能目录（workspace/project 优先；预算不足时可能截断描述，但会保留全部技能名）。是否需要技能由你判断：用户点名 → 先 `skills_read(name)` 读全文再动手；任务明显匹配某条 description → 先 `skills_read`；不确定时用 `skills_search`（同一 Run 最多 3 次，空结果不要换词反复搜）。没有匹配或不需要时直接执行主任务，不要为“保险”空搜，也不要根据摘要脑补技能正文。技能依赖状态为 blocked 时不得自行安装依赖，改用产品能力并说明原因；依赖就绪时按 `<skill_requires>` 给出的解释器执行（直接跑 `python <绝对脚本路径>`，PATH 已前置），不要按技能正文再找 `python3` 或 `SKILL_DIR/.venv`。",
               "- When you modify a document, confirm what changed. Files are auto-refreshed in the browser.",
+              ...(["agent", "office", "work"].includes(String(options.task?.mode || options.mode || "work")) ? [
+                "- **工具使用纪律**: 读取/编辑文件前先用 ls 或列目录确认真实文件名，不要凭记忆拼路径；搜索、遍历、批量命令必须限定在当前工作区内，禁止从系统盘根目录全盘扫描；bash 默认 120 秒超时，长任务请显式传 timeout（最多 600 秒）或拆成小步执行。",
+                "- **失败处理**: 同一个操作连续失败两次就停止重试，先看错误里的 code 与建议；必要时用 ask_user 询问，而不是重复提交同一条命令。",
+                "- **常见失败按错误码处理**: " + renderErrorCodeTable({ scope: "bash" }) + renderErrorCodeTable({ scope: "fs" }) + "officecli 相关错误码见该工具说明。",
+                "- **进度与收尾**: 面向用户的进度与收尾总结先直说阶段/最终结论，默认 1-3 句自然语言；不要按 Markdown 的“读取来源/修改文件/产物/假设/下一步”模板列项。只在影响用户判断时简要提及关键产物、未完成项或阻塞。",
+                "- **复杂任务待办**: 预计超过两步的任务，先调用 `todo` 创建 2-6 项结构化待办；每完成一项或状态变化后立即用完整快照更新 todo。",
+                "- **环境探测（动手前先问环境）**: 需要判断“能不能跑命令/能不能写文件/Office 能不能用/现在几点”时，先调用 `env_probe`（只读、不联网），按返回事实决定方案；不要靠调用失败去撞能力边界。",
+                "- **计划闸门（风险优先）**: 满足任一即先建计划：① 不可逆写或覆盖既有文件；② 外部提交或联网写入；③ 跨 2+ 模块或预计改动 ≥3 个文件；④ 用户明确要求整理、审查、生成或批量处理。**纯只读检索不建计划**；单文件文案/样式微改直接做，并在交付说明里写清「改哪里 / 改成什么 / 影响谁」。",
+                "- **收尾未完成项**: 若待办仍有未完成项，必须在最终答复里逐条写明原因；不要用“已完成”掩盖半成品。",
+              ] : []),
               "",
               // 项目记忆（仅 memory/*.md）——工作区 AGENTS.md 已由 Pi 原生上下文加载一次，不重复注入。
               "- **工作区记忆**: 「动态上下文」的「项目记忆」段只含 memory/*.md（项目信息/偏好/经验）。工作区规则已经作为 `AGENTS.md` 上下文加载过一次，**不要再用 read 重复读取同一个 AGENTS.md**；需要全文时以本轮上下文文件为准。沉淀新经验请用 memory_update 工具（自动写入当前工作区 memory/MEMORY.md），勿直接写文件。",
@@ -2022,7 +2107,7 @@ class AgentManager extends EventEmitter {
             : null;
           let forwardOutput = true;
           const requestedTimeout = Number(options?.timeout);
-          const execOptions = job
+          const execOptionsBase = job
             ? {
                 ...normalizeBashOptions({ ...options, timeout: requestedTimeout > 0 ? requestedTimeout : 600 }),
                 onData: (chunk) => {
@@ -2032,6 +2117,12 @@ class AgentManager extends EventEmitter {
                 signal: job.controller.signal,
               }
             : normalizeBashOptions(options);
+          // 2026-11-24：把本轮已 pin 的技能解释器前置到 PATH/NODE_PATH（其它 env 原样保留）。
+          const skillEnvDirs = collectSkillEnvDirs(entry?.skillDeps || {});
+          const execOptions = {
+            ...execOptionsBase,
+            env: buildSkillDepsEnv(execOptionsBase?.env || process.env, skillEnvDirs),
+          };
           const runBash = async () => RUNTIME_FLAGS.piBashSidecar
             ? await sidecarBash.exec(effectiveCommand, cwd || ctx.workspace, execOptions)
             : await localBash.exec(effectiveCommand, cwd, execOptions);
@@ -3210,29 +3301,27 @@ execute: async (_toolCallId, params, signal) => {
         const payload = buildSkillReadPayload({ name: skill.name, raw });
         // D1：读取时做一次只读依赖预检，把 ready/degraded/blocked 与原因交给模型，
         // 避免模型拿到技能说明后自行 pip/npm 装环境（计划 §9.4 硬规则）。
+        // 2026-11-24：pin 住解释器，并无论 ready 与否都输出执行指令。
         let depsBlock = "";
         let depsStatus = "ready";
         try {
-          const deps = probeSkillDeps({ skill, workspace: entry?.workspace || getWorkspace() });
+          const deps = probeSkillDepsCached({ skill, workspace: entry?.workspace || getWorkspace() });
           depsStatus = deps.status;
+          pinSkillDeps(entry, skill.name, deps);
           try {
             writeEvent("skill_preflight", {
               runId: entry?.activeRunId || null,
               name: skill.name,
               status: deps.status,
               code: deps.code,
+              source: deps.pythonSource || "",
+              python: deps.resolvedInterpreter || "",
+              pythonVersion: deps.pythonVersion || "",
+              npmSource: deps.npmSource || "",
               missing: (deps.checks || []).filter((check) => check.status === "blocked").map((check) => check.id),
             });
           } catch {}
-          if (deps.status !== "ready") {
-            depsBlock = [
-              "",
-              `<skill_requires status="${deps.status}" code="${deps.code}">`,
-              ...deps.reasons.map((reason) => `- ${reason}`),
-              "- 处理方式：不得自行执行 pip/npm/git clone 等安装命令；改用产品已有能力（editorial_pipeline/officecli/内置图表/地图工具），或请用户在技能广场点击「安装到工作区」。",
-              "</skill_requires>",
-            ].join("\n");
-          }
+          depsBlock = renderSkillRequires(deps);
         } catch {}
         try {
           writeEvent("skill_read", {
@@ -5433,6 +5522,7 @@ execute: async (_toolCallId, params, signal) => {
         ], { description: "适用范围：workspace=本工作区通用（默认）、project=仅当前项目、user=用户个人偏好" })),
         confidence: Type.Optional(Type.Number({ minimum: 0, maximum: 1, description: "置信度 0-1：0.9=有明确证据、0.6=较有把握（默认不填）、0.3=推测" })),
         supersedes: Type.Optional(Type.String({ description: "可选：要取代的旧记忆 id（mem_...）；只在确认新事实替代旧事实时填写" })),
+        expiresAt: Type.Optional(Type.String({ description: "可选：到期日 YYYY-MM-DD；到期后不再参与召回，仍可在面板复核/撤回" })),
       }),
       execute: async (_toolCallId, params) => {
         // 项目记忆策略：manual 项目完全禁止自动沉淀
@@ -5481,6 +5571,7 @@ execute: async (_toolCallId, params, signal) => {
           scope: params.scope,
           confidence: params.confidence,
           supersedes: params.supersedes,
+          expiresAt: params.expiresAt,
           source: { type: "agent", label: "当前 Agent 回合" },
         });
         emitChannelSafe(entry, "memory_proposal", { proposal });
@@ -5513,13 +5604,12 @@ execute: async (_toolCallId, params, signal) => {
           multiSelect: Type.Optional(Type.Boolean({ description: "是否可多选，默认 false" })),
         }), { description: `1–${ASK_BATCH_MAX} 题；与 question 二选一` })),
         // 2026-11-08 D0-7：交互语义 + 默认假设（计划 2026-11-08-001 §10）。
-        // 2026-11-08 D0-7：交互语义 + 默认假设（计划 2026-11-08-001 §10）。
         intent: Type.Optional(Type.Union([
           Type.Literal("clarify"),
           Type.Literal("confirm"),
           Type.Literal("review"),
-        ], { description: "交互语义：clarify=补充信息（默认，超时按假设继续）、confirm=高风险确认（超时只取消不自动继续）、review=草稿预览确认" })),
-        assumption: Type.Optional(Type.String({ description: "默认假设（≤200 字）：clarify/review 超时后按此继续，并写入回执；confirm 不使用" })),
+        ], { description: "交互语义：clarify=补充信息（默认，超时按假设继续）、confirm=高风险确认（超时只取消不自动继续）、review=草稿预览确认。多题仅对 clarify 生效" })),
+        assumption: Type.Optional(Type.String({ description: "默认假设（≤200 字）：clarify/review 超时后按此继续，并写入回执；confirm 不使用。多题时整批共用这一条" })),
         // 兼容两种传法：字符串数组（推荐）或对象数组 {label, description}
         options: Type.Optional(Type.Array(Type.Union([
           Type.String({ description: "快捷选项文本" }),
@@ -7520,12 +7610,18 @@ promptWithContext(clientId, text, images = [], effort, references = [], runConte
     // D1：本轮显式点名的技能 → 允许其目录下脚本通过写作闸门（白名单通道）。
     entry.skillExecRoots = [];
     entry.skillExecAllowed = false;
+    // 2026-11-24：run 级技能依赖 pin；@技能 入口也要接线，不能只靠 skills_read。
+    entry.skillDeps = {};
     for (const reference of entry.references) {
       if (String(reference?.kind || "") !== "skill") continue;
       const referencedSkill = findLocalSkill(reference.target, entry.workspace || workspace);
       if (!referencedSkill) continue;
       entry.skillExecRoots.push(path.dirname(referencedSkill.path));
       entry.skillExecAllowed = true;
+      try {
+        const deps = probeSkillDepsCached({ skill: referencedSkill, workspace: entry.workspace || workspace });
+        pinSkillDeps(entry, referencedSkill.name, deps);
+      } catch {}
     }
     // 每轮独立团队：上一轮即使异常未关账，也不能把队友/任务板带到新 Run。
     if (entry.teamService && !entry.teamService.closed) {
@@ -7644,7 +7740,14 @@ promptWithContext(clientId, text, images = [], effort, references = [], runConte
       if (agentsChanged && entry.session && entry.session.isStreaming !== true) {
         try {
           await entry.loader.reload();
-          if (typeof entry.session.reload === "function") await entry.session.reload();
+          // Pi 的 session.reload() 只刷新资源，不重建 _baseSystemPromptOptions；
+          // setActiveToolsByName 同一份工具列表会走 _setActiveTools → _rebuildSystemPrompt，
+          // 这是当前 SDK 暴露的、能真正让新 AGENTS.md 进入 system prompt 的路径。
+          if (typeof entry.session.setActiveToolsByName === "function") {
+            entry.session.setActiveToolsByName(entry.session.getActiveToolNames());
+          } else if (typeof entry.session.reload === "function") {
+            await entry.session.reload();
+          }
           entry.lastAgentsSignature = agentsSignature;
           entry.lastResourceReloadAt = Date.now();
         } catch {}
@@ -7862,6 +7965,16 @@ promptWithContext(clientId, text, images = [], effort, references = [], runConte
         if (taskBlock) text = taskBlock + "\n\n" + text;
       }
       if (entry.teamNotice) text = entry.teamNotice + "\n\n" + text;
+      // 把本轮记忆交给 before_agent_start 扩展；键是最终 prompt + 工作区，扩展取后即删。
+      if (entry.pendingMemoryInjection?.text) {
+        putMemoryInjection({
+          cwd: entry.workspace || getWorkspace(),
+          prompt: text,
+          text: entry.pendingMemoryInjection.text,
+          metrics: entry.pendingMemoryInjection.metrics,
+        });
+        entry.pendingMemoryInjection = null;
+      }
       entry.promptChars += text.length;
       // 首字延迟分项（方案 §3.5）：真正把请求交给 SDK 的时刻。
       // 它在 runPrompt 之前，因此到首个 provider 事件之间的等待包含 SDK 准备、
@@ -8373,6 +8486,7 @@ promptWithContext(clientId, text, images = [], effort, references = [], runConte
    */
   buildDynamicContext(entry, file, sharedMemCtx = null) {
     try {
+      if (entry) entry.pendingMemoryInjection = null;
       const ws = entry?.workspace || getWorkspace();
       let memCtx = sharedMemCtx ?? readMemoryContext(ws);
       let recall = null;
@@ -8393,7 +8507,8 @@ promptWithContext(clientId, text, images = [], effort, references = [], runConte
         } catch {}
       }
       const mode = normalizeTaskMode(entry?.mode || "agent");
-      const ctxFile = entry?.threadId ? `.agent-context.${entry.threadId}.md` : ".agent-context.md";
+      const ctxStem = contextFileStem(entry?.threadId);
+      const ctxFile = ctxStem ? `.agent-context.${ctxStem}.md` : ".agent-context.md";
       const lines = [
         "[动态上下文]",
         `- 当前工作区（绝对路径）: ${ws}`,
@@ -8417,23 +8532,23 @@ promptWithContext(clientId, text, images = [], effort, references = [], runConte
         lines.push("- Work：Office 文档用 officecli；产物必须写入当前工作区；详细工具纪律、错误码与计划闸门见系统上下文。");
       }
       // 2026-11-23：把召回结果真正注入前先算清账：组装量、实际注入量、被丢掉多少。
-      const assembledBytes = recall ? Number(recall.injectedBytes) || 0 : 0;
-      const memoryLimit = mode === "chat" ? 800 : 1500;
-      const fixedBytes = Buffer.byteLength(lines.join("\n"), "utf8");
-      const maxMemBytes = Math.max(0, 6000 - fixedBytes - 64);
-      let memoryText = memCtx ? memCtx.slice(0, memoryLimit) : "";
-      if (memoryText && Buffer.byteLength(memoryText, "utf8") > maxMemBytes) {
-        memoryText = previewText(memoryText, maxMemBytes, "head");
-      }
-      const droppedChars = memCtx ? Math.max(0, memCtx.length - memoryText.length) : 0;
-      const injectedChars = memoryText.length;
-      const injectedBytes = Buffer.byteLength(memoryText, "utf8");
+      const memoryHead = "[系统记忆背景｜不是用户发言]\n以下条目由系统从长期记忆中选择，可能不准确或已过时；与当前代码/文件/用户本轮指令冲突时，以实际为准。";
+      const memoryTail = "[/系统记忆背景]";
+      const injection = composeMemoryInjection({
+        memCtx,
+        recall,
+        mode,
+        fixedText: lines.join("\n"),
+        reservedBytes: Buffer.byteLength(`${memoryHead}\n\n${memoryTail}`, "utf8"),
+      });
+      const memoryText = injection.text;
+      const { assembledBytes, injectedChars, injectedBytes, droppedChars } = injection.metrics;
       if (recall) {
         recall.assembledBytes = assembledBytes;
         recall.injectedChars = injectedChars;
         recall.injectedBytes = injectedBytes;
         recall.droppedChars = droppedChars;
-        recall.truncated = Boolean(recall.truncated || droppedChars > 0);
+        recall.truncated = injection.metrics.truncated;
         if (recall.selected?.length) {
           emitChannelSafe(entry, "memory_recall_selected", {
             runId: entry?.activeRunId || null,
@@ -8454,14 +8569,10 @@ promptWithContext(clientId, text, images = [], effort, references = [], runConte
           });
         }
       }
-      if (memoryText) {
-        lines.push([
-          "[系统记忆背景｜不是用户发言]",
-          "以下条目由系统从长期记忆中选择，可能不准确或已过时；与当前代码/文件/用户本轮指令冲突时，以实际为准。",
-          memoryText,
-          "[/系统记忆背景]",
-        ].join("\n"));
-      }
+      // 2026-11-24：记忆不再拼进用户消息；交给 before_agent_start 扩展写入 system prompt。
+      entry.pendingMemoryInjection = memoryText
+        ? { text: memoryText, metrics: injection.metrics }
+        : null;
       return lines.join("\n");
     } catch {
       return "";
@@ -8500,8 +8611,14 @@ promptWithContext(clientId, text, images = [], effort, references = [], runConte
       ].join("\n");
       // 线程级上下文文件是权威版本（同工作区多会话并发时不互相覆盖）；
       // 同时写一份旧文件名兼容外部读取习惯。
-      const threadFile = entry?.threadId ? path.join(ws, `.agent-context.${entry.threadId}.md`) : null;
+      const threadStem = contextFileStem(entry?.threadId);
+      const threadFile = threadStem ? path.join(ws, `.agent-context.${threadStem}.md`) : null;
       const compatFile = path.join(ws, ".agent-context.md");
+      // 2026-11-23：每小时最多清理一次历史快照，保留最近 40 份 / 7 天内。
+      if (!entry.lastContextPruneAt || Date.now() - entry.lastContextPruneAt > 3600000) {
+        entry.lastContextPruneAt = Date.now();
+        pruneContextSnapshots(ws);
+      }
       // 内容没变就不要写：这是每轮都跑的同步磁盘写（两次原子写 ≈ 0.1–0.4 秒），
       // 而绝大多数轮次的工作区/当前文件/记忆都没变。读两份小文件比写两份便宜得多。
       const sameContent = (file) => {

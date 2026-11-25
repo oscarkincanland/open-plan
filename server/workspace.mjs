@@ -4,37 +4,16 @@ import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { atomicWriteJson } from "./持久化工具.mjs";
 import { RUNTIME_FLAGS } from "./运行开关.mjs";
+import { resolveOfficecli } from "./平台/外部二进制.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const PROJECT_DIR = path.resolve(__dirname, "..");
 export const WORKSPACE_DIR = path.join(PROJECT_DIR, "office-workspace");
 export const CLIENT_DIST = path.join(PROJECT_DIR, "client", "dist");
 
-// OfficeCLI 二进制解析优先级：
-//   1. 环境变量 OFFICECLI_BIN（显式指定）
-//   2. 项目内置 bin/officecli（node scripts/install-officecli.mjs 安装）
-//   3. 系统 PATH 中的 officecli
-//   4. Windows 默认安装路径（officecli.ai 官方安装脚本）
-function resolveOfficecli() {
-  if (process.env.OFFICECLI_BIN) return process.env.OFFICECLI_BIN;
-  const bundled = path.join(PROJECT_DIR, "bin", process.platform === "win32" ? "officecli.exe" : "officecli");
-  if (fs.existsSync(bundled)) return bundled;
-  const onPath = process.platform === "win32" ? null : (() => { try { return requireResolveInPath("officecli"); } catch { return null; } })();
-  if (onPath) return onPath;
-  return path.join(process.env.LOCALAPPDATA || path.join(process.env.USERPROFILE || process.env.HOME || ".", "AppData", "Local"), "OfficeCLI", "officecli.exe");
-}
-
-function requireResolveInPath(name) {
-  const dirs = (process.env.PATH || "").split(path.delimiter);
-  for (const d of dirs) {
-    try {
-      const p = path.join(d, name);
-      if (fs.existsSync(p)) return p;
-    } catch {}
-  }
-  return null;
-}
-
+// OfficeCLI 二进制解析唯一事实源：server/平台/外部二进制.mjs。
+// 这里保留 OFFICECLI 导出仅为既有 import 兼容与诊断；真正执行必须走
+// officecliRuntime()（会 staging 到工作区外并注入专用临时目录）。
 export const OFFICECLI = resolveOfficecli();
 
 // AGENT_DIR 是规聚自己的配置目录；LOCAL_PI_AGENT_DIR 仅用于检测/显式导入。

@@ -97,6 +97,22 @@ const RAW = [
     forbid: "不要重试超过两次",
   },
   {
+    code: "OFFICE_TEMP_DENIED",
+    scope: "officecli",
+    match: /Access to the path .*(?:[\\/]Temp[\\/]|officecli-temp[\\/]).*is denied/i,
+    meaning: "OfficeCLI 临时目录不可写（低完整性/沙箱）；与文档内容无关",
+    action: "运行时应已自动切换专用临时目录；仍失败则重启服务或检查 %TEMP%，不要请用户改文档权限",
+    forbid: "不要反复重试、不要换工作区、不要归因于 OfficeCLI 版本",
+  },
+  {
+    code: "OFFICE_EXTERNAL_PATH_DENIED",
+    scope: "officecli",
+    match: /目标在工作区外|OFFICE_EXTERNAL_PATH_DENIED/i,
+    meaning: "目标在工作区外，当前进程无法写入该路径",
+    action: "请用户把文件移入工作区，或使用评审副本",
+    forbid: "不要当作文档权限/文件锁反复重试",
+  },
+  {
     code: "FS_ACCESS_DENIED",
     scope: "fs",
     match: /EPERM|EACCES|access denied/i,

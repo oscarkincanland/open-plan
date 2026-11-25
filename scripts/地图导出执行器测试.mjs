@@ -47,6 +47,20 @@ check("buildExportViewUrl：query 拼接与端口解析（显式 > env > 3002）
   assert.match(envPort, /^http:\/\/127\.0\.0\.1:\d+\/\?/, "缺省端口应落到 env PORT 或 3002");
   const envResolved = Number(new URL(envPort).port) || 80;
   assert.ok(envResolved === (Number(process.env.PORT) || 3002), `env 兜底端口应与 index.mjs 同源，实际 ${envResolved}`);
+
+  // 2026-11-24：启用 OAW_API_TOKEN 时导出 URL 必须带 token（独立浏览器 profile 无 Cookie）。
+  const withToken = new URL(执行器.buildExportViewUrl(job, 4321, { token: "secret-token" }));
+  assert.equal(withToken.searchParams.get("token"), "secret-token");
+  const withoutToken = new URL(执行器.buildExportViewUrl(job, 4321, { token: "" }));
+  assert.equal(withoutToken.searchParams.get("token"), null, "未启用认证时不应出现 token 参数");
+  const previousToken = process.env.OAW_API_TOKEN;
+  process.env.OAW_API_TOKEN = "env-token";
+  try {
+    assert.equal(new URL(执行器.buildExportViewUrl(job, 4321)).searchParams.get("token"), "env-token", "生产路径应读取 env token");
+  } finally {
+    if (previousToken === undefined) delete process.env.OAW_API_TOKEN;
+    else process.env.OAW_API_TOKEN = previousToken;
+  }
 });
 
 check("单飞闸门：占用互斥、owner 校验释放、空 owner 拒绝", () => {

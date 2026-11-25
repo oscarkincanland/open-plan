@@ -66,6 +66,7 @@ export default function LayerPanel({
   onToggleTempLayer, onClearTempLayer, onSaveTempLayer, onClearAllTemp,
   drafts = [],
   onConfirmDraft, onDiscardDraft, onToggleDraft, onLocateDraft, onEditDraftStyle,
+  onBatchConfirmDrafts, onBatchDiscardDrafts,
   onOpenLayerProps,
 }) {
   const [collapsed, setCollapsed] = useState({});          // 组折叠
