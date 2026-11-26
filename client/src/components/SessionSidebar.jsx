@@ -1066,7 +1066,7 @@ export default function SessionSidebar({ files, currentName, onOpenFile, onRefre
           {projects.map((project) => (
             <div key={project.id} className={"sidebar-project-card " + (project.id === currentProjectId ? "active" : "") + (projectMenuId === project.id ? " menu-open" : "")} role="button" tabIndex={0}
               onClick={() => { if (project.rootMissing) { notifyError(`项目目录已不存在（${project.rootPath}），未切换；可归档该项目或重新指向有效目录`); return; } onProjectChange?.(project.id); }}
-              onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { if (project.rootMissing) { notifyError(`项目目录已不存在（${project.rootPath}），未切换；可归档该项目或重新指向有效目录`); return; } onProjectChange?.(project.id); } }} onMouseLeave={() => setProjectMenuId(null)}>
+              onKeyDown={(e) => { if (e.target !== e.currentTarget) return; if (e.key === "Enter" || e.key === " ") { if (project.rootMissing) { notifyError(`项目目录已不存在（${project.rootPath}），未切换；可归档该项目或重新指向有效目录`); return; } onProjectChange?.(project.id); } }} onMouseLeave={() => setProjectMenuId(null)}>
               <Icon name="folder" size={15} />
               <span className="sidebar-project-main">
                 <跑马灯文本
@@ -1078,6 +1078,9 @@ export default function SessionSidebar({ files, currentName, onOpenFile, onRefre
               </span>
               {/* v0.13.8：工作区菜单——创建新任务 / 在资源管理器打开 / 归档（仅移除记录不删磁盘） */}
               <span className="sidebar-project-tools" onClick={(e) => e.stopPropagation()}>
+                <提示气泡 label="新建会话">
+                  <button type="button" className="project-menu-btn" aria-label={`在项目内新建会话：${project.name}`} onClick={() => onCreateTask?.(project)} disabled={projectActionBusy === project.id}><Icon name="plus" size={12} /></button>
+                </提示气泡>
                 <提示气泡 label="项目操作">
                   <button type="button" className="project-menu-btn" aria-label={`项目操作：${project.name}`} aria-expanded={projectMenuId === project.id} aria-haspopup="menu" onClick={() => setProjectMenuId(projectMenuId === project.id ? null : project.id)}><Icon name="more" size={12} /></button>
                 </提示气泡>
@@ -1096,13 +1099,15 @@ export default function SessionSidebar({ files, currentName, onOpenFile, onRefre
                 )}
               </span>
               {project.rootMissing && <span className="sidebar-project-badge" title={`目录已不存在：${project.rootPath}`}>目录缺失</span>}
-              {project.pendingMemoryCount > 0 && <span className="sidebar-project-badge">待沉淀 {project.pendingMemoryCount}</span>}
-              <span className="sidebar-project-count">会话 {project.sessionCount ?? projectSessions(project).length}</span>
+              {/* 2026-11-25：待沉淀/会话数是次要信息，平时隐藏，与右侧操作按钮同 hover 显隐 */}
+              <span className="sidebar-project-meta">
+                {project.pendingMemoryCount > 0 && <span className="sidebar-project-badge">待沉淀 {project.pendingMemoryCount}</span>}
+                <span className="sidebar-project-count">会话 {project.sessionCount ?? projectSessions(project).length}</span>
+              </span>
               {project.id === currentProjectId && projectSessions(project).length > 0 && (
                 <div className="project-session-preview" onClick={(e) => e.stopPropagation()}>
                   <div className="project-session-preview-head">
                     <span><Icon name="history" size={12} /> 最近会话</span>
-                    <button type="button" onClick={() => { setHistoryProjectId(project.id); setModal("history"); }}>查看全部</button>
                   </div>
                   {projectSessions(project).slice(0, 4).map((session) => (
                     <div className={"project-session-row " + (RUNNING_SESSION_STATUSES.has(session.runStatus) ? "is-running" : "")} key={session.id}>
@@ -1118,7 +1123,7 @@ export default function SessionSidebar({ files, currentName, onOpenFile, onRefre
                       <button type="button" className="project-session-more" onClick={(event) => openProjectSessionMenu(event, project, session)} title="会话操作" aria-label="会话操作" aria-haspopup="menu"><Icon name="more" size={13} /></button>
                     </div>
                   ))}
-                  {projectSessions(project).length > 4 && <button type="button" className="project-history-more" onClick={() => { setHistoryProjectId(project.id); setModal("history"); }}>还有 {projectSessions(project).length - 4} 个会话</button>}
+                  {projectSessions(project).length > 4 && <button type="button" className="project-history-more" onClick={() => { setHistoryProjectId(project.id); setModal("history"); }}>显示更多</button>}
                 </div>
               )}
             </div>

@@ -52,8 +52,9 @@
      调对话区宽度请改 --msg-content-max，不要改这里（实测验证：1280 视口下
      消息区实测 991px，与 460 无关）。 */
   --chat-w: 460px;
-  /* 消息内容列统一宽度（精修 F8）：用户气泡与助手时间流/总结/产物卡共用 */
-  --msg-content-max: min(100%, 720px);
+  /* 消息内容列统一宽度（精修 F8）：用户气泡与助手时间流/总结/产物卡共用。
+     2026-11-25：720→780，配合输入卡加宽（用户要求输入框更舒展）。 */
+  --msg-content-max: min(100%, 780px);
   /* 会话列左右留白：消息区与输入框共用，保证两者左右边缘对齐 */
   --chat-gutter: clamp(20px, 5vw, 72px);
   /* 时间流竖线缩进（唯一来源）：时间流条目、已决 ask 事件行共用。
@@ -96,13 +97,18 @@
   --radius-md: 6px;
   --radius-lg: 8px;
   --radius-xl: 12px;
+  --radius-2xl: 18px;
   --radius-pill: 999px;
   /* B05 语义 token 别名：新代码优先使用（text/surface/border/status），旧变量保留兼容 */
   --text-primary: var(--text);
   --text-secondary: var(--muted);
   --status-success: var(--success);
   --status-error: var(--error);
-  --resizer-w: 5px;
+  /* 拖拽手柄宽度（2026-11-25：5→3，三栏间隙收紧） */
+  --resizer-w: 3px;
+  /* 界面文字轻微投影（2026-11-25，参考图七）：只用于暗底叠层上的界面文字，
+     文档预览 / 代码块显式置 none，避免糊字。亮色主题下沉为 none。 */
+  --text-shadow-ui: 0 1px 2px color-mix(in srgb, var(--pure-black) 42%, transparent);
   /* 纯黑/白与实心强调色上的文字：集中定义，避免组件散落硬编码 */
   --pure-white: #ffffff;
   --pure-black: #000000;
@@ -317,8 +323,9 @@ body.desktop-host .load-recovery { top: 44px; }
   flex-direction: column;
   background: var(--panel-bg);
   /* 侧栏卡片化（2026-11-10-003 §7）：与对话/预览卡同一语言；高度由 flex stretch
-     提供（去掉 100vh），上下 margin 才能生效。 */
-  margin: 6px 0 6px 2px;
+     提供（去掉 100vh），上下 margin 才能生效。
+     2026-11-25：右侧留 1px 与 resizer / 对话槽 padding 拼出对称的 5px 三栏间隙。 */
+  margin: 6px 1px 6px 2px;
   border: 1px solid var(--border);
   border-radius: var(--radius-xl);
 }
@@ -463,7 +470,8 @@ select::placeholder, input::placeholder, textarea::placeholder { color: var(--mu
   letter-spacing: 0.5px;
 }
 .pin-icon { color: var(--accent); }
-.session-group-more { display: block; width: calc(100% - 20px); margin: 4px 10px 8px; padding: 4px 8px; border: 1px dashed var(--border); border-radius: 6px; background: transparent; color: var(--dim); font-size: 10px; cursor: pointer; }
+/* 2026-11-25：左侧会话栏字号整体加大一档（标题 12→13、时间 10→11），与加宽后的侧栏配套 */
+.session-group-more { display: block; width: calc(100% - 20px); margin: 4px 10px 8px; padding: 4px 8px; border: 1px dashed var(--border); border-radius: 6px; background: transparent; color: var(--dim); font-size: 11px; cursor: pointer; }
 .session-group-more:hover { border-color: var(--accent); color: var(--accent); }
 .session-item { display: flex; align-items: flex-start; gap: 6px; padding: 8px 12px; cursor: pointer; border-bottom: 1px solid var(--border); position: relative; }
 .session-item:hover { background: var(--selected); }
@@ -483,8 +491,8 @@ select::placeholder, input::placeholder, textarea::placeholder { color: var(--mu
 /* v0.13.8：会话行运行态旋转图标（.icon-loading 负责旋转；reduced-motion 由统一闸门关闭） */
 .session-running-icon { flex: 0 0 auto; color: var(--accent); margin-top: 3px; }
 .session-info { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 2px; }
-.session-label { font-size: 12px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
-.session-time { font-size: 10px; color: var(--dim); flex-shrink: 0; margin-left: 8px; }
+.session-label { font-size: 13px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
+.session-time { font-size: 11px; color: var(--dim); flex-shrink: 0; margin-left: 8px; }
 .session-mode {
   display: inline-block;
   margin-right: 4px;
@@ -6170,8 +6178,14 @@ button.msg-reference-chip:hover { background: color-mix(in srgb, var(--accent) 1
 .sidebar-project-main small { color: var(--muted); font-size: 10px; }
 .sidebar-project-badge { color: var(--warning); font-size: 10px; white-space: nowrap; }
 .sidebar-project-count { margin-left: auto; color: var(--dim); font-size: 10px; white-space: nowrap; }
+/* 2026-11-25：待沉淀 / 会话数属次要信息——默认不占位（否则项目名仍被挤到 97px、照样截断），
+   hover / 菜单打开 / 键盘聚焦时才与 ⋯ 一起出现。 */
+.sidebar-project-meta { display: none; align-items: center; gap: 6px; margin-left: auto; }
+.sidebar-project-card:hover .sidebar-project-meta,
+.sidebar-project-card.menu-open .sidebar-project-meta,
+.sidebar-project-card:focus-within .sidebar-project-meta { display: inline-flex; }
 /* v0.13.8：项目卡片工作区菜单（hover 显 ···，菜单浮层紧贴按钮右下）；不加过渡动画，动效治理闸门免登记 */
-.sidebar-project-tools { position: relative; display: inline-flex; flex: 0 0 auto; opacity: 0; }
+.sidebar-project-tools { position: relative; display: inline-flex; align-items: center; gap: 2px; flex: 0 0 auto; opacity: 0; }
 .sidebar-project-card:hover .sidebar-project-tools,
 .sidebar-project-card.menu-open .sidebar-project-tools,
 .sidebar-project-card:focus-within .sidebar-project-tools { opacity: 1; }
@@ -6191,26 +6205,27 @@ button.msg-reference-chip:hover { background: color-mix(in srgb, var(--accent) 1
 .project-menu button.danger { color: var(--error); }
 .project-menu button.danger:hover { background: color-mix(in srgb, var(--error) 12%, transparent); color: var(--error); }
 .project-menu button:disabled { opacity: 0.5; cursor: not-allowed; }
-/* 宽度必须扣除 24px 左缩进：width:100% + margin-left:24px 会超容器 24px，右端被侧栏 overflow:hidden 裁断 */
+/* 2026-11-25：项目内子会话字号加大一档（10→12px，时间 10→11px）。
+   宽度必须扣除 24px 左缩进：width:100% + margin-left:24px 会超容器 24px，右端被侧栏 overflow:hidden 裁断 */
 .project-session-preview { width: calc(100% - 24px); margin: 2px 0 0 24px; padding-top: 5px; border-top: 1px solid color-mix(in srgb, var(--border) 65%, transparent); }
-.project-session-preview-head { display: flex; align-items: center; justify-content: space-between; color: var(--dim); font-size: 10px; }
+.project-session-preview-head { display: flex; align-items: center; justify-content: space-between; color: var(--dim); font-size: 11px; }
 .project-session-preview-head > span { display: inline-flex; align-items: center; gap: 4px; }
-.project-session-preview-head button, .project-history-more { padding: 2px 4px; border: 0; background: transparent; color: var(--accent); cursor: pointer; font: inherit; font-size: 10px; }
+.project-session-preview-head button, .project-history-more { padding: 2px 4px; border: 0; background: transparent; color: var(--accent); cursor: pointer; font: inherit; font-size: 11px; }
 .project-session-row { display: flex; align-items: center; gap: 3px; width: 100%; min-width: 0; padding: 0; }
-.project-session-open { display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1; padding: 5px 2px; border: 0; background: transparent; color: var(--muted); cursor: pointer; text-align: left; font: inherit; font-size: 10px; }
+.project-session-open { display: flex; align-items: center; gap: 6px; min-width: 0; flex: 1; padding: 5px 2px; border: 0; background: transparent; color: var(--muted); cursor: pointer; text-align: left; font: inherit; font-size: 12px; }
 .project-session-open:hover { color: var(--text); }
 .project-session-open > i { width: 6px; height: 6px; flex: 0 0 auto; border-radius: 50%; background: var(--dim); }
 .project-session-open > i[data-status="running"], .project-session-open > i[data-status="queued"], .project-session-open > i[data-status="recovering"] { background: var(--warning); box-shadow: 0 0 0 3px color-mix(in srgb, var(--warning) 13%, transparent); }
 .project-session-open > i[data-status="completed"] { background: var(--success); }
 .project-session-open > span { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.project-session-open > small { color: var(--dim); font-size: 10px; white-space: nowrap; }
+.project-session-open > small { color: var(--dim); font-size: 11px; white-space: nowrap; }
 .project-session-edit { display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; flex: 0 0 auto; border: 1px solid transparent; border-radius: var(--radius-sm); background: transparent; color: var(--dim); cursor: pointer; opacity: 0; }
 .project-session-row:hover .project-session-edit, .project-session-edit:focus-visible { opacity: 1; }
 .project-session-edit:hover { color: var(--accent); border-color: var(--border); background: var(--selected); }
 .project-history-more { margin-left: 12px; }
 .project-history-modal { width: min(680px, calc(100vw - 30px)); }
 .project-history-body { max-height: min(620px, calc(100vh - 150px)); overflow: auto; }
-.sidebar-session-section .session-time, .sidebar-session-section .session-cwd { font-size: 10px; }
+.sidebar-session-section .session-time, .sidebar-session-section .session-cwd { font-size: 11px; }
 .sidebar-capabilities { display: grid; grid-template-columns: 1fr 1fr; align-content: start; gap: 7px; }
 .sidebar-capabilities .sidebar-view-title { grid-column: 1 / -1; margin-bottom: 2px; }
 .sidebar-capabilities > button { display: flex; align-items: center; gap: 8px; min-height: 64px; padding: 9px; border: 1px solid transparent; border-radius: 8px; background: var(--panel2-bg); color: var(--muted); text-align: left; cursor: pointer; font: inherit; }
@@ -6326,8 +6341,11 @@ button.msg-reference-chip:hover { background: color-mix(in srgb, var(--accent) 1
 .browser-quick-links button:hover { border-color: var(--accent); color: var(--accent); background: var(--selected); }
 .browser-quick-links button:disabled { opacity: .48; cursor: wait; }
 .browser-msg { padding: 5px 10px; color: var(--status-partial); font-size: 10px; }
-.browser-toolbar { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; padding: 7px 9px; border-bottom: 1px solid var(--border); background: var(--panel2-bg); }
+.browser-toolbar { display: flex; align-items: center; gap: 7px; row-gap: 6px; flex-wrap: wrap; padding: 7px 9px; border-bottom: 1px solid var(--border); background: var(--panel2-bg); }
 .browser-toolbar .btn-icon { width: 24px; height: 24px; }
+/* 2026-11-25：全屏 + 关闭恒成组贴右，换行时不会被拆成孤零零一行。
+   窄画布的收纳继续由下方既有的 @container (max-width: 560px) 承担，这里不重复隐藏清单。 */
+.browser-toolbar-tail { display: inline-flex; align-items: center; gap: 4px; flex: 0 0 auto; margin-left: auto; }
 .browser-nav-actions { display: inline-flex; gap: 2px; flex: 0 0 auto; }
 .browser-url-form { display: flex; align-items: center; gap: 6px; flex: 1 1 180px; min-width: 120px; padding: 0 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--panel-bg); }
 .browser-url-form > .icon { flex: 0 0 auto; color: var(--dim); }
@@ -9409,9 +9427,10 @@ button.msg-reference-chip:hover { background: color-mix(in srgb, var(--accent) 1
 
 /* ===== 0.10 收敛层：以 docs/规聚0.10.0界面原型.html 为唯一工作台视觉基准 ===== */
 :root {
-  --sidebar-w: 274px;
-  --sidebar-min: 210px;
-  --sidebar-max: 390px;
+  /* 2026-11-25：侧栏加宽一档（274→300），容纳加大后的项目内子会话标题 */
+  --sidebar-w: 300px;
+  --sidebar-min: 236px;
+  --sidebar-max: 440px;
   --preview-w: 360px;
   --body-bg: #0f1110;
   --panel-bg: #141715;
@@ -9446,6 +9465,8 @@ button.msg-reference-chip:hover { background: color-mix(in srgb, var(--accent) 1
   --dim: #5f6a60;
   --accent: #638e2d;
   --border: #d2dbd0;
+  /* 亮色主题不加深色投影（会糊字），保持纯文本 */
+  --text-shadow-ui: none;
   --selected: #e4ecdf;
   --success: #5c7a1f;
   --error: #c0392b;
@@ -9496,7 +9517,7 @@ button.msg-reference-chip:hover { background: color-mix(in srgb, var(--accent) 1
 }
 /* 主版面卡片化（DESIGN §5.7）：对话区改为圆角卡片浮在版面上，
    槽位用 --body-bg 承托，卡片本体用 --panel-bg。弹层走 portal，overflow 裁剪不影响。 */
-.center-chat-slot { padding: 0 2px 6px; }
+.center-chat-slot { padding: 0 1px 6px; }
 .center-chat-slot > .chat {
   background: var(--panel-bg);
   border: 1px solid var(--border);
@@ -9506,11 +9527,27 @@ button.msg-reference-chip:hover { background: color-mix(in srgb, var(--accent) 1
 }
 
 .sidebar { width: var(--sidebar-w); min-width: var(--sidebar-min); max-width: var(--sidebar-max); }
+/* 2026-11-25：界面文字轻微投影（参考图七）。只作用于界面外壳与对话正文；
+   亮底气泡、渐变填充文字、文档/代码等显式关掉投影，避免糊字与暗色重影。 */
+.sidebar,
+.center-content > .topbar,
+.chat-body,
+.chat-compose,
+.canvas-tabbar { text-shadow: var(--text-shadow-ui); }
+/* 亮黄用户气泡（--user-bg）与 -webkit-text-fill-color:transparent 的跑马灯/流式微光
+   不能带 text-shadow：前者糊在亮底上，后者会给透明字形画出一道暗影。 */
+.msg.user .bubble,
+.marquee-text,
+.tl-shimmer,
+.chat-body pre,
+.chat-body code,
+.docview,
+.docview * { text-shadow: none; }
 .center-content > .topbar {
-  /* 顶栏融合为对话卡片卡头（2026-11-10-003 D1=A）：与对话卡同宽（左右 2px）、
+  /* 顶栏融合为对话卡片卡头（2026-11-10-003 D1=A）：与对话卡同宽（左右 1px）、
      顶部圆角，底边框作为卡头/卡身分隔线。 */
   min-height: 66px;
-  margin: 6px 2px 0;
+  margin: 6px 1px 0;
   padding: 0 20px;
   gap: 9px;
   background: var(--panel-bg);
@@ -9716,14 +9753,19 @@ button.msg-reference-chip:hover { background: color-mix(in srgb, var(--accent) 1
 .center-chat-slot .thinking-block,
 .center-chat-slot .tool-card { border-radius: var(--radius-lg); background: var(--panel2-bg); }
 
+/* 2026-11-25 输入卡精修（参考 dsh）：更圆润（18px）、用 --surface 与对话卡/版面拉开层次、
+   无内外两道分隔线（输入与工具条拼成一张整卡），发送/终止用同尺寸圆形按钮。 */
 .center-chat-slot .chat-input {
   width: min(var(--msg-content-max), calc(100% - var(--chat-gutter) * 2 - var(--scrollbar-w)));
   margin: 0 auto 18px;
-  padding: 10px 13px 8px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-xl);
-  background: var(--panel-bg);
-  box-shadow: 0 12px 28px color-mix(in srgb, var(--body-bg) 35%, transparent);
+  padding: 12px 14px 9px;
+  border: 1px solid color-mix(in srgb, var(--border) 62%, transparent);
+  border-radius: var(--radius-2xl);
+  background: var(--surface);
+  box-shadow: 0 10px 26px color-mix(in srgb, var(--body-bg) 30%, transparent);
+}
+.center-chat-slot .chat-input:focus-within {
+  border-color: color-mix(in srgb, var(--accent) 42%, var(--border));
 }
 /* 输入区外壳：任务卡在输入框之外（上面），输入框本体在里面。
    宽度与对齐规则只在外壳上写一次，输入框占满外壳；与消息列共用同一内容列并居中。 */
@@ -9771,7 +9813,8 @@ button.msg-reference-chip:hover { background: color-mix(in srgb, var(--accent) 1
   min-height: 70px;
   height: 70px;
   max-height: 190px;
-  padding: 7px 4px;
+  /* 文字左缘与工具条首个控件同轴（输入卡自身 14px 内边距） */
+  padding: 6px 0;
   border: 0;
   background: transparent;
   color: var(--text);
@@ -9780,13 +9823,25 @@ button.msg-reference-chip:hover { background: color-mix(in srgb, var(--accent) 1
 }
 .center-chat-slot .chat-input textarea::placeholder { color: var(--muted); opacity: .9; }
 .center-chat-slot .chat-input textarea:focus { border: 0; box-shadow: none; }
-.center-chat-slot .chat-toolbar { margin-top: 5px; padding-top: 5px; border-top: 1px solid color-mix(in srgb, var(--border) 70%, transparent); }
+/* 输入与工具条拼成一张整卡：不再画工具条上分隔线 */
+.center-chat-slot .chat-toolbar { margin-top: 2px; padding-top: 0; border-top: 0; }
 .center-chat-slot .chat-toolbar-label { display: none; }
 .center-chat-slot .chat-toolbar-group { gap: 3px; border: 0; background: transparent; }
 .center-chat-slot .ct-btn { min-width: 28px; height: 27px; padding: 0 6px; border: 0; background: transparent; }
 .center-chat-slot .ct-btn:hover,
 .center-chat-slot .ct-btn.active { color: var(--accent); background: var(--selected); }
-.center-chat-slot .send-btn { width: 36px; height: 36px; border-radius: var(--radius-lg); background: var(--accent); color: var(--on-accent); }
+.center-chat-slot .send-btn { width: 36px; height: 36px; border-radius: var(--radius-pill); background: var(--accent); color: var(--on-accent); }
+/* 终止：与发送同尺寸的圆形按钮，只留方块图标（文案进 title / aria-label） */
+.center-chat-slot .stop-btn {
+  width: 36px;
+  height: 36px;
+  min-width: 0;
+  padding: 0;
+  border-radius: var(--radius-pill);
+  border-color: color-mix(in srgb, var(--error) 55%, var(--border));
+  background: color-mix(in srgb, var(--error) 10%, transparent);
+}
+.center-chat-slot .stop-btn:hover { background: color-mix(in srgb, var(--error) 20%, transparent); }
 .center-chat-slot .busy-input-mode { font-size: 11px; }
 .center-chat-slot .chat-empty { padding-top: 18vh; font-size: 15px; }
 
@@ -11586,7 +11641,10 @@ button.composer-token-label:hover { color: var(--accent); text-decoration: under
    ========================================================================== */
 /* 1) 中等窗口：降低各栏最小宽度，避免“最小宽度之和 > 视口” */
 @media (max-width: 1280px) {
-  :root { --sidebar-min: 180px; --preview-w: 320px; --browser-w: min(44vw, 620px); }
+  /* 2026-11-25：中等窗口把侧栏收回到 274px（默认 300 留给大屏），避免三栏互相挤压。
+     必须写在 :root（而不是 .app）——Resizer 把 --sidebar-w 写到 documentElement 内联样式，
+     .app 上的同名声明会覆盖继承值，导致 ≤1280px 拖动侧栏没有反应。 */
+  :root { --sidebar-min: 180px; --sidebar-w: 274px; --preview-w: 320px; --browser-w: min(44vw, 620px); }
   .app-preview-slot { min-width: 260px; }
   .app-browser-slot { min-width: 300px; }
 }
@@ -13145,12 +13203,14 @@ button.run-result-chip:hover { border-color: var(--accent); color: var(--accent)
 .app-canvas-slot {
   display: flex;
   flex-direction: column;
-  height: 100vh;
+  /* 2026-11-25：高度改为跟随 .app（桌面宿主 .app 是 100dvh-34px）。
+     原 height:100vh 在桌面壳里比 .app 高 34px，卡片底部与圆角被裁到窗口外。 */
+  height: 100%;
   min-height: 0;
   /* 主版面卡片化（DESIGN §5.7）：槽位用版面底色承托卡片，页签行与卡体拼成一张卡；
      通栏 border-left 已移除——卡片自带边框，通栏线在间隙里悬空（用户反馈竖线）。 */
   background: var(--body-bg);
-  padding: 0 2px 6px;
+  padding: 0 1px 6px;
   animation: oaw-pop-in 170ms ease-out both;
 }
 .app-canvas-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 10px; min-height: 50px; }

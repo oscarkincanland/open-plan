@@ -723,17 +723,20 @@ export default function BrowserPanel({ clientId, threadId, visible = true, fulls
             <提示气泡 label="导出整页 PDF"><button type="button" className="btn-icon" onClick={exportPdf} disabled={busy || !state.active} aria-label="导出整页 PDF"><Icon name="download" size={14} /></button></提示气泡>
           </>
         )}
-        <提示气泡 label={fullscreen ? "退出浏览器全屏" : "浏览器铺满工作区"}>
-          <button
-            type="button"
-            className="browser-fullscreen-toggle"
-            onClick={onToggleFullscreen}
-            aria-label={fullscreen ? "退出浏览器全屏" : "浏览器铺满工作区"}
-          >
-            <Icon name={fullscreen ? "minimize" : "maximize"} size={14} />
-          </button>
-        </提示气泡>
-        <提示气泡 label="关闭浏览器"><button className="btn-icon" onClick={handleClose} disabled={busy} aria-label="关闭浏览器"><Icon name="close" size={14} /></button></提示气泡>
+        {/* 2026-11-25：全屏 + 关闭收进一组并贴右，窄画布换行时两颗按钮不再被拆成单独一行 */}
+        <div className="browser-toolbar-tail">
+          <提示气泡 label={fullscreen ? "退出浏览器全屏" : "浏览器铺满工作区"}>
+            <button
+              type="button"
+              className="browser-fullscreen-toggle"
+              onClick={onToggleFullscreen}
+              aria-label={fullscreen ? "退出浏览器全屏" : "浏览器铺满工作区"}
+            >
+              <Icon name={fullscreen ? "minimize" : "maximize"} size={14} />
+            </button>
+          </提示气泡>
+          <提示气泡 label="关闭浏览器"><button className="btn-icon" onClick={handleClose} disabled={busy} aria-label="关闭浏览器"><Icon name="close" size={14} /></button></提示气泡>
+        </div>
       </div>
       {actions.length > 0 && (
         <details

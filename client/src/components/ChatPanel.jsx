@@ -6266,10 +6266,11 @@ case "runtime_connecting":
                     <Icon name={busyInputMode === "steer" ? "send" : busyInputMode === "queue" ? "list" : "layers"} size={14} />
                     <span>{busyInputMode === "steer" ? "立即" : busyInputMode === "queue" ? "排队" : "注入"}</span>
                   </button>}
-                  <button className="btn danger stop-btn" onClick={stop} disabled={stopping} title={stopping ? "正在中断当前回复" : "中断当前回复"} aria-label={stopping ? "正在中断当前回复" : "中断当前回复"}>
-                    <Icon name={stopping ? "loading" : "stop"} size={14} className={stopping ? "icon-loading" : ""} />
-                    <span>{stopping ? "中断中" : "中断"}</span>
-                  </button>
+                  <提示气泡 label={stopping ? "正在终止当前回复" : "终止当前回复"}>
+                    <button className="btn danger stop-btn" onClick={stop} disabled={stopping} title={stopping ? "正在终止当前回复" : "终止当前回复"} aria-label={stopping ? "正在终止当前回复" : "终止当前回复"}>
+                      <Icon name={stopping ? "loading" : "stop"} size={15} className={stopping ? "icon-loading" : ""} />
+                    </button>
+                  </提示气泡>
                 </>
               ) : (
                 <button

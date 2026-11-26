@@ -252,7 +252,7 @@ try {
   assert.match(widthStyles, /\.center-chat-slot \.msg\.user \.bubble \{ width: fit-content/, "用户气泡应为内容宽度");
   // 会话流改版（2026-10-31）把硬编码 880px 改为统一的内容列令牌：
   // .chat-body > .msg 由 --msg-content-max（min(100%, 720px)）限宽并居中。
-  assert.match(widthStyles, /--msg-content-max: min\(100%, 720px\)/, "消息内容列宽度应由 --msg-content-max 统一");
+  assert.match(widthStyles, /--msg-content-max: min\(100%, 780px\)/, "消息内容列宽度应由 --msg-content-max 统一");
   assert.match(widthStyles, /\.center-chat-slot \.chat-body > \.msg,[\s\S]{0,240}?max-width: var\(--msg-content-max\)/, "消息列应改用统一内容宽度令牌并按令牌居中");
   assert.doesNotMatch(widthStyles, /\.msg-main > \.message-process-fold \{ order: -1; \}/, "执行过程顺序应由 DOM 表达，不再用 flex order 制造视觉/阅读顺序错位");
   assert.match(chatPanelSource, /\{renderMessageBlocks\(\)\}[\s\S]{0,300}?<div className="msg-blocks">|className="msg-blocks">[\s\S]{0,60}?\{renderMessageBlocks\(\)\}/, "过程折叠与正文按输出顺序同列渲染");

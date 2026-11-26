@@ -121,6 +121,10 @@ test("运行中无输入时保留停止按钮，有输入时提供待发送按�
   assert.match(inputSend, /\{hasDraft && <button className="btn primary pending-send-btn"/, "运行中有输入时应提供待发送按钮");
   assert.match(inputSend, /className="btn danger stop-btn"/, "运行中应提供停止按钮");
   assert.match(inputSend, /disabled=\{stopping\}/, "停止按钮在中断中应禁用");
+  // 2026-11-25：终止按钮改为纯图标（方块），文案必须留在 title / aria-label，且不再渲染文字 span
+  assert.match(inputSend, /aria-label=\{stopping \? "正在终止当前回复" : "终止当前回复"\}/, "纯图标终止按钮必须带可访问名称");
+  assert.match(inputSend, /Icon name=\{stopping \? "loading" : "stop"\}/, "终止按钮应使用 stop 图标");
+  assert.doesNotMatch(inputSend, /"中断中" : "中断"/, "终止按钮不应再带文字标签");
 });
 
 console.log(failed ? "\nAVA 对话状态可信测试：存在失败项" : "\nAVA 对话状态可信测试：全部通过（10 例）");

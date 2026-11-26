@@ -26,8 +26,6 @@ export default function 画布标签栏({
   showObjects = false,
   showWorkflows = false,
   browserActivityPing = 0,
-  browserFullscreen = false,
-  onToggleBrowserFullscreen,
   mapSessions = [],
   onOpenMapSession,
   showMapPreview = false,
@@ -249,18 +247,8 @@ export default function 画布标签栏({
             <button type="button" role="menuitem" onClick={() => { setMenuOpen(false); onNewChat?.(); }}><Icon name="chatPlus" size={13} /> 新建对话</button>
           </div>
         )}
-        {activeTab?.kind === "browser" && (
-          <button
-            type="button"
-            className={`canvas-action ${browserFullscreen ? "active" : ""}`}
-            onClick={onToggleBrowserFullscreen}
-            aria-pressed={browserFullscreen}
-            aria-label={browserFullscreen ? "退出浏览器全屏" : "浏览器铺满工作区"}
-            title={browserFullscreen ? "退出浏览器全屏" : "浏览器铺满工作区"}
-          >
-            <Icon name={browserFullscreen ? "minimize" : "maximize"} size={14} />
-          </button>
-        )}
+        {/* 2026-11-25：浏览器全屏只保留浏览器工具条内一颗（原此处与工具条各一颗，
+            同为 ⛶ 且语义相同，用户反馈重复）。这里只保留「最大化画布」。 */}
         <button
           type="button"
           className={`canvas-action ${filesOpen ? "active" : ""}`}

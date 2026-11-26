@@ -632,8 +632,10 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (!browserOpen) setBrowserFullscreen(false);
-  }, [browserOpen]);
+    // 2026-11-25：画布收起（⌄）时也要退出浏览器全屏——browserOpen 只看标签是否存在，
+    // 收起后槽位已卸载，但 .app.browser-fullscreen 仍会隐藏侧栏与对话区（空白屏）。
+    if (!browserOpen || !canvasOpen) setBrowserFullscreen(false);
+  }, [browserOpen, canvasOpen]);
 
   // ≤768px 时侧栏与画布都是覆盖层：自动收起抽屉，避免盖住对话输入区。
   // 自动收起不算用户的“主动收起”偏好；回到宽屏时若用户没主动收起就自动恢复。
@@ -888,13 +890,8 @@ export default function App() {
         // 否则开始页会被刚恢复的画布/设计标签抢走焦点。
         pendingActiveCanvasIdRef.current = startTab.id;
       }
-      // 首次进入/刷新：该工作区画布为空（没有任何已保存标签）且没有选中历史会话时，
-      // 直接给一个「开始」页 —— 否则用户看到的是一块空白画布，不知道能做什么。
-      if (!allowed.length) {
-        const startTab = createViewTab("start");
-        nextTabs = [startTab];
-        nextActiveId = startTab.id;
-      }
+      // 2026-11-25：该工作区没有任何已保存标签时不再强行注入「开始」页——右侧预览区默认收起，
+      // 用户需要时用顶栏「工作区」按钮打开；否则「新建会话后收起」在刷新时又会被重新打开。
       setCanvasTabs(nextTabs);
       setCanvasActiveId(nextActiveId);
       setCanvasMaximized(Boolean(saved.maximized));
@@ -1222,6 +1219,9 @@ export default function App() {
     const generation = ++navGenerationRef.current;
     setCreatingSession(true);
     setNewSessionError(null);
+    // 2026-11-25：快照进入新建流程时的标签。await 期间用户可能又开了文档/浏览器，
+    // 那部分新标签不能跟着被清掉（只清理这次请求开始前就存在的无未保存修改标签）。
+    const tabsAtStart = canvasTabsRef.current;
     const next = `thread-${globalThis.crypto?.randomUUID?.() || Math.random().toString(36).slice(2)}`;
     let created = null;
     try {
@@ -1270,22 +1270,31 @@ export default function App() {
     void refreshFiles("");
     setCurrentSessionId(created?.sessionId || null);
     setMapContexts((prev) => ({ ...prev, [next]: null }));
-    // 新会话没有地图绑定：关闭上一条会话留下的地图预览，避免预览项目与当前会话不一致。
-    setCanvasTabs((prev) => {
-      if (!prev.some((tab) => tab.kind === "mapPreview")) return prev;
-      return prev.filter((tab) => tab.kind !== "mapPreview");
-    });
-    setCanvasActiveId((prev) => (prev === "view:mapPreview" ? "" : prev));
-    // 2026-11-11-011：新建会话后直接落到「开始」导航页（用户诉求：「如果新建的话直接形成一个导航页」）。
-    // 工作区切换那条链路用 pendingStartPageRef 注入，这里显式传 openStart:false 避免重复。
-    if (options.openStart !== false) ensureStartPage();
+    // 2026-11-25：新建会话时右侧预览区整体重置并默认收起——但**不丢未保存内容**：
+    // 有 dirty 标记的创作画布/图表标签保留（单标签关闭时都要二次确认，批量更不能静默清掉）；
+    // await 期间新开的标签也保留（不在进入时的快照里）。
+    // 切换工作区例外（options.keepDirty === false）：旧工作区标签全部清掉。
+    const keepDirty = options?.keepDirty !== false;
+    const removable = new Set(tabsAtStart.filter((tab) => !(keepDirty && tab?.dirty)));
+    const latestTabs = canvasTabsRef.current || [];
+    const nextTabs = latestTabs.filter((tab) => !removable.has(tab));
+    setCanvasTabs(nextTabs);
+    setCanvasActiveId((prev) => (nextTabs.some((tab) => tab.id === prev) ? prev : (nextTabs[nextTabs.length - 1]?.id || "")));
+    setCanvasCollapsed(nextTabs.length === 0);
+    // 最大化也一并复位：否则下一次从顶栏打开画布会直接铺满，看起来不像「新会话」。
+    setCanvasMaximized(false);
+    // 浏览器全屏同样复位：全屏态下画布槽一卸载就会隐藏侧栏与对话区。
+    setBrowserFullscreen(false);
+    // 浏览器未读徽标与「手关后抑制自动打开」都是上一会话的状态，不带到新会话。
+    setBrowserActivityPing(0);
+    browserAutoOpenBlockedRef.current = false;
     lastSessionIdRef.current = created?.sessionId || null;
     newSessionInFlightRef.current = false;
     setCreatingSession(false);
     return created;
     // 不把 refreshFiles / refreshSessions 列入依赖：它们在下方才声明，依赖数组在
     // 渲染期求值会命中 TDZ；两者都是依赖稳定的 useCallback，闭包捕获始终有效。
-  }, [clientId, currentWorkspace, ensureStartPage, projects]);
+  }, [clientId, currentWorkspace, projects]);
 
   const setScopeStatus = useCallback((scope, status) => {
     setLoadStatus((prev) => (prev[scope] === status ? prev : { ...prev, [scope]: status }));
@@ -1969,9 +1978,9 @@ export default function App() {
       setFiles(r.files || []);
       // 工作区切换后异步刷新项目：让新打开的本地目录立即出现在项目栏，且不阻塞文件视图。
       void refreshProjects();
-      // 工作区切换的开始页由下面的 pendingStartPageRef 统一注入（需要等标签恢复完成），
-      // 这里不让 handleNewSession 抢先插一个，避免两条路径互相覆盖。
-      void handleNewSession(r.workspace, { openStart: false });
+      // 工作区切换的开始页由下面的 pendingStartPageRef 统一注入（需要等标签恢复完成）；
+      // 切工作区必须清掉旧工作区全部标签（含 dirty 的创作画布，它们属于旧工作区）。
+      void handleNewSession(r.workspace, { keepDirty: false });
       // 2026-11-11-011：切到新工作区后打开「开始」页。标记交给画布恢复 effect 注入
       //（标签会被持久化状态覆盖，直接 open 会被冲掉）。
       pendingStartPageRef.current = true;
@@ -3153,7 +3162,7 @@ export default function App() {
               onCollapseSidebar={() => { sidebarManualCollapsedRef.current = true; setSidebarOpen(false); }}
               theme={theme}
             />
-            <Resizer side="left" min={180} max={400} cssVar="--sidebar-w" />
+            <Resizer side="left" min={236} max={440} cssVar="--sidebar-w" />
           </>
         )}
         <div className="center-area">
@@ -3325,8 +3334,6 @@ export default function App() {
               showObjects={flag("qoderObjectBar")}
               showWorkflows={flag("domainWorkflows")}
               browserActivityPing={browserActivityPing}
-              browserFullscreen={browserFullscreen}
-              onToggleBrowserFullscreen={() => setBrowserFullscreen((value) => !value)}
             />
             <div className={`canvas-workarea ${canvasSideVisible ? "with-side" : ""}`}>
               <div className="canvas-main">

@@ -151,6 +151,24 @@ test("项目卡「最近会话」行也有 ⋮（重命名/归档/删除）", ()
   assert.match(styles, /\.project-session-more \{/);
 });
 
+test("项目卡：待沉淀/会话数默认不占位，hover 才显示；另有「+」新建会话", () => {
+  // 2026-11-25：数字默认 display:none（不占位，项目名能拿满宽度），hover/菜单/聚焦才 inline-flex
+  const metaRule = styles.match(/\.sidebar-project-meta \{[^}]*\}/);
+  assert.ok(metaRule, "缺少 .sidebar-project-meta 基础规则");
+  assert.match(metaRule[0], /display: none/, "待沉淀/会话数默认必须不占位");
+  assert.match(styles, /\.sidebar-project-card:hover \.sidebar-project-meta,[\s\S]{0,200}?display: inline-flex/, "hover 时应恢复显示");
+  // 「+」按钮复用 onCreateTask（在项目内新建会话），不新增第二套入口
+  const toolsAt = sidebar.indexOf('<span className="sidebar-project-tools"');
+  assert.ok(toolsAt > 0, "缺少项目卡工具区");
+  const tools = sidebar.slice(toolsAt, toolsAt + 900);
+  assert.match(tools, /label="新建会话"/, "⋯ 旁应有新建会话按钮");
+  assert.match(tools, /onClick=\{\(\) => onCreateTask\?\.\(project\)\}/, "新建会话应复用 onCreateTask");
+  // 头部「查看全部」与底部「还有 N 个会话」的重复入口已合并为「显示更多」
+  assert.doesNotMatch(sidebar, /查看全部/, "查看全部入口应已删除");
+  assert.doesNotMatch(sidebar, /还有 \{[\s\S]{0,40}个会话/, "「还有 N 个会话」应已改为「显示更多」");
+  assert.match(sidebar, />显示更多</, "底部应是「显示更多」");
+});
+
 test("⋮ 菜单与归档历史有样式", () => {
   assert.match(styles, /\.session-menu-btn \{/);
   assert.match(styles, /\.archive-settings-section \{/);
