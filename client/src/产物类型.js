@@ -144,6 +144,11 @@ export function formatFileSize(bytes) {
   return `${mb < 10 ? mb.toFixed(1).replace(/\.0$/, "") : Math.round(mb)} MB`;
 }
 
+/** 产物是否归属本轮：run-window 仍归本轮（待确认），只有没有写入证据的 unattributed 才是线索。 */
+export function isAttributedChange(change) {
+  return change?.attributed !== false && change?.source !== "unattributed";
+}
+
 /**
  * 本轮产物索引：把交付物与文件改动归一成一份「可点击产物」清单。
  * 同一路径只保留一条（交付优先），并按名称提供查找（大小写不敏感，

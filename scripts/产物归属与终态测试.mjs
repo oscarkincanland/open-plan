@@ -29,6 +29,9 @@ const {
   validatableRunArtifacts,
 } = await import("../server/runs.mjs");
 
+// 前端归属口径（纯函数）必须与后端一致：run-window 仍归本轮，只有 unattributed 才是线索。
+const { isAttributedChange } = await import("../client/src/产物类型.js");
+
 const workspace = path.join(temp, "workspace");
 fs.mkdirSync(workspace, { recursive: true });
 fs.writeFileSync(path.join(workspace, "before.txt"), "before");
@@ -95,6 +98,13 @@ try {
   assert.equal(isCanvasInternalArtifactPath("designs/od-demo/project/boards/a.board.json"), true, "画板文件应判为画布内部文件");
   assert.equal(isCanvasInternalArtifactPath("designs/od-demo/exports/成图.png"), false, "导出文件不是画布内部文件");
   assert.equal(isCanvasInternalArtifactPath("reports/report.docx"), false, "非 designs 路径不受影响");
+
+  // 6. 前端归属口径：run-window 仍归本轮（待确认），只有 unattributed / attributed:false 才是线索
+  assert.equal(isAttributedChange({ source: "write-ledger" }), true, "台账写入归本轮");
+  assert.equal(isAttributedChange({ source: "run-window" }), true, "运行窗口疑似变更仍归本轮（待确认）");
+  assert.equal(isAttributedChange({ source: "run-window", confidence: "suspected" }), true, "suspected 只影响徽标，不排除归属");
+  assert.equal(isAttributedChange({ source: "unattributed" }), false, "无写入证据的只能算线索");
+  assert.equal(isAttributedChange({ source: "write-ledger", attributed: false }), false, "显式 attributed:false 优先");
 
   console.log("产物归属与终态测试：通过");
 } finally {
