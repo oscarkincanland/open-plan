@@ -52,7 +52,7 @@ import { recordRunEvent, updateRunTodo, getRun, isRunTerminal } from "./runs.mjs
 import { markRunTiming, attachRunTimingSpans } from "./首字延迟.mjs";
 import { modeDescription, modeLabel, normalizeTaskMode, taskSummary, toolPolicyForMode, routeTaskIntent, allModeToolNames, resolveWritingThinkingLevel } from "./task.mjs";
 import { finalAnswerState } from "./终稿.mjs";
-import { classifyToolCall, isReadonlyBash, isMutatingOfficecli } from "./office规范/执行闸门.mjs";
+import { classifyToolCall, isReadonlyBash, isMutatingOfficecli, isContentWriteOfficecli } from "./office规范/执行闸门.mjs";
 import { probeBashAvailability, bashUnavailableError, bashWorkspaceRule, resolveBashShell } from "./环境能力.mjs";
 // 2026-11-19-001 A：环境探针（只读、不联网），让模型动手前一次拿到能力边界。
 import { collectEnvironmentFacts, renderEnvironmentFacts } from "./环境探针.mjs";
@@ -1744,6 +1744,8 @@ class AgentManager extends EventEmitter {
       clarificationPending: entry?.clarificationPending || null,
       mode: entry?.mode || "agent",
       manualAllowed: Boolean(entry?.manualOfficeAllowed),
+      // 2026-11-29（B）：用户在 read 路由下授予的本轮写入权限。
+      writeUnlock: Boolean(entry?.officeWriteUnlock),
       // D1：显式技能调用时，技能目录下的脚本走白名单通道（避免“生成 PPT”路由禁止技能脚本）。
       skillExec: {
         allowed: Boolean(entry?.skillExecAllowed),
@@ -2225,6 +2227,28 @@ execute: async (_toolCallId, params, signal) => {
           const error = new Error("officecli 命令已被用户中断");
           error.code = "OFFICECLI_ABORTED";
           throw error;
+        }
+        // 2026-11-29（B）：read/未知路由下 agent 想写 Office 时，先向用户申请"本轮写入权限"。
+        // 一次性审批：允许后本次 Run 内放行 officecli 写；Chat/Review 仍硬只读（不提供该申请）。
+        // 走现有审批弹窗（允许一次 / 总是允许 / 拒绝），不新增工具、不新增事件。
+        {
+          const route = String(entry?.task?.capabilityPlan?.route || "read");
+          const writeRoute = route === "edit" || route === "template" || route === "generate";
+          const mutatingArgs = isContentWriteOfficecli(String(params.args || ""));
+          if (!writeRoute && mutatingArgs && entry?.mode === "agent" && !entry.officeWriteUnlock) {
+            const gateCtx = activeWriteContext("officecli");
+            await requireToolApproval({
+              entry,
+              tool: "officecli_write",
+              input: `本轮 Office 写入权限：${String(params.args || "").slice(0, 200)}`,
+              runId: gateCtx.runId,
+              threadId: gateCtx.threadId,
+              workspace: gateCtx.workspace,
+              emit: writeEvent,
+              forcePrompt: true,
+            });
+            entry.officeWriteUnlock = true;
+          }
         }
         // 计划 008：写作路由下，管线产出前禁止 create/add/set/batch 与 markdown 转换
         const officeGate = enforceOfficeGate("officecli", { args: String(params.args || "") });
@@ -7691,6 +7715,8 @@ promptWithContext(clientId, text, images = [], effort, references = [], runConte
     entry.officeGateOn = officeGateActiveFor(entry.task?.capabilityPlan?.route, entry.mode);
     entry.pipelineProduced = false;
     entry.pipelineReminderSent = false;
+    // 2026-11-29（B）：写入解锁是"本次运行"的授权，每个 Run 重新申请。
+    entry.officeWriteUnlock = false;
     entry.manualOfficeAllowed = /(脚本|代码|手工生成|自己生成|allow-manual)/i.test(String(entry.task?.goal || ""));
     {
       const plan = entry.task?.capabilityPlan;

@@ -44,6 +44,19 @@ test("edit + set → 放行，阻塞预检", () => {
   assert.equal(r.allowed, true);
   assert.equal(r.preflight, "blocking");
 });
+test("read + 用户一次性写入授权 → 放行（B）", () => {
+  const r = policy({ route: "read", command: "add", args: "add a.docx / --type image --prop image=x.png", writeUnlock: true });
+  assert.equal(r.allowed, true);
+  assert.equal(r.writeUnlock, true);
+  // Chat/Review 不因解锁而放开
+  const chat = policy({ mode: "chat", route: "read", command: "add", args: "add a.docx /", writeUnlock: true });
+  assert.equal(chat.allowed, false);
+  assert.equal(chat.code, "OFFICE_TOOL_UNAVAILABLE");
+});
+test("read + close → 放行（只释放 resident，不改内容）", () => {
+  const r = policy({ route: "read", command: "close", args: "close a.docx" });
+  assert.equal(r.allowed, true);
+});
 test("template + set + 未产出 → 拒绝", () => {
   const r = policy({ route: "template", command: "set", args: "set a.docx", pipelineProduced: false });
   assert.equal(r.allowed, false);

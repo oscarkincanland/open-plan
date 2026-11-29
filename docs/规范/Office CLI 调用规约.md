@@ -28,9 +28,19 @@
 | `edit` | 既有 Office 文件 + 修改/编辑/替换/删除/批注等意图 | 首选；读写都允许；不澄清；不强制流水线；预检阻塞 |
 | `template` | 显式 `@模板[...]`，或没有既有文件且命中模板关键词 + 生成意图 | 只读允许；写命令必须 `pipelineProduced=true`；澄清前置；预检惰性 |
 | `generate` | 有生成意图 + Office 意图，无既有文件/无模板 | 同 `template` |
-| `read` | 其余 | 只读允许；写命令拒绝 `OFFICE_READONLY_ONLY` |
+| `read` | 其余 | 只读允许；写命令拒绝 `OFFICE_READONLY_ONLY`（可申请一次性写入授权，见下） |
 
 短句“继续/继续修改”在当前文件是 Office、上一轮是 `edit/template/generate` 时沿用上一轮路由；不得重新按文件名匹配模板。
+
+**写作跟进继承（2026-11-29，ADR 0048）**：「生成第 X 章 / 把图插进去 / 再试一次」这类跟进不重述"文档"，
+判定时若上一轮是写作路由且（命中跟进措辞 **或** 命中文档结构词 + 写作动作）则继承上一轮路由；
+"今天天气"这类无关闲聊不继承，"生成一张风景图片"仍按 read。
+
+**一次性写入授权（2026-11-29，ADR 0048）**：`read`（含未知）路由下，`agent` 模式要执行**改内容**命令
+（`create/add/set/batch/import/remove/move/swap/delete/raw-set/add-part/merge/refresh`）时，
+先弹一次审批（"本轮 Office 写入权限"）；允许后本次 Run 内放行，Run 结束即失效。
+审批模式为 `auto` 也必须真的问一次；用户显式「总是允许」规则直通；显式 `deny` 不可绕过；
+Chat 仍不可用，Review 维持原语义；`close` 只释放 resident，只读路由直接放行。
 
 ## 4. 命令分级
 

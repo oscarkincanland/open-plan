@@ -312,11 +312,25 @@ export function normalizeOwner(owner) {
  * `owner`（可选，Qoder P1-4）：这条交互由谁发起——`turn`（本轮）/ `subagent`（子代理）/
  * `session`（会话）。仅在传入且合法时进入 `tool_approval_request` 载荷。
  */
-export function requireToolApproval({ entry, tool, input, runId, threadId, workspace, emit, owner = null }) {
+/**
+ * 计算最终审批动作（2026-11-29）。
+ *
+ * `forcePrompt` 用于"read 路由下 agent 申请一次性写入权限"：即使审批模式是 auto，
+ * 也必须真的问用户一次；但用户此前点过"总是允许"产生的**显式 allow 规则**直接放行，
+ * 避免同一授权每轮重复弹窗。deny 永远不能被绕过。
+ */
+export function resolveApprovalAction(decision = {}, forcePrompt = false) {
+  if (decision.action === "deny") return "deny";
+  if (!forcePrompt) return decision.action;
+  if (decision.action === "allow" && decision.ruleSource === "user") return "allow";
+  return "ask";
+}
+
+export function requireToolApproval({ entry, tool, input, runId, threadId, workspace, emit, owner = null, forcePrompt = false }) {
   // 2026-11-23-001：登记结算事件发射器，供 resolveToolApproval（无 emit 作用域）复用。
   registerApprovalEmitter(emit);
   const decision = matchToolDecision(tool, input);
-  const action = decision.action;
+  const action = resolveApprovalAction(decision, forcePrompt);
   const audit = (payload) => {
     if (!RUNTIME_FLAGS.permissionAudit) return;
     // allow 默认不逐次记录（高频）；显式打开 permissionAuditAllow 才记。

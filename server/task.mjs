@@ -77,6 +77,11 @@ const EDIT_WORDS = Object.freeze([
   "修改", "编辑", "调整", "润色", "替换", "删除", "批注", "标注", "补充",
   "改一下", "改成", "改为", "改短", "改长", "改写", "改错",
 ]);
+/**
+ * 文档结构词（2026-11-29，A+B 落地）：识别「第X章 / 正文 / 段落 / 图表位」这类写作跟进。
+ * 这些词出现且带写作动作时，即使没提“文档/Word”，也应视为 Office 写作而不是只读问答。
+ */
+const DOC_STRUCTURE_WORDS = /第[一二三四五六七八九十0-9百]+[章节篇部]|章节|正文|段落|目录|封面|参考文献|页眉|页脚|字数|排版|图表位|插图|附图/;
 /** 模板意图词：显式要求按模板写。 */
 const TEMPLATE_INTENT_WORDS = Object.freeze(["按模板", "照着模板", "参考模板", "套模板", "模板写"]);
 
@@ -281,8 +286,14 @@ export function routeTaskIntent({ text = "", task = {}, references = [], attachm
 
   // 短句延续：当前文件是 Office、上一轮是写作路由时，“继续/继续修改”沿用上一轮，
   // 不再重新按文件名匹配模板。服务重启后 previousRoute 可由最近 Run 恢复。
-  const followUp = /^(继续|接着|往下|继续修改|继续完成|接着改|继续做完|继续处理)/.test(String(text || "").trim());
-  if (followUp && ctx.officeRefExists && ["edit", "template", "generate"].includes(String(previousRoute || ""))) {
+  //
+  // 2026-11-29（A+B 落地）：实测「帮我先给我生成第一章内容」被判 read → officecli 写被拒。
+  // 断线续跑与“接着写某章 / 把图插进去”这类跟进指令不以「继续」开头，却显然属于写作；
+  // 这里扩成：上一轮是写作路由 +（续跑/跟进措辞 或 文档结构词 + 写作动作）即继承。
+  const followUp = /^(继续|接着|往下|继续修改|继续完成|接着改|继续做完|继续处理|再试|重新试|再来|然后|下一步|现在把|把)/.test(String(text || "").trim());
+  const docStructure = DOC_STRUCTURE_WORDS.test(String(text || ""));
+  const inheritable = ["edit", "template", "generate"].includes(String(previousRoute || ""));
+  if (inheritable && (followUp || (docStructure && (ctx.output || ctx.editIntent)))) {
     return {
       route: previousRoute,
       reason: `延续上一轮写作路由（${previousRoute}）`,
@@ -321,7 +332,7 @@ export function routeTaskIntent({ text = "", task = {}, references = [], attachm
   if (ctx.editIntent && !ctx.officeRefExists) {
     return { route: "read", reason: "编辑意图但未指定文件：先向用户确认目标文件", template: null, scene, needsFile: true };
   }
-  if (ctx.output && (ctx.office || template)) {
+  if (ctx.output && (ctx.office || template || docStructure)) {
     return { route: "generate", reason: "生成意图且无模板/既有文件：走原生生成", template: null, scene, needsFile: false };
   }
   return { route: "read", reason: "未命中写入意图：按只读处理", template: null, scene, needsFile: false };
