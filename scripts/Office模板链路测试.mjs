@@ -13,6 +13,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   templateCatalog, matchTemplate, templateForScene, sceneTemplateMap, TEMPLATE_DIR,
+  resolveTemplateTarget, templateTargets,
 } from "../server/office规范/模板匹配.mjs";
 import { parseTemplateStructure, assertCoverage } from "../server/office规范/模板结构.mjs";
 
@@ -74,6 +75,16 @@ test("结构化模板引用优先", () => {
   const hit = matchTemplate({ text: "帮我写", references: [{ kind: "template", target: "08_汇报材料模板.md" }] });
   assert.equal(hit.source, "explicit");
   assert.match(hit.file, /08_/);
+});
+test("工具入参 template：按名称/相对路径解析，未知名称返回 null", () => {
+  // 2026-11-29：editorial_pipeline 新增显式 template，解析口径与 @模板[] 一致。
+  const byFile = resolveTemplateTarget("10_规划研究报告模板.md");
+  assert.equal(byFile?.source, "explicit");
+  assert.match(byFile.relPath, /10_规划研究报告模板\.md$/);
+  const byRel = resolveTemplateTarget("templates/traffic-material/08_汇报材料模板.md");
+  assert.match(byRel?.relPath || "", /08_/);
+  assert.equal(resolveTemplateTarget("不存在的模板.md"), null);
+  assert.ok(templateTargets().length >= 10, "候选清单应可枚举");
 });
 for (const text of ["写个方案", "做个网页", "写个通知", "随便聊聊", "分析一下数据", "翻译这段文字"]) {
   test(`反例不误命中：${text}`, () => assert.equal(matchTemplate({ text }), null));
