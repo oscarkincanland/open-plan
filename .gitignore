@@ -180,3 +180,12 @@ desktop/dist-app2/
 desktop/.cache-builder/
 desktop/.cache-electron/
 desktop/.nsis-tmp/
+
+# ===== 本地临时目录与一次性抓取产物（2026-11-29）=====
+# .work/：构建/打包/验证的本地工作目录（约数百 MB）
+/.work/
+# ZCode 逆向抓取的临时脚本与文本（根目录，一次性）
+/_zcode_*
+/_asar_read.cjs
+/_t2.cjs
+/_tool.cjs
