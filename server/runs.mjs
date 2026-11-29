@@ -2018,6 +2018,7 @@ export function runSummaryView(view) {
     id: view.id,
     status: view.status,
     mode: view.mode || "",
+    model: view.model || "",
     task: view.task ? { goal: view.task.goal || "", title: view.task.title || "" } : null,
     summary: view.summary || "",
     // 失败卡需要真实错误（401/400/模型不兼容），不能只显示泛化的“任务执行失败”。
