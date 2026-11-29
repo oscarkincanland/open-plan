@@ -741,6 +741,8 @@ import {
 import { createTeamService, formatTeamSummary, buildMemberTeamPrompt, TEAM_MAX_WAIT_MS, TEAM_DEFAULT_WAIT_MS, TEAM_LEAD_ID } from "./团队编排器.mjs";
 // Editorial Pipeline（P2-A）：Planner→Writer→Formatter（原生）→Evaluator 的确定性编排
 import { runEditorialPipeline, safePipelineName } from "./编辑流水线.mjs";
+// 模板显式指定（2026-11-29）：工具入参 template 按名称/相对路径解析，不再只靠关键词猜。
+import { resolveTemplateTarget, templateTargets } from "./office规范/模板匹配.mjs";
 
 // 子代理委派幂等缓存（开关 subagentIdempotent，默认关）：Pi 重放同一 tool call 时复用同一次
 // 编排，避免重复创建真实子会话。键含会话前缀，避免跨会话 toolCallId 撞车。
@@ -6595,6 +6597,7 @@ execute: async (_toolCallId, params, signal) => {
         outputPath: Type.Optional(Type.String({ maxLength: 200, description: "工作区相对输出路径（如 报告/初稿.docx）；缺省按目标命名" })),
         requirements: Type.Optional(Type.String({ maxLength: 20000, description: "额外要求：受众、字数、风格、必含章节等（长要求可直接传入，不要截断）" })),
         scene: Type.Optional(Type.String({ maxLength: 40, description: "场景 ID（academic/report/contract/official-doc/resume/exam/copywriting）；缺省自动选择" })),
+        template: Type.Optional(Type.String({ maxLength: 200, description: "指定模板：模板库文件名或相对路径（如 10_规划研究报告模板.md）；缺省按目标关键词自动匹配" })),
         clarificationAnswers: Type.Optional(Type.Array(Type.String({ maxLength: 4000 }), { description: "用户对澄清问题的回答；有值则跳过澄清闸门" })),
         sourceMarkdown: Type.Optional(Type.String({ maxLength: 200000, description: "已有 Markdown 正文（docx/pptx 均支持）；提供时跳过 Planner/Writer，直接排版并验收；pptx 按标题分页、段落作要点" })),
       }),
@@ -6646,6 +6649,14 @@ execute: async (_toolCallId, params, signal) => {
           const writingIntent = RUNTIME_FLAGS.officeFormat
             ? routeTaskIntent({ text: writingText, task: { mode: "agent" } })
             : null;
+          // 2026-11-29：显式模板优先于关键词匹配；名称写错时直接给出候选清单，不回退到"通用版式"。
+          const explicitTemplate = params.template ? resolveTemplateTarget(String(params.template)) : null;
+          if (params.template && !explicitTemplate) {
+            return {
+              content: [{ type: "text", text: `模板不存在：${String(params.template).slice(0, 120)}。可用模板：${templateTargets().join(" / ")}` }],
+              isError: true,
+            };
+          }
           const result = await runEditorialPipeline({
             format,
             goal: String(params.goal || ""),
@@ -6659,7 +6670,7 @@ execute: async (_toolCallId, params, signal) => {
             clarificationAnswers: Array.isArray(params.clarificationAnswers) ? params.clarificationAnswers.map(String) : [],
             sourceMarkdown: params.sourceMarkdown ? String(params.sourceMarkdown) : "",
             scene: params.scene ? String(params.scene) : (writingIntent?.scene?.scene || ""),
-            template: writingIntent?.template || null,
+            template: explicitTemplate || writingIntent?.template || null,
             cover: RUNTIME_FLAGS.officeFormat && format === "docx"
               ? { docType: writingIntent?.scene?.scene || "report" }
               : null,

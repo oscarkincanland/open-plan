@@ -574,7 +574,12 @@ export async function runEditorialPipeline({
         if (!blocks.length) throw new Error("没有可排版的内容块");
         const useStyle = Boolean(scene || style || effectiveCover || toc || pageNumbers);
         const built = await buildDocxFromBlocks(deliverablePath, blocks, useStyle ? { scene: sceneId, style, cover: effectiveCover, toc, pageNumbers } : {});
-        return { artifact: deliverableRelative, checks: [`原生生成 ${built.blocks} 个内容块`, ...(built.styled ? [`版式：${sceneId}`] : []), ...(built.postProcess || [])], built };
+        // 2026-11-29：模板用没用上必须写在阶段检查里——此前 template=null 但卡片上看不出来，
+        // 用户只能从成稿反推"是不是按模板生成的"。
+        const templateCheck = templateInfo
+          ? `模板：${templateInfo.title || templateInfo.file}（${templateInfo.relPath}）`
+          : "模板：未匹配（使用通用 report 版式）";
+        return { artifact: deliverableRelative, checks: [`原生生成 ${built.blocks} 个内容块`, ...(built.styled ? [`版式：${sceneId}`] : []), templateCheck, ...(built.postProcess || [])], built };
       });
 
       // ---- Stage 4 Evaluator：确定性检查（+ 可选模型语义复核）----
@@ -601,7 +606,9 @@ export async function runEditorialPipeline({
           // 临时目录不可写时 environment=true：validate 跳过，不当作文档错误触发 revise。
           const cliResult = await collectOfficeCliIssues(deliverablePath, { cwd: workspace });
           checks.push(...cliResult.checks);
-          qaEnvironment = Boolean(cliResult.environment);
+          // blocked=产物被 Word/WPS 占用：与临时目录不可写同属"环境不可用"，不能据此 revise；
+          // checks 里已带明确提示（qa_skipped_busy_artifact）。
+          qaEnvironment = Boolean(cliResult.environment || cliResult.blocked);
           const cliErrors = cliResult.issues.filter((item) => item.severity === "error");
           const cliWarnings = cliResult.issues.filter((item) => item.severity !== "error");
           if (cliErrors.length) qaPassed = false;

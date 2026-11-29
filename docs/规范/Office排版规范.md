@@ -125,6 +125,24 @@
 
 返回 `{ passed, issues[], checks[], text }`。`passed=false` 的产物不得在产物面板标记"验收通过"。
 
+**OfficeCLI 内置规则的口径（2026-11-29）**：`view issues` 里的 `Mixed CJK/Latin punctuation`
+（编号行 `1.1　标题（12 页）`、中文引号、全角括号与拉丁数字混排）属于排版风格提示，按**告警**处理、
+不阻断交付；中文标点口径以《写作规范》为准。`validate`（OpenXML schema）失败仍按错误处理。
+验收入口必须能区分"文档真错"与"环境不可用"：产物被 Word/WPS 占用（`io_error`）时按**跳过**处理并
+明确提示关闭占用程序，不得伪装成"检查结果不确定"。
+
+---
+
+## 7.1 标题层级与样式表（2026-11-29）
+
+- **层级契约**：文档标题 `Title/H1` 之后，编号第 1/2/3 级分别落 `Heading2/Heading3/Heading4`。
+  `markdownToBlocks` 除 `#{1,6}` 外，还识别**整行加粗**与**纯编号行**（`1.1.1　标题`，首段 1–2 位、
+  至少两级点号、后接中文）为 H4；`2024.12.31` 这类日期、句中编号不得误判。
+- **加粗**：H2–H4 一律整行加粗；非编号的整行 `**…**` 保留为加粗正文。
+- **字号**：标题按级别取 `h1Pt/h2Pt/h3Pt`，H4 沿用 `h3Pt`（并加粗）；不得所有标题都用 H1 字号。
+- **样式表**：`Normal` 不得 `basedOn` 自己（否则 OfficeCLI 报 `basedOn cycle`）；必须定义
+  `DefaultParagraphFont`（否则 `Hyperlink`/脚注等默认字符样式悬空）。
+
 ---
 
 ## 8. 目录与页码后处理
@@ -132,6 +150,8 @@
 来源：`server/office规范/后处理.mjs`。
 
 - 目录：确保 `settings.xml` 含 `<w:updateFields w:val="true"/>`，否则 Word 打开后目录为空。
+  **位置必须符合 CT_Settings 顺序**（排在 `w:compat`/`w:rsids`/`w:decimalSymbol` 等之前）；
+  追加到 `</w:settings>` 前会让 schema 校验失败（实测 `unexpected child element updateFields`）。
 - 页码：页眉/页脚中的 `PAGE \* decimal` 一律改为 `PAGE \* arabic`；清理空 `<w:pgNumType/>`，正文节写入 `w:start="1"`。
 - 全部操作幂等，可重复执行。
 

@@ -77,6 +77,22 @@ function findByTarget(target) {
   return templateCatalog().find((item) => item.file === base || item.relPath === text || item.relPath.endsWith(`/${base}`)) || null;
 }
 
+/**
+ * 按名称/相对路径显式取模板（2026-11-29）。
+ *
+ * 工具入参 `template` 走这里：模型或用户明确指定"用哪个模板"时不再靠关键词猜；
+ * 传错名称返回 null，由调用方给出候选清单。
+ */
+export function resolveTemplateTarget(target) {
+  const hit = findByTarget(target);
+  return hit ? { ...hit, matched: [String(target)], source: "explicit", score: 1000 } : null;
+}
+
+/** 模板目录里的候选相对路径（用于"模板不存在"的可读报错）。 */
+export function templateTargets() {
+  return templateCatalog().map((item) => item.relPath);
+}
+
 function explicitTemplateTargets(text) {
   const out = [];
   const source = String(text || "");

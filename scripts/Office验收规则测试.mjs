@@ -16,6 +16,7 @@ import {
   checkImageRatio, checkCjkIndent, checkHeadingHierarchy, checkPlaceholders, checkFontFloor,
 } from "../server/office规范/验收规则.mjs";
 import { normalizeOfficeIssues } from "../server/office规范/officecli检查.mjs";
+import { createArtifactSnapshot } from "../server/office规范/产物快照.mjs";
 import { buildDocxFromBlocks } from "../server/文档引擎.mjs";
 import { validateArtifactFile } from "../server/产物验证.mjs";
 
@@ -193,6 +194,42 @@ await test("OfficeCLI issues 归一化：severity 1=告警，>=2=错误", () => 
   assert.equal(issues[0].severity, "warn");
   assert.equal(issues[1].severity, "error");
   assert.equal(issues[0].source, "officecli");
+});
+
+await test("混合标点降级为告警，且保留原文 context", () => {
+  // 中文编号行/中文引号必然同时出现 CJK 标点与拉丁数字，officecli 判 severity=2；
+  // 实测一份框架稿 233 条里 111 条是这一类，不降级会让每次交付都「需修订」。
+  const issues = normalizeOfficeIssues({
+    issues: [
+      { id: "C28", severity: 2, message: "Mixed CJK/Latin punctuation", context: "1.1　政策背景与形势要求（12 页）" },
+      { id: "C29", severity: 2, message: "Mixed CJK/Latin punctuation", context: "本节回答：“新建增量”转向“补齐断点”。" },
+      { id: "C30", severity: 2, message: "Broken numbering reference" },
+    ],
+    data: undefined,
+  });
+  assert.equal(issues[0].severity, "warn", "混合标点必须降级为告警");
+  assert.equal(issues[1].severity, "warn");
+  assert.equal(issues[2].severity, "error", "其他 severity=2 的问题仍应阻断");
+  assert.equal(issues[0].context, "1.1　政策背景与形势要求（12 页）");
+});
+
+await test("产物快照：复制成功可读、源文件不可读时报 ARTIFACT_BUSY", async () => {
+  const file = await makeDocx("<w:p><w:r><w:t>快照</w:t></w:r></w:p>");
+  const snapshot = createArtifactSnapshot(file);
+  try {
+    assert.ok(fs.existsSync(snapshot.path), "快照文件应存在");
+    assert.notEqual(snapshot.path, file, "必须检查副本而不是原件");
+    assert.ok(fs.statSync(snapshot.path).size > 0);
+  } finally {
+    snapshot.cleanup();
+  }
+  assert.equal(fs.existsSync(snapshot.path), false, "cleanup 后应删除临时目录");
+
+  assert.throws(
+    () => createArtifactSnapshot(path.join(tmp, "不存在.docx")),
+    (error) => error.code === "ARTIFACT_BUSY" && /占用|不可读/.test(error.message),
+    "不可读文件应给出 ARTIFACT_BUSY 可读错误",
+  );
 });
 
 try { fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch {}

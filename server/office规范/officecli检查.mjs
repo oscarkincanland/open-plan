@@ -11,6 +11,7 @@
 import { spawn } from "node:child_process";
 import { officecliRuntime } from "../平台/外部二进制.mjs";
 import { STANDARD_DOCX_STYLE_IDS } from "../文档引擎.mjs";
+import { createArtifactSnapshot } from "./产物快照.mjs";
 
 const DEFAULT_TIMEOUT_MS = 30000;
 
@@ -88,6 +89,14 @@ function runCli(args, { cwd, timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
   });
 }
 
+/**
+ * 这些内容规则属于"排版风格建议"，不阻断交付（2026-11-29）：
+ * - `Mixed CJK/Latin punctuation`：中文编号行（`1.1　标题（12 页）`）、中文引号（“ ”）与全角括号
+ *   本身就会同时出现 CJK 标点与拉丁数字/引号，officecli 判为 error；实测一份框架稿 233 条里
+ *   111 条全是这一类，导致每次交付都显示「需修订」。中文标点口径以《写作规范》为准，这里降为告警。
+ */
+const ADVISORY_ISSUE_MESSAGES = Object.freeze([/^Mixed CJK\/Latin punctuation$/i]);
+
 /** OfficeCLI `view issues` 的 severity：1 = 提示，>=2 = 错误；缺省按提示处理。 */
 export function normalizeOfficeIssues(payload) {
   const list = Array.isArray(payload?.issues)
@@ -95,13 +104,19 @@ export function normalizeOfficeIssues(payload) {
     : Array.isArray(payload?.data?.issues)
       ? payload.data.issues
       : [];
-  return list.map((item, index) => ({
-    rule: `officecli_${item?.id || item?.type || index}`,
-    severity: Number(item?.severity) >= 2 ? "error" : "warn",
-    message: String(item?.message || item?.suggestion || "OfficeCLI issue").slice(0, 400),
-    source: "officecli",
-    path: item?.path || null,
-  }));
+  return list.map((item, index) => {
+    const message = String(item?.message || item?.suggestion || "OfficeCLI issue").slice(0, 400);
+    const advisory = ADVISORY_ISSUE_MESSAGES.some((pattern) => pattern.test(message));
+    return {
+      rule: `officecli_${item?.id || item?.type || index}`,
+      severity: advisory ? "warn" : (Number(item?.severity) >= 2 ? "error" : "warn"),
+      message,
+      // context 是触发问题的原文片段，列表里能直接指到句子；截断避免长段淹没其他条目。
+      context: item?.context ? String(item.context).slice(0, 200) : null,
+      source: "officecli",
+      path: item?.path || null,
+    };
+  });
 }
 
 const TEMP_DENIED = /Access to the path .*(?:[\\/]Temp[\\/]|officecli-temp[\\/]).*is denied/i;
@@ -119,51 +134,73 @@ export function isOfficeEnvironmentFailure(result) {
  * 运行 OfficeCLI 自带检查。
  * @param {string} file 绝对路径或相对 cwd 的路径
  * @param {{cwd?:string, timeoutMs?:number}} [options]
- * @returns {Promise<{available:boolean, environment:boolean, issues:Array, checks:string[]}>}
- *   environment=true 表示临时目录不可写，validate 被跳过；issues 里只保留真实问题。
+ * @returns {Promise<{available:boolean, environment:boolean, blocked:boolean, issues:Array, checks:string[]}>}
+ *   environment=true 表示临时目录不可写，validate 被跳过；blocked=true 表示产物被其他程序占用，
+ *   两者都不应当触发 revise；issues 里只保留真实问题。
+ *
+ * 2026-11-29：检查统一跑在**副本**上——Word/WPS 打开着产物时，原件是独占句柄，
+ * officecli 直接报 `io_error`（实测整份验收因此降级 manual_review）。
  */
 export async function collectOfficeCliIssues(file, { cwd, timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
-  const issuesResult = await runCli(["view", file, "issues", "--json"], { cwd, timeoutMs });
-  if (issuesResult.code === -1) {
-    return { available: false, environment: false, issues: [], checks: [`officecli issues 跳过：${issuesResult.stderr.slice(0, 160)}`] };
-  }
-  if (isOfficeEnvironmentFailure(issuesResult)) {
+  let snapshot;
+  try {
+    snapshot = createArtifactSnapshot(file);
+  } catch (error) {
     return {
-      available: false,
-      environment: true,
+      available: true,
+      environment: false,
+      blocked: true,
       issues: [],
-      checks: ["officecli issues 跳过：临时目录不可写", "qa_skipped_environment"],
+      checks: [`officecli 检查跳过：${String(error?.message || error).slice(0, 200)}`, "qa_skipped_busy_artifact"],
     };
   }
-  const issues = normalizeOfficeIssues(issuesResult.json);
-  const checks = [`officecli issues ${issues.length} 条`];
+  const qaFile = snapshot.path;
+  try {
+    const issuesResult = await runCli(["view", qaFile, "issues", "--json"], { cwd, timeoutMs });
+    if (issuesResult.code === -1) {
+      return { available: false, environment: false, blocked: false, issues: [], checks: [`officecli issues 跳过：${issuesResult.stderr.slice(0, 160)}`] };
+    }
+    if (isOfficeEnvironmentFailure(issuesResult)) {
+      return {
+        available: false,
+        environment: true,
+        blocked: false,
+        issues: [],
+        checks: ["officecli issues 跳过：临时目录不可写", "qa_skipped_environment"],
+      };
+    }
+    const issues = normalizeOfficeIssues(issuesResult.json);
+    const checks = [`officecli issues ${issues.length} 条`];
 
-  const validateResult = await runCli(["validate", file, "--json"], { cwd, timeoutMs });
-  if (validateResult.code === -1 || isOfficeEnvironmentFailure(validateResult)) {
-    checks.push("officecli validate 跳过：临时目录不可写");
-    checks.push("qa_skipped_environment");
-    await runCli(["close", file, "--json"], { cwd, timeoutMs });
-    return { available: true, environment: true, issues, checks };
+    const validateResult = await runCli(["validate", qaFile, "--json"], { cwd, timeoutMs });
+    if (validateResult.code === -1 || isOfficeEnvironmentFailure(validateResult)) {
+      checks.push("officecli validate 跳过：临时目录不可写");
+      checks.push("qa_skipped_environment");
+      await runCli(["close", qaFile, "--json"], { cwd, timeoutMs });
+      return { available: true, environment: true, blocked: false, issues, checks };
+    }
+    if (Number(validateResult.code) === 0) {
+      checks.push("officecli validate ok");
+    } else {
+      const warnings = Array.isArray(validateResult.json?.warnings) ? validateResult.json.warnings : [];
+      const severity = Number(validateResult.code) === 2 ? "warn" : "error";
+      issues.push({
+        rule: "officecli_validate",
+        severity,
+        message: String(
+          warnings.map((item) => item?.message || item).filter(Boolean).join("；")
+          || validateResult.stderr
+          || validateResult.stdout
+          || `OpenXML schema 校验退出码 ${validateResult.code}`,
+        ).slice(0, 400),
+        source: "officecli",
+      });
+      checks.push(`officecli validate 退出码 ${validateResult.code}`);
+    }
+    // 释放 resident，避免调用方的临时目录清理被占用。
+    await runCli(["close", qaFile, "--json"], { cwd, timeoutMs });
+    return { available: true, environment: false, blocked: false, issues, checks };
+  } finally {
+    snapshot.cleanup();
   }
-  if (Number(validateResult.code) === 0) {
-    checks.push("officecli validate ok");
-  } else {
-    const warnings = Array.isArray(validateResult.json?.warnings) ? validateResult.json.warnings : [];
-    const severity = Number(validateResult.code) === 2 ? "warn" : "error";
-    issues.push({
-      rule: "officecli_validate",
-      severity,
-      message: String(
-        warnings.map((item) => item?.message || item).filter(Boolean).join("；")
-        || validateResult.stderr
-        || validateResult.stdout
-        || `OpenXML schema 校验退出码 ${validateResult.code}`,
-      ).slice(0, 400),
-      source: "officecli",
-    });
-    checks.push(`officecli validate 退出码 ${validateResult.code}`);
-  }
-  // 释放 resident，避免调用方的临时目录清理被占用。
-  await runCli(["close", file, "--json"], { cwd, timeoutMs });
-  return { available: true, environment: false, issues, checks };
 }
