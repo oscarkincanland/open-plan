@@ -4063,6 +4063,28 @@ app.post("/api/projects/:id/archive", (req, res) => {
   res.json(result);
 });
 
+// 删除项目只移除记录；当前/默认工作区项目禁止删除（否则 GET /api/projects 会立刻重建）。
+app.delete("/api/projects/:id", (req, res) => {
+  if (req.body?.confirm !== true) {
+    return res.status(400).json({ ok: false, error: "删除项目需要 confirm=true", code: "PROJECT_DELETE_CONFIRM_REQUIRED" });
+  }
+  const project = projectManager.getProject(req.params.id);
+  if (!project) return res.status(404).json({ ok: false, error: "项目不存在" });
+  const root = normalizeWorkspace(project.rootPath);
+  const current = normalizeWorkspace(getWorkspace());
+  const fallback = normalizeWorkspace(WORKSPACE_DIR);
+  if (root && (root === current || root === fallback)) {
+    return res.status(409).json({
+      ok: false,
+      error: "当前/默认工作区项目不能删除；请先切换工作区，或使用「归档项目」",
+      code: "PROJECT_DELETE_PROTECTED",
+    });
+  }
+  const result = projectManager.deleteProject(req.params.id);
+  if (!result.ok) return res.status(404).json(result);
+  res.json(result);
+});
+
 app.post("/api/projects/:id/pin", (req, res) => {
   const result = projectManager.updateProject(req.params.id, { pinned: req.body?.pinned !== false });
   if (!result.ok) return res.status(404).json(result);

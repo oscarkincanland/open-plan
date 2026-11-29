@@ -263,3 +263,17 @@ export function updateProjectSettings(id, patch = {}) {
 export function archiveProject(id, archived = true) {
   return updateProject(id, { status: archived ? "已归档" : "进行中" });
 }
+
+/**
+ * 只删除项目记录：不删除 rootPath、会话或产物。
+ * 当前/默认工作区的保护在 HTTP 路由层做（避免被 ensureProjectForWorkspace 立刻重建）。
+ */
+export function deleteProject(id) {
+  const key = String(id || "");
+  const projects = readProjects();
+  const index = projects.findIndex((project) => project.id === key);
+  if (index < 0) return { ok: false, error: "项目不存在" };
+  const [project] = projects.splice(index, 1);
+  saveProjects(projects);
+  return { ok: true, project };
+}
