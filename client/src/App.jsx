@@ -2343,6 +2343,74 @@ export default function App() {
     }
   }, [clientId, currentWorkspace, open, refreshProjects, openCanvasView, openDesignCanvas]);
 
+  // stream_resync 快照兜底（2026-11-30 P3）：对话流回放窗口不连续时，从持久
+  // JSONL 重建当前会话的消息基线（分页拉全 + 一次性 setHistoryMessages 原子替换）。
+  // 普通问答从此不再只依赖 Run 对账；实时内容不丢失由 ChatPanel 既有 hydrate
+  // effect 收敛（保留未落盘的 streaming 气泡 + toolCallId/文本去重）。
+  const snapshotHydrateRef = useRef({ session: "", at: 0 });
+  const hydrateSnapshotAfterResync = useCallback(async (info = {}) => {
+    const sessionId = String(info?.sessionId || currentSessionId || "");
+    const targetThread = String(info?.threadId || threadId || "");
+    if (!sessionId) return;
+    // 只 hydrate 当前会话：其他会话的 resync 由其打开时的正常 hydrate 覆盖。
+    if (targetThread && threadId && targetThread !== threadId) return;
+    // 防抖：同一会话 8s 内不重复拉全（对话流与全局流可能各报一次 resync）。
+    const mark = snapshotHydrateRef.current;
+    if (mark.session === sessionId && Date.now() - mark.at < 8000) return;
+    snapshotHydrateRef.current = { session: sessionId, at: Date.now() };
+    try {
+      const runData = await listRuns("", 50, { sessionId, fields: "summary" }).catch(() => ({ runs: [] }));
+      // 分页拉全：单页取服务端上限 600，最多 12 页（7200 条）；极端超长会话
+      // 超出部分仍按服务端窗口兜底，不无限拉取拖慢首屏。
+      let page = await getSession(sessionId, { view: "chat", limit: 600 });
+      let entries = page?.entries || [];
+      let guard = 0;
+      while (page?.info?.historyHasMore && guard < 12) {
+        guard += 1;
+        const before = Number(page.info.historyStart || 0);
+        if (!before) break;
+        page = await getSession(sessionId, { view: "chat", limit: 600, before });
+        const older = page?.entries || [];
+        if (!older.length) break;
+        entries = [...older, ...entries];
+      }
+      const msgs = buildHistoryMessages(entries);
+      const runMessages = buildRunSummaryMessages(runData?.runs);
+      const orphanCards = buildOrphanRunCards(msgs, runMessages);
+      const loadedHistory = normalizeHistoryMessages(mergeRunSummaries(msgs, [...runMessages, ...orphanCards]));
+      sessionHistoryCacheRef.current.set(sessionId, loadedHistory);
+      sessionHistoryCursorRef.current.set(sessionId, {
+        before: Number(page?.info?.historyStart || 0),
+        hasMore: Boolean(page?.info?.historyHasMore),
+        total: Number(page?.info?.historyTotal || 0),
+      });
+      if (page?.info?.historyHasMore) {
+        sessionHistoryMetaRef.current.set(sessionId, {
+          total: Number(page.info.historyTotal || 0),
+          start: Number(page.info.historyStart || 0),
+          end: Number(page.info.historyEnd || 0),
+          pageSize: Number(page.info.historyPageSize || 600),
+          hasMore: true,
+        });
+      } else {
+        sessionHistoryMetaRef.current.delete(sessionId);
+      }
+      // 原子替换：新引用触发 ChatPanel 的 hydrate effect 整块替换消息基线。
+      setHistoryMessages(loadedHistory);
+      setHistoryWindow(sessionHistoryMetaRef.current.get(sessionId) || null);
+    } catch {
+      // 快照兜底失败静默：保留现状（Run 对账 + 流式续传仍是兜底路径）。
+    } finally {
+      if (snapshotHydrateRef.current.session === sessionId) snapshotHydrateRef.current = { session: "", at: 0 };
+    }
+  }, [currentSessionId, threadId]);
+
+  useEffect(() => {
+    const onSnapshotHydrate = (event) => { void hydrateSnapshotAfterResync(event?.detail || {}); };
+    window.addEventListener("oaw:snapshot-hydrate", onSnapshotHydrate);
+    return () => window.removeEventListener("oaw:snapshot-hydrate", onSnapshotHydrate);
+  }, [hydrateSnapshotAfterResync]);
+
   // v0.12.5：按游标续拉更早的历史（50 条/页），返回可直接前插的规范化消息。
   const loadOlderSessionHistory = useCallback(async () => {
     const sessionId = currentSessionId;

@@ -2452,7 +2452,9 @@ app.post("/api/agent/auth/remove", async (req, res) => {
 
 // ---------- sessions ----------
 // 新会话和显式导入的旧会话都只存放在项目目录；常态运行不扫描本地 Pi 会话。
-const SESSIONS_DIR = path.join(PROJECT_DIR, ".规聚会话");
+const SESSIONS_DIR = process.env.OAW_SESSIONS_DIR
+  ? path.resolve(process.env.OAW_SESSIONS_DIR)
+  : path.join(PROJECT_DIR, ".规聚会话");
 const SESSION_READ_DIRS = [SESSIONS_DIR];
 fs.mkdirSync(SESSIONS_DIR, { recursive: true });
 const SESSION_TEXT_CACHE_LIMIT = 400;
@@ -2464,7 +2466,9 @@ const sessionIdIndex = new Map();
 const SESSION_HEADER_BYTES = 65536;
 const SESSION_HEAD_SCAN_BYTES = 512 * 1024;
 const SESSION_CACHE_LIMIT = 800;
-const SESSION_META_STORE = path.join(PROJECT_DIR, ".oaw", "sessions-meta.json");
+const SESSION_META_STORE = process.env.OAW_SESSION_META_STORE
+  ? path.resolve(process.env.OAW_SESSION_META_STORE)
+  : path.join(PROJECT_DIR, ".oaw", "sessions-meta.json");
 // 会话列表热缓存：多标签/多窗口会同时轮询 /api/sessions，单次构建要扫描全部
 // 会话头与 Run 索引（实测 0.2–3.5s）。统一缓存 5s，避免 N 个窗口把同一份
 // 列表重复计算 N 次、把事件循环拖到健康检查超时。新建/改名/删除/置顶/冻结/
@@ -3520,10 +3524,12 @@ function sessionMetaFor(f) {
   }
   const fingerprint = `${stat.mtimeMs}:${stat.size}`;
   const cached = sessionMetaCache.get(f.fullPath);
-  if (cached?.fingerprint === fingerprint) return cached.meta;
+  // 旧版缓存对象没有 isSystemTaskSession：指纹一致也重建一次，让列表获得
+  // 系统任务会话判定（泄漏的抽取子会话从此可见并可被过滤）。
+  if (cached?.fingerprint === fingerprint && cached.meta?.isSystemTaskSession !== undefined) return cached.meta;
   // 服务重启后优先使用磁盘缓存：指纹一致则完全跳过文件解析
   const persisted = persistedSessionMeta.get(f.fullPath);
-  if (persisted?.fingerprint === fingerprint) {
+  if (persisted?.fingerprint === fingerprint && persisted.meta?.isSystemTaskSession !== undefined) {
     sessionMetaCache.set(f.fullPath, persisted);
     return persisted.meta;
   }
@@ -3557,6 +3563,10 @@ function buildSessionMeta(f, h, text, { truncated = false } = {}) {
   const isOpenPlan = isProjectSession || cwdLower.includes("open plan") || cwdLower.includes("open-plan") || cwd.includes(PROJECT_DIR) || cwd === path.dirname(PROJECT_DIR);
   let title = "";
   let hasUserMessage = false;
+  // 记忆抽取等系统任务子会话的 JSONL 也会落在 SESSIONS_DIR（Pi 决定落盘位置），
+  // 其首条 user 消息是系统任务 prompt。识别出来供列表构建跳过，避免
+  // “你是记忆抽取器…”劫持用户会话列表（2026-11-27 实测复现）。
+  let systemTaskSession = false;
   if (isOpenPlan && text) {
     let from = text.indexOf("\n");
     from = from >= 0 ? from + 1 : text.length;
@@ -3570,6 +3580,10 @@ function buildSessionMeta(f, h, text, { truncated = false } = {}) {
         const entry = JSON.parse(line);
         if (entry.type === "message" && entry.message?.role === "user") {
           const raw = messageText(entry);
+          if (String(raw || "").startsWith(EXTRACTION_PROMPT_SIGNATURE)) {
+            systemTaskSession = true;
+            continue;
+          }
           if (isSystemHintMessage(raw)) continue;
           hasUserMessage = true;
           const cleaned = cleanSessionTitle(raw);
@@ -3609,6 +3623,7 @@ function buildSessionMeta(f, h, text, { truncated = false } = {}) {
     title,
     hasUserMessage,
     foundUserMessage,
+    isSystemTaskSession: systemTaskSession,
   };
 }
 
@@ -4437,6 +4452,9 @@ app.get("/api/sessions", (req, res) => {
         // 项目内会话即使尚未发送首条消息也保留，前端才能显示“准备中/运行中”的会话，
         // 也不会因为切换页面而把用户刚创建的对话丢掉。
         if (!meta.hasUserMessage && !meta.label && !meta.isProjectSession) continue;
+        // 系统任务子会话（记忆抽取等）不进用户会话列表：它们的 JSONL 会随每次
+        // Run 结束泄漏一份到 SESSIONS_DIR，但不是用户可打开的会话。
+        if (meta.isSystemTaskSession) continue;
         if (isBootstrapSessionTitle(title)) continue;
         const id = meta.id;
         const latestRun = latestRunBySession.get(id);
@@ -6060,6 +6078,12 @@ app.post("/api/agent/stream/close", (req, res) => {
 });
 
 // SSE stream per client
+// 首连回放窗口（2026-11-30 P3 参数化）：默认值与基线完全一致（300/4000），
+// 仅在需要更长回放窗口时通过环境变量调整；前端 resync 快照 hydrate 依赖
+// stream_resync.snapshotHint 兜底，窗口大小不再是"丢内容"的决定因素。
+const REPLAY_WINDOW = Math.max(50, Number.parseInt(process.env.OAW_REPLAY_WINDOW || "300", 10) || 300);
+const REPLAY_RUN_WINDOW = Math.max(500, Number.parseInt(process.env.OAW_REPLAY_RUN_WINDOW || "4000", 10) || 4000);
+
 app.get("/api/agent/stream", async (req, res) => {
   const client = String(req.query.client || "");
   const thread = String(req.query.thread || "");
@@ -6282,20 +6306,25 @@ try {
   if (historyTruncated) {
     // 明确告知：游标与当前历史窗口已不连续。前端据此触发 Run 对账，
     // 用服务端 Run 终态和最终文本重建，而不是依赖已被淘汰的事件。
+    // snapshotHint（2026-11-30 P3）：附带会话定位信息，前端可从持久 JSONL
+    // 重建消息基线（普通问答不再只依赖 Run 对账）。
     write(`data: ${JSON.stringify({
       type: "stream_resync",
       at: new Date().toISOString(),
-      data: { client, thread, streamId: channelStreamId, cursor: lastId, earliest: earliestId, latest: latestId },
+      data: {
+        client, thread, streamId: channelStreamId, cursor: lastId, earliest: earliestId, latest: latestId,
+        snapshotHint: { client, thread, sessionId: entry.session?.sessionId || null },
+      },
     })}\n\n`);
   }
-  // 首次连接（无游标）只回放最近 300 条：聊天正文由会话 JSONL 恢复，
+  // 首次连接（无游标）只回放最近 REPLAY_WINDOW 条：聊天正文由会话 JSONL 恢复，
   // 全量回放（可达数千条 token/thinking 事件）会明显拖慢刷新。
   let replayHistory;
-  if (lastId === 0 && entry.channel.history.length > 300) {
-    replayHistory = entry.channel.history.slice(-300);
+  if (lastId === 0 && entry.channel.history.length > REPLAY_WINDOW) {
+    replayHistory = entry.channel.history.slice(-REPLAY_WINDOW);
     // OAW_REPLAY_RECOVER：首连时若通道里存在尚未终结的 Run（最近的建档事件之后
     // 没有 run_finished），从该 Run 建档起整段回放，让刷新后的客户端能重建当前
-    // Run 的完整流式内容；无活跃 Run 维持 300 条现状（flag 关 = 基线不变）。
+    // Run 的完整流式内容；无活跃 Run 维持窗口现状（flag 关 = 基线不变）。
     if (RUNTIME_FLAGS.replayRecover) {
       const history = entry.channel.history;
       let runStartIdx = -1;
@@ -6305,8 +6334,8 @@ try {
         if (historyType === "run_admitted" || historyType === "run_admitting") { runStartIdx = i; break; }
       }
       if (runStartIdx >= 0) {
-        // 硬上限 4000 条：极端超长 Run 只回放最近 4000 条，防止拖慢首屏。
-        replayHistory = history.slice(Math.max(runStartIdx, history.length - 4000));
+        // 硬上限 REPLAY_RUN_WINDOW 条：极端超长 Run 只回放最近该条数，防止拖慢首屏。
+        replayHistory = history.slice(Math.max(runStartIdx, history.length - REPLAY_RUN_WINDOW));
       }
     }
   } else {
@@ -6328,6 +6357,7 @@ try {
         earliest: firstReplayId,
         latest: latestId,
         skipped: entry.channel.history.length - replayHistory.length,
+        snapshotHint: { client, thread, sessionId: entry.session?.sessionId || null },
       },
     })}\n\n`);
   }

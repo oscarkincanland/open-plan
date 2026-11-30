@@ -42,6 +42,8 @@
     "test:phase1": "node scripts/阶段一稳定性测试.mjs",
     "test:phase2": "node scripts/第二阶段记忆治理测试.mjs",
     "test:phase3": "node scripts/第三阶段项目与会话测试.mjs",
+    "test:memory-extract-filter": "node scripts/记忆抽取会话过滤回归测试.mjs",
+    "test:session-parallel-switch": "node scripts/会话并行切换回归测试.mjs",
     "test:phase5-9": "node scripts/阶段五九测试.mjs",
     "test:phase6": "node scripts/阶段六运行时测试.mjs",
     "test:phase7": "node scripts/阶段七真实回归测试.mjs",

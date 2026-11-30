@@ -3052,6 +3052,14 @@ case "runtime_connecting":
         setAgentPhase("事件流已重同步");
         replayProbedThreadsRef.current.delete(threadId);
         window.dispatchEvent(new CustomEvent("oaw:force-reconcile"));
+        // P3 快照兜底（2026-11-30）：把会话定位交给 App，从持久 JSONL 重建
+        // 消息基线——普通问答不再只依赖 Run 对账（切回/刷新"变样/丢内容"）。
+        window.dispatchEvent(new CustomEvent("oaw:snapshot-hydrate", {
+          detail: {
+            sessionId: data?.snapshotHint?.sessionId || sessionId || "",
+            threadId: threadId || "",
+          },
+        }));
         setReplayFlagsTick((t) => t + 1);
         break;
       case "connected":
