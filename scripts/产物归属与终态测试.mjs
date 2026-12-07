@@ -28,6 +28,9 @@ const {
   recordRunEvent,
   validatableRunArtifacts,
 } = await import("../server/runs.mjs");
+const { validateStagedArtifacts } = await import("../server/执行句柄.mjs");
+const { validateArtifacts } = await import("../server/产物验证.mjs");
+const { isTempWorkPath, stageWrite } = await import("../server/写入协调.mjs");
 
 // 前端归属口径（纯函数）必须与后端一致：run-window 仍归本轮，只有 unattributed 才是线索。
 const { isAttributedChange } = await import("../client/src/产物类型.js");
@@ -99,7 +102,25 @@ try {
   assert.equal(isCanvasInternalArtifactPath("designs/od-demo/exports/成图.png"), false, "导出文件不是画布内部文件");
   assert.equal(isCanvasInternalArtifactPath("reports/report.docx"), false, "非 designs 路径不受影响");
 
-  // 6. 前端归属口径：run-window 仍归本轮（待确认），只有 unattributed / attributed:false 才是线索
+  // 6. 暂存临时文件不参与校验（2026-12-07-004 A1）：根级 .work 空文件不得把整轮判失败。
+  //    必须镜像执行句柄：显式传 staged validations 与 publishPaths，不能依赖 finishRun 自动推导，
+  //    否则改前也是绿的（第二轮复审 P1-1）。
+  const run6 = beginRun({ clientId: "test", threadId: "t6", sessionId: "s6", cwd: workspace, task: { mode: "agent" } });
+  stageWrite({ runId: run6.id, workspace, targetPath: path.join(workspace, ".work", "perf.html"), content: Buffer.from("", "utf8"), threadId: run6.threadId });
+  stageWrite({ runId: run6.id, workspace, targetPath: path.join(workspace, "report.txt"), content: Buffer.from("通过", "utf8"), threadId: run6.threadId });
+  const staged6 = validateStagedArtifacts(run6.id);
+  assert.deepEqual(staged6.map((item) => item.path), ["report.txt"], ".work 空文件不得进入 staged 校验清单");
+  const changed6 = validatableRunArtifacts(getRun(run6.id), workspace);
+  const validations6 = [...validateArtifacts(changed6, workspace), ...staged6];
+  const publishPaths6 = staged6.filter((item) => item.status !== "failed").map((item) => item.path);
+  const finished6 = finishRun(run6.id, { status: "completed", validations: validations6, publishPaths: publishPaths6 });
+  assert.equal(finished6.status, "completed", ".work 空文件不得把整轮判失败");
+  assert.ok(!(finished6.validations || []).some((item) => String(item?.path || "").includes(".work")), "校验结果不得包含 .work");
+  assert.equal(fs.readFileSync(path.join(workspace, "report.txt"), "utf8"), "通过", "真实交付物仍应发布");
+  assert.equal(isTempWorkPath(".work/perf.html"), true, "根级 .work 是临时文件");
+  assert.equal(isTempWorkPath("sub/.work/perf.html"), false, "本稿只覆盖根级 .work，嵌套缺口明确保留");
+
+  // 7. 前端归属口径：run-window 仍归本轮（待确认），只有 unattributed / attributed:false 才是线索
   assert.equal(isAttributedChange({ source: "write-ledger" }), true, "台账写入归本轮");
   assert.equal(isAttributedChange({ source: "run-window" }), true, "运行窗口疑似变更仍归本轮（待确认）");
   assert.equal(isAttributedChange({ source: "run-window", confidence: "suspected" }), true, "suspected 只影响徽标，不排除归属");
