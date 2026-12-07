@@ -4588,6 +4588,9 @@ case "runtime_connecting":
       if (!proceed) return;
     }
     let rawText = String(source.rawText ?? overrideText ?? input).trim();
+    // 2026-12-07：/team 分支要先判断模式，selectedEditMode 必须在这里就初始化；
+    // 放到后面的“当前文件上下文”段会形成 TDZ，按 Enter 直接抛 ReferenceError。
+    const selectedEditMode = normalizeUiMode(forcedMode || source.editMode || editMode);
     // 2026-11-09（/team）：Team 只需要在 Work/Review；命令可单独开启，也可 /team 任务 直接带任务。
     let teamRequiredForSend = teamRequired;
     if (!options.payload && /^\/team(?:\s|$)/i.test(rawText)) {
@@ -4719,7 +4722,6 @@ case "runtime_connecting":
     // 注入当前文件上下文。用户在本轮目标标签里移除当前文件后，本轮不再注入，
     // 但真正打开的文件和后续轮次不受影响。
     const selectedCurrentDoc = source.currentDoc ?? (contextFileDismissed ? null : currentDoc);
-    const selectedEditMode = normalizeUiMode(forcedMode || source.editMode || editMode);
     // 发送用「有效档位」：当前模型不支持用户偏好时按降级档执行，而不是把不支持的档位发下去。
     const selectedEffort = source.effort ?? effectiveEffort;
     if (selectedEditMode === "review" && !selectedCurrentDoc && !sendReferences.some((item) => item?.kind === "file") && !allAttachments.length) {

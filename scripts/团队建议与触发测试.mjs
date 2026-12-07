@@ -142,6 +142,14 @@ test("ChatPanel：/team 命令、chat 拒绝、teamIntent payload、模式 chip"
   assert.match(chat, /team-suggest-skipped/);
 });
 
+test("selectedEditMode 在 /team 分支之前初始化（TDZ 回归）", () => {
+  const chat = read("client/src/components/ChatPanel.jsx");
+  const declaration = chat.indexOf("const selectedEditMode");
+  const teamBranch = chat.indexOf("/^\\/team(?:\\s|$)");
+  assert.ok(declaration > 0, "缺少 selectedEditMode 声明");
+  assert.ok(teamBranch > declaration, "/team 分支读取 selectedEditMode 时仍在 TDZ，按 Enter 会抛 ReferenceError");
+});
+
 test("团队面板：来源徽标（用户指定/系统建议/模型自选）", () => {
   const panel = read("client/src/components/TeamPanel.jsx");
   assert.match(panel, /team-trigger-badge/);
