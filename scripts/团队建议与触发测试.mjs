@@ -171,6 +171,27 @@ test("团队面板：来源徽标（用户指定/系统建议/模型自选）", 
   assert.match(styles, /\.team-trigger-badge/);
 });
 
+test("任务圆环合并团队任务（/team 建的任务不再只藏在团队面板）", () => {
+  const chat = read("client/src/components/ChatPanel.jsx");
+  assert.match(chat, /const taskOrbItems = useMemo/);
+  assert.match(chat, /teamSnapshot\?\.tasks/);
+  assert.match(chat, /\[\...todoItems, \...teamTasks\]/);
+  assert.match(chat, /tasks=\{taskOrbItems\}/);
+  assert.match(chat, /data-task-orb=\{taskOrbItems\.length > 0/);
+  assert.match(chat, /terminal: \["done", "failed", "cancelled"\]/, "团队失败/取消未标记终态");
+  assert.match(chat, /item\.terminal/, "下一步未排除失败/取消任务");
+});
+
+test("任务圆环点击后钉住，运行结束/悬停离开不抢关闭", () => {
+  const chat = read("client/src/components/ChatPanel.jsx");
+  assert.match(chat, /const \[pinned, setPinned\] = useState\(false\)/);
+  assert.match(chat, /if \(!running && !pinned\) setOpen\(false\)/);
+  assert.match(chat, /if \(pinned\) return;/);
+  assert.match(chat, /onClick=\{toggleOpen\}/);
+  assert.match(chat, /event\.key !== "Escape"/, "任务清单缺少 Esc 关闭");
+  assert.match(chat, /orbButtonRef\.current\?\.focus\(\)/, "Esc 关闭后未把焦点还给圆环");
+});
+
 // ---------- 指标 ----------
 test("团队指标：建议/创建/来源/阻断/关闭 计数与空团队", () => {
   metrics.resetTeamMetrics();

@@ -50,6 +50,7 @@ import { assignTimelineTurns, buildRunTimeline, describeRunFold, isNarrationText
 import { BROWSER_STEP_VERBS, browserStepHost } from "../浏览器动作.js";
 import { applyToolMetadata, toolPresentationOf } from "../工具展示.js";
 import { reduceTeamEvent, teamFromEvents } from "../团队投影.js";
+import { decidePlanGenerate, decidePlanRun, parsePlanCommand } from "../计划命令.js";
 import { stripAnswerPrefill, stripToolMarkup, hasToolMarkup } from "../工具标签清洗.js";
 // 人机协作中枢（D2，ADR-0026，默认关）：交互坞 / 卡片 / 纯函数模型。
 import InteractionDock from "./交互/InteractionDock.jsx";
@@ -151,7 +152,8 @@ const COMPOSER_COMMANDS = [
   { insert: "/agent", label: "切换到 Agent", hint: "执行任务、调用工具并生成产物" },
   { insert: "/review", label: "切换到 Review", hint: "按规范审查材料，先生成报告和副本" },
   { insert: "/team ", label: "团队模式", hint: "本轮要求必须使用专家团队（Work/Review，先建 ≥2 个任务）" },
-  { insert: "/help", label: "查看输入帮助", hint: "显示 /、@、#、& 与 /team 的使用方式" },
+  { insert: "/plan ", label: "计划模式（只读）", hint: "先只读规划，确认后用 /plan run 执行；/plan cancel 取消" },
+  { insert: "/help", label: "查看输入帮助", hint: "显示 /、@、#、& 与 /team、/plan 的使用方式" },
 ];
 const THINKING_OPTIONS = [
   { id: "default", label: "跟随默认", shortLabel: "默认", desc: "沿用当前模型/项目默认的思考档位" },
@@ -1263,10 +1265,17 @@ export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "
   const teamHydrateKeyRef = useRef("");
   // 2026-11-09（计划 2026-11-09-001）：/team 团队模式 + “建议未采纳”收尾提示。
   const [teamRequired, setTeamRequired] = useState(false);
+  // /plan 的 Plan-first 轮：本轮以只读 Chat 工具集生成计划，确认后再在 Work 执行。
+  const [planPending, setPlanPending] = useState(false);
+  // 标记“正在生成计划”：用于失败/中止时回收 planPending，避免留下空计划。
+  const planGeneratingRef = useRef(false);
+  // 团队任务是只读投影（teamRef），单独存一份 state 让任务圆环能随 team_* 事件重渲染。
+  const [teamSnapshot, setTeamSnapshot] = useState(null);
   const teamSuggestedRunRef = useRef("");
   const teamStartedRunRef = useRef("");
   const emitTeam = useCallback((next, source = "event") => {
     teamRef.current = next || null;
+    setTeamSnapshot(next || null);
     try { onTeamChangeRef.current?.(next || null, { source }); } catch {}
   }, []);
   const runtimeConnectingEventRef = useRef(null);
@@ -2116,6 +2125,9 @@ export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "
   useEffect(() => {
     const previous = previousThreadRef.current;
     if (previous === threadId) return;
+    // 计划只属于当前会话上下文：切走即失效，避免在另一个会话里 /plan run 执行空计划。
+    planGeneratingRef.current = false;
+    setPlanPending(false);
     // 每次切入会话都允许重新做一次"是否有活跃 Run"的对账探测：
     // 只按 thread 记一次会导致"切回第二次就再也不探测"，重新触发自举死锁。
     if (threadId) replayProbedThreadsRef.current.delete(threadId);
@@ -4242,6 +4254,11 @@ case "runtime_connecting":
           // R04：run_finished 是终态信号，但缺失 status 时不得谎报“完成”——显示“状态待同步”，
           // 同时照常释放 busy（运行确实已结束，不能永久卡在运行态）。
           const finalStatus = data.status || "unknown";
+          // 计划轮终态：只有正常完成才亮计划条；失败/取消/未知都回收，避免执行半份计划。
+          if (planGeneratingRef.current) {
+            planGeneratingRef.current = false;
+            setPlanPending(["completed", "success"].includes(String(finalStatus).toLowerCase()));
+          }
           setRunState((s) => ({
             ...s,
             status: finalStatus,
@@ -4548,6 +4565,11 @@ case "runtime_connecting":
     streamBufRef.current = null;
     streamingMsgIdRef.current = null;
     activeRunIdRef.current = null;
+    // 计划轮被中止：没有完整计划可执行，回收计划条，避免发空计划。
+    if (planGeneratingRef.current) {
+      planGeneratingRef.current = false;
+      setPlanPending(false);
+    }
     stoppingRef.current = false;
     stopRequestedRef.current = false;
     roundStoppedRef.current = true;
@@ -4590,9 +4612,75 @@ case "runtime_connecting":
       if (!proceed) return;
     }
     let rawText = String(source.rawText ?? overrideText ?? input).trim();
+    // 2026-12-07：/plan Plan-first。带任务时本轮强制走 Chat 只读工具集，
+    // 只产出计划；/plan run 再在 Work 执行，/plan cancel 取消。
+    let planOnly = false;
+    let planRun = false;
+    const planCommand = options.payload ? { kind: "none" } : parsePlanCommand(rawText);
+    if (planCommand.kind !== "none") {
+      clearInput();
+      setComposerMenu(null);
+      if (planCommand.kind === "cancel") {
+        planGeneratingRef.current = false;
+        setPlanPending(false);
+        pushSystem("已取消计划模式。", "plan-cancel");
+        return;
+      }
+      if (planCommand.kind === "run") {
+        const decision = decidePlanRun({
+          planPending,
+          forcedMode: forcedMode ? normalizeUiMode(forcedMode) : "",
+          busy,
+          editMode: normalizeUiMode(editMode),
+        });
+        if (decision.action === "empty") {
+          pushSystem(planGeneratingRef.current
+            ? "计划还在生成；完成后才能执行。"
+            : "还没有待执行的计划；先用 /plan <任务> 生成计划。", "plan-run-empty", { sticky: true });
+          return;
+        }
+        // 只读检索等嵌入式对话用 forcedMode 锁死工具边界，/plan run 不得把它升级成 Work。
+        if (decision.action === "readonly") {
+          pushSystem("当前是只读检索对话，不能执行计划；请在主对话的 Work 中执行。", "plan-run-forced-readonly", { sticky: true });
+          return;
+        }
+        // 计划还在生成或当前任务未结束：不排队、不降级成上下文，保留计划态等本轮结束。
+        if (decision.action === "busy") {
+          pushSystem("计划还在生成或当前任务未结束；等本轮结束后再点「执行」。", "plan-run-busy", { sticky: true });
+          return;
+        }
+        planRun = true;
+        // 计划轮会把 UI 切到 Chat；用户点“执行”就是确认执行，自动回 Work，不再要求手动切换。
+        if (decision.switchToWork) {
+          setEditMode(decision.nextMode);
+          pushSystem("已切换到 Work，开始执行计划。", "plan-run-mode");
+        }
+        setPlanPending(false);
+        rawText = "执行刚才的计划。";
+      } else if (planCommand.kind === "help") {
+        pushSystem(planPending
+          ? "已生成待执行的计划；用 /plan run 执行，/plan cancel 取消。"
+          : "用法：/plan <任务> 生成只读计划；/plan run 执行；/plan cancel 取消。", "plan-help", { sticky: true });
+        return;
+      } else {
+        // 忙碌时不把计划丢进普通队列：队列 payload 没有 planOnly/planPrefix，
+        // 会被当普通 Work 任务执行，计划边界和 /plan cancel 都会失效。
+        if (decidePlanGenerate({ busy }).action === "busy") {
+          pushSystem("当前任务未结束；等本轮结束后再生成计划。", "plan-busy", { sticky: true });
+          updateInput((value) => value || rawText);
+          return;
+        }
+        planOnly = true;
+        rawText = planCommand.task;
+        pushSystem("计划模式：本轮只读生成计划，不写文件；确认后用 /plan run 执行。", "plan-mode-on");
+      }
+    }
     // 2026-12-07：/team 分支要先判断模式，selectedEditMode 必须在这里就初始化；
     // 放到后面的“当前文件上下文”段会形成 TDZ，按 Enter 直接抛 ReferenceError。
-    const selectedEditMode = normalizeUiMode(forcedMode || source.editMode || editMode);
+    const selectedEditMode = planOnly ? "chat" : planRun ? normalizeUiMode(forcedMode || "agent") : normalizeUiMode(forcedMode || source.editMode || editMode);
+    const planPrefix = planOnly
+      ? "[计划模式：只读规划] 本轮只做只读分析与计划，不写文件、不执行修改、不调用 bash/Office/地图/画布写操作。请给出：目标、步骤、涉及文件、风险、验收、待办；用户确认后会执行。\n"
+      : "";
     // 2026-11-09（/team）：Team 只需要在 Work/Review；命令可单独开启，也可 /team 任务 直接带任务。
     let teamRequiredForSend = teamRequired;
     if (!options.payload && /^\/team(?:\s|$)/i.test(rawText)) {
@@ -4641,7 +4729,7 @@ case "runtime_connecting":
         pushSystem("已切换到 " + (mode === "chat" ? "Chat（只读检索）" : mode === "review" ? "Review（审查与安全副本）" : "Work（执行与产出）") + "。");
         return;
       }
-      pushSystem("输入帮助：/goal 设置长期目标；/compact 压缩上下文；/new 新建会话；/chat、/agent 或 /review 切换模式；/team 开启团队模式（Work/Review）；@ 选择文件；& 选择历史会话。", "composer-help", { sticky: true });
+      pushSystem("输入帮助：/goal 设置长期目标；/plan 先只读规划、确认后执行；/compact 压缩上下文；/new 新建会话；/chat、/agent 或 /review 切换模式；/team 开启团队模式（Work/Review）；@ 选择文件；& 选择历史会话。", "composer-help", { sticky: true });
       return;
     }
     const text = rawText || (sourceImages.length ? "（图片消息）" : sourceAttachments.length ? "（附件消息）" : "（引用材料）");
@@ -4779,7 +4867,7 @@ case "runtime_connecting":
     // 2026-11-11-005：引用在输入框里以 token 呈现，发出去的文本必须补回结构化标记——
     // 模型靠标记定位文件，会话 JSONL 也靠标记在重开时还原 chip。
     const expandedText = expandReferenceMarkers(rawText || text, sendReferences);
-    const fullText = mentionPrefix + contextPrefix + mapContextPrefix + contextPrefixWithSpacing + attachPrefix + expandedText;
+    const fullText = mentionPrefix + contextPrefix + mapContextPrefix + contextPrefixWithSpacing + attachPrefix + planPrefix + expandedText;
 
     if (!mountedRef.current) return;
 
@@ -4856,6 +4944,8 @@ case "runtime_connecting":
       // prompt 是异步 admission；SSE 未完成握手时，本轮最早的 run_admitting/首个 token
       // 可能先于 EventSource 到达。但已经建立的连接没有任何理由再等——
       // 新连接的事件由服务端 channel.history 按游标回放补齐，不必用固定 3 秒门槛拦住发送。
+      // 计划轮从请求真正发出时开始算；分支切换等提前 return 不应留下“生成中”状态。
+      if (planOnly) planGeneratingRef.current = true;
       const currentStreamKey = `${clientId}::${threadId || ""}`;
       const streamReady = streamReadyRef.current?.streamKey === currentStreamKey
         ? streamReadyRef.current.promise
@@ -4943,7 +5033,14 @@ case "runtime_connecting":
         if (mountedRef.current) setBusy(false);
         setAgentPhase("请求失败");
         setRunState((s) => ({ ...s, status: "failed" }));
+        const sameThread = referencesThreadRef.current === threadId;
+        if (planOnly && sameThread) {
+          planGeneratingRef.current = false;
+          setPlanPending(false);
+        }
+        if (planRun && sameThread) setPlanPending(true);
         restoreDraft();
+        if (planOnly && sameThread) updateInput((value) => (value === rawText ? `/plan ${rawText}` : value));
       }
     } catch (e) {
       if (!mountedRef.current) return;
@@ -4952,7 +5049,14 @@ case "runtime_connecting":
       lastAssistantIdRef.current = null;
       if (mountedRef.current) setBusy(false);
       setAgentPhase("网络请求失败");
+      const sameThread = referencesThreadRef.current === threadId;
+      if (planOnly && sameThread) {
+        planGeneratingRef.current = false;
+        setPlanPending(false);
+      }
+      if (planRun && sameThread) setPlanPending(true);
       restoreDraft();
+      if (planOnly && sameThread) updateInput((value) => (value === rawText ? `/plan ${rawText}` : value));
     }
   };
 
@@ -5770,15 +5874,43 @@ case "runtime_connecting":
     locatedApprovalRef.current = id;
     if (followLatestRef.current) requestAnimationFrame(() => locateApproval());
   }, [pendingApproval, locateApproval]);
+  // 任务圆环同时投影 todo 与团队任务：/team 建的任务此前只进 TeamPanel，圆环看不到。
+  const taskOrbItems = useMemo(() => {
+    const teamTasks = (teamSnapshot?.tasks || []).map((task, index) => {
+      const status = String(task.status || "pending");
+      const statusNote = status === "pending"
+        ? "待认领"
+        : status === "review"
+          ? "待验收"
+          : (status === "claimed" || status === "running")
+            ? "进行中"
+            : status === "failed"
+              ? "失败"
+              : status === "cancelled"
+                ? "已取消"
+                : "";
+      const note = [task.ownerName ? `负责人 ${task.ownerName}` : "", statusNote].filter(Boolean).join(" · ");
+      return {
+        id: `team:${task.id || index}`,
+        title: task.title || task.name || "团队任务",
+        status,
+        done: status === "done",
+        terminal: ["done", "failed", "cancelled"].includes(status),
+        note,
+      };
+    });
+    return [...todoItems, ...teamTasks];
+  }, [todoItems, teamSnapshot]);
   // 运行态只讲“当前关键步骤 + 下一步”，详细事件留给可展开轨迹。
   const nextStepText = useMemo(() => {
     if (pendingApproval) return `等待你批准「${pendingApproval.tool || "工具"}」，批准后继续`;
     if (runState.status === "waiting_user") return "等待你的回答后继续";
-    const nextTodo = todoItems.find((item) => !(item.done || ["completed", "skipped"].includes(item.status)));
+    const nextTodo = taskOrbItems.find((item) => !(item.done || item.terminal || ["completed", "skipped", "done", "failed", "cancelled"].includes(item.status)));
     const label = String(nextTodo?.title || nextTodo?.name || "").trim();
     return label ? `下一步：${label}` : "";
-  }, [pendingApproval, runState.status, todoItems]);
+  }, [pendingApproval, runState.status, taskOrbItems]);
   const hasDraft = Boolean(input.trim() || images.length || attachments.length || references.length);
+  const planExecuteBlocked = busy || Boolean(forcedMode && normalizeUiMode(forcedMode) !== "agent");
   const visibleStart = Math.max(0, messages.length - messageWindowSize);
   const visibleMessages = useMemo(
     () => associateRunMessages(messages.slice(visibleStart)),
@@ -5994,7 +6126,7 @@ case "runtime_connecting":
         )}
 
         <div className="chat-stream-shell">
-          <div className="chat-body" data-transcript-v3={transcriptV3 ? "1" : undefined} data-task-orb={todoItems.length > 0 ? "true" : undefined} ref={bodyRef} onScroll={updateScrollFollowState} onWheel={transcriptV3 ? (event) => {
+          <div className="chat-body" data-transcript-v3={transcriptV3 ? "1" : undefined} data-task-orb={taskOrbItems.length > 0 ? "true" : undefined} ref={bodyRef} onScroll={updateScrollFollowState} onWheel={transcriptV3 ? (event) => {
             // 2026-11-20 跟底修复：仅「上滚意图」（deltaY<0）才中断跟尾——
             // 此前任意 wheel 都杀跟随，贴底向下滚/轻微误触也会被踢出，
             // 流式期间只能反复点「回到底部」。滚回 40px 阈值内由 onScroll 自动恢复。
@@ -6163,6 +6295,16 @@ case "runtime_connecting":
             </span>
           </div>
         )}
+        {planPending && (
+          <div className="reference-bar plan-mode-bar" aria-label="计划模式">
+            <span className="reference-bar-label">计划模式</span>
+            <span className="reference-chip plan-mode-chip" title="本轮只读生成计划；确认后在 Work 执行">
+              只读规划
+              <button type="button" onClick={() => void send("/plan run")} aria-label="执行计划" disabled={planExecuteBlocked} title={busy ? "计划生成中，完成后可执行" : planExecuteBlocked ? "当前为只读检索对话，不能执行计划" : "执行计划"}>{busy ? "生成中…" : "执行"}</button>
+              <button type="button" onClick={() => void send("/plan cancel")} aria-label="取消计划模式">×</button>
+            </span>
+          </div>
+        )}
         <QueueDock
           items={queuedMessages}
           busy={busy}
@@ -6209,7 +6351,7 @@ case "runtime_connecting":
               <span>松开以添加附件（视频/音频/文档 ≤100MB）</span>
             </div>
           )}
-          {todoItems.length > 0 && <TaskProgressCard tasks={todoItems} running={busy} />}
+          {taskOrbItems.length > 0 && <TaskProgressCard tasks={taskOrbItems} running={busy} />}
           <div className="chat-input">
           {/* 本轮随输入发送的材料：图片 / 附件 / 引用统一为卡内只读 token（在输入卡边界内）；
               忙碌时同一行右侧是「新输入投递方式」控件（原「当前任务中新输入」三按钮条已合并进来）。 */}
@@ -7532,6 +7674,11 @@ function Message({ m, model, onToggleTool, expandedToolIds = EMPTY_TOOL_IDS, onO
     () => (transcriptV3 && timelinePath ? buildProcessSegments(runTimelineView, { running: isTaskLive }) : null),
     [transcriptV3, timelinePath, runTimelineView, isTaskLive],
   );
+  // R4（计划 2026-12-07-001）：用户手动展开/收起过的过程组，本轮内不再自动收起。
+  // key = 消息 id + 组 id；放在父级 Map 而不是组件 state——组 id 因边界拆分变化导致
+  // ProcessGroup 重挂载时状态也不丢（复审 P0-A 的落点之一）。值三态：true=手动开、
+  // false=手动关、undefined=未动过（按 active/settled 默认落定）。
+  const groupManualOpenRef = useRef(new Map());
   // 2026-11-12：结构化小节（标题/表格/列表/长论述）不是「过程」，不能收进折叠体——
   // 从时间流里挑出来放到折叠体外按原顺序渲染，折叠体只留真正的过程（思考/工具/播报）。
   // 注意：失败/取消轮仍必须默认折叠（既有规范），所以不能靠「默认展开」绕过。
@@ -7685,13 +7832,18 @@ function Message({ m, model, onToggleTool, expandedToolIds = EMPTY_TOOL_IDS, onO
   // 注意 renderTimelineItem 定义在下方，这里只做闭包引用，调用发生在渲染期，不会踩 TDZ。
   const renderTimelineSegment = (segment) => {
     if (!segment || segment.type === "item") return renderTimelineItem(segment.item);
+    const manualKey = `${m.id || m.entryId || "msg"}:${segment.id}`;
     return (
       <ProcessGroup
         key={segment.id}
+        groupId={manualKey}
         label={segment.label}
         count={groupCallCount(segment.counts)}
         running={segment.running}
-        defaultOpen={segment.running}
+        active={segment.active}
+        settled={segment.settled}
+        userOpen={groupManualOpenRef.current.get(manualKey)}
+        onManualToggle={(key, next) => { groupManualOpenRef.current.set(key, Boolean(next)); }}
       >
         {segment.members.map(renderTimelineItem)}
       </ProcessGroup>
@@ -9148,25 +9300,41 @@ function ApprovalModeControl({ mode, saving, onChange }) {
 // ========== 输入框上方任务入口：点击查看，离开后自动收起 ==========
 function TaskProgressCard({ tasks, running = false }) {
   const [open, setOpen] = useState(false);
+  // 点击打开后钉住：运行结束或鼠标移开都不能把用户正在看的清单收走。
+  const [pinned, setPinned] = useState(false);
   const [panelMaxHeight, setPanelMaxHeight] = useState(260);
   const cardRef = useRef(null);
+  const orbButtonRef = useRef(null);
   const closeTimerRef = useRef(null);
   const done = tasks.filter((t) => t.done || ["completed", "skipped"].includes(t.status)).length;
   const failed = tasks.filter((t) => t.status === "failed").length;
 
   useEffect(() => {
-    if (!running) setOpen(false);
-  }, [running]);
+    if (!running && !pinned) setOpen(false);
+  }, [running, pinned]);
   useEffect(() => () => {
     if (closeTimerRef.current) window.clearTimeout(closeTimerRef.current);
   }, []);
   useEffect(() => {
     if (!open) return undefined;
     const handleOutsidePointer = (event) => {
-      if (!cardRef.current?.contains(event.target)) setOpen(false);
+      if (!cardRef.current?.contains(event.target)) {
+        setPinned(false);
+        setOpen(false);
+      }
+    };
+    const handleKeyDown = (event) => {
+      if (event.key !== "Escape") return;
+      setPinned(false);
+      setOpen(false);
+      orbButtonRef.current?.focus();
     };
     document.addEventListener("pointerdown", handleOutsidePointer);
-    return () => document.removeEventListener("pointerdown", handleOutsidePointer);
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", handleOutsidePointer);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
   }, [open]);
   // 清单从卡片向上弹出，而外层容器（.center-chat-slot）是 overflow:hidden：
   // 矮窗口下按"卡片上方可用空间"夹取高度，否则清单顶部会被裁掉（实测 420px 窗口裁 25px、360px 裁 85px）。
@@ -9198,8 +9366,14 @@ function TaskProgressCard({ tasks, running = false }) {
     setOpen(true);
   };
   const scheduleClose = () => {
+    if (pinned) return;
     if (closeTimerRef.current) window.clearTimeout(closeTimerRef.current);
     closeTimerRef.current = window.setTimeout(() => setOpen(false), 350);
+  };
+  const toggleOpen = () => {
+    const next = !open;
+    setPinned(next);
+    setOpen(next);
   };
   const total = tasks.length;
   const percent = total ? Math.round((done / total) * 100) : 0;
@@ -9214,7 +9388,8 @@ function TaskProgressCard({ tasks, running = false }) {
       <button
         type="button"
         className="task-orb-btn"
-        onClick={() => setOpen((v) => !v)}
+        ref={orbButtonRef}
+        onClick={toggleOpen}
         aria-expanded={open}
         aria-label={`任务进度：${done}/${total} 完成${failed ? `，${failed} 项失败` : ""}`}
         title={running ? "任务进行中，悬停查看任务清单" : "悬停查看任务清单"}
