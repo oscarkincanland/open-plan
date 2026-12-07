@@ -100,6 +100,8 @@ export function getPiConfigPaths(dir = AGENT_DIR, { standardNames } = {}) {
     authPath: path.join(dataDir, names.auth),
     settingsPath: path.join(dataDir, names.settings),
     networkPath: path.join(dataDir, names.network),
+    // 2026-11-24 计划 2026-11-24-003：技能依赖设置独立成文件，避免与 Pi SettingsManager 共写。
+    skillDepsPath: path.join(dataDir, "skill-deps-settings.json"),
     migrationPath: path.join(dataDir, names.migration),
   };
 }
@@ -397,8 +399,61 @@ export function saveNetworkSettings(value, { dir = AGENT_DIR, preserveProxy = fa
   return publicNetworkSettings(next);
 }
 
-function isValidJsonl(file) {
-  try {
+function publicSkillDepsSettings(value = {}) {
+  const input = value && typeof value === "object" && !Array.isArray(value) ? value : {};
+  return {
+    pythonPath: typeof input.pythonPath === "string" ? input.pythonPath.trim() : "",
+    mirror: typeof input.mirror === "string" ? input.mirror.trim() : "",
+    preferIsolated: input.preferIsolated === true,
+  };
+}
+
+/** 读取技能依赖设置（只返回白名单字段）。 */
+export function readSkillDepsSettings({ dir = AGENT_DIR } = {}) {
+  return publicSkillDepsSettings(readJsonFile(getPiConfigPaths(dir).skillDepsPath, {}));
+}
+
+/**
+ * 保存技能依赖设置：pythonPath 必须是可执行文件，mirror 必须是 http(s) 且不含 userinfo。
+ * 校验失败抛出带 code 的 Error，路由层转 400。
+ */
+export function saveSkillDepsSettings(value = {}, { dir = AGENT_DIR } = {}) {
+  const paths = getPiConfigPaths(dir);
+  const next = publicSkillDepsSettings(value);
+  if (next.pythonPath) {
+    if (!path.isAbsolute(next.pythonPath)) {
+      const error = new Error("Python 解释器必须是绝对路径");
+      error.code = "SKILL_DEPS_PYTHON_PATH_INVALID";
+      throw error;
+    }
+    let stat = null;
+    try { stat = fs.statSync(next.pythonPath); } catch {}
+    if (!stat || !stat.isFile() || stat.size <= 0) {
+      const error = new Error("Python 解释器不存在、为空或不可执行");
+      error.code = "SKILL_DEPS_PYTHON_PATH_INVALID";
+      throw error;
+    }
+  }
+  if (next.mirror) {
+    let url = null;
+    try { url = new URL(next.mirror); } catch {}
+    if (!url || !/^https?:$/.test(url.protocol) || !url.hostname) {
+      const error = new Error("镜像源必须是 http(s) 地址");
+      error.code = "SKILL_DEPS_MIRROR_INVALID";
+      throw error;
+    }
+    if (url.username || url.password) {
+      const error = new Error("镜像源不能包含用户名或密码");
+      error.code = "SKILL_DEPS_MIRROR_INVALID";
+      throw error;
+    }
+  }
+  ensureConfigDirectory(dir);
+  atomicWriteJson(paths.skillDepsPath, next);
+  return next;
+}
+
+function isValidJsonl(file) {  try {
     const lines = fs.readFileSync(file, "utf8").split(/\r?\n/).filter((line) => line.trim());
     return lines.length > 0 && lines.every((line) => {
       try { JSON.parse(line); return true; } catch { return false; }

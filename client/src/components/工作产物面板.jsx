@@ -392,7 +392,7 @@ export function RunChangesPanel({ workspace, projectId, currentSessionId, select
         </div>
       )}
       {!loading && !error && !runs.length && (
-        <div className="preview-empty"><Icon name="file" size={20} />当前会话还没有捕获到文件改动（运行产生文件后才会记录）</div>
+        <div className="preview-empty"><Icon name="file" size={20} />当前会话还没有捕获到文件改动（运行产生文件后才会记录）<br /><small className="preview-empty-hint">运行中的暂存写入默认即时可见（stagedVisible）；bash 等不经写入协调的改动要到任务收尾才入台账。可在「设置 → 功能开关 → 高级」调整 staged 产物即见。</small></div>
       )}
       {!loading && !error && runs.length > 0 && (
         <FileChangesPanel

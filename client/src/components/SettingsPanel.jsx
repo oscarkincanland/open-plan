@@ -1,11 +1,14 @@
-import React, { useState, useCallback, useEffect } from "react";
+import React, { useState, useCallback, useEffect, useRef } from "react";
 import Icon from "./Icon.jsx";
 import 模型设置页 from "./模型设置页.jsx";
+import MemoryTab from "./MemoryTab.jsx";
 import { useTheme, SKINS } from "../theme.jsx";
 import 跑马灯文本 from "./跑马灯文本.jsx";
 import { ACTIVITY_DISPLAY_OPTIONS, ANSWER_DETAIL_OPTIONS, MARQUEE_COLORS, MARQUEE_SPEEDS, MARQUEE_STYLES, MOTION_LEVELS, PREVIEW_AUTO_OPEN_OPTIONS, useAppearance, useAppearanceSetter } from "../界面外观.js";
-import { agentDiagnostics, agentNetworkSettings, agentNetworkSettingsSave, archiveProject, archiveSession, archiveSessions, classifyProjects, createProject, createWorkspaceFolder, deleteSession, deleteSessions, getPermissionRules, listSessions, mapSettings, mapSettingsSave, pinProject, pickWorkspace, removePermissionRule, searchSettings, searchSettingsSave, searchSettingsTest, updateProject, updateProjectSettings } from "../api.js";
+import { agentDiagnostics, agentNetworkSettings, agentNetworkSettingsSave, agentSetDefaultModel, archiveProject, archiveSession, archiveSessions, classifyProjects, createProject, createWorkspaceFolder, deleteSession, deleteSessions, getClientId, getPermissionRules, listSessions, mapSettings, mapSettingsSave, pinProject, pickWorkspace, removePermissionRule, runtimeFlagsGet, runtimeFlagsSave, searchSettings, searchSettingsSave, searchSettingsTest, skillDepsSettings, skillDepsSettingsSave, updateProject, updateProjectSettings } from "../api.js";
+import { useRuntimeFlagsVersion } from "../运行开关.js";
 import { notifyError, askConfirm } from "./Feedback.jsx";
+import { providerIdentity } from "../供应商标识.js";
 
 /**
  * 设置面板（左侧栏底部 tab）
@@ -62,8 +65,7 @@ const PROFILE_POLICY_HINTS = {
 const SETTINGS_NAV = [
   {
     id: "basic",
-    label: "基础设置",
-    items: [
+    label: "基础设置",    items: [
       ["appearance", "外观与对话", "sun"],
       ["providers", "模型", "robot"],
       ["network", "网络与搜索", "globe"],
@@ -80,6 +82,13 @@ const SETTINGS_NAV = [
     ],
   },
   {
+    id: "flags",
+    label: "功能开关",
+    items: [
+      ["flags", "功能开关", "layers"],
+    ],
+  },
+  {
     id: "advanced",
     label: "高级",
     items: [
@@ -87,6 +96,191 @@ const SETTINGS_NAV = [
     ],
   },
 ];
+
+// 2026-12-01 设置页按 2026-11-27 低保真重构：左侧竖向分组导航 + 右侧内容。
+const SETTINGS_NAV_GROUPS = [
+  {
+    id: "common",
+    label: "常用",
+    items: [
+      { id: "general", label: "通用", icon: "gear" },
+      { id: "appearance", label: "外观与交互", icon: "sun" },
+      { id: "providers", label: "模型与推理", icon: "robot" },
+    ],
+  },
+  {
+    id: "agent",
+    label: "Agent",
+    items: [
+      { id: "permission", label: "对话与权限", icon: "shield" },
+      { id: "memory", label: "记忆与上下文", icon: "brain" },
+    ],
+  },
+  {
+    id: "workspace",
+    label: "工作区",
+    items: [
+      { id: "project", label: "项目与工作区", icon: "folder" },
+      { id: "archive", label: "归档历史", icon: "history" },
+    ],
+  },
+  {
+    id: "connect",
+    label: "连接",
+    items: [
+      { id: "network", label: "网络与搜索", icon: "globe" },
+      { id: "basemap", label: "地图与底图", icon: "map" },
+      { id: "office", label: "Office 与运行环境", icon: "file" },
+    ],
+  },
+  {
+    id: "system",
+    label: "系统",
+    items: [
+      { id: "flags", label: "功能开关", icon: "layers" },
+      { id: "advanced", label: "诊断与日志", icon: "tool" },
+      { id: "about", label: "关于与更新", icon: "info" },
+    ],
+  },
+];
+
+const SETTINGS_PAGE_META = {
+  general: { title: "通用", desc: "新会话默认模型。" },
+  appearance: { title: "外观与交互", desc: "主题、字体、批注高亮与动效。" },
+  providers: { title: "模型与推理", desc: "供应商、默认模型与推理设置。" },
+  permission: { title: "对话与权限", desc: "总是允许规则与工具边界。" },
+  memory: { title: "记忆与上下文", desc: "长期记忆、上下文文件与沉淀记录。" },
+  project: { title: "项目与工作区", desc: "项目、工作区与运行设置。" },
+  archive: { title: "归档历史", desc: "归档会话的搜索、恢复与清理。" },
+  network: { title: "网络与搜索", desc: "代理、模型网络与联网搜索后端。" },
+  basemap: { title: "地图与底图", desc: "天地图 / MapTiler / Geoapify 底图服务。" },
+  office: { title: "Office 与运行环境", desc: "Python 解释器、镜像与隔离安装。" },
+  flags: { title: "功能开关", desc: "运行时开关热更与来源说明。" },
+  advanced: { title: "诊断与日志", desc: "运行诊断、最近失败与重置。" },
+  about: { title: "关于与更新", desc: "版本、内核与许可说明。" },
+};
+
+// 导航搜索别名（P0 只做导航级过滤，不做跨页行级过滤）。
+const SETTINGS_SEARCH_ALIASES = {
+  general: "启动 默认 通用 工作区 完成",
+  appearance: "主题 皮肤 字体 字号 批注 高亮 动效 外观 对话",
+  providers: "模型 供应商 推理 套餐 凭据 api key 连接 诊断 代理",
+  permission: "审批 权限 规则 信任 工具 对话",
+  memory: "记忆 上下文 memory agents.md 沉淀",
+  project: "项目 工作区 切换",
+  archive: "归档 历史 恢复 会话",
+  network: "网络 代理 搜索 tavily 联网",
+  basemap: "地图 底图 天地图 maptiler geoapify",
+  office: "office officecli 文档 运行环境 python pip 依赖",
+  flags: "功能开关 运行时 开关 高级",
+  advanced: "诊断 日志 失败 版本 重置",
+  about: "关于 更新 版本 许可 pi officecli",
+};
+
+/**
+ * 功能开关分区（2026-11-19-002 阶段3）：运行开关热更设置页。
+ * 服务端 USER_EDITABLE_FLAGS 是唯一事实源（白名单/分组/元数据），本组件只渲染与切换。
+ * 切换即 POST 热更（无需重启）；被环境变量接管的键锁定并标注；
+ * 跨标签页经 runtime_flags_changed 事件 + useRuntimeFlagsVersion 同步。
+ */
+function FlagsSection() {
+  const flagsVersion = useRuntimeFlagsVersion();
+  const [draft, setDraft] = useState({ flags: {}, sources: {}, editable: [] });
+  const [advancedOpen, setAdvancedOpen] = useState(false);
+  const [saving, setSaving] = useState({});
+
+  const load = useCallback(async () => {
+    try {
+      const data = await runtimeFlagsGet();
+      setDraft({
+        flags: data?.flags && typeof data.flags === "object" ? data.flags : {},
+        sources: data?.sources && typeof data.sources === "object" ? data.sources : {},
+        editable: Array.isArray(data?.editable) ? data.editable : [],
+      });
+    } catch (error) {
+      notifyError(`功能开关加载失败：${error?.message || error}`);
+    }
+  }, []);
+
+  useEffect(() => { void load(); }, [load]);
+  // 版本号变化 = 自己 POST 或其他标签页热更，回读一次保持分区与服务端一致（自愈）。
+  useEffect(() => { void load(); }, [flagsVersion, load]);
+
+  const toggleFlag = async (item, next) => {
+    if (saving[item.key]) return;
+    // 护栏/族总开关关闭前二次确认（拍板点1-A）
+    if (next === false && item.confirmOnDisable) {
+      const proceed = await askConfirm(`确认关闭「${item.label}」？${item.description}。关闭后立即生效，可随时在此重新打开。`);
+      if (!proceed) return;
+    }
+    setSaving((prev) => ({ ...prev, [item.key]: true }));
+    try {
+      // client=发起页 clientId：服务端广播 runtime_flags_changed 时按 clientId 投递，
+      // 同一 client 的其他标签页（共享 localStorage）实时收到并刷新。
+      await runtimeFlagsSave({ [item.key]: next }, getClientId());
+    } catch (error) {
+      notifyError(`「${item.label}」切换失败：${error?.message || error}`);
+    } finally {
+      setSaving((prev) => { const nextSaving = { ...prev }; delete nextSaving[item.key]; return nextSaving; });
+    }
+  };
+
+  const sourceBadge = (key) => {
+    const source = draft.sources[key] || "default";
+    if (source === "env") return { text: "环境变量接管", cls: "sp-flag-badge env", title: "环境变量优先级最高，此处修改不生效" };
+    if (source === "file") return { text: "配置文件", cls: "sp-flag-badge file", title: "" };
+    return { text: "默认", cls: "sp-flag-badge", title: "" };
+  };
+
+  const renderRow = (item) => {
+    const locked = (draft.sources[item.key] || "default") === "env";
+    const checked = draft.flags[item.key] === true;
+    const badge = sourceBadge(item.key);
+    return (
+      <div className={`sp-row sp-flag-row${locked ? " locked" : ""}`} key={item.key} data-flag-key={item.key}>
+        <div className="sp-flag-text">
+          <span className="sp-label">
+            {item.label}
+            {item.reverse ? <em className="sp-flag-tag reverse" title="反向开关：开启 = 降级 / 去能力">反向</em> : null}
+            {item.restartRequired ? <em className="sp-flag-tag restart" title="模块级注册，写盘生效但需重启服务">重启后生效</em> : null}
+          </span>
+          <span className="sp-flag-desc">{item.description}</span>
+        </div>
+        <span className={badge.cls} title={badge.title}>{badge.text}</span>
+        <label className="sp-toggle-label">
+          <input
+            className="sp-switch"
+            type="checkbox"
+            checked={checked}
+            disabled={locked || !!saving[item.key]}
+            onChange={(event) => void toggleFlag(item, event.target.checked)}
+            aria-label={`${item.label}（${item.description}）`}
+          />
+          {locked ? <span>环境变量接管，修改不生效</span> : null}
+        </label>
+      </div>
+    );
+  };
+
+  const common = draft.editable.filter((item) => item.group === "常用");
+  const advanced = draft.editable.filter((item) => item.group === "高级");
+
+  return (
+    <div className="sp-section" id="settings-flags">
+      <div className="sp-section-title"><Icon name="layers" size={12} /> 功能开关</div>
+      <div className="sp-hint">
+        切换立即生效（热更，无需重启）。「环境变量接管」的开关以环境变量为准；关闭带护栏标记的开关会先请求确认。
+        数值调参（心跳间隔、阈值、域名白名单等）仍用 OAW_* 环境变量配置，不在此列出。
+      </div>
+      {common.length ? common.map(renderRow) : <div className="sp-hint">开关清单加载中…</div>}
+      <div className="sp-row">
+        <span className="sp-label">高级开关（{advanced.length}）</span>
+        <button className="sp-opt" type="button" onClick={() => setAdvancedOpen((value) => !value)}>{advancedOpen ? "收起" : "展开"}</button>
+      </div>
+      {advancedOpen ? advanced.map(renderRow) : null}
+    </div>
+  );
+}
 
 function ProjectSettingsSection({ project, projects = [], currentWorkspace = "", models = [], onProjectUpdated, onProjectSelect, createSeed = null, onSeedConsumed }) {
   const [projectDraft, setProjectDraft] = useState({ name: "", type: "综合项目", status: "进行中", description: "" });
@@ -481,9 +675,15 @@ function ArchiveSettingsSection({ onSessionsChanged, onRestoredSession }) {
   );
 }
 
-export default function SettingsPanel({ onReset, project = null, projects = [], currentWorkspace = "", models = [], defaultModel = "", activeModel = "", clientId = "", threadId = "", initialSection = "model", modelPageIntent = null, onSessionsChanged, onRestoredSession, onModelChange, onModelsRefresh, onProjectUpdated, onProjectSelect, projectCreateSeed = null, onSeedConsumed }) {
+export default function SettingsPanel({ onReset, onClose, project = null, projects = [], currentWorkspace = "", models = [], defaultModel = "", activeModel = "", clientId = "", threadId = "", initialSection = "general", modelPageIntent = null, onSessionsChanged, onRestoredSession, onModelsRefresh, onProjectUpdated, onProjectSelect, projectCreateSeed = null, onSeedConsumed }) {
   const { theme, setTheme, skin, setSkin } = useTheme();
-  const [settingsSection, setSettingsSection] = useState("model");
+  const [settingsSection, setSettingsSection] = useState("general");
+  const [settingsSearch, setSettingsSearch] = useState("");
+  const settingsSearchRef = useRef(null);
+  const [generalDefaultModel, setGeneralDefaultModel] = useState(defaultModel || "");
+  const [generalDefaultMsg, setGeneralDefaultMsg] = useState("");
+  const [generalDefaultSaving, setGeneralDefaultSaving] = useState(false);
+
   const appearance = useAppearance();
   const setAppearance = useAppearanceSetter();
   const [msgFontSize, setMsgFontSize] = useSetting("msgFontSize");
@@ -512,14 +712,36 @@ export default function SettingsPanel({ onReset, project = null, projects = [], 
   const [basemapStatus, setBasemapStatus] = useState({ tianditu: false, maptiler: false, geoapify: false });
   const [basemapMsg, setBasemapMsg] = useState("");
   const [basemapSaving, setBasemapSaving] = useState(false);
+  // 2026-11-24 计划 2026-11-24-003：技能运行环境（Python 路径 / 镜像 / 默认隔离）。
+  const [skillDepsDraft, setSkillDepsDraft] = useState({ pythonPath: "", mirror: "", preferIsolated: false });
+  const [skillDepsDetected, setSkillDepsDetected] = useState(null);
+  const [skillDepsMsg, setSkillDepsMsg] = useState("");
+  const [skillDepsSaving, setSkillDepsSaving] = useState(false);
   const [permissionRules, setPermissionRules] = useState(null); // { mode, defaults, user }
   const [permissionBusy, setPermissionBusy] = useState(false);
 
   useEffect(() => {
-    if (["appearance", "model", "plans", "providers", "network", "services", "project", "archive", "advanced", "permission"].includes(initialSection)) {
-      setSettingsSection(initialSection === "model" ? "providers" : initialSection === "plans" ? "providers" : initialSection);
+    const known = ["general", "appearance", "model", "plans", "providers", "network", "services", "project", "archive", "advanced", "permission", "flags", "memory", "basemap", "office", "about"];
+    if (known.includes(initialSection)) {
+      const target = initialSection === "model" || initialSection === "plans"
+        ? "providers"
+        : initialSection === "services" ? "office" : initialSection;
+      setSettingsSection(target);
     }
   }, [initialSection]);
+
+  // Ctrl/Cmd+K 在设置窗口内聚焦设置搜索，而不是打开全局命令面板。
+  useEffect(() => {
+    const onKey = (event) => {
+      if ((event.ctrlKey || event.metaKey) && String(event.key || "").toLowerCase() === "k") {
+        event.preventDefault();
+        event.stopPropagation();
+        settingsSearchRef.current?.focus();
+      }
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, []);
 
   const loadPermissionRules = useCallback(async () => {
     try { setPermissionRules(await getPermissionRules()); }
@@ -680,6 +902,17 @@ export default function SettingsPanel({ onReset, project = null, projects = [], 
         setBasemapStatus({ tianditu: !!b.tiandituKey, maptiler: !!b.maptilerKey, geoapify: !!b.geoapifyKey });
       })
       .catch(() => {});
+    skillDepsSettings()
+      .then((r) => {
+        const settings = r?.settings || {};
+        setSkillDepsDraft({
+          pythonPath: settings.pythonPath || "",
+          mirror: settings.mirror || "",
+          preferIsolated: settings.preferIsolated === true,
+        });
+        setSkillDepsDetected(r?.detected || null);
+      })
+      .catch(() => {});
   }, [loadPiConfiguration]);
 
   const saveBasemaps = async () => {
@@ -699,6 +932,32 @@ export default function SettingsPanel({ onReset, project = null, projects = [], 
     }
     setBasemapSaving(false);
     setTimeout(() => setBasemapMsg(""), 4000);
+  };
+
+  const saveSkillDeps = async () => {
+    if (skillDepsSaving) return;
+    setSkillDepsSaving(true);
+    setSkillDepsMsg("正在保存并检测…");
+    try {
+      const result = await skillDepsSettingsSave({
+        pythonPath: skillDepsDraft.pythonPath.trim(),
+        mirror: skillDepsDraft.mirror.trim(),
+        preferIsolated: skillDepsDraft.preferIsolated === true,
+      });
+      const settings = result?.settings || {};
+      setSkillDepsDraft({
+        pythonPath: settings.pythonPath || "",
+        mirror: settings.mirror || "",
+        preferIsolated: settings.preferIsolated === true,
+      });
+      setSkillDepsDetected(result?.detected || null);
+      setSkillDepsMsg("已保存 ✓");
+    } catch (error) {
+      setSkillDepsMsg(`保存失败：${error.message}`);
+    } finally {
+      setSkillDepsSaving(false);
+      setTimeout(() => setSkillDepsMsg(""), 5000);
+    }
   };
 
   const saveNetworkSettings = async () => {
@@ -749,30 +1008,154 @@ export default function SettingsPanel({ onReset, project = null, projects = [], 
     window.location.reload();
   };
 
-  return (
-    <div className="settings-panel">
-      <aside className="settings-nav" aria-label="设置分类">
-        <div className="settings-nav-head">
-          <strong>设置</strong>
-          <span>Pi 内核 {integration?.piPackageVersion || "已加载"}</span>
-        </div>
-        {SETTINGS_NAV.map((group) => (
-          <div className="settings-nav-group" key={group.id}>
-            <div className="settings-nav-title">{group.label}</div>
-            {group.items.map(([id, label, icon]) => (
-              <button key={id} type="button" className={`settings-nav-item${settingsSection === id ? " active" : ""}`} onClick={() => setSettingsSection(id)}>
-                <Icon name={icon} size={14} />
-                <span>{label}</span>
-              </button>
+  const activeTab = settingsSection;
+  const selectTab = (id) => {
+    const target = id === "model" || id === "plans"
+      ? "providers"
+      : id === "services" ? "office" : id;
+    setSettingsSection(target);
+  };
+  const saveGeneralDefaultModel = async (spec) => {
+    setGeneralDefaultModel(spec);
+    if (!spec) { setGeneralDefaultMsg("请选择默认模型"); return; }
+    const slash = spec.indexOf("/");
+    if (slash <= 0) return;
+    setGeneralDefaultSaving(true);
+    setGeneralDefaultMsg("");
+    try {
+      await agentSetDefaultModel(spec.slice(0, slash), spec.slice(slash + 1));
+      setGeneralDefaultMsg("已保存，新会话生效");
+    } catch (error) {
+      setGeneralDefaultMsg(`保存失败 · ${error.message}`);
+    } finally {
+      setGeneralDefaultSaving(false);
+    }
+  };
+  const renderGeneralPage = () => {
+    // 只列可用模型；按模型裸 ID 去重（同一网关/套餐与普通供应商不重复出现），优先默认供应商。
+    const preferredProvider = String(defaultModel || "").split("/")[0];
+    const seen = new Set();
+    const unique = [];
+    for (const item of models
+      .filter((model) => model.available !== false && !model.authError)
+      .slice()
+      .sort((a, b) => (a.provider === preferredProvider ? -1 : b.provider === preferredProvider ? 1 : 0))) {
+      const bare = String(item.id || "").split("/").pop();
+      const gateway = item.gateway || item.provider || "";
+      const key = `${gateway}|${bare}`;
+      if (!bare || seen.has(key)) continue;
+      seen.add(key);
+      unique.push(item);
+    }
+    const groups = [];
+    const groupMap = new Map();
+    for (const item of unique) {
+      const provider = item.provider || "其他";
+      if (!groupMap.has(provider)) { groupMap.set(provider, []); groups.push({ provider, items: groupMap.get(provider) }); }
+      groupMap.get(provider).push(item);
+    }
+    const labelOf = (provider) => {
+      const label = providerIdentity(provider).label;
+      if (label !== provider) return label;
+      return String(provider).replace(/^PLAN_/i, "").split(/[_-]+/).filter(Boolean).map((word) => word.charAt(0).toUpperCase() + word.slice(1).toLowerCase()).join(" ") || provider;
+    };
+    const hasSelected = unique.some((item) => item.id === generalDefaultModel);
+    return (
+      <div className="sp-section">
+        <div className="sp-section-title"><Icon name="robot" size={12} /> 默认模型</div>
+        <div className="sp-row">
+          <span className="sp-label">新会话默认模型</span>
+          <select className="sp-select" value={generalDefaultModel} onChange={(event) => saveGeneralDefaultModel(event.target.value)} disabled={generalDefaultSaving} aria-label="新会话默认模型">
+            <option value="">请选择默认模型</option>
+            {generalDefaultModel && !hasSelected && <option value={generalDefaultModel}>当前默认（不可用或已去重）</option>}
+            {groups.map(({ provider, items }) => (
+              <optgroup key={provider} label={labelOf(provider)}>
+                {items.map((item) => {
+                  const bare = String(item.id || "").split("/").pop();
+                  const name = String(item.name || "").trim();
+                  const label = name && name !== bare && name !== item.id
+                    ? name
+                    : bare.replace(/[-_]+/g, " ").replace(/\b\w/g, (char) => char.toUpperCase());
+                  return <option key={item.id} value={item.id}>{label}</option>;
+                })}
+              </optgroup>
             ))}
-          </div>
-        ))}
-        <div className="settings-constitution-note" role="note">
-          <Icon name="shield" size={12} />
-          <span>运行宪法 L0 {integration?.constitutionVersion ? `v${integration.constitutionVersion}` : ""} · 内置只读（不提供编辑）</span>
+          </select>
+          <span className={`sp-badge ${generalDefaultMsg.startsWith("保存失败") ? "warn" : "ok"}`}>{generalDefaultSaving ? "保存中…" : (generalDefaultMsg || "可用模型")}</span>
         </div>
-      </aside>
-      <div className="settings-content">
+        <div className="sp-note">只影响新会话；当前会话仍可在输入栏切换。列表已排除不可用模型，并按模型 ID 去重。</div>
+      </div>
+    );
+  };
+
+  const renderAboutPage = () => (
+    <div className="sp-section">
+      <div className="sp-section-title"><Icon name="info" size={12} /> 版本</div>
+      <div className="sp-row"><span className="sp-label">规聚</span><strong className="approval-mode-now">{version || "v0.13.27"}</strong></div>
+      <div className="sp-row"><span className="sp-label">Pi 内核</span><strong className="approval-mode-now">{integration?.piPackageVersion || "已加载"}</strong></div>
+      <div className="sp-row"><span className="sp-label">OfficeCLI</span><strong className="approval-mode-now">{integration?.officecli || "未检测到"}</strong></div>
+      <div className="sp-note">字体：OPPO Sans 4.0（版权归 Guangdong OPPO Mobile Telecommunications Corp., Ltd. 所有），依据 OPPO Sans Fonts License Agreement 随软件内嵌。</div>
+    </div>
+  );
+
+  const searchText = settingsSearch.trim().toLowerCase();
+  const visibleNavGroups = SETTINGS_NAV_GROUPS
+    .map((group) => ({
+      ...group,
+      items: group.items.filter((item) => !searchText || `${item.label} ${SETTINGS_SEARCH_ALIASES[item.id] || ""}`.toLowerCase().includes(searchText)),
+    }))
+    .filter((group) => group.items.length);
+  const pageMeta = SETTINGS_PAGE_META[settingsSection] || SETTINGS_PAGE_META.general;
+
+  return (
+    <div className="settings-window" data-ui-id="settings-window">
+      <header className="settings-titlebar">
+        <button type="button" className="settings-titlebar-back" onClick={onClose} aria-label="返回" title="返回对话"><Icon name="back" size={15} /></button>
+        <strong>设置</strong>
+        <label className="settings-titlebar-search">
+          <Icon name="search" size={13} />
+          <input ref={settingsSearchRef} value={settingsSearch} onChange={(event) => setSettingsSearch(event.target.value)} placeholder="搜索设置项" aria-label="搜索设置项" />
+          <kbd>Ctrl K</kbd>
+        </label>
+        <button type="button" className="btn-sm" onClick={onClose}>完成</button>
+      </header>
+      <div className="settings-window-body">
+        <aside className="settings-nav" aria-label="设置分类">
+          {visibleNavGroups.map((group) => (
+            <div className="settings-nav-group" key={group.id}>
+              <div className="settings-nav-title">{group.label}</div>
+              {group.items.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  data-ui-id={`settings-nav-${item.id}`}
+                  className={`settings-nav-item${activeTab === item.id ? " active" : ""}`}
+                  onClick={() => selectTab(item.id)}
+                >
+                  <Icon name={item.icon} size={13} />
+                  <span>{item.label}</span>
+                </button>
+              ))}
+            </div>
+          ))}
+          {!visibleNavGroups.length && <div className="settings-nav-empty">没有匹配的设置页</div>}
+          <div className="settings-nav-foot">
+            <span>运行宪法 L0 {integration?.constitutionVersion ? `v${integration.constitutionVersion}` : ""} · 只读</span>
+            <span>Pi {integration?.piPackageVersion || "已加载"}</span>
+          </div>
+        </aside>
+        <main className="settings-window-content">
+          {settingsSection !== "providers" && (
+            <div className="settings-page-head">
+              <div>
+                <h2>{pageMeta.title}</h2>
+                <p>{pageMeta.desc}</p>
+              </div>
+            </div>
+          )}
+          {settingsSection === "general" && renderGeneralPage()}
+          {settingsSection === "memory" && <MemoryTab workspace={currentWorkspace} projectId={project?.id || ""} />}
+          {settingsSection === "about" && renderAboutPage()}
 
       {settingsSection === "archive" && <ArchiveSettingsSection onSessionsChanged={onSessionsChanged} onRestoredSession={onRestoredSession} />}
 
@@ -813,6 +1196,7 @@ export default function SettingsPanel({ onReset, project = null, projects = [], 
             ))}
           </div>
         </div>
+        <div className="sp-hint">工作台风格只切换强调色，明暗由上方「主题」控制；两处各选一次即可。</div>
         <div className="sp-row">
           <span className="sp-label">消息字体</span>
           <div className="sp-options">
@@ -883,6 +1267,7 @@ export default function SettingsPanel({ onReset, project = null, projects = [], 
           <span className="sp-label">对话过程跑马灯</span>
           <label className="sp-toggle-label">
             <input
+              className="sp-switch"
               type="checkbox"
               checked={appearance.activityMarqueeEnabled}
               onChange={(event) => setAppearance({ activityMarqueeEnabled: event.target.checked })}
@@ -965,21 +1350,19 @@ export default function SettingsPanel({ onReset, project = null, projects = [], 
         <div className="sp-section-title"><Icon name="tool" size={12} /> 对话行为</div>
         <div className="sp-row">
           <span className="sp-label">思考块默认展开</span>
-          <input type="checkbox" checked={!!thinkingDefaultOpen} onChange={(e) => setThinkingDefaultOpen(e.target.checked)} />
+          <input className="sp-switch" type="checkbox" checked={!!thinkingDefaultOpen} onChange={(e) => setThinkingDefaultOpen(e.target.checked)} />
         </div>
         <div className="sp-row">
           <span className="sp-label">消息目录栏</span>
-          <input type="checkbox" checked={showTimeline !== false} onChange={(e) => setShowTimeline(e.target.checked)} />
+          <input className="sp-switch" type="checkbox" checked={showTimeline !== false} onChange={(e) => setShowTimeline(e.target.checked)} />
         </div>
       </div>
       </>}
 
       {settingsSection === "providers" && (
         <模型设置页
-          models={models}
           defaultModel={defaultModel}
           activeModel={activeModel}
-          onModelChange={onModelChange}
           onModelsRefresh={onModelsRefresh}
           integration={integration}
           intent={modelPageIntent}
@@ -987,7 +1370,7 @@ export default function SettingsPanel({ onReset, project = null, projects = [], 
       )}
 
       {settingsSection === "network" && <div className="sp-section" id="settings-network">
-        <div className="sp-section-title"><Icon name="globe" size={12} /> 网络与搜索</div>
+        <div className="sp-section-title"><Icon name="globe" size={12} /> 网络与代理</div>
         <div className="model-credentials-card model-network-card">
           <div className="model-credentials-head">
             <div><strong>模型网络</strong><p>只影响 Pi 模型请求，不改变地图、Office CLI 和浏览器网络。供应商连不通时先看这里。</p></div>
@@ -1067,7 +1450,8 @@ export default function SettingsPanel({ onReset, project = null, projects = [], 
         <div className="sp-note">模型网络与联网搜索只影响"连出去"的请求；供应商的协议、Base URL 与 Key 在「模型供应商」页管理。</div>
       </div>}
 
-      {settingsSection === "services" && <>
+      {(settingsSection === "office" || settingsSection === "basemap") && <>
+      {settingsSection === "basemap" && <>
       <div className="sp-section" id="settings-basemap">
         <div className="sp-section-title"><Icon name="map" size={12} /> 底图服务</div>
         <div className="sp-row">
@@ -1121,36 +1505,66 @@ export default function SettingsPanel({ onReset, project = null, projects = [], 
           高德（路网/卫星/注记）与 Esri（卫星/街道）始终可用，无需 Key。
         </div>
       </div>
+      </>}
+      {settingsSection === "office" && <>
 
-      <div className="sp-section" id="settings-services">
-        <div className="sp-section-title"><Icon name="cloud" size={12} /> 服务集成</div>
+      <div className="sp-section" id="settings-skill-deps">
+        <div className="sp-section-title"><Icon name="layers" size={12} /> 技能运行环境</div>
         <div className="sp-row">
-          <span className="sp-label">officecli</span>
-          <span className={`sp-badge ${integration?.officecli ? "ok" : "warn"}`}>
-            {integration?.officecli ? integration.officecli : "未检测到"}
+          <span className="sp-label">Python 解释器</span>
+          <input
+            className="sp-input"
+            placeholder="留空自动探测；填写绝对路径（如 C:\Python312\python.exe）"
+            value={skillDepsDraft.pythonPath}
+            onChange={(e) => setSkillDepsDraft((value) => ({ ...value, pythonPath: e.target.value }))}
+          />
+          <span className={`sp-badge ${skillDepsDetected?.usable ? "ok" : skillDepsDraft.pythonPath ? "warn" : ""}`}>
+            {skillDepsDetected?.usable
+              ? (skillDepsDetected.version ? `Python ${skillDepsDetected.version}` : "可用")
+              : skillDepsDraft.pythonPath ? "不可用" : "自动"}
           </span>
         </div>
         <div className="sp-row">
-          <span className="sp-label">Geoapify 等时圈</span>
-          <span className={`sp-badge ${basemapStatus.geoapify ? "ok" : "warn"}`}>
-            {basemapStatus.geoapify ? "已配置" : "未配置"}
-          </span>
+          <span className="sp-label">pip/npm 镜像</span>
+          <input
+            className="sp-input"
+            placeholder="留空使用官方源；如 https://pypi.tuna.tsinghua.edu.cn/simple"
+            value={skillDepsDraft.mirror}
+            onChange={(e) => setSkillDepsDraft((value) => ({ ...value, mirror: e.target.value }))}
+          />
         </div>
         <div className="sp-row">
-          <span className="sp-label">IMA 知识库</span>
-          <span className="sp-badge warn">需凭证</span>
+          <span className="sp-label">默认隔离安装</span>
+          <select
+            className="sp-select"
+            value={skillDepsDraft.preferIsolated ? "yes" : "no"}
+            onChange={(e) => setSkillDepsDraft((value) => ({ ...value, preferIsolated: e.target.value === "yes" }))}
+          >
+            <option value="no">否（本机满足就复用，不下载）</option>
+            <option value="yes">是（总是创建 venv 并下载）</option>
+          </select>
         </div>
-        <div className="sp-note">等时圈优先使用 Geoapify Key，也兼容服务端 AMAP_KEY；Key 保存后立即生效。</div>
+        <div className="sp-row">
+          <button className="btn-sm primary" onClick={saveSkillDeps} disabled={skillDepsSaving}>
+            {skillDepsSaving ? "保存中…" : "保存并检测"}
+          </button>
+          {skillDepsMsg && <span className="sp-auth-msg">{skillDepsMsg}</span>}
+        </div>
+        <div className="sp-note">
+          {skillDepsDetected?.usable
+            ? `当前解释器：${skillDepsDetected.path}${skillDepsDetected.version ? `（Python ${skillDepsDetected.version}）` : ""}`
+            : skillDepsDetected?.error
+              ? `检测结果：${skillDepsDetected.error}`
+              : "留空时按“工作区 venv → 已复用解释器 → 本设置 → PATH”自动选择；桌面端 PATH 是启动时快照，装完 Python 建议在这里指定路径。"}
+        </div>
       </div>
       </>}
+      </>}
 
+      {settingsSection === "flags" && <FlagsSection />}
       {settingsSection === "permission" && <div className="sp-section" id="settings-permission">
         <div className="sp-section-title"><Icon name="shield" size={12} /> 审批与权限</div>
         <div className="sp-note">规则保存在本机全局配置 <code>.oaw/permissions.json</code>，对所有会话、项目和工作区生效，重启后仍然有效。</div>
-        <div className="sp-row">
-          <span className="sp-label">当前模式</span>
-          <strong className="approval-mode-now">{permissionRules?.mode === "auto" ? "自动批准 · 放行原本需询问的操作，deny 规则仍生效" : "每次询问 · 写入与危险操作逐次确认"}</strong>
-        </div>
         <div className="sp-section-title" style={{ marginTop: 10 }}><Icon name="list" size={12} /> 已授权的“总是允许”规则</div>
         {!permissionRules ? <div className="sp-note">正在读取…</div>
           : permissionRules.user?.length
@@ -1192,10 +1606,9 @@ export default function SettingsPanel({ onReset, project = null, projects = [], 
         <div className="sp-section-title" style={{ marginTop: 12 }}><Icon name="menu" size={12} /> 高级</div>
         <div className="sp-note">命令面板：按 Ctrl/Cmd+K，或点击左侧顶部搜索按钮打开。</div>
         <button className="sp-danger" onClick={resetAll}>重置界面状态与设置</button>
-        <div className="sp-note">字体：OPPO Sans 4.0（版权归 Guangdong OPPO Mobile Telecommunications Corp., Ltd. 所有），依据 OPPO Sans Fonts License Agreement 随软件内嵌。</div>
-        <div className="sp-note">版本 {version || "v0.10.3"}</div>
       </div>
       }
+        </main>
       </div>
     </div>
   );

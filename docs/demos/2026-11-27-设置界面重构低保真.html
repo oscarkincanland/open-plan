@@ -1,0 +1,914 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>设置界面重构 · 低保真结构图</title>
+<style>
+  :root{
+    --ink:#202124;
+    --muted:#6a6a6a;
+    --line:#2d2d2d;
+    --line-soft:#c9c5bb;
+    --paper:#f2efe7;
+    --panel:#fffdf8;
+    --panel-2:#f7f4ec;
+    --accent:#2f5fd0;
+    --accent-soft:#e8eefc;
+    --green:#2f6b4f;
+    --green-soft:#e7f1eb;
+    --amber:#9a5b00;
+    --amber-soft:#fff1d6;
+    --note:#fff6c9;
+    --shadow:0 18px 50px rgba(35,33,28,.12);
+    --mono:"Cascadia Code","SFMono-Regular",Consolas,monospace;
+  }
+  *{box-sizing:border-box}
+  html{scroll-behavior:smooth}
+  body{
+    margin:0;
+    padding:32px 28px 72px;
+    background:
+      radial-gradient(circle at 12% 8%, rgba(47,95,208,.06), transparent 26rem),
+      repeating-linear-gradient(0deg, rgba(45,45,45,.025) 0 1px, transparent 1px 28px),
+      var(--paper);
+    color:var(--ink);
+    font-family:"Microsoft YaHei","PingFang SC","Noto Sans SC",system-ui,-apple-system,sans-serif;
+    font-size:14px;
+    line-height:1.6;
+  }
+  .page-head{max-width:1280px;margin:0 auto 26px}
+  .eyebrow{font:600 11px/1.4 var(--mono);letter-spacing:.16em;text-transform:uppercase;color:var(--accent)}
+  h1{font-size:34px;line-height:1.2;margin:10px 0 10px;letter-spacing:-.02em}
+  .lede{max-width:920px;margin:0;color:#444;font-size:15px}
+  .meta{display:flex;flex-wrap:wrap;gap:8px;margin-top:16px}
+  .meta span{font:12px/1.5 var(--mono);border:1px solid var(--line-soft);border-radius:999px;padding:4px 10px;background:rgba(255,253,248,.7)}
+  .legend{display:flex;flex-wrap:wrap;gap:16px;margin-top:18px;padding:14px 16px;background:rgba(255,253,248,.75);border:1px solid var(--line-soft);border-radius:12px}
+  .legend b{font-size:12px}
+  .legend-item{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--muted)}
+  .swatch{width:28px;height:16px;border-radius:4px;background:#fff;border:1.5px solid var(--line)}
+  .swatch.new{border-style:dashed;border-color:var(--accent)}
+  .swatch.backend{border-color:var(--amber);background:var(--amber-soft)}
+  .toc{position:sticky;top:0;z-index:20;max-width:1280px;margin:0 auto 26px;display:flex;flex-wrap:wrap;gap:8px;padding:10px;background:rgba(242,239,231,.92);backdrop-filter:blur(8px);border-bottom:1px solid var(--line-soft)}
+  .toc a{font-size:12px;text-decoration:none;color:var(--ink);border:1px solid var(--line-soft);background:var(--panel);border-radius:999px;padding:5px 11px}
+  .toc a:hover{border-color:var(--accent);color:var(--accent)}
+  main{max-width:1280px;margin:0 auto;display:grid;gap:34px}
+  .board-head{display:flex;gap:14px;align-items:flex-start;margin-bottom:14px}
+  .board-no{flex:0 0 auto;width:38px;height:38px;border-radius:10px;background:var(--ink);color:#fff;display:grid;place-items:center;font:700 16px/1 var(--mono)}
+  .board-head h2{margin:0;font-size:22px;line-height:1.3}
+  .board-head p{margin:4px 0 0;color:var(--muted);font-size:13px}
+  .stage{display:grid;grid-template-columns:minmax(0,1fr) 292px;gap:22px;align-items:start}
+  @media (max-width:1180px){.stage{grid-template-columns:1fr}}
+  .app-window{
+    background:var(--panel);
+    border:1.5px solid var(--line);
+    border-radius:14px;
+    box-shadow:var(--shadow);
+    overflow:hidden;
+    min-width:0;
+  }
+  .titlebar{display:flex;align-items:center;gap:10px;height:38px;padding:0 12px;border-bottom:1.5px solid var(--line);background:var(--panel-2)}
+  .lights{display:flex;gap:5px}
+  .lights i{width:10px;height:10px;border-radius:50%;border:1.2px solid var(--line);background:#fff}
+  .titlebar strong{font-size:12px;letter-spacing:.04em}
+  .titlebar .titlebar-right{margin-left:auto;display:flex;gap:8px;align-items:center;font:11px/1 var(--mono);color:var(--muted)}
+  .win-body{display:grid;grid-template-columns:230px minmax(0,1fr);min-height:640px}
+  @media (max-width:760px){.win-body{grid-template-columns:1fr}.wire-nav{border-right:0;border-bottom:1.5px solid var(--line)}}
+  .wire-nav{border-right:1.5px solid var(--line);background:var(--panel-2);padding:12px 10px 10px;display:flex;flex-direction:column;gap:10px}
+  .nav-search{display:flex;align-items:center;gap:7px;border:1.2px solid var(--line-soft);border-radius:8px;background:#fff;padding:7px 9px;color:var(--muted);font-size:12px}
+  .nav-search kbd{margin-left:auto;font:10px/1 var(--mono);border:1px solid var(--line-soft);border-radius:4px;padding:3px 5px;background:var(--panel-2);color:var(--muted)}
+  .nav-group{display:grid;gap:2px}
+  .nav-group-title{font:600 10px/1.6 var(--mono);letter-spacing:.12em;color:#8b867b;padding:6px 8px 2px;text-transform:uppercase}
+  .nav-item{display:flex;align-items:center;gap:8px;border:1px solid transparent;background:transparent;color:var(--ink);border-radius:8px;padding:7px 9px;font-size:12.5px;text-align:left;cursor:default}
+  .nav-item:hover{border-color:var(--line-soft);background:#fff}
+  .nav-item.active{background:var(--accent-soft);border-color:#b9c9ef;font-weight:700;color:#173a86}
+  .nav-ico{width:12px;height:12px;border:1.4px solid currentColor;border-radius:3px;flex:0 0 auto;opacity:.8}
+  .nav-item.new::after{content:"新";margin-left:auto;font:9px/1 var(--mono);color:var(--accent);border:1px dashed var(--accent);border-radius:3px;padding:2px 4px}
+  .nav-foot{margin-top:auto;border-top:1px dashed var(--line-soft);padding:10px 8px 2px;display:grid;gap:4px;font:10.5px/1.5 var(--mono);color:var(--muted)}
+  .wire-content{padding:16px 18px 22px;min-width:0}
+  .content-head{display:flex;gap:14px;align-items:flex-start;justify-content:space-between;flex-wrap:wrap;padding-bottom:12px;border-bottom:1.5px solid var(--line)}
+  .content-head h3{margin:0;font-size:19px;line-height:1.3}
+  .content-head p{margin:3px 0 0;font-size:12px;color:var(--muted)}
+  .head-tools{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+  .seg{display:inline-flex;border:1.2px solid var(--line);border-radius:8px;overflow:hidden;background:#fff}
+  .seg span{padding:5px 9px;font-size:11.5px;border-right:1px solid var(--line-soft);white-space:nowrap}
+  .seg span:last-child{border-right:0}
+  .seg .on{background:var(--ink);color:#fff;font-weight:700}
+  .save-state{font:10.5px/1 var(--mono);color:var(--green);border:1px solid #b9d5c4;background:var(--green-soft);border-radius:999px;padding:5px 8px}
+  .ghost-btn{font-size:11.5px;border:1.2px solid var(--line);background:#fff;border-radius:7px;padding:5px 9px;white-space:nowrap}
+  .card{border:1.3px solid var(--line-soft);border-radius:11px;background:#fff;margin-top:12px;overflow:hidden}
+  .card.new{outline:1.5px dashed var(--accent);outline-offset:-1.5px}
+  .card-head{display:flex;align-items:center;gap:8px;padding:9px 12px;border-bottom:1px dashed var(--line-soft);background:var(--panel-2)}
+  .card-head h4{margin:0;font-size:13px}
+  .card-head .right{margin-left:auto;display:flex;gap:6px;align-items:center}
+  .tag{font:9.5px/1 var(--mono);border:1px solid var(--line-soft);border-radius:999px;padding:4px 6px;color:var(--muted);background:#fff;white-space:nowrap}
+  .tag.new{color:var(--accent);border:1px dashed var(--accent);background:var(--accent-soft)}
+  .tag.backend{color:var(--amber);border-color:#e3bd7a;background:var(--amber-soft)}
+  .tag.ok{color:var(--green);border-color:#b9d5c4;background:var(--green-soft)}
+  .row{display:flex;gap:14px;align-items:center;justify-content:space-between;padding:10px 12px;border-bottom:1px dashed #e6e1d6}
+  .row:last-child{border-bottom:0}
+  .row-label{min-width:150px;font-size:12.5px;display:grid;gap:2px}
+  .row-label small{font-size:10.5px;color:var(--muted);font-weight:400;line-height:1.45}
+  .row-control{display:flex;gap:6px;align-items:center;flex-wrap:wrap;justify-content:flex-end}
+  .pill{font-size:11px;border:1.1px solid var(--line-soft);background:var(--panel-2);border-radius:7px;padding:5px 8px;color:var(--ink);white-space:nowrap}
+  .pill.on{background:var(--ink);border-color:var(--ink);color:#fff;font-weight:700}
+  .pill.dash{border-style:dashed;border-color:var(--accent);color:var(--accent);background:var(--accent-soft)}
+  .toggle{width:34px;height:18px;border:1.2px solid var(--line);border-radius:999px;background:#fff;position:relative;display:inline-block;flex:0 0 auto}
+  .toggle::after{content:"";position:absolute;top:2px;left:2px;width:12px;height:12px;border-radius:50%;background:var(--ink)}
+  .toggle.on{background:#cfe0ff;border-color:#7fa2e8}
+  .toggle.on::after{left:18px;background:var(--accent)}
+  .input{min-width:150px;height:28px;border:1.1px solid var(--line-soft);border-radius:7px;background:#fff;display:flex;align-items:center;padding:0 9px;font-size:11px;color:#8a857a}
+  .note{background:var(--note);border:1px solid #e3cf72;border-radius:10px;padding:12px 13px;font-size:12px;line-height:1.65}
+  .notes{display:grid;gap:10px}
+  .notes-head{font:600 11px/1.4 var(--mono);letter-spacing:.12em;text-transform:uppercase;color:var(--muted);display:flex;align-items:center;gap:8px}
+  .notes-head::after{content:"";height:1px;flex:1;background:var(--line-soft)}
+  .note-item{display:flex;gap:9px;background:rgba(255,253,248,.85);border:1px solid var(--line-soft);border-radius:10px;padding:10px 11px;font-size:12px;line-height:1.6}
+  .pin{flex:0 0 auto;width:20px;height:20px;border-radius:50%;background:var(--accent);color:#fff;display:grid;place-items:center;font:700 10px/1 var(--mono)}
+  .pin.amber{background:var(--amber)}
+  .pin.green{background:var(--green)}
+  .inline-pin{display:inline-grid;place-items:center;width:17px;height:17px;border-radius:50%;background:var(--accent);color:#fff;font:700 9px/1 var(--mono);vertical-align:1px;margin-left:4px}
+  .master-detail{display:grid;grid-template-columns:236px minmax(0,1fr);gap:0;min-height:610px}
+  @media (max-width:820px){.master-detail{grid-template-columns:1fr}}
+  .provider-list{border-right:1.5px solid var(--line);background:var(--panel-2);padding:12px 10px}
+  @media (max-width:820px){.provider-list{border-right:0;border-bottom:1.5px solid var(--line)}}
+  .provider-item{display:flex;gap:9px;align-items:center;padding:8px 8px;border:1px solid transparent;border-radius:8px;font-size:12px}
+  .provider-item:hover{background:#fff;border-color:var(--line-soft)}
+  .provider-item.active{background:#fff;border-color:#b9c9ef;box-shadow:inset 3px 0 0 var(--accent)}
+  .logo-box{width:26px;height:26px;border:1.2px solid var(--line);border-radius:7px;background:var(--panel-2);display:grid;place-items:center;font:700 9px/1 var(--mono);flex:0 0 auto}
+  .provider-meta{min-width:0;display:grid;gap:1px}
+  .provider-meta strong{font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .provider-meta small{font-size:10px;color:var(--muted)}
+  .provider-detail{padding:14px 16px 20px;min-width:0}
+  .detail-head{display:flex;gap:12px;align-items:flex-start;flex-wrap:wrap;padding-bottom:10px;border-bottom:1px dashed var(--line-soft)}
+  .detail-head h3{margin:0;font-size:17px}
+  .detail-head p{margin:3px 0 0;font-size:11.5px;color:var(--muted)}
+  .detail-actions{margin-left:auto;display:flex;gap:6px;flex-wrap:wrap}
+  .model-table{width:100%;border-collapse:collapse;font-size:11px}
+  .model-table th{text-align:left;color:var(--muted);font-weight:600;padding:7px 8px;border-bottom:1px solid var(--line-soft);background:var(--panel-2)}
+  .model-table td{padding:7px 8px;border-bottom:1px dashed #e6e1d6}
+  .model-table tr:last-child td{border-bottom:0}
+  .ok-dot{display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--green);margin-right:5px}
+  .warn-dot{display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--amber);margin-right:5px}
+  .mini-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px;padding:11px 12px}
+  @media (max-width:640px){.mini-grid{grid-template-columns:1fr}}
+  .mini-card{border:1px dashed var(--line-soft);border-radius:9px;padding:9px 10px;background:var(--panel-2);display:grid;gap:3px}
+  .mini-card strong{font-size:12px}
+  .mini-card small{font-size:10.5px;color:var(--muted)}
+  .mini-card .mini-foot{margin-top:4px;display:flex;gap:6px;align-items:center}
+  .link-btn{font-size:10.5px;border:1px solid var(--line-soft);border-radius:6px;background:#fff;padding:3px 6px}
+  .table-wrap{overflow:auto;border:1.3px solid var(--line-soft);border-radius:11px;background:#fff}
+  table.spec{width:100%;border-collapse:collapse;font-size:12px;min-width:760px}
+  table.spec th{text-align:left;padding:10px 12px;border-bottom:1.5px solid var(--line);background:var(--panel-2);font-size:11px;letter-spacing:.03em}
+  table.spec td{padding:9px 12px;border-bottom:1px dashed #e6e1d6;vertical-align:top}
+  table.spec tr:last-child td{border-bottom:0}
+  table.spec code{font:11px/1.5 var(--mono);background:var(--panel-2);border:1px solid #e6e1d6;border-radius:4px;padding:1px 4px}
+  .priority-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+  @media (max-width:900px){.priority-grid{grid-template-columns:1fr}}
+  .priority-card{border:1.3px solid var(--line-soft);border-radius:11px;background:#fff;padding:12px 13px}
+  .priority-card h4{margin:0 0 4px;font-size:13px;display:flex;align-items:center;gap:7px}
+  .priority-card ul{margin:8px 0 0;padding-left:17px;font-size:11.5px;line-height:1.75;color:#3b3b3b}
+  .priority-card li::marker{color:var(--accent)}
+  .badge-p0{font:9px/1 var(--mono);color:#173a86;background:var(--accent-soft);border:1px solid #b9c9ef;border-radius:999px;padding:3px 6px}
+  .badge-p1{font:9px/1 var(--mono);color:var(--amber);background:var(--amber-soft);border:1px solid #e3bd7a;border-radius:999px;padding:3px 6px}
+  .badge-p2{font:9px/1 var(--mono);color:var(--green);background:var(--green-soft);border:1px solid #b9d5c4;border-radius:999px;padding:3px 6px}
+  .do-not{border:1.3px solid #e0c4c4;background:#fff7f7;border-radius:11px;padding:12px 14px;font-size:12px}
+  .do-not h4{margin:0 0 6px;font-size:13px;color:#8a2f2f}
+  .do-not ul{margin:0;padding-left:17px;line-height:1.8}
+  footer{max-width:1280px;margin:40px auto 0;padding-top:16px;border-top:1px solid var(--line-soft);font-size:11px;color:var(--muted)}
+  .kbd{font:10px/1 var(--mono);border:1px solid var(--line-soft);border-bottom-width:2px;border-radius:4px;padding:3px 5px;background:#fff}
+</style>
+</head>
+<body>
+
+<header class="page-head">
+  <div class="eyebrow">Open Plan / Settings Refactor / Low-fi</div>
+  <h1>设置界面重构 · 低保真结构图</h1>
+  <p class="lede">把现有 9 个设置分区重排为 5 组、15 页的信息架构，补上设置搜索、作用域、能力入口、数据与隐私、关于与更新。图中实线为现有能力重排，虚线为新增前端控件，琥珀色标记表示需要后端或内核配合。</p>
+  <div class="meta">
+    <span>版本：低保真 v1</span>
+    <span>日期：2026-11-27</span>
+    <span>基线：v0.13.27 / develop</span>
+    <span>依据：SettingsPanel.jsx · DESIGN §7.1 · DSH · Proma v0.23.x · Claude Code /config</span>
+  </div>
+  <div class="legend">
+    <div class="legend-item"><span class="swatch"></span>现有能力，重排 / 复用</div>
+    <div class="legend-item"><span class="swatch new"></span>新增前端控件（P0 / P1）</div>
+    <div class="legend-item"><span class="swatch backend"></span>需后端 / 内核 / 桌面壳支持</div>
+    <div class="legend-item"><span class="pin" style="width:18px;height:18px;font-size:9px">1</span>设计说明编号</div>
+  </div>
+</header>
+
+<nav class="toc" aria-label="图板导航">
+  <a href="#board-a">A · 设置总览（通用）</a>
+  <a href="#board-b">B · 模型与推理</a>
+  <a href="#board-c">C · 对话、权限与能力</a>
+  <a href="#mapping">现有设置迁移映射</a>
+  <a href="#priority">新增项分级与不做清单</a>
+  <a href="#proma-dsh">Proma / DSH 取舍</a>
+</nav>
+
+<main>
+
+<!-- ================= A ================= -->
+<section class="board" id="board-a">
+  <div class="board-head">
+    <div class="board-no">A</div>
+    <div>
+      <h2>设置总览（默认落在「通用」）</h2>
+      <p>左侧导航 + 右侧内容保持不变；新增顶部设置搜索、全局 / 项目作用域、统一保存状态。首页只放高频项，低频项收进「系统」。</p>
+    </div>
+  </div>
+
+  <div class="stage">
+    <div class="app-window">
+      <div class="titlebar">
+        <div class="lights"><i></i><i></i><i></i></div>
+        <strong>设置</strong>
+        <div class="titlebar-right"><span>设置搜索</span><span class="kbd">Ctrl K</span></div>
+      </div>
+      <div class="win-body">
+        <aside class="wire-nav">
+          <div class="nav-search"><span>搜索设置项</span><kbd>Ctrl K</kbd><span class="inline-pin">1</span></div>
+
+          <div class="nav-group">
+            <div class="nav-group-title">常用</div>
+            <button class="nav-item active"><span class="nav-ico"></span>通用</button>
+            <button class="nav-item"><span class="nav-ico"></span>外观与交互</button>
+            <button class="nav-item"><span class="nav-ico"></span>模型与推理</button>
+          </div>
+
+          <div class="nav-group">
+            <div class="nav-group-title">Agent</div>
+            <button class="nav-item"><span class="nav-ico"></span>对话与权限</button>
+            <button class="nav-item"><span class="nav-ico"></span>能力与插件</button>
+            <button class="nav-item"><span class="nav-ico"></span>记忆与上下文</button>
+          </div>
+
+          <div class="nav-group">
+            <div class="nav-group-title">工作区</div>
+            <button class="nav-item"><span class="nav-ico"></span>项目与工作区</button>
+            <button class="nav-item"><span class="nav-ico"></span>归档历史</button>
+          </div>
+
+          <div class="nav-group">
+            <div class="nav-group-title">连接</div>
+            <button class="nav-item"><span class="nav-ico"></span>网络与搜索</button>
+            <button class="nav-item"><span class="nav-ico"></span>地图与底图</button>
+            <button class="nav-item"><span class="nav-ico"></span>Office 与运行环境</button>
+          </div>
+
+          <div class="nav-group">
+            <div class="nav-group-title">系统</div>
+            <button class="nav-item new"><span class="nav-ico"></span>数据与隐私</button>
+            <button class="nav-item"><span class="nav-ico"></span>功能开关 <span class="tag backend">高级</span></button>
+            <button class="nav-item"><span class="nav-ico"></span>诊断与日志</button>
+            <button class="nav-item new"><span class="nav-ico"></span>关于与更新</button>
+          </div>
+
+          <div class="nav-foot">
+            <span>运行宪法 L0 v1 · 只读</span>
+            <span>v0.13.27 · Pi 1.5.1</span>
+          </div>
+        </aside>
+
+        <div class="wire-content">
+          <div class="content-head">
+            <div>
+              <h3>通用</h3>
+              <p>启动、语言、通知与更新。修改即时生效；需要显式保存的项会在页头提示。</p>
+            </div>
+            <div class="head-tools">
+              <div class="seg" title="全局设置与当前项目设置切换">
+                <span class="on">全局</span><span>当前项目</span>
+              </div>
+              <span class="save-state">已自动保存</span>
+              <button class="ghost-btn">完成</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <h4>启动与默认</h4>
+              <div class="right"><span class="tag">现有能力重排</span><span class="inline-pin">2</span></div>
+            </div>
+            <div class="row">
+              <div class="row-label">启动时打开<small>应用启动或切换工作区后落点</small></div>
+              <div class="row-control">
+                <span class="pill on">上次会话</span><span class="pill">开始页</span><span class="pill dash">新会话</span>
+              </div>
+            </div>
+            <div class="row">
+              <div class="row-label">默认任务模式<small>新建会话时的初始模式，仍可在输入栏切换</small></div>
+              <div class="row-control">
+                <span class="pill">Chat</span><span class="pill on">Work</span><span class="pill">Review</span>
+              </div>
+            </div>
+            <div class="row">
+              <div class="row-label">新会话默认模型<small>全局默认之外，可按模式单独指定</small></div>
+              <div class="row-control">
+                <span class="pill dash">跟随全局默认 ▾</span>
+                <span class="tag backend">模型侧 P1</span>
+              </div>
+            </div>
+            <div class="row">
+              <div class="row-label">恢复未发送草稿<small>按会话写入 localStorage，刷新后恢复</small></div>
+              <div class="row-control"><span class="toggle on"></span></div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <h4>语言与输入</h4>
+              <div class="right"><span class="tag new">新增</span></div>
+            </div>
+            <div class="row">
+              <div class="row-label">界面语言<small>当前只有简体中文；先占位，避免以后重排</small></div>
+              <div class="row-control">
+                <span class="pill on">简体中文 ▾</span>
+                <span class="tag backend">i18n P2</span>
+              </div>
+            </div>
+            <div class="row">
+              <div class="row-label">发送键<small>移动端与中文输入法需避开组合输入</small></div>
+              <div class="row-control">
+                <span class="pill on">Enter 发送</span><span class="pill">Ctrl+Enter 发送</span>
+              </div>
+            </div>
+            <div class="row">
+              <div class="row-label">输入框拼写检查<small>仅影响输入体验，不影响发送内容</small></div>
+              <div class="row-control"><span class="toggle"></span></div>
+            </div>
+            <div class="row">
+              <div class="row-label">字号快捷缩放<small>保留 Ctrl/Cmd + = / - 调整正文与代码字号</small></div>
+              <div class="row-control"><span class="toggle on"></span></div>
+            </div>
+          </div>
+
+          <div class="card new">
+            <div class="card-head">
+              <h4>通知</h4>
+              <div class="right"><span class="tag new">新增</span><span class="inline-pin">6</span></div>
+            </div>
+            <div class="row">
+              <div class="row-label">任务完成<small>长任务结束或产物生成时提醒</small></div>
+              <div class="row-control">
+                <span class="pill on">系统 + 应用内</span><span class="pill">仅应用内</span><span class="pill">关闭</span>
+              </div>
+            </div>
+            <div class="row">
+              <div class="row-label">审批请求<small>Agent 等待你确认时提醒，避免任务挂起</small></div>
+              <div class="row-control">
+                <span class="pill on">系统 + 应用内</span><span class="pill">仅应用内</span>
+              </div>
+            </div>
+            <div class="row">
+              <div class="row-label">失败与中断<small>运行失败、模型断流、超时</small></div>
+              <div class="row-control"><span class="toggle on"></span></div>
+            </div>
+          </div>
+
+          <div class="card new">
+            <div class="card-head">
+              <h4>更新</h4>
+              <div class="right"><span class="tag new">新增</span><span class="tag backend">桌面壳 P2</span><span class="inline-pin">6</span></div>
+            </div>
+            <div class="row">
+              <div class="row-label">自动检查更新<small>只在启动后检查，不自动安装</small></div>
+              <div class="row-control"><span class="toggle on"></span></div>
+            </div>
+            <div class="row">
+              <div class="row-label">更新通道<small>稳定版优先；预览版仅给愿意反馈的用户</small></div>
+              <div class="row-control"><span class="pill on">稳定版 ▾</span><span class="pill">预览版</span></div>
+            </div>
+            <div class="row">
+              <div class="row-label">当前版本<small>v0.13.27 · Pi 内核 1.5.1 · officecli 1.x</small></div>
+              <div class="row-control"><span class="pill">检查更新</span><span class="pill">查看更新说明</span></div>
+            </div>
+          </div>
+
+          <div class="note" style="margin-top:12px">
+            <strong>为什么首页是「通用」而不是「外观」：</strong>外观是低频一次性配置；启动、模式、通知、更新才是每次安装后最先要确认的四件事。外观仍然一键可达，但不占默认落点。
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <aside class="notes">
+      <div class="notes-head">设计说明</div>
+      <div class="note-item"><span class="pin">1</span><div><strong>设置搜索。</strong>输入即过滤导航与设置行，支持别名（如“代理 / 网络 / 审批 / 字体”），回车跳转并高亮目标行。参考 Claude Code <code>/config</code> 与 VS Code 设置搜索。</div></div>
+      <div class="note-item"><span class="pin">2</span><div><strong>作用域切换。</strong>全局 / 当前项目两级；被项目覆盖的项显示「项目已覆盖」徽标。现有项目设置页已有模型、技能、记忆策略，先做展示与跳转，真实覆盖读写放 P1。</div></div>
+      <div class="note-item"><span class="pin green">3</span><div><strong>保存模型统一。</strong>开关与枚举即时生效（现有 <code>useSetting</code> / 运行开关行为）；密钥与项目表单显式保存。页头只显示一个状态，不再让用户猜哪些已保存。</div></div>
+      <div class="note-item"><span class="pin amber">4</span><div><strong>低频项降级。</strong>「功能开关」从一级分区降为「系统 → 功能开关（高级）」，默认折叠；环境变量接管、需重启等徽标沿用现有 <code>sp-flag-*</code> 样式。</div></div>
+      <div class="note-item"><span class="pin">5</span><div><strong>能力入口不重复造。</strong>Skills、MCP、Pi 插件、子代理/团队已有独立管理模块；设置页只放入口、数量与健康摘要（见 C 图）。</div></div>
+      <div class="note-item"><span class="pin">6</span><div><strong>通知与更新是桌面壳能力。</strong>Web 形态降级为应用内提示；更新检查只做提示，不自动下载安装。两者都不阻塞 P0 的信息架构重排。</div></div>
+    </aside>
+  </div>
+</section>
+
+<!-- ================= B ================= -->
+<section class="board" id="board-b">
+  <div class="board-head">
+    <div class="board-no">B</div>
+    <div>
+      <h2>模型与推理</h2>
+      <p>保留现有供应商 master-detail，不重写供应商库；新增分模式默认模型、推理档位、上下文与压缩策略，把「为什么连不上」的诊断前置。</p>
+    </div>
+  </div>
+
+  <div class="stage">
+    <div class="app-window">
+      <div class="titlebar">
+        <div class="lights"><i></i><i></i><i></i></div>
+        <strong>设置 / 模型与推理</strong>
+        <div class="titlebar-right"><span>当前 Agent 模型：deepseek-v4-pro</span></div>
+      </div>
+      <div class="win-body" style="grid-template-columns:1fr">
+        <div class="wire-content" style="padding-bottom:0">
+          <div class="content-head">
+            <div>
+              <h3>模型与推理</h3>
+              <p>供应商、默认模型、分模式模型、推理档位与上下文策略。</p>
+            </div>
+            <div class="head-tools">
+              <span class="save-state">已自动保存</span>
+              <button class="ghost-btn">管理供应商</button>
+            </div>
+          </div>
+
+          <div class="master-detail">
+            <aside class="provider-list">
+              <div class="nav-search" style="margin-bottom:9px"><span>搜索供应商 / 模型</span></div>
+              <div class="nav-group-title">已接入（3）</div>
+              <div class="provider-item active">
+                <span class="logo-box">DS</span>
+                <span class="provider-meta"><strong>DeepSeek</strong><small><span class="ok-dot"></span>默认 · 6 个模型</small></span>
+              </div>
+              <div class="provider-item">
+                <span class="logo-box">GL</span>
+                <span class="provider-meta"><strong>智谱 GLM</strong><small><span class="ok-dot"></span>套餐 · 4 个模型</small></span>
+              </div>
+              <div class="provider-item">
+                <span class="logo-box">OA</span>
+                <span class="provider-meta"><strong>OpenAI 兼容</strong><small><span class="warn-dot"></span>凭据待验证</small></span>
+              </div>
+              <div class="nav-group-title">套餐（2）</div>
+              <div class="provider-item">
+                <span class="logo-box">KM</span>
+                <span class="provider-meta"><strong>Kimi Coding Plan</strong><small>未接入</small></span>
+              </div>
+              <div class="provider-item">
+                <span class="logo-box">CD</span>
+                <span class="provider-meta"><strong>Codex Plan</strong><small>未接入</small></span>
+              </div>
+              <div class="nav-group-title">目录</div>
+              <div class="provider-item">
+                <span class="logo-box">+</span>
+                <span class="provider-meta"><strong>自定义供应商</strong><small>Base URL / 协议 / Key</small></span>
+              </div>
+            </aside>
+
+            <div class="provider-detail">
+              <div class="detail-head">
+                <div>
+                  <h3>DeepSeek <span class="tag ok">已启用</span></h3>
+                  <p>OpenAI Completions · api.deepseek.com · 最近测试成功（2 分钟前）</p>
+                </div>
+                <div class="detail-actions">
+                  <button class="ghost-btn">测试连接</button>
+                  <button class="ghost-btn">设为默认</button>
+                </div>
+              </div>
+
+              <div class="card">
+                <div class="card-head">
+                  <h4>默认模型与推理</h4>
+                  <div class="right"><span class="tag new">分模式新增</span><span class="inline-pin">2</span></div>
+                </div>
+                <div class="row">
+                  <div class="row-label">全局默认<small>未单独指定的模式都跟随它</small></div>
+                  <div class="row-control"><span class="pill on">deepseek-v4-pro ▾</span></div>
+                </div>
+                <div class="row">
+                  <div class="row-label">Chat 模式<small>建议选轻量、低延迟模型</small></div>
+                  <div class="row-control"><span class="pill dash">跟随全局 ▾</span><span class="pill">deepseek-v4-flash</span></div>
+                </div>
+                <div class="row">
+                  <div class="row-label">Work 模式<small>完整工具链，优先能力与上下文</small></div>
+                  <div class="row-control"><span class="pill on">deepseek-v4-pro ▾</span></div>
+                </div>
+                <div class="row">
+                  <div class="row-label">Review 模式<small>稳定、可复现，避免频繁换模型</small></div>
+                  <div class="row-control"><span class="pill">glm-5.4 ▾</span></div>
+                </div>
+                <div class="row">
+                  <div class="row-label">推理档位<small>跟随模型能力；不支持时置灰</small></div>
+                  <div class="row-control">
+                    <span class="pill">低</span><span class="pill">中</span><span class="pill on">高</span><span class="pill">自动</span>
+                    <span class="inline-pin">3</span>
+                  </div>
+                </div>
+              </div>
+
+              <div class="card">
+                <div class="card-head">
+                  <h4>上下文与压缩</h4>
+                  <div class="right"><span class="tag new">新增</span><span class="tag backend">需后端白名单</span><span class="inline-pin">5</span></div>
+                </div>
+                <div class="row">
+                  <div class="row-label">上下文窗口<small>来自模型目录，不允许手填覆盖</small></div>
+                  <div class="row-control"><span class="pill">128K</span></div>
+                </div>
+                <div class="row">
+                  <div class="row-label">自动压缩阈值<small>超过阈值先压缩，再继续任务</small></div>
+                  <div class="row-control"><span class="pill">70%</span><span class="pill on">80%</span><span class="pill">90%</span></div>
+                </div>
+                <div class="row">
+                  <div class="row-label">超长策略<small>压缩失败后怎么继续</small></div>
+                  <div class="row-control"><span class="pill on">压缩后继续</span><span class="pill">重建上下文</span><span class="pill">报错停止</span></div>
+                </div>
+                <div class="row">
+                  <div class="row-label">工具输出落盘<small>超长工具输出转存文件，不再整轮报废</small></div>
+                  <div class="row-control"><span class="toggle on"></span></div>
+                </div>
+              </div>
+
+              <div class="card">
+                <div class="card-head">
+                  <h4>模型清单</h4>
+                  <div class="right"><span class="tag">复用现有</span></div>
+                </div>
+                <div style="padding:0 10px 8px">
+                  <table class="model-table">
+                    <thead><tr><th>模型</th><th>上下文</th><th>图片</th><th>思考</th><th>启用</th></tr></thead>
+                    <tbody>
+                      <tr><td>deepseek-v4-pro</td><td>128K</td><td>否</td><td>是</td><td><span class="toggle on"></span></td></tr>
+                      <tr><td>deepseek-v4-flash</td><td>64K</td><td>否</td><td>是</td><td><span class="toggle on"></span></td></tr>
+                      <tr><td>deepseek-r2</td><td>128K</td><td>否</td><td>是</td><td><span class="toggle"></span></td></tr>
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              <div class="card">
+                <div class="card-head">
+                  <h4>凭据与协议</h4>
+                  <div class="right"><span class="tag">现有能力</span><span class="inline-pin">4</span></div>
+                </div>
+                <div class="row">
+                  <div class="row-label">API Key<small>只写不回显；已保存时显示掩码</small></div>
+                  <div class="row-control"><span class="input">••••••••••••  sk-…9f2a</span><span class="pill">替换</span></div>
+                </div>
+                <div class="row">
+                  <div class="row-label">Base URL<small>留空使用官方地址</small></div>
+                  <div class="row-control"><span class="input">https://api.deepseek.com</span></div>
+                </div>
+                <div class="row">
+                  <div class="row-label">协议<small>同一供应商下的模型可声明不同协议</small></div>
+                  <div class="row-control"><span class="pill on">OpenAI Completions ▾</span></div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <aside class="notes">
+      <div class="notes-head">设计说明</div>
+      <div class="note-item"><span class="pin">1</span><div><strong>复用现有模型页。</strong><code>模型设置页.jsx</code> 已有供应商分组、自定义供应商、远程目录、套餐、测试连接与模型级能力；本次只加“分模式默认 + 推理 + 上下文”三块。</div></div>
+      <div class="note-item"><span class="pin">2</span><div><strong>分模式默认模型。</strong>Chat 用轻量模型省钱，Work 用强模型，Review 用稳定模型。先落前端偏好（P1），真正按模式路由需要服务端读取。</div></div>
+      <div class="note-item"><span class="pin">3</span><div><strong>推理档位跟随模型。</strong>放在模型选择附近，不再单独占一行；不支持的模型置灰并给原因。参考 Proma v0.22.0「推理档位跟随模型选择」。</div></div>
+      <div class="note-item"><span class="pin">4</span><div><strong>凭据只写不回显。</strong>沿用现有掩码与「留空保持不变」；测试连接放在页头，先给结论再展开细节。</div></div>
+      <div class="note-item"><span class="pin amber">5</span><div><strong>上下文策略显式化。</strong>DSH 把 contextWindow / maxTokens 作为模型设置一等项；Claude Code 把压缩作为可见行为。阈值与策略需要服务端白名单，先做只读展示与推荐值。</div></div>
+      <div class="note-item"><span class="pin green">6</span><div><strong>不重写供应商库。</strong>“已接入优先、官方目录只读、套餐单独分组”继续沿用现有实现；本图不新增第二份供应商数据源。</div></div>
+    </aside>
+  </div>
+</section>
+
+<!-- ================= C ================= -->
+<section class="board" id="board-c">
+  <div class="board-head">
+    <div class="board-no">C</div>
+    <div>
+      <h2>对话、权限与能力</h2>
+      <p>把现在分散在「审批与权限」「项目与记忆」「功能开关」里的 Agent 行为收拢到一组；能力管理只做入口与健康摘要，不复制 Skills / MCP 管理页。</p>
+    </div>
+  </div>
+
+  <div class="stage">
+    <div class="app-window">
+      <div class="titlebar">
+        <div class="lights"><i></i><i></i><i></i></div>
+        <strong>设置 / 对话与权限</strong>
+        <div class="titlebar-right"><span>作用域：当前项目</span><span class="save-state">已自动保存</span></div>
+      </div>
+      <div class="win-body" style="grid-template-columns:1fr">
+        <div class="wire-content">
+          <div class="content-head">
+            <div>
+              <h3>对话与权限</h3>
+              <p>审批模式、规则、工作区信任、工具边界、能力入口与会话默认。</p>
+            </div>
+            <div class="head-tools">
+              <div class="seg"><span>全局</span><span class="on">当前项目</span></div>
+              <span class="save-state">已自动保存</span>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <h4>审批模式</h4>
+              <div class="right"><span class="tag">现有 API</span><span class="inline-pin">1</span></div>
+            </div>
+            <div class="row">
+              <div class="row-label">模式<small>自动批准不会放行 forceConfirm / 破坏性操作</small></div>
+              <div class="row-control">
+                <span class="pill on">每次询问（推荐）</span>
+                <span class="pill">自动批准</span>
+              </div>
+            </div>
+            <div class="note" style="margin:0 12px 11px">
+              当前已有 <code>/api/agent/approval-mode</code>，设置页直接复用；<strong>不引入 Proma 的“取消审批”做法</strong>。地图正式写、共享数据集写入、删除与项目生命周期仍逐次确认。
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <h4>规则与工作区信任</h4>
+              <div class="right"><span class="tag">部分新增</span><span class="inline-pin">2</span></div>
+            </div>
+            <div class="row" style="padding-bottom:6px">
+              <div class="row-label">
+                <div class="seg"><span class="on">总是允许（5）</span><span>拒绝（2）</span><span>工作区信任</span></div>
+              </div>
+              <div class="row-control"><span class="tag backend">拒绝视图 P1</span></div>
+            </div>
+            <div class="row">
+              <div class="row-label"><code>officecli</code> · <code>get *</code></div>
+              <div class="row-control"><span class="tag ok">allow</span><span class="pill">撤销</span></div>
+            </div>
+            <div class="row">
+              <div class="row-label"><code>bash</code> · <code>git status *</code></div>
+              <div class="row-control"><span class="tag ok">allow</span><span class="pill">撤销</span></div>
+            </div>
+            <div class="row">
+              <div class="row-label"><code>map_import</code> · <code>*</code></div>
+              <div class="row-control"><span class="tag ok">allow</span><span class="pill">撤销</span></div>
+            </div>
+            <div class="row">
+              <div class="row-label">当前工作区<small><code>office-workspace/maps/通州OD</code></small></div>
+              <div class="row-control"><span class="pill on">可信</span><span class="pill">受限</span><span class="tag backend">已有 API</span></div>
+            </div>
+            <div class="row">
+              <div class="row-label">切换为受限<small>下一轮起拒绝写工具，历史会话不回滚</small></div>
+              <div class="row-control"><span class="pill">需要二次确认</span></div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <h4>工具与沙箱</h4>
+              <div class="right"><span class="tag new">新增视图</span><span class="tag backend">部分需后端</span><span class="inline-pin">3</span></div>
+            </div>
+            <div class="row">
+              <div class="row-label">Bash<small>长命令有超时与进程树清理</small></div>
+              <div class="row-control"><span class="pill">允许</span><span class="pill on">询问</span><span class="pill">禁止</span></div>
+            </div>
+            <div class="row">
+              <div class="row-label">网络访问<small>只影响工具请求，不改变模型代理</small></div>
+              <div class="row-control"><span class="pill">允许</span><span class="pill on">询问</span><span class="pill">禁止</span></div>
+            </div>
+            <div class="row">
+              <div class="row-label">内置浏览器<small>Agent 可操作用户已登录的页面</small></div>
+              <div class="row-control"><span class="pill on">允许</span><span class="pill">询问</span><span class="pill">禁止</span></div>
+            </div>
+            <div class="row">
+              <div class="row-label">地图正式写<small>固化 / 导入 / 删除 / 项目生命周期</small></div>
+              <div class="row-control"><span class="pill">允许</span><span class="pill on">逐次确认</span><span class="pill">禁止</span></div>
+            </div>
+            <div class="row">
+              <div class="row-label">Office 写入<small>officecli 写命令与编辑流水线</small></div>
+              <div class="row-control"><span class="pill">允许</span><span class="pill on">逐次确认</span><span class="pill">禁止</span></div>
+            </div>
+            <div class="row">
+              <div class="row-label">可写路径<small>工作区内；跨工作区需显式校验</small></div>
+              <div class="row-control"><span class="pill">当前工作区</span><span class="pill">查看全部</span></div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <h4>能力与插件</h4>
+              <div class="right"><span class="tag new">入口 + 摘要</span><span class="inline-pin">4</span></div>
+            </div>
+            <div class="mini-grid">
+              <div class="mini-card">
+                <strong>Skills</strong><small>12 个 · 3 个 30 天未用 · 1 个依赖缺失</small>
+                <div class="mini-foot"><span class="tag ok">可用</span><button class="link-btn">打开技能广场</button></div>
+              </div>
+              <div class="mini-card">
+                <strong>MCP</strong><small>4 个服务 · 1 个连接异常 · 12 个工具</small>
+                <div class="mini-foot"><span class="tag backend">1 异常</span><button class="link-btn">打开 MCP 中心</button></div>
+              </div>
+              <div class="mini-card">
+                <strong>Pi 插件</strong><small>5 个 · 2 个需重启生效</small>
+                <div class="mini-foot"><span class="tag">已加载</span><button class="link-btn">打开插件中心</button></div>
+              </div>
+              <div class="mini-card">
+                <strong>子代理 / 团队</strong><small>Work 可用 · 最多 Lead + 2 名队友</small>
+                <div class="mini-foot"><span class="tag ok">可用</span><button class="link-btn">查看团队面板</button></div>
+              </div>
+            </div>
+            <div class="note" style="margin:0 12px 11px">管理仍在 <code>SkillsManager</code>、<code>IntegrationsCenter</code>、团队画布标签中进行；设置页只负责入口、数量、异常与“去处理”。</div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <h4>记忆与上下文</h4>
+              <div class="right"><span class="tag">现有能力重排</span><span class="inline-pin">5</span></div>
+            </div>
+            <div class="row">
+              <div class="row-label">记忆策略<small>L2 记忆写入前是否必须审核</small></div>
+              <div class="row-control"><span class="pill on">必须审核后沉淀</span><span class="pill">仅手动维护</span></div>
+            </div>
+            <div class="row">
+              <div class="row-label">自动沉淀<small>关闭时只生成候选，不写 memory/</small></div>
+              <div class="row-control"><span class="toggle"></span></div>
+            </div>
+            <div class="row">
+              <div class="row-label">每轮注入预算<small>只读；由服务端按相关度注入</small></div>
+              <div class="row-control"><span class="pill">1500 字符上限</span></div>
+            </div>
+            <div class="row">
+              <div class="row-label">上下文文件<small>L1 AGENTS.md / L2 memory 索引</small></div>
+              <div class="row-control"><span class="pill">打开 AGENTS.md</span><span class="pill">打开 MEMORY.md</span></div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <h4>会话默认</h4>
+              <div class="right"><span class="tag">现有 localStorage</span><span class="inline-pin">6</span></div>
+            </div>
+            <div class="row">
+              <div class="row-label">执行过程<small>结束后默认折叠是硬约束，不提供“默认展开”</small></div>
+              <div class="row-control"><span class="pill on">紧凑（默认收起）</span><span class="pill">隐藏过程</span></div>
+            </div>
+            <div class="row">
+              <div class="row-label">回答详细程度<small>短问答直接给结论，有成果时给结构化要点</small></div>
+              <div class="row-control"><span class="pill on">自动</span><span class="pill">简短</span><span class="pill">详细</span></div>
+            </div>
+            <div class="row">
+              <div class="row-label">自动打开预览<small>仅在本轮产生文件时生效</small></div>
+              <div class="row-control"><span class="pill on">按需</span><span class="pill">仅交付产物</span><span class="pill">从不</span></div>
+            </div>
+            <div class="row">
+              <div class="row-label">消息目录栏<small>长会话快速跳转</small></div>
+              <div class="row-control"><span class="toggle on"></span></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <aside class="notes">
+      <div class="notes-head">设计说明</div>
+      <div class="note-item"><span class="pin">1</span><div><strong>审批模式直接复用。</strong><code>getApprovalMode</code> / <code>setApprovalMode</code> 已存在；当前设置页只读展示，补一个切换即可，不需要新契约。自动批准仍受 <code>forceConfirm</code> 兜底。</div></div>
+      <div class="note-item"><span class="pin">2</span><div><strong>规则与信任。</strong>「总是允许」列表与撤销已存在；「拒绝」视图与工作区信任切换可用现有 <code>/api/agent/permissions</code> 与 <code>/api/agent/workspace-trust</code>，前者需补 UI，后者已有 GET/POST。</div></div>
+      <div class="note-item"><span class="pin amber">3</span><div><strong>工具与沙箱。</strong>先把现有运行开关按工具域重排成可读矩阵；细粒度 allow/ask/deny 若服务端未按工具暴露，标 P1，不伪造开关。</div></div>
+      <div class="note-item"><span class="pin">4</span><div><strong>能力入口。</strong>Skills / MCP / Pi 插件 / 子代理都有现成模块与 API；设置页只拉计数与健康状态，避免出现第二份管理事实源。</div></div>
+      <div class="note-item"><span class="pin">5</span><div><strong>记忆只放策略。</strong>逐条维护、健康度、历史版本继续留在记忆面板；设置页只放“是否审核、是否自动沉淀、注入预算、打开文件”。</div></div>
+      <div class="note-item"><span class="pin">6</span><div><strong>会话默认不搬家。</strong>继续用 <code>界面外观.js</code> 的 localStorage 键；设置页只是换位置，避免迁移风险。</div></div>
+    </aside>
+  </div>
+</section>
+
+<!-- ================= Mapping ================= -->
+<section id="mapping">
+  <div class="board-head">
+    <div class="board-no">D</div>
+    <div>
+      <h2>现有设置迁移映射</h2>
+      <p>按“现有页 → 新位置”逐项落位。保留能力，不保留旧分组；任何一项都不做双入口。</p>
+    </div>
+  </div>
+  <div class="table-wrap">
+    <table class="spec">
+      <thead>
+        <tr><th style="width:18%">现有分区</th><th style="width:30%">现有内容</th><th style="width:26%">新位置</th><th>处理方式</th></tr>
+      </thead>
+      <tbody>
+        <tr><td>外观与品牌</td><td>主题、皮肤、消息字体、批注高亮</td><td>外观与交互</td><td>原样迁移；与跑马灯/对话行为拆开</td></tr>
+        <tr><td>跑马灯与动效</td><td>样式、配色、速度、执行过程、回答详细度、自动打开预览、动效强度</td><td>外观与交互 + 对话与权限 / 会话默认</td><td>视觉项留外观；行为项移入会话默认</td></tr>
+        <tr><td>对话行为</td><td>思考块默认展开、消息目录栏</td><td>外观与交互 + 会话默认</td><td>思考块/目录栏归会话默认</td></tr>
+        <tr><td>模型</td><td>供应商 master-detail、套餐、自定义供应商、测试连接</td><td>模型与推理</td><td>保留，新增分模式、推理档位、上下文策略</td></tr>
+        <tr><td>网络与搜索</td><td>模型网络、代理、搜索后端与凭据</td><td>网络与搜索</td><td>原样迁移；与模型凭据分开</td></tr>
+        <tr><td>服务与底图</td><td>天地图 / MapTiler / Geoapify、officecli、IMA、技能运行环境</td><td>地图与底图 + Office 与运行环境</td><td>按服务类型拆分；密钥状态沿用</td></tr>
+        <tr><td>项目与记忆</td><td>项目管理、项目运行设置、技能策略、记忆/成果策略</td><td>项目与工作区 + 记忆与上下文 + 能力与插件</td><td>项目管理留原页；策略项按语义拆走</td></tr>
+        <tr><td>归档历史</td><td>归档会话搜索、恢复、批量删除</td><td>归档历史</td><td>原样保留</td></tr>
+        <tr><td>审批与权限</td><td>当前模式只读展示、总是允许规则</td><td>对话与权限</td><td>补模式切换、拒绝视图、工作区信任、工具矩阵</td></tr>
+        <tr><td>功能开关</td><td>运行开关热更、环境变量接管、需重启</td><td>系统 → 功能开关（高级）</td><td>降级 + 默认折叠；徽标与热更逻辑不变</td></tr>
+        <tr><td>重置与诊断</td><td>连接诊断、最近失败、重置、字体许可、版本</td><td>诊断与日志 + 关于与更新</td><td>诊断与重置留系统；版本/许可/更新归关于</td></tr>
+        <tr><td>（新增）</td><td>设置搜索、作用域、通用页、通知、数据与隐私</td><td>全局壳 + 通用 + 系统</td><td>P0 先做搜索、作用域条、通用页；数据与隐私先做展示与导出</td></tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<!-- ================= Priority ================= -->
+<section id="priority">
+  <div class="board-head">
+    <div class="board-no">E</div>
+    <div>
+      <h2>新增项分级与不做清单</h2>
+      <p>按“是否需要改契约 / 存储 / 桌面壳”分级；P0 可以只动前端，P1 需要小后端，P2 需要单独立项。</p>
+    </div>
+  </div>
+
+  <div class="priority-grid">
+    <div class="priority-card">
+      <h4><span class="badge-p0">P0</span>前端即可落地</h4>
+      <ul>
+        <li>设置搜索（Ctrl/Cmd+K）与结果跳转高亮</li>
+        <li>全局 / 当前项目作用域条与“项目已覆盖”徽标（先展示）</li>
+        <li>导航重排为 6 组；首页改为「通用」</li>
+        <li>审批模式切换（复用现有 API）</li>
+        <li>能力入口卡：Skills / MCP / Pi 插件 / 团队</li>
+        <li>关于与更新入口、版本与许可集中</li>
+        <li>数据与隐私：本地数据路径、无遥测说明、导出/导入设置（localStorage 部分）</li>
+        <li>每节「恢复默认」与页头统一保存状态</li>
+      </ul>
+    </div>
+    <div class="priority-card">
+      <h4><span class="badge-p1">P1</span>需要小后端配合</h4>
+      <ul>
+        <li>按模式默认模型（Chat / Work / Review）</li>
+        <li>上下文压缩阈值与超长策略白名单</li>
+        <li>拒绝规则视图与新增规则入口</li>
+        <li>工作区信任切换（已有 API，补 UI 与二次确认）</li>
+        <li>MCP / Skills 健康计数聚合接口</li>
+        <li>系统通知权限与偏好持久化</li>
+        <li>服务端配置导出/导入（供应商、规则、搜索）</li>
+      </ul>
+    </div>
+    <div class="priority-card">
+      <h4><span class="badge-p2">P2</span>需内核 / 桌面壳单独立项</h4>
+      <ul>
+        <li>应用内更新检查与安装、更新通道</li>
+        <li>插件 profile / 热插拔管理</li>
+        <li>工作区级设置真实读写与继承链</li>
+        <li>多窗口 / 会话拖出独立成窗</li>
+        <li>界面多语言（i18n）</li>
+      </ul>
+    </div>
+  </div>
+
+  <div class="do-not" style="margin-top:14px">
+    <h4>这次明确不做</h4>
+    <ul>
+      <li><strong>不取消审批模式。</strong>Proma v0.22.0 移除了权限模式，但本项目的地图正式写、Office 写入、删除与共享数据集约束必须保留逐次确认。</li>
+      <li><strong>不新增 Office 模式</strong>，也不在设置里把 Office CLI 包装成独立任务模式。</li>
+      <li><strong>不做会话标签页。</strong>现有左侧会话列表 + 中间对话 + 右侧工作区标签已经覆盖；再加一层会话标签会与信息架构冲突。</li>
+      <li><strong>不重写 Skills / MCP / Pi 插件 / 项目管理页</strong>；设置只做入口与摘要，避免第二份事实源。</li>
+      <li><strong>不做云同步、团队策略、遥测上报</strong>；保持本地优先。</li>
+      <li><strong>不引入数据库 / 消息队列 / 新框架</strong>；新增配置继续走 localStorage、项目设置与 <code>.oaw/</code> JSON。</li>
+    </ul>
+  </div>
+</section>
+
+<!-- ================= Proma / DSH ================= -->
+<section id="proma-dsh">
+  <div class="board-head">
+    <div class="board-no">F</div>
+    <div>
+      <h2>Proma / DSH 取舍</h2>
+      <p>借鉴信息架构与交互，不照搬产品边界。Proma 近期把模型设置改成渠道卡片、预览统一进右侧标签；DSH 把模型、插件、权限、工作区都做成一等设置。</p>
+    </div>
+  </div>
+  <div class="table-wrap">
+    <table class="spec">
+      <thead>
+        <tr><th style="width:24%">做法</th><th style="width:14%">来源</th><th style="width:20%">结论</th><th>说明</th></tr>
+      </thead>
+      <tbody>
+        <tr><td>模型设置 = 渠道卡片 + 详情</td><td>Proma v0.22.80</td><td><span class="tag ok">借鉴</span></td><td>已接入优先、官方目录只读、进入即刷新；与现有 <code>模型设置页.jsx</code> 一致，继续复用。</td></tr>
+        <tr><td>推理档位跟随模型选择</td><td>Proma v0.22.0</td><td><span class="tag ok">借鉴</span></td><td>不单独占一行；不支持的模型置灰并给原因。</td></tr>
+        <tr><td>文件预览统一进右侧工作区标签</td><td>Proma v0.22.28</td><td><span class="tag ok">已有</span></td><td>本项目右侧画布已是浏览器式标签栏（DESIGN §7）；可补宽度共享、标签保活、焦点恢复，不必重做。</td></tr>
+        <tr><td>工作区多标签 + 多窗口拖出</td><td>Proma v0.23.0 / v0.23.8</td><td><span class="tag backend">P2</span></td><td>多窗口涉及 Electron 主进程与会话交接，单独立项；先不做。</td></tr>
+        <tr><td>取消审批模式、工具直接执行</td><td>Proma v0.22.0</td><td><span class="tag backend">不借鉴</span></td><td>与 AGENTS.md 审批策略、地图正式写、Office 写入约束冲突。</td></tr>
+        <tr><td>模型 / 插件 / 权限 / 工作区都是一等设置</td><td>DSH</td><td><span class="tag ok">借鉴</span></td><td>本图把「能力与插件」「工作区信任」提到一级；但不照搬“一切皆插件”的架构。</td></tr>
+        <tr><td>工作区必须先选中才能对话</td><td>DSH</td><td><span class="tag">不借鉴</span></td><td>会打断现有“开始页 / 上次会话”的进入路径；用作用域条替代。</td></tr>
+        <tr><td>设置搜索 + 状态化 /config</td><td>Claude Code</td><td><span class="tag ok">借鉴</span></td><td>搜索、状态摘要、作用域（user / project / local）是通用 Agent 产品的共同解。</td></tr>
+      </tbody>
+    </table>
+  </div>
+</section>
+
+</main>
+
+<footer>
+  低保真结构图 · 仅用于信息架构与交互评审，不代表最终视觉。落地前需按 AGENTS.md §7.2 定为 S2 / S3，补方案文档、对抗审查与验收口径。
+</footer>
+
+</body>
+</html>

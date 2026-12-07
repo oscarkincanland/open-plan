@@ -4,7 +4,8 @@
  * 覆盖：开关齐备 / 类型正确 / 快照下发 / 默认关闭（无环境变量时）
  */
 import assert from "node:assert/strict";
-import { RUNTIME_FLAGS, runtimeFlagsSnapshot } from "../server/运行开关.mjs";
+import fs from "node:fs";
+import { RUNTIME_FLAGS, RUNTIME_FLAGS_FILE, runtimeFlagsSnapshot } from "../server/运行开关.mjs";
 
 let failed = 0;
 function test(name, fn) {
@@ -37,10 +38,13 @@ test("快照包含全部 H 线开关", () => {
   for (const key of booleanFlags) assert.equal(typeof snapshot[key], "boolean", `快照缺少 ${key}`);
 });
 
-test("未设置 OAW_HARNESS_ALIGN 时单开关默认关闭", () => {
-  if (String(process.env.OAW_HARNESS_ALIGN || "").trim()) return; // 环境显式开启时跳过
+// ADR 0043（2026-11-19）：新功能开关默认打开；显式 env/配置文件可关闭。
+// 这里只在「无 env、无持久化配置」的干净环境断言出厂默认值，避免误伤本机用户配置。
+test("未显式配置时 H 线单开关按 ADR 0043 默认打开", () => {
+  if (String(process.env.OAW_HARNESS_ALIGN || "").trim()) return;
+  if (fs.existsSync(RUNTIME_FLAGS_FILE)) return;
   for (const key of booleanFlags.filter((item) => item !== "harnessAlign")) {
-    assert.equal(RUNTIME_FLAGS[key], false, `${key} 默认应为 false`);
+    assert.equal(RUNTIME_FLAGS[key], true, `${key} 出厂默认应为 true（ADR 0043）`);
   }
 });
 

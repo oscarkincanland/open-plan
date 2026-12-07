@@ -5,6 +5,8 @@ client/node_modules/
 # 构建产物
 client/dist/
 dist/
+# GuiJu 桌面目录包交付产物（2026-11-22，ADR 0044 P5；win-unpacked 复制件约 1GB 不入库）
+/release/
 
 # 运行日志
 server_out.log
@@ -12,6 +14,12 @@ server_err.log
 *.log
 # 本机环境诊断产物（PATH 备份等），不入库
 运行日志/
+# 服务监督器运行日志（logs-supervisor.out / logs-supervisor.err）
+/logs-supervisor.*
+# 根目录一次性临时文件与截图（2026-11-16 清理）
+/_arc.txt
+/_w2.txt
+/*.jpg
 
 # 工作区文档（用户文件，不入库）；地图数据（maps/）纳入版本控制
 office-workspace/*
@@ -172,3 +180,12 @@ desktop/dist-app2/
 desktop/.cache-builder/
 desktop/.cache-electron/
 desktop/.nsis-tmp/
+
+# ===== 本地临时目录与一次性抓取产物（2026-11-29）=====
+# .work/：构建/打包/验证的本地工作目录（约数百 MB）
+/.work/
+# ZCode 逆向抓取的临时脚本与文本（根目录，一次性）
+/_zcode_*
+/_asar_read.cjs
+/_t2.cjs
+/_tool.cjs

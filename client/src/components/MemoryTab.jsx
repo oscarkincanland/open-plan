@@ -1,8 +1,8 @@
 import React, { useEffect, useState, useCallback, useRef } from "react";
 import Icon from "./Icon.jsx";
-import { approveMemoryProposal, editMemoryProposal, listMemoryProposals, memoryProposalHistory, mergeMemoryProposals, rejectMemoryProposal, getTabId } from "../api.js";
+import { approveMemoryProposal, editMemoryProposal, listMemoryProposals, memoryProposalHistory, mergeMemoryProposals, rejectMemoryProposal, getTabId, listMemoryFiles, readMemoryFile, saveMemoryFile, getMemoryHealth, verifyMemoryEntry, revokeMemoryEntry, migrateMemoryLayout } from "../api.js";
 import { acquireStream } from "../长连接预算.js";
-import { askText } from "./Feedback.jsx";
+import { askText, askConfirm } from "./Feedback.jsx";
 
 const MEMORY_CATEGORY_LABELS = {
   project_fact: "项目事实",
@@ -28,40 +28,43 @@ export default function MemoryTab({ workspace = "", projectId = "" }) {
   const [proposalDraft, setProposalDraft] = useState("");
   const [history, setHistory] = useState(null);
   const [proposalMsg, setProposalMsg] = useState("");
+  const [health, setHealth] = useState(null);
+  const [allWorkspaces, setAllWorkspaces] = useState(false);
+  const [entryMsg, setEntryMsg] = useState("");
   const saveTimer = useRef(null);
 
   const refresh = useCallback(async () => {
     try {
-      const [r, p] = await Promise.all([
-        fetch("/api/memory"),
-        listMemoryProposals(workspace, proposalStatus, projectId).catch(() => ({ proposals: [] })),
+      const [d, p, h] = await Promise.all([
+        listMemoryFiles(workspace).catch(() => ({ files: [] })),
+        listMemoryProposals(allWorkspaces ? "" : workspace, proposalStatus, allWorkspaces ? "" : projectId).catch(() => ({ proposals: [] })),
+        getMemoryHealth(workspace).catch(() => null),
       ]);
-      const d = await r.json();
       setFiles(d.files || []);
       setProposals(p.proposals || []);
+      setHealth(h || null);
     } catch {}
-  }, [projectId, workspace, proposalStatus]);
+  }, [allWorkspaces, projectId, workspace, proposalStatus]);
 
   useEffect(() => { refresh(); }, [refresh]);
 
   const loadFile = useCallback(async (rel) => {
     try {
-      const r = await fetch(`/api/memory/${encodeURIComponent(rel)}`);
-      const d = await r.json();
+      const d = await readMemoryFile(rel, workspace);
       setActive(rel);
       setContent(d.content || "");
       setEditing(false);
       setDirty(false);
     } catch {}
-  }, []);
+  }, [workspace]);
 
   // SSE 记忆变更监听。
-  // 依赖数组必须为空：早先挂在 [active, dirty] 上，编辑一次文件就会关闭并重建连接，
-  // 既造成同源连接槽位抖动，也让"实时"变成"每次编辑重连"。
+  // 依赖只放 workspace：挂在 [active, dirty] 上会让编辑一次文件就关闭并重建连接，
+  // 造成同源连接槽位抖动；而切换工作区时必须换目录监听，所以 workspace 变化要重连。
   //
-  // loadFile 同样不能进依赖数组：它在本段之后才用 const 声明，渲染期求值 [loadFile]
+  // loadFile 不能进依赖数组：它在本段之后才用 const 声明，渲染期求值 [loadFile]
   // 会踩 TDZ（Cannot access 'loadFile' before initialization），整个「记忆与沉淀」
-  // 模块一挂载就抛错崩溃。改用 ref 取稳定引用，连接只在挂载/卸载时建立和释放。
+  // 模块一挂载就抛错崩溃。改用 ref 取稳定引用，连接只随工作区变化重建。
   const loadFileRef = useRef(loadFile);
   loadFileRef.current = loadFile;
   const memoryStateRef = useRef({ active: "", dirty: false });
@@ -69,11 +72,13 @@ export default function MemoryTab({ workspace = "", projectId = "" }) {
   useEffect(() => {
     const slot = acquireStream("memory-changes", { priority: 4, label: "记忆变更流" });
     if (!slot) return undefined;
-    const es = new EventSource(`/api/memory/stream?tab=${encodeURIComponent(getTabId())}`);
+    const es = new EventSource(`/api/memory/stream?tab=${encodeURIComponent(getTabId())}&workspace=${encodeURIComponent(workspace)}`);
     slot.attach(() => es.close());
     es.onmessage = (e) => {
       try {
         const data = JSON.parse(e.data);
+        // 多工作区时只处理当前工作区的事件（服务端已按目录监听，这里再兜一层）。
+        if (data.workspace && workspace && data.workspace !== workspace) return;
         setChanges((prev) => {
           const next = [data, ...prev.filter((c) => c.file !== data.file)].slice(0, 8);
           return next;
@@ -88,21 +93,19 @@ export default function MemoryTab({ workspace = "", projectId = "" }) {
       es.close();
       slot.release();
     };
-  }, []);
+  }, [workspace]);
 
   const saveFile = useCallback(async () => {
     if (!active || !dirty) return;
     setLoading(true);
     try {
-      await fetch(`/api/memory/${encodeURIComponent(active)}`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ content }),
-      });
+      await saveMemoryFile(active, content, workspace);
       setDirty(false);
-    } catch {}
+    } catch (error) {
+      setEntryMsg(`保存失败：${error.message}`);
+    }
     setLoading(false);
-  }, [active, content, dirty]);
+  }, [active, content, dirty, workspace]);
 
   // 自动保存防抖
   useEffect(() => {
@@ -115,10 +118,51 @@ export default function MemoryTab({ workspace = "", projectId = "" }) {
   const handleInit = async () => {
     setLoading(true);
     try {
-      const r = await fetch("/api/memory/init", { method: "POST" });
+      const r = await fetch("/api/memory/init", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ workspace }),
+      });
       const d = await r.json();
       if (d.files) setFiles(d.files);
-    } catch {}
+      await refresh();
+    } catch (error) { setEntryMsg(`初始化失败：${error.message}`); }
+    setLoading(false);
+  };
+
+  const handleMigrateLayout = async () => {
+    if (loading) return;
+    setLoading(true);
+    setEntryMsg("");
+    try {
+      const result = await migrateMemoryLayout(workspace);
+      setEntryMsg(`已迁移 ${result.migrated || 0} 条到分类文件${result.backup ? `；原文件备份：${result.backup}` : ""}`);
+      await refresh();
+    } catch (error) { setEntryMsg(`迁移失败：${error.message}`); }
+    setLoading(false);
+  };
+
+  const handleVerifyEntry = async (entry) => {
+    if (loading) return;
+    setLoading(true);
+    setEntryMsg("");
+    try {
+      await verifyMemoryEntry({ workspace, id: entry.id, file: entry.file });
+      await refresh();
+    } catch (error) { setEntryMsg(`复核失败：${error.message}`); }
+    setLoading(false);
+  };
+
+  const handleRevokeEntry = async (entry) => {
+    if (loading) return;
+    const ok = await askConfirm(`撤回这条记忆？\n\n${String(entry.content || "").slice(0, 120)}`);
+    if (!ok) return;
+    setLoading(true);
+    setEntryMsg("");
+    try {
+      await revokeMemoryEntry({ workspace, id: entry.id, file: entry.file, reason: "用户在记忆面板撤回" });
+      await refresh();
+    } catch (error) { setEntryMsg(`撤回失败：${error.message}`); }
     setLoading(false);
   };
 
@@ -131,7 +175,20 @@ export default function MemoryTab({ workspace = "", projectId = "" }) {
     setProposalLoading(true);
     setProposalMsg("");
     try {
-      await approveMemoryProposal(id);
+      // 2026-11-23：写冲突返回可重试语义，最多自动重试 2 次（退避 0.6s / 1.2s）。
+      for (let attempt = 0; ; attempt += 1) {
+        try {
+          await approveMemoryProposal(id);
+          break;
+        } catch (error) {
+          if (error?.code === "MEMORY_WRITE_CONFLICT" && attempt < 2) {
+            setProposalMsg(`文件正在被其他任务写入，${attempt === 0 ? "0.6" : "1.2"} 秒后自动重试…`);
+            await new Promise((resolve) => setTimeout(resolve, attempt === 0 ? 600 : 1200));
+            continue;
+          }
+          throw error;
+        }
+      }
       setSelectedProposals((prev) => prev.filter((item) => item !== id));
       refresh();
     } catch (error) { setProposalMsg(`批准失败：${error.message}`); }
@@ -220,16 +277,60 @@ export default function MemoryTab({ workspace = "", projectId = "" }) {
         </div>
       )}
 
+      {/* 记忆健康度：过期/未核验条目集中复核或撤回 */}
+      {health && (
+        <div className="memory-health">
+          <div className="memory-health-head">
+            <span>
+              <Icon name="info" size={12} /> 记忆健康度：{health.total} 条
+              {health.stale ? ` · ${health.stale} 条待复核` : " · 全部新鲜"}
+              {health.expired ? ` · ${health.expired} 条已到期` : ""}
+              {health.global ? ` · 全局 ${health.global} 条` : ""}
+            </span>
+            <button className="btn-xs" onClick={handleMigrateLayout} disabled={loading} title="把 MEMORY.md 旧条目迁到分类文件并保留索引">
+              整理旧布局
+            </button>
+          </div>
+          {entryMsg && <div className="memory-proposal-msg">{entryMsg}</div>}
+          {(health.entries || []).filter((entry) => entry.stale || entry.expired).slice(0, 8).map((entry) => (
+            <div className="memory-health-row" key={`${entry.file}:${entry.id}`}>
+              <div className="memory-health-copy">
+                <strong>{MEMORY_CATEGORY_LABELS[entry.category] || entry.category} · {entry.file}</strong>
+                <span>{entry.content}</span>
+                <small>
+                  {entry.expired ? "已到期" : "待复核"}
+                  {entry.lastVerified ? ` · 核验 ${entry.lastVerified}` : " · 未标注核验"}
+                  {entry.scope ? ` · 适用 ${entry.scope}` : ""}
+                </small>
+              </div>
+              <div className="memory-health-actions">
+                <button className="btn-xs" onClick={() => handleVerifyEntry(entry)} disabled={loading}>仍有效</button>
+                <button className="btn-xs" onClick={() => handleRevokeEntry(entry)} disabled={loading}>撤回</button>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+
       {/* 待沉淀卡片：长期记忆必须经过用户确认 */}
       <div className="memory-proposals">
           <div className="memory-proposals-head">
             <span><Icon name="bookmark" size={12} /> 记忆治理（{proposals.length}）</span>
+            <label className="memory-all-ws">
+              <input
+                type="checkbox"
+                checked={allWorkspaces}
+                onChange={(e) => { setAllWorkspaces(e.target.checked); setSelectedProposals([]); }}
+              />
+              全部工作区
+            </label>
             <select value={proposalStatus} onChange={(e) => { setProposalStatus(e.target.value); setSelectedProposals([]); }}>
               <option value="pending">待审核</option>
               <option value="all">全部历史</option>
               <option value="approved">已批准</option>
               <option value="rejected">已拒绝</option>
               <option value="merged">已合并</option>
+              <option value="expired">已过期</option>
             </select>
           </div>
           {selectedProposals.length >= 2 && <button className="btn-xs" onClick={handleMerge} disabled={proposalLoading}>合并所选（首条为主建议）</button>}

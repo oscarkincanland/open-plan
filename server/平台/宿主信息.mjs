@@ -53,6 +53,30 @@ export function ensureUserDataDir() {
 }
 
 /**
+ * 本机本地数据根（不随漫游同步）：外部二进制的 staging/临时目录用。
+ * Windows = %LOCALAPPDATA%/open-plan（或 OAW_LOCAL_DATA_DIR）；
+ * POSIX = $XDG_CACHE_HOME/open-plan 或 ~/.cache/open-plan。
+ */
+export function localDataDir() {
+  const explicit = String(process.env.OAW_LOCAL_DATA_DIR || "").trim();
+  if (explicit) return path.resolve(explicit);
+  if (process.platform === "win32") {
+    const base = process.env.LOCALAPPDATA
+      || path.join(process.env.USERPROFILE || process.env.HOME || ".", "AppData", "Local");
+    return path.join(base, "open-plan");
+  }
+  const cache = process.env.XDG_CACHE_HOME || path.join(process.env.HOME || ".", ".cache");
+  return path.join(cache, "open-plan");
+}
+
+/** 启动时确保本地数据根存在；失败返回原路径，由调用方探测可写性。 */
+export function ensureLocalDataDir() {
+  const dir = localDataDir();
+  try { fs.mkdirSync(dir, { recursive: true }); } catch {}
+  return dir;
+}
+
+/**
  * 运行时状态目录（`.oaw/`、`.sessions/`、`.规聚会话/`）的根。
  * web 端 = 仓库根（与历史一致）；桌面端 = 用户数据目录（程序目录只读）。
  */

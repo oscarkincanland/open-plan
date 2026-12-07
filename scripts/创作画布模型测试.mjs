@@ -27,8 +27,10 @@ import {
   readCanvas,
   readCanvasAsset,
   readCanvasVersion,
+  resolveCanvasAssetRange,
   restoreBoardHistory,
   restoreCanvasVersion,
+  slugifyTitle as cvsSlugify,
   updateCanvas,
   updatePages,
   writeBoard,
@@ -240,7 +242,7 @@ try {
   check("元素类型非法 / id 重复 / 类型白名单", () => {
     const good = { v: 1, w: 1280, h: 720, elements: [textElement()] };
     expectCode(() => writeBoard(workspace, "deck-a", "boards/bad.board.json", {
-      ...good, elements: [{ ...good.elements[0], type: "video" }],
+      ...good, elements: [{ ...good.elements[0], type: "audio" }],
     }), "CANVAS_INVALID");
     expectCode(() => writeBoard(workspace, "deck-a", "boards/bad.board.json", {
       ...good, elements: [textElement(), textElement()],
@@ -274,6 +276,49 @@ try {
       ...base, elements: [imageEl("../assets/map.png")],
     });
     assert.equal(ok.rev, 1);
+  });
+
+  check("video 元素：src 必填 + poster/fit/loop/muted/autoplay 校验", () => {
+    const base = { v: 1, w: 1280, h: 720, elements: [] };
+    const videoEl = (extra = {}) => ({ id: "video-1", type: "video", x: 0, y: 0, w: 640, h: 360, src: "../assets/demo.mp4", ...extra });
+    // 合法：全字段落盘
+    const ok = writeBoard(workspace, "deck-a", "boards/video.board.json", {
+      ...base, elements: [videoEl({ poster: "../assets/demo.jpg", fit: "cover", loop: true, muted: false, autoplay: true })],
+    });
+    assert.equal(ok.rev, 1);
+    const { board } = readBoard(workspace, "deck-a", "boards/video.board.json");
+    const el = board.elements[0];
+    assert.equal(el.type, "video");
+    assert.equal(el.src, "../assets/demo.mp4");
+    assert.equal(el.poster, "../assets/demo.jpg");
+    assert.equal(el.fit, "cover");
+    assert.equal(el.loop, true);
+    assert.equal(el.autoplay, true);
+    // 缺 src → 拒绝
+    expectCode(() => writeBoard(workspace, "deck-a", "boards/video.board.json", {
+      ...base, elements: [{ id: "video-2", type: "video", x: 0, y: 0, w: 100, h: 100 }],
+    }), "CANVAS_INVALID", "缺 src");
+    // 外链/绝对路径 src → 拒绝
+    for (const src of ["https://evil/x.mp4", "C:/tmp/x.mp4", "/abs/x.mp4"]) {
+      expectCode(() => writeBoard(workspace, "deck-a", "boards/video.board.json", {
+        ...base, elements: [videoEl({ src })],
+      }), "CANVAS_INVALID", `src=${src}`);
+    }
+    // poster 同路径规则（URL 拒绝）
+    expectCode(() => writeBoard(workspace, "deck-a", "boards/video.board.json", {
+      ...base, elements: [videoEl({ poster: "https://evil/cover.jpg" })],
+    }), "CANVAS_INVALID", "poster URL");
+    // fit 非法 → 拒绝；loop 非布尔 → 拒绝
+    expectCode(() => writeBoard(workspace, "deck-a", "boards/video.board.json", {
+      ...base, elements: [videoEl({ fit: "stretch" })],
+    }), "CANVAS_INVALID", "fit");
+    expectCode(() => writeBoard(workspace, "deck-a", "boards/video.board.json", {
+      ...base, elements: [videoEl({ loop: "yes" })],
+    }), "CANVAS_INVALID", "loop 非布尔");
+    // fit 缺省不落盘（与 image 一致），默认值由前端归一化承担（contain，见界面接线测试）
+    writeBoard(workspace, "deck-a", "boards/video.board.json", { ...base, elements: [videoEl()] });
+    const { board: again } = readBoard(workspace, "deck-a", "boards/video.board.json");
+    assert.equal(again.elements[0].fit, undefined);
   });
 
   check("SVG 块 markup 落盘即 sanitize（去 script/on*/foreignObject/外链）", () => {
@@ -523,6 +568,26 @@ try {
     expectCode(() => readCanvasAsset(workspace, "readasset", "assets/none.png"), "CANVAS_NOT_FOUND");
     fs.writeFileSync(path.join(designs, "readasset", "project", "assets", "bad.exe"), "MZ");
     expectCode(() => readCanvasAsset(workspace, "readasset", "assets/bad.exe"), "CANVAS_INVALID");
+    // 视频扩展名放行（mp4/webm/ogv）
+    const mp4File = path.join(designs, "readasset", "project", "assets", "clip.mp4");
+    fs.writeFileSync(mp4File, Buffer.from([0, 0, 0, 24, 102, 116, 121, 112]));
+    assert.equal(readCanvasAsset(workspace, "readasset", "assets/clip.mp4").mime, "video/mp4");
+    fs.writeFileSync(path.join(designs, "readasset", "project", "assets", "clip.webm"), Buffer.from([0x1a, 0x45, 0xdf, 0xa3]));
+    assert.equal(readCanvasAsset(workspace, "readasset", "assets/clip.webm").mime, "video/webm");
+    fs.writeFileSync(path.join(designs, "readasset", "project", "assets", "clip.ogv"), Buffer.from("OggS"));
+    assert.equal(readCanvasAsset(workspace, "readasset", "assets/clip.ogv").mime, "video/ogg");
+  });
+
+  check("resolveCanvasAssetRange：单区间/后缀区间/越界/非法语法", () => {
+    assert.deepEqual(resolveCanvasAssetRange(undefined, 1000), { status: 200 }, "无 Range → 200 全量");
+    assert.deepEqual(resolveCanvasAssetRange("bytes=0-", 1000), { status: 206, start: 0, end: 999 });
+    assert.deepEqual(resolveCanvasAssetRange("bytes=100-199", 1000), { status: 206, start: 100, end: 199 });
+    assert.deepEqual(resolveCanvasAssetRange("bytes=100-", 1000), { status: 206, start: 100, end: 999 });
+    assert.deepEqual(resolveCanvasAssetRange("bytes=-200", 1000), { status: 206, start: 800, end: 999 }, "后缀区间取末 N 字节");
+    assert.deepEqual(resolveCanvasAssetRange("bytes=900-9999", 1000), { status: 206, start: 900, end: 999 }, "终点越界钳到末字节");
+    assert.deepEqual(resolveCanvasAssetRange("bytes=1000-", 1000), { status: 416, size: 1000 }, "起点越界 → 416");
+    assert.deepEqual(resolveCanvasAssetRange("bytes=0-0", 0), { status: 200 }, "空文件 → 200 全量");
+    assert.deepEqual(resolveCanvasAssetRange("bytes=100-200,300-400", 1000), { status: 200 }, "多区间退化为 200 全量");
   });
 
   check("operations.jsonl 记录 create/save/import，含 actor/时间/摘要", () => {
@@ -622,6 +687,78 @@ try {
     assert.deepEqual(afterDelete.removedPages, [p1]);
     assert.equal(readCanvas(workspace, "page-canvas").boards.find((item) => item.path === board.boardPath).page, "p2");
     expectCode(() => updatePages(workspace, "page-canvas", { pages: [] }), "CANVAS_INVALID");
+  });
+
+  check("新板落位：layout 给 (0,0) 也不得压在已有板上（多板叠加回归）", () => {
+    createCanvas(workspace, { title: "叠加回归", slug: "overlap-canvas", kind: "board", template: "blank" });
+    const first = readCanvas(workspace, "overlap-canvas").boards[0];
+    assert.equal(first.x, 0);
+    assert.equal(first.y, 0);
+
+    // 事故形态：agent 缺省 layout 曾是 {x:0,y:0,w:1280,h:720}，两块板完全重合。
+    const second = createBoard(workspace, "overlap-canvas", {
+      title: "第二块板", layout: { x: 0, y: 0, w: 1280, h: 720 }, actor: "agent",
+    });
+    const boards = readCanvas(workspace, "overlap-canvas").boards;
+    const a = boards.find((item) => item.path === first.path);
+    const b = boards.find((item) => item.path === second.boardPath);
+    const overlaps = a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+    assert.equal(overlaps, false, "新板与首板不得重叠（曾出现两块 0,0,1280,720 完全重合）");
+    assert.equal(second.layoutMoved, true, "发生避让时 writeBoard 必须回报 layoutMoved");
+
+    // 不重叠的显式坐标必须原样保留（不能无脑下移）
+    const third = createBoard(workspace, "overlap-canvas", {
+      title: "第三块板", layout: { x: 2800, y: 0, w: 1280, h: 720 }, actor: "agent",
+    });
+    assert.equal(third.layoutMoved, false, "不重叠的显式坐标不得被改动");
+    assert.equal(readCanvas(workspace, "overlap-canvas").boards.find((item) => item.path === third.boardPath).x, 2800);
+  });
+
+  check("新板落位边界（对抗审查 M5）：未给 y 走最下方、负坐标合法、纵向到顶不静默重叠", () => {
+    createCanvas(workspace, { title: "落位边界", slug: "place-edge", kind: "board", template: "blank" });
+
+    // 1) 不传 layout：应落在一张空画布首板的下方而不是 (0,0)，且不算「被挪动」。
+    const auto = createBoard(workspace, "place-edge", { title: "自动落位", actor: "ui" });
+    assert.equal(auto.layoutMoved, false, "未给 y 属正常路径，不应回报 layoutMoved");
+    const autoBoard = readCanvas(workspace, "place-edge").boards.find((item) => item.path === auto.boardPath);
+    assert.ok(autoBoard.y > 0, `未给 y 时应排在已有板下方，实际 y=${autoBoard.y}`);
+
+    // 2) 负坐标必须原样保留（画布允许板放在原点左上方）。
+    const negative = createBoard(workspace, "place-edge", {
+      title: "负坐标", layout: { x: -3000, y: -2000, w: 1280, h: 720 }, actor: "agent",
+    });
+    assert.equal(negative.layoutMoved, false, "负坐标不与他人重叠时不得改动");
+    const negativeBoard = readCanvas(workspace, "place-edge").boards.find((item) => item.path === negative.boardPath);
+    assert.equal(negativeBoard.x, -3000);
+    assert.equal(negativeBoard.y, -2000);
+
+    // 3) 纵向已到坐标上限 + 与已有板重叠：必须报错，不得静默产出一块叠上去的板。
+    //    构造：把一块板放到 y 上限，再要求新板落在同一处（y 会被钳到上限，落位后必然重叠）。
+    const limitCanvas = "place-limit";
+    createCanvas(workspace, { title: "上限落位", slug: limitCanvas, kind: "board", template: "blank" });
+    const pinned = readCanvas(workspace, limitCanvas).boards[0];
+    updateCanvas(workspace, limitCanvas, {
+      boards: { [pinned.path]: { x: 0, y: 100000, w: 1280, h: 720 } },
+    });
+    expectCode(
+      () => createBoard(workspace, limitCanvas, { title: "顶到上限", layout: { x: 0, y: 100000, w: 1280, h: 720 } }),
+      "CANVAS_LIMIT",
+      "纵向无空间时必须显式报错",
+    );
+    // 报错后不得留下半块板（createBoard 失败即无新增）
+    assert.equal(readCanvas(workspace, limitCanvas).boards.length, 1, "落位失败不得留下新板");
+  });
+
+  check("slug 单一事实源：slugifyTitle 导出，且标题→slug 可被 createCanvas 复现", () => {
+    assert.equal(typeof cvsSlugify, "function", "slugifyTitle 必须导出，供 agent 工具复用");
+    for (const title of ["Q1 汇报_v2", "Open Plan（规聚）项目介绍", "规聚 10分钟汇报"]) {
+      const slug = cvsSlugify(title);
+      assert.ok(slug, `标题「${title}」应能推出 slug`);
+      const created = createCanvas(workspace, { title, kind: "board" });
+      assert.equal(created.slug, slug, `createCanvas 推导的 slug 必须与 slugifyTitle 一致（${title}）`);
+    }
+    // 不传 slug 时 createCanvas 也走同一条规则：同标题第二次必须判重而不是再建一张
+    expectCode(() => createCanvas(workspace, { title: "Q1 汇报_v2", kind: "board" }), "CANVAS_EXISTS");
   });
 
   check("画布级版本：同 runId 合并、diff、恢复、删除可回滚", () => {

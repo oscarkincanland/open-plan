@@ -10,8 +10,12 @@ import { getToolMetadata } from "./工具元数据.mjs";
 // 通配符匹配、最后匹配生效）。规则可持久化到 .oaw/permissions.json，
 // 用户在前端选择"总是允许"后会追加一条 allow 规则覆盖默认 ask。
 
-const PERMISSIONS_FILE = path.join(PROJECT_DIR, ".oaw", "permissions.json");
-const PENDING_APPROVALS_FILE = path.join(PROJECT_DIR, ".oaw", "pending-approvals.json");
+const PERMISSIONS_FILE = process.env.OAW_PERMISSIONS_FILE
+  ? path.resolve(process.env.OAW_PERMISSIONS_FILE)
+  : path.join(PROJECT_DIR, ".oaw", "permissions.json");
+const PENDING_APPROVALS_FILE = process.env.OAW_PENDING_APPROVALS_FILE
+  ? path.resolve(process.env.OAW_PENDING_APPROVALS_FILE)
+  : path.join(PROJECT_DIR, ".oaw", "pending-approvals.json");
 const APPROVAL_TIMEOUT_MS = 300000; // 5 分钟，超时视为拒绝（比 ask_user 更保守）
 
 export const APPROVAL_ACTIONS = Object.freeze(["allow", "ask", "deny"]);
@@ -90,6 +94,20 @@ const DEFAULT_RULES = [
   { tool: "canvas_delete", pattern: "*", action: "ask" },
   { tool: "canvas_import", pattern: "*", action: "ask" },
   { tool: "canvas_export", pattern: "*", action: "ask" },
+  // 图表工作台（2026-11-19，ADR 0041）：读写/改数据与 write 同类（默认 allow）；
+  // 删除（软删 .trash）与导出（交付产物）逐次确认，对齐 canvas_* 边界。
+  { tool: "chart_read", pattern: "*", action: "allow" },
+  { tool: "chart_write", pattern: "*", action: "allow" },
+  { tool: "chart_set_data", pattern: "*", action: "allow" },
+  { tool: "chart_delete", pattern: "*", action: "ask" },
+  { tool: "chart_export", pattern: "*", action: "ask" },
+  { tool: "board_read", pattern: "*", action: "allow" },
+  { tool: "board_write", pattern: "*", action: "allow" },
+  { tool: "board_delete", pattern: "*", action: "ask" },
+  { tool: "board_export", pattern: "*", action: "ask" },
+  { tool: "data_read", pattern: "*", action: "allow" },
+  { tool: "data_write", pattern: "*", action: "allow" },
+  { tool: "data_delete", pattern: "*", action: "ask" },
   // 地图图层按归属细分（最后匹配生效，故置于上面的 catch-all 之后）：
   //   shared/*    —— 共享数据集（高速公路、国省道等公共图层）只读，改样式需逐次授权，
   //                  不允许往里新增文件（避免污染所有人共用的数据）。
@@ -294,9 +312,25 @@ export function normalizeOwner(owner) {
  * `owner`（可选，Qoder P1-4）：这条交互由谁发起——`turn`（本轮）/ `subagent`（子代理）/
  * `session`（会话）。仅在传入且合法时进入 `tool_approval_request` 载荷。
  */
-export function requireToolApproval({ entry, tool, input, runId, threadId, workspace, emit, owner = null }) {
+/**
+ * 计算最终审批动作（2026-11-29）。
+ *
+ * `forcePrompt` 用于"read 路由下 agent 申请一次性写入权限"：即使审批模式是 auto，
+ * 也必须真的问用户一次；但用户此前点过"总是允许"产生的**显式 allow 规则**直接放行，
+ * 避免同一授权每轮重复弹窗。deny 永远不能被绕过。
+ */
+export function resolveApprovalAction(decision = {}, forcePrompt = false) {
+  if (decision.action === "deny") return "deny";
+  if (!forcePrompt) return decision.action;
+  if (decision.action === "allow" && decision.ruleSource === "user") return "allow";
+  return "ask";
+}
+
+export function requireToolApproval({ entry, tool, input, runId, threadId, workspace, emit, owner = null, forcePrompt = false }) {
+  // 2026-11-23-001：登记结算事件发射器，供 resolveToolApproval（无 emit 作用域）复用。
+  registerApprovalEmitter(emit);
   const decision = matchToolDecision(tool, input);
-  const action = decision.action;
+  const action = resolveApprovalAction(decision, forcePrompt);
   const audit = (payload) => {
     if (!RUNTIME_FLAGS.permissionAudit) return;
     // allow 默认不逐次记录（高频）；显式打开 permissionAuditAllow 才记。
@@ -332,6 +366,12 @@ export function requireToolApproval({ entry, tool, input, runId, threadId, works
     const timer = setTimeout(() => {
       pendingApprovals.delete(approvalId);
       updatePersistedApproval(approvalId, { status: "expired", decision: "expired" });
+      // 2026-11-23-001：超时原本**不发** tool_approval_resolved，前端拿不到结算信号，
+      // 审批卡因 block.decision 一直为空而永久停留在对话栏（用户：「卡片一直留着」）。
+      // 结算事件是前端收起卡片的唯一信号，超时与拒绝同属"已结算"，必须发。
+      try {
+        emit?.("tool_approval_resolved", { id: approvalId, tool, input: item.input, runId: item.runId, decision: "expired" });
+      } catch {}
       const error = new Error(`工具审批等待超过 ${Math.round(APPROVAL_TIMEOUT_MS / 60000)} 分钟未获批准，已取消本次操作`);
       error.code = "APPROVAL_TIMEOUT";
       error.ruleId = decision.ruleId;
@@ -382,9 +422,36 @@ export function requireToolApproval({ entry, tool, input, runId, threadId, works
   });
 }
 
-/** 前端提交审批决定。decision: allow（允许一次）/ always（总是允许）/ deny（拒绝）。 */
+/**
+ * 审批结算事件的兜底发射器（2026-11-23-001）。
+ *
+ * `requireToolApproval` 自带 `emit`，但 `resolveToolApproval` 是同步 HTTP 路由
+ * （`POST /api/agent/approval`）调用的，作用域里没有 emit。恢复/超时两条路径若不发
+ * `tool_approval_resolved`，前端审批卡永远收不到结算信号而卡在对话栏。
+ * 由第一个带 emit 的审批请求登记，后续结算复用（同一进程内事件总线一致）。
+ */
+let approvalEmitter = null;
+export function registerApprovalEmitter(emit) {
+  if (typeof emit === "function") approvalEmitter = emit;
+}
+
+/**
+ * 前端提交审批决定。decision: allow（允许一次）/ always（总是允许）/ deny（拒绝）。
+ *
+ * 返回三态（2026-11-23-002 v2，方案 docs/plans/2026-11-23-002）：
+ *   - { ok:true, via:"local" }            本进程持有 Promise，已真正唤醒 agent。
+ *   - { ok:true, via:"idempotent" }       该审批早已结算（重复点击），不改写终态。
+ *   - { ok:false, code:"APPROVAL_LOST" }  磁盘有 pending 但无人持有 Promise，
+ *                                         即「无法确认送达」——不假装成功。
+ *
+ * 为什么不假装成功：`pendingApprovals` 是进程内存 Map，持有进程若不是收到点击的
+ * 进程（多实例/中途重启），改 JSON + 发事件只会让前端收起卡片，而 agent 端的
+ * `await requireToolApproval(...)` 无从被唤醒，最终等满 APPROVAL_TIMEOUT 才失败。
+ * 用户看到「已批准」却没有任何执行，属于误导。
+ */
 export function resolveToolApproval(id, decision = "allow") {
-  const pending = pendingApprovals.get(String(id || ""));
+  const approvalId = String(id || "");
+  const pending = pendingApprovals.get(approvalId);
   const decisionNorm = String(decision || "allow").toLowerCase();
   const allow = decisionNorm === "allow" || decisionNorm === "always";
   if (decisionNorm === "always" && pending?.item) {
@@ -394,18 +461,38 @@ export function resolveToolApproval(id, decision = "allow") {
   }
   if (!pending) {
     const items = readPendingApprovals();
-    const item = items.find((x) => x.id === id && x.status === "pending");
-    if (item) {
-      item.status = allow ? "approved" : "rejected";
-      item.decision = allow ? "allow" : "deny";
-      item.resolvedAt = new Date().toISOString();
-      savePendingApprovals(items);
-      return { ok: true, recovered: true, id, decision: allow ? "allow" : "deny" };
+    const item = items.find((x) => x.id === approvalId);
+    // 幂等：已有终态就不再改写（并发点击/重复提交不得互相覆盖，PRD REQUIREMENTS.md:115）。
+    if (item && item.status !== "pending") {
+      try {
+        approvalEmitter?.("tool_approval_resolved", {
+          id: approvalId,
+          tool: item.tool,
+          input: item.input,
+          runId: item.runId || null,
+          decision: item.decision || (item.status === "approved" ? "allow" : "deny"),
+          idempotent: true,
+        });
+      } catch {}
+      return { ok: true, via: "idempotent", id: approvalId, decision: item.decision || null, status: item.status };
     }
-    return { ok: false, error: "approval not found or already resolved" };
+    if (item) {
+      // 磁盘仍是 pending，但本进程没有对应 Promise：无法确认谁在等待，也绝不代为宣布结果。
+      // 不改写 item.status —— 若持有实例仍在跑，它随时可能被真正唤醒（事件循环阻塞时
+      // 广播/判定都可能失真，误写 expired 会诱导用户重发而产生重复副作用）。
+      return {
+        ok: false,
+        code: "APPROVAL_LOST",
+        id: approvalId,
+        tool: item.tool,
+        runId: item.runId || null,
+        error: "approval_not_held_by_this_process",
+      };
+    }
+    return { ok: false, code: "APPROVAL_NOT_FOUND", id: approvalId, error: "approval not found" };
   }
   pending.resolve(allow ? "allow" : "deny");
-  return { ok: true, id, decision: allow ? "allow" : "deny", always: decisionNorm === "always" };
+  return { ok: true, via: "local", id: approvalId, decision: allow ? "allow" : "deny", always: decisionNorm === "always" };
 }
 
 export function listPendingApprovals() {

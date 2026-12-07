@@ -7,7 +7,7 @@
  *   2) 单一候选面板：`/ @ # &` 统一到 composerMenu/useComposerState，mentionState 独立弹层被短路；
  *   3) `#` 组技能来源改为 `/api/skills`（不再只读 project.settings.skills），首次打开带加载态；
  *   4) `/` 命令选中即执行（复用 send() 的命令分支），不再插入命令文本进消息流；
- *   5) 引用 chip 三态（已解析/待解析/缺失）+ 输入栏 chip 删除同步删除 textarea 标记 + 气泡 chip 替代原文；
+ *   5) 引用只在输入卡 token 行呈现一次；提及 chip 三态 + 删除同步；气泡 chip 替代原文；
  *   6) 键盘/IME：composition 期间不拦截、面板打开时 ↑↓/Tab/Enter/Esc 只作用于面板、Esc 只关一层；
  *   7) 失败兜底：未识别标记发送前提示（lintReferenceMarkers）；
  *   8) flag("composerUnified") 默认关，关闭时旧四触发器路径原样保留（基线行为）。
@@ -33,13 +33,14 @@ const STYLES = "client/src/styles.css";
 
 const chat = read(CHAT);
 const composer = read(COMPOSER);
+const planCommand = await importLocal("client/src/计划命令.js");
 const panel = read(PANEL);
 const state = read(STATE);
 const parser = read(PARSER);
 const styles = read(STYLES);
 
 const composerState = await importLocal(STATE);
-const { COMPOSER_GROUPS, detectComposerTrigger, applyComposerPick, resolveComposerKey, buildComposerItems } = composerState;
+const { COMPOSER_GROUPS, detectComposerTrigger, applyComposerPick, removeComposerTrigger, resolveComposerKey, buildComposerItems } = composerState;
 
 let failed = 0;
 const test = (name, fn) => {
@@ -128,15 +129,15 @@ test("插件仍用既有 MCP 列表，文件沿用 referenceFiles", () => {
 
 console.log("\n▶ `/` 命令选中即执行");
 
-test("动作组项标记 execute=command，选中后走 send() 命令分支", () => {
+test("动作组项标记 execute=command；无参数执行、带参数插入", () => {
   assert.match(state, /execute: "command"/, "命令项缺少 execute 标记");
   assert.match(chat, /item\.execute === "command"/, "选中处理未区分命令");
   assert.match(chat, /void send\(command\)/, "命令未复用 send() 既有命令分支");
-  assert.match(chat, /if \(\/\^\\\/goal\$\/i\.test\(command\)\)/, "/goal 参数按计划简化为插入文本");
+  assert.match(chat, /String\(item\.insert \|\| ""\)/, "带参数命令应插入文本而非直接执行");
   assert.match(panel, /Enter 执行/, "动作组提示应为“执行”");
 });
 
-test("命令不会插入消息流：选中不调用 applyComposerPick 插文本", () => {
+test("无参数命令选中即执行；带参数命令只插入，不写 item.insert", () => {
   const pickStart = chat.indexOf("const pickUnifiedComposerItem = (item) => {");
   const pickEnd = chat.indexOf("// chip 删除", pickStart);
   const block = chat.slice(pickStart, pickEnd);
@@ -146,14 +147,97 @@ test("命令不会插入消息流：选中不调用 applyComposerPick 插文本"
   assert.ok(!commandBranch.includes("applyComposerPick(value, menu, item.insert)"), "命令分支不得插入命令文本");
 });
 
-console.log("\n▶ 引用 chip 三态与双向同步");
+test("文件类引用选中只登记 token，不把 @文件[…] 写进正文；技能/插件/智能体仍插文本", () => {
+  const pickStart = chat.indexOf("const pickUnifiedComposerItem = (item) => {");
+  const pickEnd = chat.indexOf("// chip 删除", pickStart);
+  const block = chat.slice(pickStart, pickEnd);
+  const refStart = block.indexOf("const referencePickKinds");
+  const fallback = "updateInput((value) => applyComposerPick(value, menu, item.insert));";
+  const refEnd = block.indexOf(fallback, refStart);
+  assert.ok(refStart > 0 && refEnd > refStart, "找不到引用项分支");
+  const refBranch = block.slice(refStart, refEnd);
+  assert.match(refBranch, /removeComposerTrigger/, "引用项未清触发词");
+  assert.match(refBranch, /setReferences/, "引用项未登记 references");
+  assert.match(refBranch, /parseUnifiedReferenceMarkers\(item\.insert\)/, "引用项未解析标记");
+  assert.doesNotMatch(refBranch, /applyComposerPick\(value, menu, item\.insert\)/, "引用项不得把标记写进正文");
+  assert.ok(block.slice(refEnd).includes(fallback), "技能/插件/智能体应保留插文本回退");
+});
 
-test("输入栏 chip 三态 + 删除 chip 同步删除 textarea 标记", () => {
+console.log("\n▶ 引用单一呈现与 chip 三态");
+
+test("引用只在输入卡 token 行呈现一次，Composer 条只留 @智能体 提及", () => {
+  assert.match(chat, /const composerTokens = useMemo\(/, "缺少 composerTokens 归一");
+  assert.match(chat, /key: `reference:\$\{ref\.id\}`/, "引用未进入 token 行");
+  assert.match(composer, /const chips = agentMentions;/, "Composer 条仍在渲染 references");
+  assert.doesNotMatch(chat, /<Composer[\s\S]{0,500}references=\{references\}/, "Composer 仍接收 references");
+});
+
+test("提及 chip 三态 + 删除 chip 同步删除 textarea 标记", () => {
   assert.match(chat, /import \{[\s\S]{0,400}removeReferenceMarker[\s\S]{0,400}\} from "\.\.\/引用标记\.js"/, "未引入 removeReferenceMarker");
   assert.match(chat, /const removeUnifiedReference = \(ref\) => \{[\s\S]{0,300}setReferences\(\(previous\) => previous\.filter\(\(item\) => item\.id !== ref\.id\)\);[\s\S]{0,120}updateInput\(\(value\) => removeReferenceMarker\(value, ref\)\)/, "chip 删除未同步删文本");
   assert.match(chat, /onRemoveReference=\{removeUnifiedReference\}/, "Composer 未接删除回调");
   assert.match(composer, /onRemoveReference/, "chip 条缺少删除入口");
   assert.match(parser, /export function removeReferenceMarker/, "解析器缺少 removeReferenceMarker");
+});
+
+test("removeComposerTrigger 只删触发区间，保留 suffix", () => {
+  assert.equal(removeComposerTrigger("请对比 @文", { start: 4, query: "文" }), "请对比");
+  assert.equal(removeComposerTrigger("A @x B", { start: 2, query: "x" }), "A B");
+  assert.equal(removeComposerTrigger("无触发", null), "无触发");
+});
+
+test("/plan 命令解析与忙态/只读决策（纯函数）", () => {
+  assert.deepEqual(planCommand.parsePlanCommand("/plan"), { kind: "help" });
+  assert.deepEqual(planCommand.parsePlanCommand("  /plan 分析客流量  "), { kind: "task", task: "分析客流量" });
+  assert.deepEqual(planCommand.parsePlanCommand("/plan run"), { kind: "run" });
+  assert.deepEqual(planCommand.parsePlanCommand("/plan 执行"), { kind: "run" });
+  assert.deepEqual(planCommand.parsePlanCommand("/plan cancel"), { kind: "cancel" });
+  assert.deepEqual(planCommand.parsePlanCommand("/planning"), { kind: "none" });
+  assert.deepEqual(planCommand.parsePlanCommand("/team x"), { kind: "none" });
+  assert.equal(planCommand.decidePlanGenerate({ busy: true }).action, "busy");
+  assert.equal(planCommand.decidePlanGenerate({ busy: false }).action, "generate");
+  assert.equal(planCommand.decidePlanRun({ planPending: false }).action, "empty");
+  assert.equal(planCommand.decidePlanRun({ planPending: true, forcedMode: "chat" }).action, "readonly");
+  assert.equal(planCommand.decidePlanRun({ planPending: true, busy: true }).action, "busy");
+  const execute = planCommand.decidePlanRun({ planPending: true, busy: false, editMode: "chat" });
+  assert.equal(execute.action, "execute");
+  assert.equal(execute.nextMode, "agent");
+  assert.equal(execute.switchToWork, true);
+  const alreadyWork = planCommand.decidePlanRun({ planPending: true, busy: false, editMode: "agent" });
+  assert.equal(alreadyWork.action, "execute");
+  assert.equal(alreadyWork.switchToWork, false);
+  const forcedAgent = planCommand.decidePlanRun({ planPending: true, forcedMode: "agent", editMode: "chat" });
+  assert.equal(forcedAgent.action, "execute");
+  assert.equal(forcedAgent.switchToWork, false);
+});
+
+test("/plan Plan-first：只读 Chat + 计划条 + run/cancel", () => {
+  assert.match(chat, /insert: "\/plan "/, "命令面板缺少 /plan");
+  assert.match(chat, /planOnly \? "chat"/, "/plan 未强制 Chat 只读工具集");
+  assert.match(chat, /planRun \? normalizeUiMode\(forcedMode \|\| "agent"\)/, "/plan run 未强制 Work 执行");
+  assert.match(chat, /当前是只读检索对话，不能执行计划/, "/plan run 未拦截只读 forcedMode");
+  assert.match(chat, /当前任务未结束；等本轮结束后再生成计划/, "/plan 生成未拦截忙碌态（会落入普通队列）");
+  assert.match(chat, /planGeneratingRef\.current = true/, "计划轮未登记生成态");
+  assert.match(chat, /planGeneratingRef\.current = false[\s\S]{0,80}setPlanPending\(false\)/, "计划失败/中止未回收计划态");
+  assert.match(chat, /setPlanPending\(\["completed", "success"\]\.includes\(String\(finalStatus\)\.toLowerCase\(\)\)\)/, "计划成功终态未亮计划条");
+  assert.match(chat, /const sameThread = referencesThreadRef\.current === threadId;/g, "计划失败回调缺少会话守卫");
+  assert.ok((chat.match(/const sameThread = referencesThreadRef\.current === threadId;/g) || []).length >= 2, "计划失败/异常回调未同时加会话守卫");
+  assert.match(chat, /if \(planRun && sameThread\) setPlanPending\(true\)/, "切会话后迟到失败仍会恢复旧计划条");
+  assert.match(chat, /if \(planOnly && sameThread\) updateInput/, "切会话后迟到失败仍会回填旧 /plan 文本");
+  assert.match(chat, /计划还在生成或当前任务未结束/, "/plan run 未拦截忙碌态");
+  assert.match(chat, /disabled=\{planExecuteBlocked\}/, "计划执行按钮未在生成中/只读对话禁用");
+  assert.match(chat, /planExecuteBlocked = busy \|\| Boolean\(forcedMode/, "计划执行按钮禁用条件不完整");
+  assert.match(chat, /已切换到 Work，开始执行计划/, "/plan run 未自动切回 Work");
+  assert.match(chat, /\[计划模式：只读规划\]/, "缺少计划前缀");
+  assert.match(chat, /parsePlanCommand\(rawText\)/, "/plan 未接入命令解析纯函数");
+  assert.match(chat, /decidePlanRun\(\{/, "/plan run 未接入边界决策纯函数");
+  assert.match(chat, /decidePlanGenerate\(\{ busy \}\)/, "/plan 生成未接入忙态决策纯函数");
+  assert.match(chat, /setPlanPending\(true\)/, "计划轮未登记待执行状态");
+  assert.match(chat, /plan-mode-bar/, "缺少计划模式条");
+  assert.match(chat, /send\("\/plan run"\)/, "计划条缺少执行入口");
+  assert.match(chat, /send\("\/plan cancel"\)/, "计划条缺少取消入口");
+  assert.match(chat, /attachPrefix \+ planPrefix \+ expandedText/, "计划前缀未进入发给模型的文本");
+  assert.match(chat, /if \(previous === threadId\) return;\s*\n\s*\/\/ 计划只属于当前会话上下文[\s\S]{0,80}setPlanPending\(false\)/, "切会话未清除待执行计划");
 });
 
 test("chip 三态映射：已解析 / 待解析 / 缺失，状态不只靠颜色（附图标）", () => {

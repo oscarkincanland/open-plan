@@ -9,7 +9,7 @@ import { officeCliPolicy, isMutatingOfficecli, officecliCommand } from "./Office
 const OFFICE_BINARY = /\.(?:docx|pptx)$/i;
 const SCRIPT_FILE = /\.(?:mjs|cjs|js|py)$/i;
 
-export { isMutatingOfficecli } from "./OfficeCLI调用规约.mjs";
+export { isMutatingOfficecli, isContentWriteOfficecli } from "./OfficeCLI调用规约.mjs";
 
 /** bash 只读命令白名单（逐段判定，见 bashSegmentIsReadonly）。 */
 const READONLY_BASH_COMMANDS = new Set([
@@ -249,7 +249,7 @@ function isWriteTool(tool, input = {}) {
  * @returns {{blocked:boolean, code?:string, reason?:string, suggestion?:string, sanitizedInput?:object}}
  */
 export function classifyToolCall({ tool = "", input = {}, context = {} } = {}) {
-  const { route, officeFormat, pipelineProduced = false, clarificationPending = null, mode = "agent", manualAllowed = false } = context;
+  const { route, officeFormat, pipelineProduced = false, clarificationPending = null, mode = "agent", manualAllowed = false, writeUnlock = false } = context;
 
   // Office CLI 的判定不再依赖 officeFormat 开关：read 路由必须只读，edit 路由放行，
   // template/generate 才受澄清与流水线约束。这样“开关关闭”不会变成写入后门。
@@ -264,6 +264,8 @@ export function classifyToolCall({ tool = "", input = {}, context = {} } = {}) {
       pipelineProduced,
       clarificationPending,
       manualAllowed,
+      // 2026-11-29（B）：用户在 read 路由下显式授予的本轮写入权限（一次性审批）。
+      writeUnlock,
     });
     if (!policy.allowed) return block(policy.code, policy.reason, policy.suggestion);
     return allow();

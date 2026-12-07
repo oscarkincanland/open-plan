@@ -109,7 +109,7 @@ export default function GoalBar({ goal, busy = false, openDetailsSignal = 0, onA
         <span className="chat-goal-text" title={goal.text}>{goal.text}</span>
       )}
       <span className="chat-goal-stats" title="轮次 / Token / 活跃时长">
-        {Number(goal.turns) || 0} 轮 · {formatTokens(goal.usedTokens)}{goal.budgetTokens > 0 ? ` / ${formatTokens(goal.budgetTokens)}` : ""} · {formatDuration(goal.activeMs)}
+        {Number(goal.turns) || 0} 轮 · {formatTokens(goal.usedTokens)}{goal.budgetTokens > 0 ? ` / ${formatTokens(goal.budgetTokens)}` : ""} · {formatDuration(goal.activeMs)}{goal.autoAdvance ? " · 自动推进" : ""}
       </span>
       <div className="chat-goal-actions">
         {editing ? (
@@ -154,6 +154,7 @@ export default function GoalBar({ goal, busy = false, openDetailsSignal = 0, onA
           <div className="chat-goal-detail-row"><span>轮次</span><b>{Number(goal.turns) || 0}{goal.maxTurns > 0 ? ` / ${goal.maxTurns}` : ""}</b></div>
           <div className="chat-goal-detail-row"><span>Token</span><b>{formatTokens(goal.usedTokens)}{goal.budgetTokens > 0 ? ` / ${formatTokens(goal.budgetTokens)}` : ""}</b></div>
           <div className="chat-goal-detail-row"><span>活跃时长</span><b>{formatDuration(goal.activeMs)}</b></div>
+          <div className="chat-goal-detail-row"><span>自动推进</span><b>{goal.autoAdvance ? `开（上限 ${Number(goal.maxRounds) || 0} 轮）` : "关"}</b></div>
           <label className="chat-goal-detail-field">
             <span>Token 预算（0 = 不限制）</span>
             <input type="number" min="0" step="1000" value={budgetDraft} onChange={(event) => setBudgetDraft(event.target.value)} />

@@ -6,6 +6,7 @@ import { PROJECT_DIR } from "./workspace.mjs";
 import { loadNetworkSettings } from "./Pi配置管理.mjs";
 import { RUNTIME_FLAGS } from "./运行开关.mjs";
 import { currentBrowserDriver, getEmbeddedBrowserHost } from "./平台/浏览器驱动.mjs";
+import { redactApiToken } from "./导出鉴权.mjs";
 
 /**
  * 内置浏览器：Agent 可直接操作的可视化浏览器。
@@ -504,6 +505,34 @@ class CdpConnection {
     });
   }
 
+  /**
+   * 浏览器级发送（不包 Target.sendMessageToTarget）：用于 attach 前安装
+   * Target.setDiscoverTargets / 需要浏览器域命令的场景。返回同样走 pending 映射。
+   */
+  sendBrowser(method, params = {}, timeoutMs = 15000) {
+    if (this.closed) return Promise.reject(new Error("浏览器连接已关闭"));
+    const id = this.nextId++;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        if (this.pending.has(id)) {
+          this.pending.delete(id);
+          reject(new Error(`CDP 命令超时：${method}`));
+        }
+      }, timeoutMs);
+      this.pending.set(id, {
+        resolve: (value) => { clearTimeout(timer); resolve(value); },
+        reject: (error) => { clearTimeout(timer); reject(error); },
+      });
+      try {
+        this.ws.send(JSON.stringify({ id, method, params }));
+      } catch (error) {
+        this.pending.delete(id);
+        clearTimeout(timer);
+        reject(error);
+      }
+    });
+  }
+
   on(method, handler) {
     if (!this.listeners.has(method)) this.listeners.set(method, new Set());
     this.listeners.get(method).add(handler);
@@ -654,6 +683,10 @@ class BrowserSession {
     this.activeTargetId = null;
     this.tabs = [];
     this.tabsTimer = null;
+    // B2（2026-11-29 P0）：target watcher 记录弹窗归属（targetId → openerId）。
+    // 只从 Target.targetCreated 取；CDP 不可用时不显示归属，标签仍由轮询发现。
+    this.targetWatcher = false;
+    this.targetOpeners = new Map();
     // 面板“操作记录”：只存数据，不做摘要。明细 20 条 + 站点聚合 50 个。
     this.actionLog = [];
     this.actionTotal = 0;
@@ -847,13 +880,18 @@ class BrowserSession {
     throw error;
   }
 
-  /** 列出所有页面标签（id/标题/URL/是否激活）。 */
+  /** 列出所有页面标签（id/标题/URL/是否激活）。按 targetId 去重，避免弹窗被发现两次。 */
   async fetchTargets() {
     if (!this.port) return [];
     try {
       const response = await fetch(`http://127.0.0.1:${this.port}/json/list`, { signal: AbortSignal.timeout(2500) });
       const list = await response.json();
-      return list.filter((item) => item.type === "page") || [];
+      const seen = new Set();
+      return (Array.isArray(list) ? list : []).filter((item) => {
+        if (item?.type !== "page" || !item?.id || seen.has(item.id)) return false;
+        seen.add(item.id);
+        return true;
+      });
     } catch {
       return [];
     }
@@ -867,6 +905,8 @@ class BrowserSession {
       title: String(item.title || "").trim() || String(item.url || "").replace(/^https?:\/\//, "").slice(0, 40) || "新标签页",
       url: item.url || "",
       active: item.id === this.activeTargetId,
+      // 有 opener 归属的页面通常是 window.open / target=_blank 新建；仅作展示提示。
+      openerId: this.targetOpeners.get(item.id) || "",
     }));
     const fingerprint = JSON.stringify(tabs);
     if (fingerprint !== this.lastTabsFingerprint) {
@@ -1014,7 +1054,8 @@ class BrowserSession {
   stateView() {
     return {
       active: this.state.active,
-      url: this.state.url,
+      // 导出视图 URL 可能带 OAW_API_TOKEN；状态对外只给脱敏地址，内部 state.url 仍保留原值供导航判断。
+      url: redactApiToken(this.state.url),
       title: this.state.title,
       loading: this.state.loading,
       // T5：长等待细分阶段（navigating | settling | waiting-condition），前端显示“在等什么”
@@ -1025,7 +1066,7 @@ class BrowserSession {
       navigation: this.state.navigation || null,
       hasFrame: Boolean(this.frame),
       // 面板“操作记录”（无摘要）：最近 20 步 + 站点聚合 + 总步数徽标
-      actions: this.actionLog || [],
+      actions: (this.actionLog || []).map((item) => ({ ...item, url: redactApiToken(item?.url) })),
       actionTotal: this.actionTotal || 0,
       actionSites: this.actionSites || [],
       // 接管仲裁状态：前端据此显示“你在操作/等待交还”，而不是本地布尔值
@@ -1058,7 +1099,10 @@ class BrowserSession {
    * 复活面板已存在但此前从未收到事件的 agent-action 渲染路径（内置浏览器面板.jsx agentAction）。
    */
   emitAgentAction(action) {
-    broadcast(this.key, "agent-action", { ...action, at: Date.now() });
+    const safe = action && typeof action === "object" && action.url
+      ? { ...action, url: redactApiToken(action.url) }
+      : action;
+    broadcast(this.key, "agent-action", { ...safe, at: Date.now() });
   }
 
   /** 探活：复用外部实例时没有 exit 事件可依赖，必须主动确认 CDP 连接仍可用。 */
@@ -1263,6 +1307,31 @@ class BrowserSession {
     }
   }
 
+  /**
+   * B2：安装 browser 级 target watcher（attach 前调用）。
+   * 新窗口 / target=_blank 由 Target.targetCreated 发现，并保留 openerId；
+   * setDiscoverTargets 失败时退回现有 /json/list 轮询（只保证标签出现，不保证归属）。
+   */
+  installTargetWatcher() {
+    if (this.targetWatcher || !this.cdp) return;
+    this.targetWatcher = true;
+    this.cdp.on("Target.targetCreated", (params) => {
+      const info = params?.targetInfo || {};
+      if (info.type !== "page" || !info.targetId) return;
+      if (info.openerId) this.targetOpeners.set(info.targetId, String(info.openerId));
+      this.scheduleTabsRefresh(120);
+    });
+    this.cdp.on("Target.targetDestroyed", (params) => {
+      if (params?.targetId) this.targetOpeners.delete(String(params.targetId));
+      this.scheduleTabsRefresh(120);
+    });
+    this.cdp.on("Target.targetInfoChanged", () => this.scheduleTabsRefresh(400));
+    this.cdp.sendBrowser("Target.setDiscoverTargets", { discover: true }, 1500).catch(() => {
+      // 浏览器级命令不可用：保留轮询兜底，不阻断页面操作。
+      this.targetWatcher = false;
+    });
+  }
+
   async connectToTarget(target) {
     // 新版 Chromium 的页面级 websocket 在部分 Windows 环境中能握手但不返回
     // Page.enable 响应。使用浏览器级 websocket + flatten attach 是 DevTools
@@ -1276,6 +1345,8 @@ class BrowserSession {
     if (!browserWs) throw new Error("浏览器 CDP 端点缺少浏览器级 websocket");
     this.cdp = new CdpConnection(browserWs);
     await this.cdp.ready;
+    this.targetWatcher = false;
+    this.installTargetWatcher();
     const attached = await this.cdp.send("Target.attachToTarget", { targetId: target.id, flatten: false });
     if (!attached?.sessionId) throw new Error("浏览器 CDP 未能 attach 当前标签页");
     this.cdp.sessionId = attached.sessionId;
@@ -1463,6 +1534,9 @@ class BrowserSession {
     // 交互场景的稳定窗给短一些：多数点击只是局部刷新，不值得等满默认窗口。
     await this.waitForLoad(8000, { previousOrigin, settleMs: 1200, sameDocumentGraceMs: 800 }).catch(() => {});
     await this.refreshTitle().catch(() => {});
+    // B2 兜底：点击可能触发 window.open / target=_blank；即使 target watcher 不可用，
+    // 也在这里安排一次标签刷新，保证新标签最终出现在标签栏。
+    this.scheduleTabsRefresh(400);
     this.emitState();
     return { clicked: safe, text: box.text, url: this.state.url };
   }

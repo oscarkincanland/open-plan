@@ -12,10 +12,16 @@
 
 import { hostBridge } from "./宿主.js";
 
-/** 是否内嵌视图模式（桌面宿主且 preload 暴露了 browser 通道）。 */
+/**
+ * 是否内嵌视图模式（桌面宿主且 preload 暴露了 browser 通道）。
+ *
+ * 2026-11-24 测试版回退：Proma 壳的 WebContentsView 桥在 attach 后
+ * `Page.enable` 会超时（原生视图不渲染），先强制走 CDP 帧流；
+ * 帧流与 web 形态同一条链路，浏览器工具与面板均可正常显示。
+ * 原生视图的 CDP 桥修好后再恢复 `Boolean(bridge?.isDesktop && bridge?.browser)`。
+ */
 export function 是内嵌浏览器视图() {
-  const bridge = hostBridge();
-  return Boolean(bridge?.isDesktop && bridge?.browser);
+  return false;
 }
 
 /** 会话键：与 server/内置浏览器.mjs 的 browserSessionKey 保持一致（client::thread）。 */

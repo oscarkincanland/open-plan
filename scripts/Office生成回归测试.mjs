@@ -11,7 +11,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import JSZip from "jszip";
-import { buildDocxFromBlocks, needsCli, runNativeOfficeCommand } from "../server/文档引擎.mjs";
+import { buildDocxFromBlocks, needsCli, runNativeOfficeCommand, markdownToBlocks } from "../server/文档引擎.mjs";
 import { runDocxQa } from "../server/office规范/验收规则.mjs";
 import { runEditorialPipeline } from "../server/编辑流水线.mjs";
 import { buildBatchArgs, buildScreenshotArgs } from "../server/office.mjs";
@@ -187,6 +187,81 @@ await test("sourceMarkdown 直通同时支持 docx 与 pptx（一次成稿默认
   assert.equal(result.source, "markdown");
   assert.ok(result.deliverable && result.deliverable.endsWith(".pptx"));
   assert.ok(fs.existsSync(path.join(workspace, result.deliverable)), "pptx 产物应存在");
+});
+
+console.log("\n▶ 三级标题与目录域（2026-11-29）");
+
+await test("整行加粗 / 纯编号行识别为三级标题（H4）", () => {
+  const md = [
+    "# 标题",
+    "## 1　背景理解（62 页）",
+    "### 1.1　政策背景（12 页）",
+    "**1.1.1　国家体系（4 页）**",
+    "1.1.2　浙江省任务（4 页）",
+    "这是正文，句中提到 1.1.1 但不是标题。",
+    "2024.12.31 数据更新说明",
+    "**整行加粗的说明句**",
+    "#### 1.1.3　四级写法",
+  ].join("\n\n");
+  const blocks = markdownToBlocks(md);
+  const levelOf = (prefix) => blocks.find((b) => String(b.text).startsWith(prefix))?.level;
+  assert.equal(levelOf("# 标题"), undefined, "标题文本不含井号");
+  assert.equal(blocks[0].level, 1);
+  assert.equal(levelOf("1　背景理解"), 2);
+  assert.equal(levelOf("1.1　政策背景"), 3);
+  assert.equal(levelOf("1.1.1　国家体系"), 4, "整行加粗的三级编号应为 H4");
+  assert.equal(levelOf("1.1.2　浙江省任务"), 4, "纯编号行也应为 H4");
+  assert.equal(levelOf("1.1.3　四级写法"), 4, "#### 应映射到 H4");
+  const prose = blocks.find((b) => b.text.includes("句中提到"));
+  assert.equal(prose.type, "paragraph", "句中编号不得误判为标题");
+  assert.equal(levelOf("2024.12.31"), undefined, "日期不得误判为标题");
+  const boldLine = blocks.find((b) => b.text.startsWith("整行加粗的说明句"));
+  assert.equal(boldLine.type, "paragraph");
+  assert.equal(boldLine.bold, true, "非编号的整行加粗应保留加粗");
+});
+
+await test("生成的 docx：H4 存在且加粗，各级标题字号分档", async () => {
+  const file = path.join(tmp, "levels.docx");
+  const md = ["# 标题", "## 1　背景", "### 1.1　政策", "1.1.1　国家体系", "1.1.2　省级任务"].join("\n\n");
+  await buildDocxFromBlocks(file, markdownToBlocks(md), { scene: "report" });
+  const xml = await readXml(file);
+  const paras = xml.split(/<w:p(?:\s[^>]*)?>/).slice(1).map((p) => ({
+    style: (p.match(/<w:pStyle w:val="([^"]+)"/) || [])[1] || "",
+    text: [...p.matchAll(/<w:t[^>]*>([\s\S]*?)<\/w:t>/g)].map((m) => m[1]).join(""),
+    bold: /<w:b\s*\/>|<w:b w:val="(1|true)"/.test(p),
+    size: (p.match(/<w:sz w:val="(\d+)"/) || [])[1],
+  }));
+  const h4 = paras.filter((p) => p.style === "Heading4");
+  assert.equal(h4.length, 2, `应有 2 个 Heading4，实际 ${h4.length}`);
+  assert.ok(h4.every((p) => p.bold), "H4 必须整行加粗");
+  const h1 = paras.find((p) => p.style === "Heading1");
+  const h2 = paras.find((p) => p.style === "Heading2");
+  const h3 = paras.find((p) => p.style === "Heading3");
+  assert.ok(h1 && h2 && h3, "H1/H2/H3 应存在");
+  // report 场景是 h1 16pt / h2 14pt / h3 14pt；此前一律取 h1 字号，H3 也会是 16pt。
+  assert.notEqual(h1.size, h3.size, "H1 与 H3 字号必须有区分（此前 1.1/1.1.1 全是 H1 字号）");
+});
+
+await test("updateFields 位于 schema 合法位置（compat 之前）", async () => {
+  const file = path.join(tmp, "settings-order.docx");
+  await buildDocxFromBlocks(file, blocks, { scene: "report", toc: true });
+  const settings = await readXml(file, "word/settings.xml");
+  const at = settings.indexOf("<w:updateFields");
+  assert.ok(at > 0, "必须写入 updateFields");
+  for (const tag of ["<w:compat", "<w:rsids", "<w:decimalSymbol"]) {
+    const index = settings.indexOf(tag);
+    if (index >= 0) assert.ok(at < index, `updateFields 必须排在 ${tag} 之前（否则 OfficeCLI schema 校验失败）`);
+  }
+});
+
+await test("流水线阶段检查写明模板使用情况", async () => {
+  const workspace = fs.mkdtempSync(path.join(tmp, "tpl-"));
+  const md = "# 报告\n\n## 章节\n\n正文内容，长度足够用于首行缩进检查。";
+  const result = await runEditorialPipeline({ format: "docx", goal: "写报告", workspace, sourceMarkdown: md, scene: "report", modelReview: false, runModelTask: async () => { throw new Error("no model"); } });
+  const formatter = (result.stages || []).find((stage) => stage.stage === "formatter");
+  assert.ok(formatter, "缺少 formatter 阶段");
+  const checks = (formatter.checks || []).join("；");
+  assert.match(checks, /模板：/, "阶段检查必须说明模板使用情况");
 });
 
 try { fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch {}

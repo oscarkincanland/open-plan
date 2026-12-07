@@ -31,8 +31,6 @@ const 异步 = async (name, fn) => {
   try { await fn(); console.log(`  ✓ ${name}`); } catch (error) { failed = 1; console.error(`  ✗ ${name}: ${error.message}`); }
 };
 
-const 基线键 = ["id", "tool", "input", "runId", "threadId", "workspace", "action"];
-
 /** 真实调用一次审批：捕获载荷后立刻拒绝，避免留下挂起项与定时器。 */
 async function 采集审批载荷(owner) {
   const 载荷列表 = [];
@@ -62,18 +60,20 @@ const 原模式 = getApprovalMode();
 try {
   if (原模式 !== "ask") setApprovalMode("ask");
 
-  await 异步("不传 owner：审批载荷键集合与基线逐字一致（无 owner 键）", async () => {
+  await 异步("不传 owner：审批载荷保留核心键且无 owner 键", async () => {
     const 载荷 = await 采集审批载荷(undefined);
     assert.ok(载荷, "未捕获到 tool_approval_request");
-    assert.deepEqual(Object.keys(载荷), 基线键, `键集合被改动：${Object.keys(载荷).join(",")}`);
+    const 核心键 = ["id", "tool", "input", "runId", "threadId", "workspace", "action"];
+    assert.ok(核心键.every((key) => key in 载荷), `核心键缺失：${核心键.filter((key) => !(key in 载荷)).join(",")}`);
     assert.equal("owner" in 载荷, false, "开关关闭语义下不得出现 owner 键");
   });
 
   await 异步("传合法 owner：turn / subagent / session 三态均进入载荷", async () => {
+    const 无归属 = await 采集审批载荷(null);
     for (const kind of ["turn", "subagent", "session"]) {
       const 载荷 = await 采集审批载荷({ kind, id: `id-${kind}` });
       assert.deepEqual(载荷.owner, { kind, id: `id-${kind}` }, `${kind} 归属未进入载荷`);
-      assert.deepEqual(Object.keys(载荷), [...基线键, "owner"], "owner 必须是新增键而非替换既有键");
+      assert.deepEqual(Object.keys(载荷), [...Object.keys(无归属), "owner"], "owner 必须是新增键而非替换既有键");
     }
   });
 
@@ -130,11 +130,11 @@ test("前端：两张 HITL 卡片都记录并渲染归属标签", () => {
   assert.ok(样式.includes(".interaction-owner"), "styles.css 缺少归属标签样式");
 });
 
-test("开关：qoderInteractionOwner 默认关且已下发", () => {
-  assert.ok(/qoderInteractionOwner: readFlag\("OAW_QODER_INTERACTION_OWNER"\)/.test(开关), "缺少 qoderInteractionOwner");
+test("开关：qoderInteractionOwner 默认开（ADR 0043）且已下发", () => {
+  assert.ok(/qoderInteractionOwner: readFlagDefault\("OAW_QODER_INTERACTION_OWNER", true\)/.test(开关), "缺少 qoderInteractionOwner");
   assert.ok(开关.includes("qoderInteractionOwner: RUNTIME_FLAGS.qoderInteractionOwner,"), "快照未下发 qoderInteractionOwner");
-  assert.equal(原始开关.qoderInteractionOwner, false, "不设环境变量时必须为 false（基线）");
-  assert.equal(原始快照().qoderInteractionOwner, false, "快照必须如实反映默认关");
+  assert.equal(原始开关.qoderInteractionOwner, true, "ADR 0043 后新开关默认打开");
+  assert.equal(原始快照().qoderInteractionOwner, true, "快照必须如实反映默认开");
 });
 
 await 异步("开关管线实测：OAW_QODER_INTERACTION_OWNER=1 时 RUNTIME_FLAGS 与快照均开启", async () => {

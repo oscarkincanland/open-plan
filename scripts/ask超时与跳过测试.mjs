@@ -34,8 +34,8 @@ const test = (name, fn) => {
   }
 };
 
-test("服务端等待窗口默认 30 分钟且可配置", () => {
-  assert.match(agent, /process\.env\.OAW_ASK_TIMEOUT_MS \|\| "1800000"/, "默认应为 1800000ms");
+test("服务端等待窗口默认 24 小时且可配置", () => {
+  assert.match(agent, /process\.env\.OAW_ASK_TIMEOUT_MS \|\| "86400000"/, "默认应为 8640000ms（24 小时，2026-11-23 用户拍板一直等待）");
   assert.match(agent, /export const ASK_TIMEOUT_MS = Math\.max\(60_000/, "最低 60 秒并允许覆盖");
 });
 
@@ -67,7 +67,7 @@ test("已回答/已超时收成一行回执", () => {
   assert.match(chat, /if \(block\.answer \|\| expired\)/, "缺少回执分支");
   assert.match(chat, /className=\{`ask-receipt \$\{/, "缺少 ask-receipt 样式类");
   assert.match(chat, /已超时，Agent 已按假设继续/, "缺少超时回执文案");
-  assert.match(chat, /const ASK_TIMEOUT_FALLBACK_MS = 30 \* 60 \* 1000/, "前端兜底窗口应为 30 分钟");
+  assert.match(chat, /const ASK_TIMEOUT_FALLBACK_MS = 24 \* 60 \* 60 \* 1000/, "前端兜底窗口应为 24 小时（与服务端对齐）");
 });
 
 test("样式包含回执与跳过按钮", () => {
@@ -86,8 +86,8 @@ test("ask_user 支持 intent 与 assumption", () => {
 
 test("澄清类短超时按假设继续，确认类不自动继续", () => {
   const runFlags = read("server/运行开关.mjs");
-  assert.match(runFlags, /askAssumption: readFlag\("OAW_ASK_ASSUMPTION"\)/, "缺少 askAssumption 开关");
-  assert.match(runFlags, /askAssumeTimeoutMs: readPositiveInt\("OAW_ASK_ASSUME_TIMEOUT_MS", 90_000\)/, "默认 90 秒");
+  assert.match(runFlags, /askAssumption: readFlagDefault\("OAW_ASK_ASSUMPTION", true\)/, "缺少 askAssumption 开关");
+  assert.match(runFlags, /askAssumeTimeoutMs: readPositiveInt\("OAW_ASK_ASSUME_TIMEOUT_MS", 86_400_000\)/, "默认 24 小时（一直等待，24h 兜底防死锁）");
   assert.match(agent, /const assumeEnabled = RUNTIME_FLAGS\.askAssumption && intent !== "confirm"/, "confirm 不应走假设继续");
   assert.match(agent, /已按假设继续：\$\{assumption\}/, "超时工具结果应写明假设");
   assert.match(agent, /resolvePendingAsk\(clientId, null, "assumed"\)/, "应记录 assumed 状态");

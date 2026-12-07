@@ -207,8 +207,12 @@ test("模型隔离：会话上报的模型不写全局偏好、不回推 onModel
   const connected = chat.slice(start, nextCase > start ? nextCase : start + 1200);
   assert.match(connected, /applyModelForSession\(data\.model\)/);
   assert.doesNotMatch(connected, /onModelChange\?\.\(data\.model\)/);
-  assert.match(chat, /const lastSelectedModelRef = useRef\(selectedModel\);/);
-  assert.match(chat, /if \(selectedModel === previous\) return;/);
+  // 2026-11-10-005 模型切换修复：旧回切 effect（lastSelectedModelRef + selectedModel 比对）已删除，
+  // 隔离语义改由「applyModelForSession 只写会话缓存、不写全局偏好」承担。
+  assert.doesNotMatch(chat, /lastSelectedModelRef/);
+  const sessionApply = chat.slice(chat.indexOf("function applyModelForSession"), chat.indexOf("const changeModel = async"));
+  assert.match(sessionApply, /writeThreadModel\(threadId, id\)/);
+  assert.doesNotMatch(sessionApply, /MODEL_KEY/);
 });
 
 console.log("▶ 推理档位");

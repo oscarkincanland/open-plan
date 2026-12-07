@@ -4,6 +4,7 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { validateArtifactFile } from "./产物验证.mjs";
 import { checkOfficecli, runOfficecli } from "./office.mjs";
+import { createArtifactSnapshot } from "./office规范/产物快照.mjs";
 
 const OFFICE_EXTENSIONS = new Set(["docx", "xlsx", "pptx"]);
 const IMAGE_EXTENSIONS = new Set(["png", "jpg", "jpeg", "webp"]);
@@ -171,6 +172,30 @@ export async function evaluateArtifactFile(file, { root = path.dirname(file), re
 
   if (OFFICE_EXTENSIONS.has(ext)) {
     const cli = officecli || await checkOfficecli();
+    // 2026-11-29：OfficeCLI 一律读**快照副本**。原件很可能正被 Word/WPS 打开（独占句柄），
+    // 实测四项检查全部 io_error，整份产物被迫降级 manual_review；读共享下复制是可行的。
+    let snapshot = null;
+    try { snapshot = createArtifactSnapshot(file); } catch { snapshot = null; }
+    if (!snapshot) {
+      const busy = `产物正被其他程序占用（请关闭 Word/WPS 后重试）：${path.basename(file)}`;
+      return {
+        path: rel,
+        format: ext,
+        status: "manual_review",
+        readyToPublish: false,
+        checks: {
+          structure: group("manual_review", [check("container", "passed", base.message || "文件容器可读取"), check("officecli", "manual_review", busy)]),
+          content: group("manual_review", [check("officecli", "manual_review", busy)]),
+          visual: group("manual_review", [check("render", "manual_review", busy)]),
+          manual: group("pending", [check("manual-confirmation", "pending", "产物被占用，无法自动验收")]),
+        },
+        summary: busy,
+        checkedAt,
+        verifier: "server+officecli",
+        rules: safe,
+      };
+    }
+    const cliFile = snapshot.path;
     const structureChecks = [check("container", "passed", base.message || "文件容器可读取")];
     let structureStatus = "passed";
     if (!cli.available) {
@@ -178,7 +203,7 @@ export async function evaluateArtifactFile(file, { root = path.dirname(file), re
       structureChecks.push(check("officecli", "manual_review", cli.message || "Office CLI 不可用"));
     } else {
       try {
-        const result = await runOfficecli(["validate", file, "--json"]);
+        const result = await runOfficecli(["validate", cliFile, "--json"]);
         const warnings = resultWarnings(result);
         if (result.code !== 0 || result.json?.error) {
           structureStatus = "manual_review";
@@ -195,7 +220,7 @@ export async function evaluateArtifactFile(file, { root = path.dirname(file), re
       }
     }
 
-    const stats = await officeStats(file, ext, cli, root);
+    const stats = await officeStats(cliFile, ext, cli, root);
     const contentChecks = [];
     let contentStatus = "passed";
     if (!stats.data) {
@@ -234,7 +259,7 @@ export async function evaluateArtifactFile(file, { root = path.dirname(file), re
     }
 
     if (safe.requiredText.length || safe.requiredCells.length || safe.requiredSheets.length) {
-      const textResult = await officeText(file, cli, root);
+      const textResult = await officeText(cliFile, cli, root);
       if (textResult.error) { contentStatus = "manual_review"; contentChecks.push(check("required-content", "manual_review", textResult.error)); }
       else {
         const haystack = textResult.text.toLowerCase();
@@ -246,13 +271,13 @@ export async function evaluateArtifactFile(file, { root = path.dirname(file), re
       }
     }
 
-    const contentIssueResult = await officeIssues(file, "content", cli, root);
+    const contentIssueResult = await officeIssues(cliFile, "content", cli, root);
     if (contentIssueResult.status === "warning") contentStatus = contentStatus === "failed" ? "failed" : "warning";
     if (contentIssueResult.status === "manual_review" && contentStatus !== "failed") contentStatus = "manual_review";
     contentChecks.push(...contentIssueResult.checks);
 
-    const formatIssueResult = await officeIssues(file, "format", cli, root);
-    const visual = await renderOffice(file, ext, cli, root);
+    const formatIssueResult = await officeIssues(cliFile, "format", cli, root);
+    const visual = await renderOffice(cliFile, ext, cli, root);
     let visualStatus = visual.status;
     const visualChecks = [...formatIssueResult.checks, ...visual.checks];
     if (formatIssueResult.status === "warning" && visualStatus !== "manual_review") visualStatus = "warning";
@@ -261,6 +286,8 @@ export async function evaluateArtifactFile(file, { root = path.dirname(file), re
     const manualStatus = manualRequired ? "pending" : "not_required";
     const statuses = [structureStatus, contentStatus, visualStatus, manualStatus === "pending" ? "manual_review" : "passed"];
     const status = highestStatus(statuses);
+    // 快照只服务于本次验收：返回前清理（异常路径由调用方兜底，临时目录在系统 temp 下）。
+    snapshot.cleanup();
     return {
       path: rel,
       format: ext,

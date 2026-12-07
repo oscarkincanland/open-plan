@@ -26,7 +26,7 @@ function test(name, fn) {
 console.log("\n▶ 对话内容列令牌");
 
 test("内容列与左右留白使用统一令牌", () => {
-  assert.match(css, /--msg-content-max:\s*min\(100%,\s*720px\);/);
+  assert.match(css, /--msg-content-max:\s*min\(100%,\s*780px\);/);
   assert.match(css, /--chat-gutter:\s*clamp\(20px,\s*5vw,\s*72px\);/);
   assert.match(css, /--scrollbar-w:\s*8px;/);
 });
@@ -77,6 +77,37 @@ test("画布标签关闭按钮贴右", () => {
   const main = /\.canvas-tab-main \{([\s\S]*?)\}/.exec(css);
   assert.ok(main, "缺少 .canvas-tab-main 规则");
   assert.match(main[1], /flex:\s*1 1 auto;/, "标签主按钮应撑开，把关闭按钮推到右缘");
+});
+
+console.log("\n▶ 三栏布局契约（2026-11-25）");
+
+const appSource = fs.readFileSync(path.join(ROOT, "client/src/App.jsx"), "utf8").replace(/\r\n/g, "\n");
+
+test("侧栏宽度令牌与 Resizer 上下限一致", () => {
+  assert.match(css, /--sidebar-w: 300px;\s*\n\s*--sidebar-min: 236px;\s*\n\s*--sidebar-max: 440px;/);
+  assert.match(appSource, /<Resizer side="left" min=\{236\} max=\{440\} cssVar="--sidebar-w" \/>/, "Resizer 范围必须与 CSS 令牌一致");
+  // 宽度回落到 :root（不能写 .app，否则内联的拖拽结果被覆盖）
+  assert.match(css, /:root \{[^}]*--sidebar-min: 180px; --sidebar-w: 274px;/, "≤1280 应在 :root 回落 274px");
+  assert.doesNotMatch(css, /\.app \{ --sidebar-w: 274px/, "≤1280 不得在 .app 上声明侧栏宽度（会让拖动失效）");
+});
+
+test("画布槽高度跟随 .app（不用 100vh）", () => {
+  // 以基块内独有注释定位（避开全屏态 position:fixed 的合法 100vh 与同名子串选择器）
+  const mark = css.indexOf("槽位用版面底色承托卡片");
+  assert.ok(mark > 0, "缺少画布槽基块");
+  const open = css.lastIndexOf(".app-canvas-slot {", mark);
+  const base = css.slice(open, css.indexOf("\n}", open));
+  assert.match(base, /height: 100%;/, "三栏底部对齐依赖 height:100%");
+  assert.doesNotMatch(base, /height: 100vh;/, "桌面壳 34px 标题栏下 100vh 会把卡片底边裁到窗外");
+  assert.match(css, /--resizer-w: 3px;/);
+});
+
+test("文字投影：亮色关闭，亮底/渐变/文档不吃投影", () => {
+  assert.match(css, /--text-shadow-ui: 0 1px 2px color-mix\(in srgb, var\(--pure-black\) 42%, transparent\);/);
+  assert.match(css, /\[data-theme="light"\] \{[\s\S]{0,600}?--text-shadow-ui: none;/, "亮色主题必须关闭投影");
+  for (const sel of [".msg.user .bubble", ".marquee-text", ".tl-shimmer", ".chat-body pre"]) {
+    assert.ok(css.includes(sel), `投影 reset 缺少 ${sel}`);
+  }
 });
 
 console.log(failed ? "\n✗ 对话区布局测试存在失败" : "\n✓ 对话区布局测试全部通过");

@@ -55,6 +55,14 @@ function registeredTypes() {
 
 const { types: registered, legacy: legacyTypes } = registeredTypes();
 
+/**
+ * 已登记但暂无发射点的已知接线缺口（显式登记，防止静默膨胀；新增缺口必须附位置与原因）。
+ *
+ * 历史缺口 map_draft_discarded（草稿丢弃审计，persist:true）已于 2026-11-18 补齐发射点：
+ * agent.mjs delete 分支、index.mjs DELETE /drafts/:id 路由与 cleanup 路由（TTL 逐个登记）。
+ */
+const KNOWN_GAPS = new Set([]);
+
 test("注册表能解析出事件类型", () => {
   assert.ok(registered.length > 50, `事件类型应超过 50 种，实际 ${registered.length}`);
 });
@@ -62,8 +70,9 @@ test("注册表能解析出事件类型", () => {
 test("每个已登记事件在 server/ 下都有真实发射点", () => {
   const missing = [];
   for (const type of registered) {
-    // legacy（已停用、只服务历史回放）的事件不再要求有发射点。
-    if (legacyTypes.has(type)) continue;
+    // legacy（已停用、只服务历史回放）的事件不再要求有发射点；
+    // KNOWN_GAPS 为显式登记的接线缺口（见上方注释）。
+    if (legacyTypes.has(type) || KNOWN_GAPS.has(type)) continue;
     const escaped = type.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     // 发射形态多样：emit?.("x") / emitChannel(entry, "x") / emitWriteEvent(cb, "x", …)
     // / onEvent?.("x") / appendEvent({ type: "x" }) / 常量表集中声明。

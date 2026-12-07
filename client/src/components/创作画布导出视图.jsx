@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
+import Icon from "./Icon.jsx";
 import { getCanvas, getCanvasBoard } from "../api.js";
 import { normalizeBoard, normalizeCanvas, 板条目, 素材地址, 清洗SVG } from "../画布/画布模型.js";
 
@@ -142,6 +143,41 @@ function 导出元素({ 元素, 素材前缀 }) {
       <svg style={{ ...样式, left: 左, top: 上, width: 宽, height: 高 }} viewBox={`${左} ${上} ${宽} ${高}`} preserveAspectRatio="none">
         <line x1={x1} y1={y1} x2={x2} y2={y2} stroke={元素.style?.stroke || "currentColor"} strokeWidth={元素.style?.strokeWidth || 1} />
       </svg>
+    );
+  }
+  if (元素.type === "video") {
+    // 导出为静态图：有封面用封面帧，无封面给中性占位框；不嵌真实媒体（导出策略见 2026-11-15-005 计划）。
+    const 封面 = 元素.poster ? `${素材前缀}${encodeURIComponent(元素.poster)}` : "";
+    if (封面) {
+      return (
+        <img
+          src={封面}
+          alt=""
+          draggable={false}
+          style={{ ...样式, objectFit: 元素.fit === "cover" || 元素.fit === "fill" ? 元素.fit : "contain" }}
+        />
+      );
+    }
+    const 字号 = Math.max(10, Math.min(Math.round(元素.h / 8), 14));
+    return (
+      <div
+        style={{
+          ...样式,
+          display: "flex",
+          flexDirection: "column",
+          alignItems: "center",
+          justifyContent: "center",
+          gap: 4,
+          boxSizing: "border-box",
+          border: "1px dashed rgba(128,128,128,.6)",
+          color: "rgba(128,128,128,.9)",
+          fontFamily: "system-ui, sans-serif",
+          fontSize: 字号,
+        }}
+      >
+        <Icon name="play" size={字号 * 2} />
+        <span>视频</span>
+      </div>
     );
   }
   const 图源 = 元素.markup

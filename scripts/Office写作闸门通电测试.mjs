@@ -89,10 +89,21 @@ await test("写作路由 + 管线未产出：officecli 变更类命令被拦", (
   assert.ok(gate.code, "被拦时必须给错误码");
 });
 
-await test("bash 生成文档脚本在写作路由下被拦", () => {
+await test("bash 无 Office 特征脚本在写作路由下放行（2026-11-08 D1 收窄，不误伤普通/技能脚本）", () => {
   const ctx = { route: "template", officeFormat: true, pipelineProduced: false, clarificationPending: null, mode: "agent" };
-  const gate = classifyToolCall({ tool: "bash", input: { command: "node gen.js" }, context: ctx });
+  // 2026-11-08 D1 收窄：只有脚本名/参数指向 Office 目标时才拦，普通 `node gen.js` 不再误伤。
+  const gate = classifyToolCall({ tool: "bash", input: { command: "node build-docx.mjs" }, context: ctx });
   assert.equal(gate.blocked, true, "bash 生成脚本应被拦截");
+  const normal = classifyToolCall({ tool: "bash", input: { command: "node gen.js" }, context: ctx });
+  assert.equal(normal.blocked, false, "普通 Node 脚本不应被误拦（D1）");
+});
+
+await test("bash 生成 Office 文档脚本（--out *.docx）在写作路由下被拦", () => {
+  const ctx = { route: "template", officeFormat: true, pipelineProduced: false, clarificationPending: null, mode: "agent" };
+  // 命令指向 Office 目标（.docx）时命中 DOCX_GENERATION，必须拦回编辑流水线。
+  const gate2 = classifyToolCall({ tool: "bash", input: { command: "node gen.js --out 报告.docx" }, context: ctx });
+  assert.equal(gate2.blocked, true, "bash 生成 Office 文档脚本应被拦截");
+  assert.equal(gate2.code, "OFFICE_PIPELINE_REQUIRED", "被拦时必须给错误码");
 });
 
 await test("--allow-manual 逃逸阀：显式声明后放行", () => {
@@ -158,10 +169,14 @@ await test("写作路由提示包含五步流程与样式禁令", () => {
 
 await test("officecli 工具描述含写作流程与错误速查", () => {
   const source = fs.readFileSync(path.join(ROOT, "server/agent.mjs"), "utf8");
+  const errorCodes = fs.readFileSync(path.join(ROOT, "server/错误码表.mjs"), "utf8");
   assert.ok(source.includes("WRITING PLAYBOOK"), "工具描述缺少写作流程");
   assert.ok(source.includes("STYLE BAN"), "工具描述缺少样式禁令");
   assert.ok(source.includes("Image file not found"), "工具描述缺少图片缺失速查");
-  assert.ok(source.includes("Malformed XML"), "工具描述缺少 XML 损坏速查");
+  // 2026-11-19 起常见失败由散文改为错误码表渲染（renderErrorCodeTable），
+  // XML 损坏速查落在 server/错误码表.mjs 的 OOXML_MALFORMED 条目。
+  assert.ok(source.includes("renderErrorCodeTable"), "工具描述应渲染错误码表");
+  assert.ok(errorCodes.includes("Malformed XML"), "错误码表缺少 XML 损坏速查");
 });
 
 await test("能力计划：写作路由声明 editorial_pipeline 且状态为 preferred", () => {

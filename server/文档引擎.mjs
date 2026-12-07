@@ -611,7 +611,9 @@ export function buildStandardDocxStyles(opts = {}) {
     // ---- 默认集里没有的样式：新增 ----
     paragraphStyles: [
       {
-        id: "Normal", name: "Normal", basedOn: "Normal", next: "Normal", quickFormat: true,
+        // 2026-11-29：Normal 不能 basedOn 自己——OfficeCLI 会报
+        // "basedOn cycle: Normal -> Normal"（本次实测 15 条），结构验收永远有噪声。
+        id: "Normal", name: "Normal", next: "Normal", quickFormat: true,
         run: run(bodyFont, bodyPt),
         paragraph: { spacing, indent: firstLine ? { firstLine } : undefined },
       },
@@ -635,6 +637,13 @@ export function buildStandardDocxStyles(opts = {}) {
         run: smallRun,
         paragraph: { alignment: "center", spacing, indent: {} },
       },
+    ],
+    // 2026-11-29：docx 默认字符样式（Hyperlink / Footnote* / Endnote*）都以
+    // DefaultParagraphFont 为基，但我们自定义 styles 时它不会被生成，
+    // OfficeCLI 遂报 5 条 "Dangling basedOn reference"（本次实测）。
+    // 显式补上这一个字符样式即可让整条引用链闭合。
+    characterStyles: [
+      { id: "DefaultParagraphFont", name: "Default Paragraph Font" },
     ],
   };
 }
@@ -730,6 +739,19 @@ export function markdownToBlocks(markdown) {
     }
     table = [];
   };
+  /**
+   * 三级编号行（1.1.1 / 1.1.1.1）。
+   *
+   * 2026-11-29：模型常把「三级标题」写成普通行或整行加粗，而不是 `####`，
+   * 结果在 Word 里退化成正文、也不再加粗（实测一份框架稿 147 个 1.1.1 全部丢样式）。
+   * 这里只认**章节式**编号：首段 1–2 位、每段 1–3 位、至少两级点号、后接中文，
+   * 避免把日期（2024.12.31）或版本号当成标题。
+   */
+  const isNumberedHeading = (text) => /^\d{1,2}(?:\.\d{1,3}){2,3}[　\s]+[\u4e00-\u9fa5]/.test(String(text || ""));
+  const boldOnly = (line) => {
+    const match = String(line || "").match(/^\*\*(.+?)\*\*$|^__(.+?)__$/);
+    return match ? String(match[1] ?? match[2] ?? "").trim() : "";
+  };
   for (const line of lines) {
     const trimmed = line.trim();
     if (!trimmed) { flushParagraph(); flushTable(); continue; }
@@ -738,7 +760,23 @@ export function markdownToBlocks(markdown) {
     if (heading) {
       flushParagraph();
       flushTable();
-      blocks.push({ type: "heading", text: heading[2].trim(), level: Math.min(3, heading[1].length) });
+      // 文档标题占 H1，编号第 1/2/3 级分别落 H2/H3/H4；`#####` 及更深统一并到 H4。
+      blocks.push({ type: "heading", text: heading[2].trim(), level: Math.min(4, heading[1].length) });
+      continue;
+    }
+    const boldText = boldOnly(trimmed);
+    if (boldText) {
+      flushParagraph();
+      flushTable();
+      blocks.push(isNumberedHeading(boldText)
+        ? { type: "heading", text: boldText, level: 4 }
+        : { type: "paragraph", text: boldText, bold: true });
+      continue;
+    }
+    if (isNumberedHeading(trimmed)) {
+      flushParagraph();
+      flushTable();
+      blocks.push({ type: "heading", text: trimmed, level: 4 });
       continue;
     }
     if (/^\|/.test(trimmed)) {
@@ -771,6 +809,16 @@ export async function buildDocxFromBlocks(target, blocks = [], options = {}) {
   const scene = typeof options.scene === "string" ? getScene(options.scene) : options.scene || null;
   const bodyPt = resolveFontSize(options.style?.bodyPt ?? scene?.font?.bodyPt, 12);
   const headingPt = resolveFontSize(options.style?.headingPt ?? scene?.font?.h1Pt, 16);
+  const h2Pt = resolveFontSize(options.style?.h2Pt ?? scene?.font?.h2Pt, 14);
+  const h3Pt = resolveFontSize(options.style?.h3Pt ?? scene?.font?.h3Pt, 12);
+  // 2026-11-29：此前所有标题都按 h1 字号渲染（实测 1.1/1.1.1 全是 16pt）。
+  // 现在按级别取字号；H4（编号第三级）沿用 h3 字号并加粗，靠编号层级区分。
+  const headingSizeFor = (level) => {
+    if (level === HeadingLevel.HEADING_1) return headingPt;
+    if (level === HeadingLevel.HEADING_2) return h2Pt;
+    if (level === HeadingLevel.HEADING_3) return h3Pt;
+    return h3Pt.halfPoints < bodyPt.halfPoints ? bodyPt : h3Pt;
+  };
   const line = resolveLineSpacing(options.style?.line ?? scene?.spacing?.line, "normal");
   const firstLine = Number(options.style?.firstLine ?? scene?.spacing?.firstLine ?? 480) || 0;
   const bodyFont = options.style?.font || scene?.font?.body || "SimSun";
@@ -778,16 +826,19 @@ export async function buildDocxFromBlocks(target, blocks = [], options = {}) {
   const margins = resolvePageMargins(options.margins || scene?.page?.margins, "normal");
   const recipe = options.cover ? selectCoverRecipe(options.cover.docType || scene?.cover?.recipe || "report") : null;
 
-  const bodyParagraph = (text, extra = {}) => new Paragraph({
-    children: [new TextRun({ text: String(text), font: bodyFont, size: bodyPt.halfPoints })],
-    spacing: { line: line.line, lineRule: line.rule },
-    indent: firstLine ? { firstLine } : undefined,
-    alignment: AlignmentType.JUSTIFIED,
-    ...extra,
-  });
+  const bodyParagraph = (text, extra = {}) => {
+    const { bold = false, ...paragraphProps } = extra || {};
+    return new Paragraph({
+      children: [new TextRun({ text: String(text), font: bodyFont, size: bodyPt.halfPoints, ...(bold ? { bold: true } : {}) })],
+      spacing: { line: line.line, lineRule: line.rule },
+      indent: firstLine ? { firstLine } : undefined,
+      alignment: AlignmentType.JUSTIFIED,
+      ...paragraphProps,
+    });
+  };
 
   const headingParagraph = (text, level) => new Paragraph({
-    children: [new TextRun({ text: String(text), font: headingFont, size: headingPt.halfPoints, bold: true })],
+    children: [new TextRun({ text: String(text), font: headingFont, size: headingSizeFor(level).halfPoints, bold: true })],
     heading: level,
     spacing: { line: line.line, lineRule: line.rule, before: 240, after: 120 },
   });
@@ -835,7 +886,7 @@ export async function buildDocxFromBlocks(target, blocks = [], options = {}) {
       alignment: AlignmentType.CENTER,
       spacing: { after: 200 },
     }));
-    children.push(new TableOfContents("目录", { hyperlink: true, headingStyleRange: "1-3" }));
+    children.push(new TableOfContents("目录", { hyperlink: true, headingStyleRange: "1-4" }));
     children.push(new Paragraph({
       children: [new TextRun({ text: "（右键目录 → 更新域，可刷新页码）", italics: true, size: 21, color: "888888" })],
       spacing: { before: 120, after: 120 },
@@ -847,9 +898,11 @@ export async function buildDocxFromBlocks(target, blocks = [], options = {}) {
     const kind = String(block?.type || "paragraph").toLowerCase();
     const text = String(block?.text ?? "").trim();
     if (!text && kind !== "image" && kind !== "table" && kind !== "pagebreak" && kind !== "toc") continue;
-    if (kind === "heading" || kind === "h1" || kind === "h2" || kind === "h3") {
-      const level = kind === "h1" || block?.level === 1 ? HeadingLevel.HEADING_1
-        : kind === "h3" || block?.level === 3 ? HeadingLevel.HEADING_3 : HeadingLevel.HEADING_2;
+    if (kind === "heading" || /^h[1-4]$/.test(kind)) {
+      const requested = kind === "h1" ? 1 : kind === "h2" ? 2 : kind === "h3" ? 3 : kind === "h4" ? 4 : Number(block?.level) || 1;
+      const level = requested <= 1 ? HeadingLevel.HEADING_1
+        : requested === 2 ? HeadingLevel.HEADING_2
+          : requested === 3 ? HeadingLevel.HEADING_3 : HeadingLevel.HEADING_4;
       children.push(styled ? headingParagraph(text, level) : new Paragraph({ text, heading: level }));
     } else if (kind === "table" && Array.isArray(block?.rows)) {
       const rows = block.rows.map((row) => new TableRow({
@@ -878,7 +931,7 @@ export async function buildDocxFromBlocks(target, blocks = [], options = {}) {
     } else if (kind === "pagebreak") {
       children.push(new Paragraph({ children: [new PageBreak()] }));
     } else {
-      children.push(styled ? bodyParagraph(text) : new Paragraph(text));
+      children.push(styled ? bodyParagraph(text, block?.bold ? { bold: true } : {}) : new Paragraph(text));
     }
   }
   if (!children.length) children.push(new Paragraph(""));

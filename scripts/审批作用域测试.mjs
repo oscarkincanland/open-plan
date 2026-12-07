@@ -19,7 +19,8 @@ const 设置面板 = read("../client/src/components/SettingsPanel.jsx");
 
 // 1. 持久化范围 = 应用全局
 assert.match(工作区, /export const PROJECT_DIR = path\.resolve\(__dirname, "\.\."\)/, "PROJECT_DIR 应为应用根目录");
-assert.match(策略, /const PERMISSIONS_FILE = path\.join\(PROJECT_DIR, "\.oaw", "permissions\.json"\)/, "权限规则应落在应用全局配置");
+// 724ed680 起 PERMISSIONS_FILE 支持 OAW_PERMISSIONS_FILE 环境变量覆盖，缺省仍落应用全局配置
+assert.match(策略, /: path\.join\(PROJECT_DIR, "\.oaw", "permissions\.json"\)/, "权限规则应落在应用全局配置");
 
 // 2. 撤销能力
 assert.match(策略, /export function removeUserRule\(/, "应能撤销用户规则");
@@ -36,5 +37,12 @@ assert.match(设置面板, /已授权的“总是允许”规则/, "设置应列
 // 4. 自动批准不得绕过 deny
 assert.match(策略, /config.mode === "auto" && matched.action === "ask"/, "自动批准只能提升 ask");
 assert.match(策略, /originalAction: "ask"/, "自动批准必须保留原始 ask 语义，不能绕过 deny");
+
+// 5. 2026-11-29：forcePrompt（read 路由下申请一次性写入）必须真的问一次，"总是允许"规则优先
+const { resolveApprovalAction } = await import("../server/审批策略.mjs");
+assert.equal(resolveApprovalAction({ action: "allow", ruleSource: "auto" }, true), "ask", "auto 提升的 allow 不能绕过一次性确认");
+assert.equal(resolveApprovalAction({ action: "allow", ruleSource: "user" }, true), "allow", "用户显式 always-allow 不应重复弹窗");
+assert.equal(resolveApprovalAction({ action: "deny", ruleSource: "user" }, true), "deny", "显式 deny 永远不能被绕过");
+assert.equal(resolveApprovalAction({ action: "ask", ruleSource: "default" }, false), "ask");
 
 console.log("审批作用域回归：通过");

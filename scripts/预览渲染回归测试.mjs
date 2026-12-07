@@ -44,7 +44,7 @@ check("组件映射只建一次（useMemo），不再每次渲染新建对象", 
 
 check("回调经 handlersRef 取最新值（memo 后点击仍然有效）", () => {
   assert.match(markdown, /const handlersRef = useRef\(\{\}\)/, "需要 handlersRef 承接最新回调");
-  assert.match(markdown, /handlersRef\.current = \{ onTagClick, onWikilinkHover, onOpenFile \}/);
+  assert.match(markdown, /handlersRef\.current = \{ onTagClick, onWikilinkHover, onOpenFile(?:, cwd)? \}/);
   assert.match(markdown, /handlersRef\.current\.onOpenFile/, "文件条/代码条要经 ref 取回调");
 });
 

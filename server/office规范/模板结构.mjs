@@ -104,6 +104,9 @@ function parseChaptersFromCodeBlock(sectionText) {
     for (const line of splitLines(match[0])) {
       const hit = line.match(/^\s*([一二三四五六七八九十百]+)、\s*(.+?)\s*$/u);
       if (hit) out.push(`${hit[1]}、${cleanTitle(hit[2])}`);
+      // 2026-11-19-001 批次 B：条文式模板用「第一章 总则」而不是「一、」，原解析器漏掉整类。
+      const chapter = line.match(/^\s*第([一二三四五六七八九十百]+)章\s*(.+?)\s*$/u);
+      if (chapter) out.push(`第${chapter[1]}章${cleanTitle(chapter[2])}`);
     }
   }
   return unique(out);
@@ -158,16 +161,25 @@ export function parseTemplateStructure(markdown) {
   const lines = splitLines(text);
   const title = (text.match(/^#\s+(.+)$/m)?.[1] || "").trim();
 
-  const structureSection = level2Section(lines, /^##\s*二、\s*结构骨架/);
+  // 2026-11-19-001 批次 B：骨架标题在各模板里写法不同——「二、结构骨架」「2. 结构骨架：…」
+  // 「二、PPT 四类场景实测骨架」，原正则只认第一种，导致 01/02/03/11 解析为空。
+  const structureSection = level2Section(lines, /^##\s*(?:(?:[一二三四五六七八九十]+、|[0-9]+\.)\s*)?[^\n]*骨架/);
   const marked = parseMarkedTable(structureSection);
   const chapterHeadings = [...structureSection.matchAll(/^###\s+(第[一二三四五六七八九十百]+章[^\n]*)$/gm)]
     .map((match) => cleanTitle(match[1]));
   const chapters = unique([...chapterHeadings, ...parseChaptersFromCodeBlock(structureSection)]);
-  const requiredSections = unique([
+  const explicitRequired = unique([
     ...parseMarkedItems(structureSection, "✅"),
     ...marked.required,
     ...parseRequiredHeadings(structureSection),
   ]).filter((item) => !/(结构骨架|四段式|标注|字数占比|写作要点|格式规范|图表规范|案例出处|常见错误|检查清单|附录)/.test(item));
+  // 兜底：01/02/03/10 等模板把章节骨架写在代码块里（没有 ✅ 标记、也没有标注表），
+  // 此时用章节清单充当必备小节——inferred 仍为 true，验收只做告警、不误判失败。
+  const chapterDerived = explicitRequired.length
+    ? []
+    : chapters.filter((item) => !/(封面|前言|目录|附录)$/.test(item));
+  const requiredSections = explicitRequired.length ? explicitRequired : chapterDerived;
+  const structureSource = explicitRequired.length ? "explicit" : (chapterDerived.length ? "chapters" : "none");
   const optionalSections = unique([
     ...parseMarkedItems(structureSection, "🔧"),
     ...marked.optional,
@@ -188,13 +200,10 @@ export function parseTemplateStructure(markdown) {
   const pitfallSection = level2Section(lines, /^##\s*七、\s*常见错误/);
   const pitfalls = parseTableFirstColumn(pitfallSection).slice(0, 40);
 
-  // 没有任何显式标记时标记为推断结构，覆盖率缺失项降为告警。
-  const inferred = !parseMarkedItems(structureSection, "✅").length
-    && !parseMarkedItems(structureSection, "🔧").length
-    && !marked.required.length
-    && !marked.optional.length;
+  // 没有显式 ✅/标注表时视为推断结构：覆盖率缺失降为告警（章节兜底不等于模板给了必备标注）。
+  const inferred = explicitRequired.length === 0;
 
-  return { title, chapters, requiredSections, optionalSections, figures, tables, formatRules, pitfalls, inferred };
+  return { title, chapters, requiredSections, optionalSections, figures, tables, formatRules, pitfalls, inferred, structureSource };
 }
 
 function sectionCandidates(name) {
@@ -236,7 +245,41 @@ export function assertCoverage(structure, producedText) {
   let total = 0;
   let covered = 0;
 
+  // 先算必备小节的覆盖情况：章节与必备小节常是同一批标题的两种写法
+  // （如「第一章 概述」与「概述」），两边都无条件计入会把同一处缺失报两次，
+  // 出现「全写了还报 8 处缺失」的假阴性（2026-11-19-001 批次 B 端到端实测）。
+  const 已覆盖的必备名 = new Set();
+  // 必备小节是「1.1 / 1.1.1」这类子章节时，章的**存在性**由所属章号是否已有内容覆盖决定，
+  // 否则「第一章 概述」永远匹配不到「1.1 项目概况」，出现"全写了还报缺章"的假阴性。
+  const 已覆盖的章号 = new Set();
+  for (const section of required) {
+    const number = section.match(/^\d+(?:\.\d+)+/)?.[0] || "";
+    const name = cleanTitle(section.replace(/^\d+(?:\.\d+)+\s*/, ""));
+    const candidates = sectionCandidates(name).map(normalize);
+    const 编号命中 = Boolean(number && produced.includes(number));
+    if (编号命中 || candidates.some((item) => produced.includes(item))) {
+      已覆盖的必备名.add(normalize(name));
+      // 章号只认「编号命中」：按名称命中会把别的章里的同名词（如「投资估算」出现在 7.x）
+      // 误算成本章内容，从而把整章判成已覆盖。
+      if (编号命中) {
+        const top = number.split(".")[0];
+        if (top) 已覆盖的章号.add(top);
+      }
+    }
+  }
+  const 中文数字 = { 一: 1, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9, 十: 10 };
+  const 章号映射 = (chapter) => {
+    const hit = String(chapter).match(/^第([一二三四五六七八九十]+)章/);
+    const num = hit ? 中文数字[hit[1]] : 0;
+    return num ? String(num) : "";
+  };
+
   for (const chapter of chapters) {
+    // 章节若已被某个必备小节覆盖（同名/包含），或其下子章节已有内容，不再重复计数与报缺失。
+    const chapterName = normalize(cleanTitle(chapter.replace(/^第[一二三四五六七八九十百]+章\s*/, "")));
+    const 被必备覆盖 = [...已覆盖的必备名].some((name) => name && (chapterName.includes(name) || name.includes(chapterName)));
+    const 章号 = 章号映射(chapter);
+    if (被必备覆盖 || (章号 && 已覆盖的章号.has(章号))) continue;
     total += 1;
     const number = chapter.match(/第[一二三四五六七八九十百]+章/)?.[0] || "";
     const name = cleanTitle(chapter.replace(/^第[一二三四五六七八九十百]+章\s*/, ""));

@@ -17,6 +17,7 @@ const KIND_BY_ICON = Object.freeze({
   md: ["md", "md"],
   code: ["code", "code"],
   image: ["image", "image"],
+  video: ["video", "video"],
   map: ["map", "map"],
   layers: ["map", "map"],
   package: ["archive", "archive"],
@@ -51,6 +52,9 @@ export const EXT_KINDS = Object.freeze({
   webp: { icon: "image", label: "图片" },
   bmp: { icon: "image", label: "图片" },
   svg: { icon: "image", label: "图片" },
+  mp4: { icon: "video", label: "视频" },
+  webm: { icon: "video", label: "视频" },
+  ogv: { icon: "video", label: "视频" },
   zip: { icon: "package", label: "压缩包" },
   "7z": { icon: "package", label: "压缩包" },
   rar: { icon: "package", label: "压缩包" },
@@ -138,6 +142,11 @@ export function formatFileSize(bytes) {
   if (kb < 1024) return `${kb < 10 ? kb.toFixed(1).replace(/\.0$/, "") : Math.round(kb)} KB`;
   const mb = kb / 1024;
   return `${mb < 10 ? mb.toFixed(1).replace(/\.0$/, "") : Math.round(mb)} MB`;
+}
+
+/** 产物是否归属本轮：run-window 仍归本轮（待确认），只有没有写入证据的 unattributed 才是线索。 */
+export function isAttributedChange(change) {
+  return change?.attributed !== false && change?.source !== "unattributed";
 }
 
 /**

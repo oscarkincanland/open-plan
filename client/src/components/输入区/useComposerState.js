@@ -66,6 +66,19 @@ export function applyComposerPick(text = "", menu = null, insert = "") {
   return `${prefix}${insert}${joiner}${suffix}`;
 }
 
+/**
+ * 只删除触发区间，不插入任何文本（引用项只登记 token，不把 @文件[…] 写进正文）。
+ * 与 applyComposerPick 共用同一区间口径，保留触发词之后的 suffix。
+ */
+export function removeComposerTrigger(text = "", menu = null) {
+  const source = String(text || "");
+  if (!menu) return source;
+  const end = Math.min(source.length, menu.start + 1 + String(menu.query || "").length);
+  return `${source.slice(0, menu.start)}${source.slice(end)}`
+    .replace(/[ \t]{2,}/g, " ")
+    .replace(/[ \t]+$/, "");
+}
+
 function commandItems(commands = []) {
   return (Array.isArray(commands) ? commands : []).map((item) => ({
     id: `cmd:${item.insert}`,

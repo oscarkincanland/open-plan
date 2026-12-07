@@ -47,6 +47,16 @@ try {
   const restored = projectManager.archiveProject(second.project.id, false);
   assert.equal(restored.project.status, "进行中");
 
+  // 删除项目只移除记录：文件夹保留，记录不再出现在列表。
+  const deleted = projectManager.deleteProject(second.project.id);
+  assert.equal(deleted.ok, true);
+  assert.equal(projectManager.getProject(second.project.id), null);
+  assert.equal(fs.existsSync(secondWorkspace), true, "删除项目记录不得删除工作区文件夹");
+  assert.equal(projectManager.deleteProject("missing-project").ok, false);
+  const indexSource = fs.readFileSync(new URL("../server/index.mjs", import.meta.url), "utf8");
+  assert.match(indexSource, /PROJECT_DELETE_PROTECTED/, "当前/默认项目删除保护应接线");
+  assert.match(indexSource, /app\.delete\("\/api\/projects\/:id"/, "应提供删除项目 API");
+
   const run = beginRun({
     clientId: "stage3-client",
     threadId: "stage3-thread",

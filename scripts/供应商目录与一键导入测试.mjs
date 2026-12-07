@@ -46,8 +46,8 @@ const catalog = loadBuiltinCatalog();
 const list = builtinProviderList();
 const builtinTotalModels = catalog.providers.reduce((sum, provider) => sum + provider.models.length, 0);
 
-// 计数口径：内置快照 server/Pi内置供应商.json 是入库的确定性数据（42 家 / 1208 模型，
-// 2026-11-10 由 pi-coding-agent 1.5.1 重新提取）；合并列表 builtinProviderList() 还会叠加
+// 计数口径：内置快照 server/Pi内置供应商.json 是入库的确定性数据（42 家 / 1252 模型，
+// 2026-12-01 由 pi-coding-agent 1.7.0 重新提取）；合并列表 builtinProviderList() 还会叠加
 // 本地未入库的 models.dev 拉取缓存（server/models-dev-目录.json），开发者一旦拉过目录就会变成几百家。
 // 因此规模类断言必须落在内置快照上，合并列表只断言结构与能力。
 const builtinList = {
@@ -55,9 +55,9 @@ const builtinList = {
   totalModels: catalog.providers.reduce((count, provider) => count + provider.models.length, 0),
 };
 
-场景("内置目录快照：42 个供应商 / 1208 个模型 / 有生成时间", () => {
+场景("内置目录快照：42 个供应商 / 1252 个模型 / 有生成时间", () => {
   assert.equal(builtinList.providers.length, 42, `内置快照供应商数量应为 42，实际 ${builtinList.providers.length}`);
-  assert.equal(builtinList.totalModels, 1208, `内置快照模型总数应为 1208，实际 ${builtinList.totalModels}`);
+  assert.equal(builtinList.totalModels, 1252, `内置快照模型总数应为 1252，实际 ${builtinList.totalModels}`);
   assert.ok(catalog.generatedAt, "目录应带生成时间，便于判断是否需要重新提取");
   assert.equal(catalog.error, null);
 });
@@ -165,19 +165,22 @@ const builtinList = {
 // ============================================================
 // 2. 界面层：两页拆分 + 内置库 + 会话导航弹层
 // ============================================================
-场景("设置面板：模型供应商与网络与搜索拆成两页", () => {
+场景("设置面板：模型与推理和网络与搜索各占一页", () => {
   const panel = read("client/src/components/SettingsPanel.jsx");
-  assert.match(panel, /\["providers", "模型"/);
-  assert.match(panel, /\["network", "网络与搜索"/);
+  assert.match(panel, /label: "模型与推理"/);
+  assert.match(panel, /label: "网络与搜索"/);
   assert.doesNotMatch(panel, /\["model", "自定义供应商 · 网络"\]/, "旧的合页标签应已移除");
-  assert.match(panel, /settingsSection === "providers" &&/, "供应商页要独立渲染");
+  assert.match(panel, /settingsSection === "providers" &&/, "模型页要独立渲染");
   assert.match(panel, /settingsSection === "network" &&/, "网络页要独立渲染");
   assert.match(panel, /id="settings-network"/);
   // 旧入口（initialSection="model"）要兼容映射到新页，避免外部跳转失效
-  assert.match(panel, /initialSection === "model" \? "providers" : initialSection/);
+  assert.match(panel, /initialSection === "model" \|\| initialSection === "plans"/);
   // 模型页拆成独立组件，外壳只负责导航与装载
   assert.match(panel, /<模型设置页/);
-  assert.match(read("client/src/components/模型设置页.jsx"), /model-page-body/);
+  const modelPage = read("client/src/components/模型设置页.jsx");
+  assert.match(modelPage, /model-page-body/);
+  assert.match(modelPage, /renderMasterList/);
+  assert.match(modelPage, /model-page-detail/);
   // 网络卡片只能在网络页里出现一次
   assert.equal((panel.match(/<strong>模型网络<\/strong>/g) || []).length, 1);
 });

@@ -112,10 +112,12 @@ const REGISTRY = [
   { type: "pipeline_finished", lifecycle: true, persist: true, note: "编辑流水线结束（交付产物/回环/失败终态）" },
 
   // ---- 审批 / 提问 ----
-  { type: "ask_user", lifecycle: true, runEvent: true, persist: true, note: "向用户提问", schema: { required: ["askId", "question"], types: { askId: "string", question: "string", options: "array" } } },
+  // 2026-11-24-005：questions 为批量追问的可选附加字段（1–5 题）；question 仍是首题问句，
+  // 保持 required 不变以兼容旧回放与运行展示投影。
+  { type: "ask_user", lifecycle: true, runEvent: true, persist: true, note: "向用户提问（question=首题；questions=批量题目）", schema: { required: ["askId", "question"], types: { askId: "string", question: "string", options: "array", questions: "array", intent: "string", assumption: "string", waitMs: "number", expiresAt: "string" } } },
   { type: "tool_approval_request", lifecycle: true, persist: true, note: "工具审批请求", schema: { required: ["id", "tool"], types: { id: "string", tool: "string", action: "string" } } },
   { type: "interaction_owner_changed", lifecycle: true, persist: true, note: "交互归属变更（Qoder P1-4 子代理接管，默认关）", schema: { required: ["owner"], types: { owner: "object", status: "string" } } },
-  { type: "tool_approval_resolved", lifecycle: true, persist: true, note: "工具审批结果" },
+  { type: "tool_approval_resolved", lifecycle: true, persist: true, note: "工具审批结果。decision 取值约定：allow/always/deny（用户决定）、expired（超时失效）；idempotent=true 表示重复提交命中既有终态、未改写状态", schema: { required: ["id"], types: { id: "string", tool: "string", decision: "string", runId: "string", idempotent: "boolean" } } },
 
   // ---- 通道与重试 ----
   { type: "model_request_started", lifecycle: true, persist: true, note: "向模型发起请求（回合锚点）" },
@@ -148,6 +150,7 @@ const REGISTRY = [
   { type: "context_compacting", lifecycle: true, runEvent: true, persist: true, note: "开始压缩上下文" },
   { type: "context_compacted", lifecycle: true, runEvent: true, persist: true, note: "压缩完成" },
   { type: "context_compact_warning", lifecycle: true, persist: true, note: "压缩告警" },
+  { type: "context_compaction_plan", lifecycle: true, persist: true, note: "压缩计划诊断（将丢弃的工具结果/图片统计）", schema: { required: ["toolResults", "toolResultBytes"], types: { toolResults: "number", toolResultBytes: "number", images: "number", imageBytes: "number", tokensBefore: "number", estimatedTokensFreed: "number", messageCount: "number", keepRecentTurns: "number" } } },
   { type: "agent_error", lifecycle: true, runEvent: true, persist: true, note: "模型/Agent 错误" },
   { type: "runtime_error", lifecycle: true, persist: true, note: "运行环境错误" },
   { type: "runtime_health", lifecycle: true, persist: true, note: "运行健康快照" },
@@ -200,8 +203,15 @@ const REGISTRY = [
   { type: "memory_proposal_rejected", lifecycle: true, persist: true, note: "记忆建议拒绝" },
   { type: "memory_proposal_merged", lifecycle: true, persist: true, note: "记忆建议合并" },
   { type: "memory_proposal_failed", lifecycle: true, persist: true, note: "记忆建议失败" },
+  { type: "memory_proposal_expired", lifecycle: true, persist: true, note: "记忆建议超过 14 天未审核自动过期（不删除）", schema: { required: ["id", "status"], types: { id: "string", status: "string", count: "number", ids: "array" } } },
+  { type: "memory_proposals_archived", lifecycle: true, persist: true, note: "候选库超限，最旧终态候选归档（pending 不淘汰）", schema: { required: ["count", "file", "remaining"], types: { count: "number", file: "string", remaining: "number", pending: "number" } } },
+  { type: "memory_verified", lifecycle: true, persist: true, note: "记忆条目复核仍有效（更新 lastVerified）", schema: { required: ["workspace", "id"], types: { workspace: "string", id: "string", file: "string" } } },
+  { type: "memory_revoked", lifecycle: true, persist: true, note: "记忆条目撤回（从正式文件删除）", schema: { required: ["workspace", "id"], types: { workspace: "string", id: "string", file: "string", reason: "string" } } },
+  { type: "memory_layout_migrated", lifecycle: true, persist: true, note: "记忆布局迁移（MEMORY.md 旧条目 → 分类文件 + 索引）", schema: { required: ["workspace", "migrated"], types: { workspace: "string", migrated: "number", backup: "string", skipped: "number" } } },
+  { type: "user_input_truncated", lifecycle: true, persist: true, note: "用户输入超过段预算被截断（尾部未发送）", schema: { required: ["originalBytes", "keptBytes", "droppedBytes"], types: { originalBytes: "number", keptBytes: "number", droppedBytes: "number" } } },
   { type: "memory_written", lifecycle: true, persist: true, note: "记忆写入" },
   { type: "memory_file_edited", lifecycle: true, persist: true, note: "记忆文件编辑" },
+  { type: "runtime_flags_changed", lifecycle: true, persist: true, note: "运行开关热更（设置页保存后携带发起页 clientId 广播全量快照）", schema: { required: ["flags"], types: { flags: "object" } } },
   { type: "workspace_initialized", lifecycle: true, persist: true, note: "工作区初始化（AGENTS.md + memory/MEMORY.md 种子）", schema: { required: ["workspace", "version", "created", "skipped"], types: { workspace: "string", version: "string", created: "array", upgraded: "array", skipped: "array" } } },
 
   // ---- 长期目标（v0.13.x Goal）----
@@ -209,6 +219,10 @@ const REGISTRY = [
   { type: "goal_created", lifecycle: true, persist: true, note: "长期目标创建/替换", schema: { required: ["goalId", "sessionId", "status"], types: { goalId: "string", sessionId: "string", text: "string", status: "string" } } },
   { type: "goal_updated", lifecycle: true, persist: true, note: "长期目标状态/编辑/预算/统计更新", schema: { required: ["goalId", "sessionId", "status"], types: { goalId: "string", sessionId: "string", status: "string", turns: "number", usedTokens: "number", budgetTokens: "number" } } },
   { type: "goal_cleared", lifecycle: true, persist: true, note: "长期目标清除", schema: { required: ["goalId", "sessionId"], types: { goalId: "string", sessionId: "string" } } },
+  // 2026-11-19-010 P2：目标空闲自动推进（会话级，不属于单次 Run，故不标 runEvent）。
+  { type: "goal_round_started", lifecycle: true, persist: true, note: "目标自动推进已启动一轮", schema: { required: ["goalId", "sessionId", "round"], types: { goalId: "string", sessionId: "string", round: "number", maxTurns: "number", sourceRunId: "string", action: "string" } } },
+  { type: "goal_round_skipped", lifecycle: true, persist: true, note: "目标自动推进跳过（等审批/等用户/启动失败）", schema: { required: ["goalId", "sessionId", "reason"], types: { goalId: "string", sessionId: "string", reason: "string", round: "number", failures: "number", error: "string" } } },
+  { type: "goal_auto_blocked", lifecycle: true, persist: true, note: "目标自动推进停止（轮次/预算/无进展/连续失败）", schema: { required: ["goalId", "sessionId", "reason"], types: { goalId: "string", sessionId: "string", reason: "string", round: "number" } } },
 
   // ---- ZCode Harness 对标（计划 2026-10-27-004，默认关）----
   { type: "tool_metadata_missing", lifecycle: true, persist: true, note: "工具元数据缺失（启动/注册期告警）", schema: { required: ["tool"], types: { tool: "string" } } },
@@ -235,7 +249,7 @@ const REGISTRY = [
   { type: "skill_catalog_injected", lifecycle: true, persist: true, note: "每轮技能目录注入（数量/是否截断/预算）", schema: { required: ["count", "included", "truncated"], types: { count: "number", included: "number", truncated: "boolean", bytes: "number", nameOnlyCount: "number", policy: "string" } } },
   { type: "skill_search", lifecycle: true, persist: true, note: "技能检索（查询/命中数/Top 名称/是否空搜）", schema: { required: ["query", "hits"], types: { query: "string", hits: "number", topNames: "array", empty: "boolean", stopAutoSearch: "boolean", runId: "string" } } },
   { type: "skill_read", lifecycle: true, persist: true, note: "读取技能说明（字节/是否截断/哈希，flag 关闭也记录）", schema: { required: ["name", "bytes"], types: { name: "string", bytes: "number", fullBytes: "number", truncated: "boolean", hash: "string", source: "string" } } },
-  { type: "skill_preflight", lifecycle: true, persist: true, note: "技能依赖只读预检（ready/degraded/blocked）", schema: { required: ["name", "status"], types: { name: "string", status: "string", code: "string", missing: "array" } } },
+  { type: "skill_preflight", lifecycle: true, persist: true, note: "技能依赖只读预检（ready/degraded/blocked）", schema: { required: ["name", "status"], types: { name: "string", status: "string", code: "string", missing: "array", source: "string", python: "string", pythonVersion: "string", npmSource: "string" } } },
   { type: "skill_exec_allowed", lifecycle: true, persist: true, note: "显式技能脚本经白名单通道放行（写作路由）", schema: { required: ["tool"], types: { tool: "string", route: "string", command: "string" } } },
   // ---- 人机协作中枢（2026-11-08 D2；计划 2026-11-08-001 §11）----
   // 与 legacy ask_user/tool_approval_request 双发；新前端按 interaction_* 渲染，旧回放按旧事件。
@@ -255,6 +269,14 @@ const REGISTRY = [
   { type: "canvas_created", lifecycle: true, persist: true, note: "创作画布创建", schema: { required: ["slug", "workspace"], types: { slug: "string", title: "string", kind: "string", workspace: "string", actor: "string", runId: "string" } } },
   { type: "canvas_changed", lifecycle: true, persist: true, note: "创作画布内容变更（索引/板）", schema: { required: ["slug", "action"], types: { slug: "string", boardPath: "string", action: "string", revision: "number", actor: "string", workspace: "string", scope: "string", pageId: "string", changedPaths: "array", runId: "string" } } },
   { type: "canvas_exported", lifecycle: true, persist: true, note: "创作画布导出完成", schema: { required: ["slug", "format", "files"], types: { slug: "string", format: "string", files: "array", jobId: "string", workspace: "string", actor: "string", runId: "string" } } },
+
+  // ---- 图表工作台（2026-11-19 计划 2026-11-19-001，ADR 0041）----
+  // 对齐 canvas_created/changed/exported 模式；单一聚合事件 + 细分字段（chartId/datasetId/boardId
+  // 可选），不拆 dataset_changed/board_changed 等细分名（ADR 0033 收敛方向）。前端按 datasetId
+  // 扇出刷新绑定图表，按 chartId 刷新单图，按 missing 标记降级。
+  { type: "chart_created", lifecycle: true, persist: true, note: "图表工作台创建", schema: { required: ["slug", "workspace"], types: { slug: "string", title: "string", workspace: "string", actor: "string", runId: "string" } } },
+  { type: "chart_changed", lifecycle: true, persist: true, note: "图表工作台内容变更（图表/数据表/展板）", schema: { required: ["slug", "action"], types: { slug: "string", chartId: "string", datasetId: "string", boardId: "string", action: "string", revision: "number", actor: "string", workspace: "string", runId: "string" } } },
+  { type: "chart_exported", lifecycle: true, persist: true, note: "图表/展板导出完成", schema: { required: ["slug", "format", "files"], types: { slug: "string", format: "string", files: "array", workspace: "string", actor: "string", runId: "string" } } },
 
   // ---- 高频增量（只走实时 SSE，可优先淘汰）----
   { type: "token", lifecycle: false, persist: false, note: "回答流式文本" },

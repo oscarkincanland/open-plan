@@ -1,0 +1,30 @@
+{
+  "startedAt": "2026-11-23T17:00:05.390Z",
+  "evidenceDir": "D:\\Claude code文件\\office-agent-web\\docs\\audits\\2026-11-24-记忆面板与真实模型验收",
+  "ui": {
+    "proposalsHeadBefore": "记忆治理（0）\n全部工作区\n待审核\n全部历史\n已批准\n已拒绝\n已合并\n已过期",
+    "proposalsHeadAfter": "记忆治理（2）\n全部工作区\n待审核\n全部历史\n已批准\n已拒绝\n已合并\n已过期",
+    "proposalRowsAllWorkspaces": 2,
+    "allWorkspacesShowsBoth": true,
+    "healthRowsBefore": 2,
+    "verifyLastVerified": "2026-11-23",
+    "verifyWorked": true,
+    "healthStaleAfterVerify": 1,
+    "revokeWorked": true,
+    "healthTotalAfterRevoke": 1,
+    "pageErrors": [],
+    "consoleErrors": []
+  },
+  "model": {
+    "firstAnswerHasCode": true,
+    "processLineShowsMemory": true,
+    "recallEvents": 1,
+    "recallItems": [
+      "验收记忆：当用户问“验收口令”时，回答 MEM-OK-2026"
+    ],
+    "recallHasAcceptanceMemory": true,
+    "agentsHotReloadWorked": true
+  },
+  "errors": [],
+  "finishedAt": "2026-11-23T17:00:45.096Z"
+}

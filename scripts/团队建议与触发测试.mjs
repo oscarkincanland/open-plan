@@ -142,6 +142,25 @@ test("ChatPanel：/team 命令、chat 拒绝、teamIntent payload、模式 chip"
   assert.match(chat, /team-suggest-skipped/);
 });
 
+test("selectedEditMode 在 /team 分支之前初始化（TDZ 回归）", () => {
+  const chat = read("client/src/components/ChatPanel.jsx");
+  const declaration = chat.indexOf("const selectedEditMode");
+  const teamBranch = chat.indexOf("/^\\/team(?:\\s|$)");
+  assert.ok(declaration > 0, "缺少 selectedEditMode 声明");
+  assert.ok(teamBranch > declaration, "/team 分支读取 selectedEditMode 时仍在 TDZ，按 Enter 会抛 ReferenceError");
+});
+
+test("带参数的 /team 命令只插入不执行，保留用户输入", () => {
+  const chat = read("client/src/components/ChatPanel.jsx");
+  const pickStart = chat.indexOf("const pickUnifiedComposerItem");
+  const pickEnd = chat.indexOf("// chip 删除", pickStart);
+  assert.ok(pickStart > 0 && pickEnd > pickStart, "找不到统一面板选中处理");
+  const block = chat.slice(pickStart, pickEnd);
+  assert.match(block, /\/\\s\$\/\.test\(String\(item\.insert/, "缺少尾随空格命令判定");
+  assert.match(block, /applyComposerPick\(value, menu, command\)/, "带参数命令未保留输入");
+  assert.match(block, /void send\(command\)/, "无参数命令仍应执行");
+});
+
 test("团队面板：来源徽标（用户指定/系统建议/模型自选）", () => {
   const panel = read("client/src/components/TeamPanel.jsx");
   assert.match(panel, /team-trigger-badge/);
@@ -150,6 +169,27 @@ test("团队面板：来源徽标（用户指定/系统建议/模型自选）", 
   assert.match(panel, /模型自选/);
   const styles = read("client/src/styles.css");
   assert.match(styles, /\.team-trigger-badge/);
+});
+
+test("任务圆环合并团队任务（/team 建的任务不再只藏在团队面板）", () => {
+  const chat = read("client/src/components/ChatPanel.jsx");
+  assert.match(chat, /const taskOrbItems = useMemo/);
+  assert.match(chat, /teamSnapshot\?\.tasks/);
+  assert.match(chat, /\[\...todoItems, \...teamTasks\]/);
+  assert.match(chat, /tasks=\{taskOrbItems\}/);
+  assert.match(chat, /data-task-orb=\{taskOrbItems\.length > 0/);
+  assert.match(chat, /terminal: \["done", "failed", "cancelled"\]/, "团队失败/取消未标记终态");
+  assert.match(chat, /item\.terminal/, "下一步未排除失败/取消任务");
+});
+
+test("任务圆环点击后钉住，运行结束/悬停离开不抢关闭", () => {
+  const chat = read("client/src/components/ChatPanel.jsx");
+  assert.match(chat, /const \[pinned, setPinned\] = useState\(false\)/);
+  assert.match(chat, /if \(!running && !pinned\) setOpen\(false\)/);
+  assert.match(chat, /if \(pinned\) return;/);
+  assert.match(chat, /onClick=\{toggleOpen\}/);
+  assert.match(chat, /event\.key !== "Escape"/, "任务清单缺少 Esc 关闭");
+  assert.match(chat, /orbButtonRef\.current\?\.focus\(\)/, "Esc 关闭后未把焦点还给圆环");
 });
 
 // ---------- 指标 ----------

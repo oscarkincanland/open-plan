@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useCallback, useMemo } from "react";
-import { listSkills, listSkillDrafts, installSkillDraft, discardSkillDraft, listWorkflows, exportSkill, importSkill, validateWorkflow } from "../api.js";
+import { listSkills, listSkillDrafts, installSkillDraft, discardSkillDraft, listWorkflows, exportSkill, importSkill, validateWorkflow, skillDeps } from "../api.js";
 import Icon from "./Icon.jsx";
 import { askConfirm } from "./Feedback.jsx";
 import RetrievalChat from "./检索对话.jsx";
@@ -125,9 +125,23 @@ export default function SkillsManager({ open, onClose, onAtMention, clientId, wo
   };
 
   // 安装技能依赖：只写当前工作区 .oaw/skill-deps，必须二次确认；安装过程轮询 job。
+  // 2026-11-24：先做 full 探测，本机已满足时复用、不下载；可勾选强制隔离。
+  const [forceIsolated, setForceIsolated] = useState({});
   const handleInstallDeps = async (skill) => {
     const target = `.oaw/skill-deps/${skill.name}`;
-    const confirmed = await askConfirm(`把「${skill.name}」的运行依赖安装到当前工作区？\n目标：${target}\n不会写入系统 Python/npm，安装可取消，完成后可随时清理。`);
+    let deps = null;
+    try { deps = (await skillDeps(skill.name, workspace))?.deps || null; } catch {}
+    const reuse = deps?.recommendation === "reuse" && !forceIsolated[skill.name];
+    const lines = [
+      reuse
+        ? `本机已满足「${skill.name}」的依赖：将复用现有解释器，不下载任何包。`
+        : `把「${skill.name}」的运行依赖安装到当前工作区？`,
+      `目标：${reuse ? "不新建目录（仅记录 manifest）" : target}`,
+    ];
+    if (reuse && deps?.resolvedInterpreter) lines.push(`Python：${deps.resolvedInterpreter}${deps.pythonVersion ? `（${deps.pythonVersion}）` : ""}`);
+    if (!reuse) lines.push("不会写入系统 Python/npm，安装可取消，完成后可随时清理。");
+    if (deps?.recommendation === "reuse" && forceIsolated[skill.name]) lines.push("已勾选「强制隔离」：将创建 venv 并下载全部依赖。");
+    const confirmed = await askConfirm(lines.join("\n"));
     if (!confirmed) return;
     setDepsBusy(skill.name);
     setMsg("");
@@ -135,7 +149,11 @@ export default function SkillsManager({ open, onClose, onAtMention, clientId, wo
       const res = await fetch(`/api/skills/${encodeURIComponent(skill.name)}/deps/install`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ confirm: true, workspace }),
+        body: JSON.stringify({
+          confirm: true,
+          workspace,
+          strategy: forceIsolated[skill.name] ? "isolated" : "auto",
+        }),
       });
       const result = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(result.error || `安装失败（${res.status}）`);
@@ -365,12 +383,22 @@ export default function SkillsManager({ open, onClose, onAtMention, clientId, wo
                               {DEP_STATUS_LABELS[s.depsStatus] || "依赖状态未知"}
                             </span>
                             {s.requires && s.depsStatus !== "ready" && (
-                              <button
-                                className="btn-xs"
-                                disabled={depsBusy === s.name}
-                                onClick={() => handleInstallDeps(s)}
-                                title="只安装到当前工作区 .oaw/skill-deps，不写系统环境"
-                              >{depsBusy === s.name ? "安装中…" : "安装依赖"}</button>
+                              <>
+                                <label className="skill-deps-force" title="不信任本机环境时勾选：强制创建隔离 venv 并下载依赖">
+                                  <input
+                                    type="checkbox"
+                                    checked={forceIsolated[s.name] === true}
+                                    onChange={(e) => setForceIsolated((value) => ({ ...value, [s.name]: e.target.checked }))}
+                                  />
+                                  强制隔离
+                                </label>
+                                <button
+                                  className="btn-xs"
+                                  disabled={depsBusy === s.name}
+                                  onClick={() => handleInstallDeps(s)}
+                                  title="默认复用本机已满足的依赖；勾选强制隔离则只装到当前工作区 .oaw/skill-deps"
+                                >{depsBusy === s.name ? "安装中…" : "安装依赖"}</button>
+                              </>
                             )}
                           </div>
                         )}

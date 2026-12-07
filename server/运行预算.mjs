@@ -20,11 +20,18 @@ export const TOOL_BUDGET_HARD = 160;
 export const EFFECTIVE_MS_SOFT = 45 * 60 * 1000;
 export const EFFECTIVE_MS_HARD = 90 * 60 * 1000;
 /** 同一参数指纹连续出现多少次视为“重复无进展”（read 类另行处理）。 */
-export const REPEAT_LIMIT = 2;
-/** 连续失败（同一指纹）达到多少次即停止该操作。 */
-export const FAILURE_LIMIT = 2;
-/** read 类工具的合理轮询上限（超过才视为无进展）。 */
-export const READ_POLL_LIMIT = 5;
+export const REPEAT_LIMIT = 3;
+/**
+ * 连续失败（同一指纹、同一错误签名）达到多少次即停止该操作。
+ *
+ * 2026-11-19-010 P1：2 → 3。旧值把「网络抖动/文件被占用」这类**同类两次失败**直接判死，
+ * 模型连换参数的机会都没有。新语义：第 2 次 **soft（放行 + 提醒换方案）**，第 3 次才 hard。
+ */
+export const FAILURE_LIMIT = 3;
+/** 破坏性工具（写/删/导出）保持更严格的停手阈值：2 次即 hard（安全不回退）。 */
+export const DESTRUCTIVE_FAILURE_LIMIT = 2;
+/** read 类工具的合理轮询上限（含义：允许 N 次，第 N+1 次 soft）。 */
+export const READ_POLL_LIMIT = 8;
 
 const READ_TOOLS = new Set(["read", "grep", "find", "ls", "glob", "kb_read", "kb_search", "context_read"]);
 
@@ -52,6 +59,12 @@ export function readVersionToken(args) {
   return "";
 }
 
+/** 失败签名：取错误首行（压空白）作为「同类错误」判据，避免网络抖动与参数错误混算。 */
+export function errorSignature(error = "") {
+  const first = String(error || "").trim().split(/\r?\n/)[0] || "";
+  return first.replace(/\s+/g, " ").slice(0, 120);
+}
+
 function defaults(limits = {}) {
   return {
     turnSoft: limits.turnSoft ?? TURN_BUDGET_SOFT,
@@ -61,7 +74,8 @@ function defaults(limits = {}) {
     effectiveSoftMs: limits.effectiveSoftMs ?? EFFECTIVE_MS_SOFT,
     effectiveHardMs: limits.effectiveHardMs ?? EFFECTIVE_MS_HARD,
     repeatLimit: limits.repeatLimit ?? REPEAT_LIMIT,
-    failureLimit: limits.failureLimit ?? FAILURE_LIMIT,
+    failureLimit: Math.max(2, Number(limits.failureLimit) || FAILURE_LIMIT),
+    destructiveFailureLimit: Math.max(2, Number(limits.destructiveFailureLimit) || DESTRUCTIVE_FAILURE_LIMIT),
     readPollLimit: limits.readPollLimit ?? READ_POLL_LIMIT,
   };
 }
@@ -169,7 +183,7 @@ export function evaluateRestrictedTool(state, { toolName = "", mutating = false 
  * 工具执行前门禁。执行层必须在工具真正运行前调用。
  * @returns {{allow: boolean, code: string|null, reason: string, level: "soft"|"hard"|null}}
  */
-export function evaluateToolGate(state, { toolName = "", args = null } = {}) {
+export function evaluateToolGate(state, { toolName = "", args = null, destructive = false } = {}) {
   const limits = state.limits;
   const toolLimitSoft = limits.toolSoft + state.budgetBonus.tools;
   const toolLimitHard = limits.toolHard + state.budgetBonus.tools;
@@ -190,9 +204,16 @@ export function evaluateToolGate(state, { toolName = "", args = null } = {}) {
   const isRead = READ_TOOLS.has(String(toolName));
   const versionToken = isRead ? readVersionToken(args) : "";
 
-  // 连续失败门禁：同一指纹连续失败达到阈值 → 停止该操作（计划：同样错误连续两次且没有状态改变）。
-  if (previous && previous.key === key && previous.ok === false && previous.failCount >= limits.failureLimit) {
+  // 连续失败门禁（2026-11-19-010 P1）：先劝后拦。
+  //   - 第 (阈值-1) 次：soft —— 放行一次并提示「先诊断/换方案」；
+  //   - 第 阈值 次：hard —— 真正停手；
+  //   - 破坏性工具（写/删/导出）用更严的 destructiveFailureLimit（默认 2），安全不回退。
+  const failLimit = destructive ? limits.destructiveFailureLimit : limits.failureLimit;
+  if (previous && previous.key === key && previous.ok === false && previous.failCount >= failLimit) {
     return { allow: false, code: "REPEAT_FAILURE", level: "hard", reason: `同一操作已连续失败 ${previous.failCount} 次且参数未变，停止该操作：${toolName}` };
+  }
+  if (previous && previous.key === key && previous.ok === false && previous.failCount >= failLimit - 1) {
+    return { allow: true, code: "REPEAT_FAILURE_WARN", level: "soft", reason: `同一操作已连续失败 ${previous.failCount} 次且参数未变；再失败一次将停止该操作，请先诊断原因或更换方案：${toolName}` };
   }
 
   // 重复无进展：同指纹连续出现超过阈值。read 类允许“版本变化”与“合理轮询”。
@@ -224,11 +245,19 @@ export function noteToolResult(state, { toolName = "", args = null, ok = true, e
   const versionToken = isRead ? readVersionToken(args) : "";
   if (previous && previous.key === key) {
     previous.count += 1;
-    previous.failCount = ok ? 0 : previous.failCount + 1;
+    const sig = ok ? "" : errorSignature(error);
+    if (!ok && previous.errorSig && sig && previous.errorSig !== sig) {
+      // 2026-11-19-010 P1：同一操作但**错误不同**（如网络抖动 → 参数错误）不算同类失败，
+      // 重置计数并把这轮的签名当作新基线，避免两次不同原因被混算成"连续失败"。
+      previous.failCount = 1;
+    } else {
+      previous.failCount = ok ? 0 : previous.failCount + 1;
+    }
+    previous.errorSig = sig || previous.errorSig || "";
     previous.ok = ok;
     previous.versionToken = versionToken || previous.versionToken;
   } else {
-    state.lastCall = { key, tool: toolName, ok, versionToken, count: 1, failCount: ok ? 0 : 1 };
+    state.lastCall = { key, tool: toolName, ok, versionToken, count: 1, failCount: ok ? 0 : 1, errorSig: ok ? "" : errorSignature(error) };
   }
   if (!ok) state.lastToolError = { tool: toolName, error: String(error || "").slice(0, 300), at: Date.now() };
   else state.lastToolError = null;

@@ -197,5 +197,59 @@ test("事件注册表登记 interaction_open/settled/expired/assumption", () => 
   }
 });
 
+// 2026-11-20 提问卡恢复修复（方案 docs/plans/2026-11-19-012 §3/§8）：
+// 读侧 clientId 全键/裸键双兼容与「生效线程」匹配。以下为函数级行为断言。
+console.log("\n▶ 恢复接口匹配兼容（裸键/全键/生效线程）");
+
+test("全键记录 + 裸键查询可见（浏览器恢复路径）", () => {
+  resetInteractions();
+  createInteraction({ kind: "clarify", clientId: "client-abc::thread-1", payload: { question: "q1" } });
+  const list = listActiveInteractions({ clientId: "client-abc", threadId: "thread-1" });
+  assert.equal(list.length, 1);
+  assert.equal(list[0].payload.question, "q1");
+});
+
+test("全键记录 + 全键查询可见（全等短路保留）", () => {
+  resetInteractions();
+  createInteraction({ kind: "clarify", clientId: "client-abc::thread-1", payload: { question: "q2" } });
+  const list = listActiveInteractions({ clientId: "client-abc::thread-1", threadId: "thread-1" });
+  assert.equal(list.length, 1);
+});
+
+test("threadId 为空的记录按 key 内嵌线程匹配（僵尸不跨会话）", () => {
+  resetInteractions();
+  // 模拟 legacy 迁移产物：threadId 字段为空，线程信息只存在于 clientId 全键内。
+  const created = createInteraction({ kind: "clarify", clientId: "client-abc::thread-1", threadId: "", payload: { question: "q3" } });
+  assert.equal(created.ok, true);
+  assert.equal(listActiveInteractions({ clientId: "client-abc", threadId: "thread-1" }).length, 1);
+  assert.equal(listActiveInteractions({ clientId: "client-abc", threadId: "thread-2" }).length, 0);
+});
+
+test("同 client 两条全键记录互斥（跨会话可见性本质用例）", () => {
+  resetInteractions();
+  createInteraction({ kind: "clarify", clientId: "client-abc::thread-1", payload: { question: "t1" } });
+  createInteraction({ kind: "clarify", clientId: "client-abc::thread-2", payload: { question: "t2" } });
+  const only1 = listActiveInteractions({ clientId: "client-abc", threadId: "thread-1" });
+  assert.equal(only1.length, 1);
+  assert.equal(only1[0].payload.question, "t1");
+  const only2 = listActiveInteractions({ clientId: "client-abc", threadId: "thread-2" });
+  assert.equal(only2.length, 1);
+  assert.equal(only2[0].payload.question, "t2");
+});
+
+test("真无线程记录（无 :: 段）带 thread 查询仍可见（legacy 兼容）", () => {
+  resetInteractions();
+  createInteraction({ kind: "clarify", clientId: "client-legacy", threadId: "", payload: { question: "q4" } });
+  assert.equal(listActiveInteractions({ clientId: "client-legacy", threadId: "thread-any" }).length, 1);
+});
+
+test("metrics 无参调用不受影响（空参短路保留）", () => {
+  resetInteractions();
+  createInteraction({ kind: "clarify", clientId: "client-abc::thread-1", payload: { question: "q5" } });
+  createInteraction({ kind: "clarify", clientId: "client-legacy", payload: { question: "q6" } });
+  assert.equal(listActiveInteractions().length, 2);
+  assert.equal(listActiveInteractions({ kind: "clarify" }).length, 2);
+});
+
 console.log(failed ? "\n交互中枢测试：存在失败" : "\n交互中枢测试：全部通过");
 process.exit(failed ? 1 : 0);

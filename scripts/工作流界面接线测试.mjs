@@ -45,14 +45,20 @@ test("阶段条为纯展示：不发起请求、不订阅事件", () => {
 
 test("前端门控：开关关闭时不渲染任何入口", () => {
   const 门控 = APP.match(/flag\("domainWorkflows"\)/g) || [];
-  assert.ok(门控.length >= 3, `App.jsx 门控点不足（状态派生 / 顶栏菜单 / 画布页签），实际 ${门控.length}`);
+  assert.ok(门控.length >= 3, `App.jsx 门控点不足（页签恢复过滤 / 开始页入口 / 顶栏菜单），实际 ${门控.length}`);
   assert.ok(APP.includes("{workflowsOpen && ("), "缺少受 workflowsOpen 门控的画布页签体");
+  // 画布 v2 重构后 workflowsOpen 改由页签存在性派生；「开关关闭恒 false」由
+  // 页签恢复过滤（flag 关闭时丢弃 workflows 页签）与入口禁用共同保证。
   assert.ok(
-    /const workflowsOpen = flag\("domainWorkflows"\) \? workflowsOpenState : false;/.test(APP),
+    /const workflowsOpen = canvasTabs\.some\(\(tab\) => tab\.kind === "workflows"\);/.test(APP),
     "缺少 workflowsOpen 的门控派生写法（关闭时必须恒为 false）",
   );
-  assert.ok(APP.includes('setWorkspaceTabPref("workflows")'), "缺少工作流页签激活路径");
-  assert.ok(APP.includes("canvas-tab-workflows"), "缺少画布页签样式类");
+  assert.ok(
+    /\.filter\(\(tab\) => tab\.kind !== "workflows" \|\| flag\("domainWorkflows"\)\)/.test(APP),
+    "开关关闭时必须从恢复页签中过滤 workflows（保证 workflowsOpen 恒为 false）",
+  );
+  assert.ok(APP.includes('openCanvasView("workflows")'), "缺少工作流页签激活路径");
+  assert.ok(APP.includes("canvas-body-workflows"), "缺少画布工作流体样式类");
 });
 
 test("服务端门控：开关关闭时端点返回 404（不暴露）", () => {
@@ -73,7 +79,9 @@ test("样式为纯追加：只新增 canvas-tab-workflows / wf-* 选择器", () 
   assert.ok(横幅结束 > 起点, "M4.4 追加块横幅注释未闭合");
   const 下一块起点 = 样式.indexOf("/* ===", 横幅结束);
   const 追加块 = 样式.slice(起点, 下一块起点 > 0 ? 下一块起点 : 样式.length);
-  assert.ok(追加块.includes(".app-canvas-slot.canvas-tab-workflows"), "缺少画布宽度声明");
+  // 工作区画布 v2（2026-11-10-003）后页签级宽度类 canvas-tab-* 废弃，
+  // 宽度收敛为 .app-canvas-slot 单一声明；守卫意图改为锁定该统一宽度声明仍存在。
+  assert.match(样式, /\.app-canvas-slot \{[\s\S]*?width: var\(--canvas-w/, "缺少画布宽度声明");
   // 追加块内不得出现对既有选择器的覆写（只允许 .wf-* 与新页签类）
   const 越界 = [...追加块.matchAll(/^([.#][A-Za-z0-9_-]+)[^{]*\{/gm)]
     .map((m) => m[1])

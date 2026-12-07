@@ -103,8 +103,11 @@ check("POST /api/agent/model-configs 支持任意 provider + 多模型", () => {
   assert.match(server, /const provider = String\(input\.provider \|\| ""\)\.trim\(\)/);
 });
 check("模型能力 vision/reasoning 由服务端保留", () => {
-  assert.match(server, /reasoning: item\?\.reasoning !== false/);
-  assert.match(server, /input: item\?\.vision === true \? \["text", "image"\] : \["text"\]/);
+  // 2026-11-29 P0：模型字段归一化迁到 server/模型参数.mjs；保存仍走同一 POST。
+  assert.match(server, /mergeModelParamsList\(\[\], models\.slice\(0, 100\)\)/);
+  const params = read("server/模型参数.mjs");
+  assert.match(params, /reasoning = normalizeBoolean\(source\.reasoning, base\.reasoning !== false\)/);
+  assert.match(params, /input: modelInput/);
 });
 check("/api/agent/custom-provider 已标注 legacy 且前端无调用", () => {
   assert.match(server, /legacy（2026-11-11-002）/);

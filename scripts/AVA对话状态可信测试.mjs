@@ -51,7 +51,7 @@ test("send 在压缩进行中直接返回，并给出可读提示", () => {
 test("send 的压缩守卫位于实际构造消息之前", () => {
   const sendSource = sliceBetween(chatPanel, "const send = async", "const stop = async");
   const guardAt = sendSource.indexOf("if (compacting)");
-  const rawTextAt = sendSource.indexOf("const rawText");
+  const rawTextAt = sendSource.indexOf("rawText = String(");
   assert.ok(guardAt >= 0 && rawTextAt > guardAt, "压缩守卫必须在 rawText 构造之前");
 });
 
@@ -116,11 +116,16 @@ test("空闲且无输入时发送按钮禁用", () => {
 });
 
 test("运行中无输入时保留停止按钮，有输入时提供待发送按钮", () => {
-  const inputSend = sliceBetween(chatPanel, '<div className="input-send">', "</div>\n          </div>");
+  // 2026-12-04-001：发送/停止三态移到输入栏工具条最右，切片终点随之改为模型提示之前。
+  const inputSend = sliceBetween(chatPanel, '<div className="input-send">', "</div>\n            {modelMsg");
   assert.match(inputSend, /\{busy \? \(/, "输入区应按 busy 分流");
   assert.match(inputSend, /\{hasDraft && <button className="btn primary pending-send-btn"/, "运行中有输入时应提供待发送按钮");
   assert.match(inputSend, /className="btn danger stop-btn"/, "运行中应提供停止按钮");
   assert.match(inputSend, /disabled=\{stopping\}/, "停止按钮在中断中应禁用");
+  // 2026-11-25：终止按钮改为纯图标（方块），文案必须留在 title / aria-label，且不再渲染文字 span
+  assert.match(inputSend, /aria-label=\{stopping \? "正在终止当前回复" : "终止当前回复"\}/, "纯图标终止按钮必须带可访问名称");
+  assert.match(inputSend, /Icon name=\{stopping \? "loading" : "stop"\}/, "终止按钮应使用 stop 图标");
+  assert.doesNotMatch(inputSend, /"中断中" : "中断"/, "终止按钮不应再带文字标签");
 });
 
 console.log(failed ? "\nAVA 对话状态可信测试：存在失败项" : "\nAVA 对话状态可信测试：全部通过（10 例）");

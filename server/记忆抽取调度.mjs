@@ -11,6 +11,13 @@
 
 export const EXTRACTION_MAX_TURNS = 5;
 
+/**
+ * 抽取子会话签名：extractMemory 每次创建独立 Pi session，其 JSONL 会落到
+ * SESSIONS_DIR（Pi 决定落盘位置），会话列表构建据此识别并跳过这些系统任务
+ * 会话，避免“你是记忆抽取器…”劫持用户列表（2026-11-27 实测复现）。
+ */
+export const EXTRACTION_PROMPT_SIGNATURE = "你是记忆抽取器";
+
 export const EXTRACTION_CATEGORIES = Object.freeze({
   project_fact: "项目事实",
   work_rule: "工作规则",
@@ -43,7 +50,7 @@ export function shouldExtract({ userText = "", hadDirectMemoryWrite = false, mod
 
 export function buildExtractionPrompt({ userText = "", assistantText = "", workspace = "", manifest = [] } = {}) {
   return [
-    "你是记忆抽取器。只判断本轮是否产生了对后续任务仍有价值的稳定事实。",
+    `${EXTRACTION_PROMPT_SIGNATURE}。只判断本轮是否产生了对后续任务仍有价值的稳定事实。`,
     "规则：",
     "1. 一条记忆 = 一个原子事实；不记录临时状态、完整对话、敏感凭据、大段原文、代码结构、git 历史。",
     "2. 纯问答/一次性咨询不必抽取；没有值得记的内容就返回 nothing。",

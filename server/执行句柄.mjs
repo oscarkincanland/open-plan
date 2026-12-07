@@ -20,6 +20,7 @@ import {
   getRun,
   listRuns,
   listRunArtifacts,
+  validatableRunArtifacts,
   requestRunCancellation,
   snapshotWorkspace,
 } from "./runs.mjs";
@@ -31,7 +32,10 @@ import { getWorkspace, safeName, PROJECT_DIR } from "./workspace.mjs";
 import { piRuntimeManager } from "./Pi运行时管理.mjs";
 import { RUNTIME_FLAGS } from "./运行开关.mjs";
 import { parseExtractionResult, shouldExtract } from "./记忆抽取调度.mjs";
-import { createMemoryProposal } from "./记忆管理.mjs";
+import { createMemoryProposal, listMemoryProposals } from "./记忆管理.mjs";
+import { evaluateMemoryCandidate } from "./记忆准入.mjs";
+import { scanMemoryEntries } from "./记忆召回.mjs";
+import { getProjectForWorkspace } from "./项目管理.mjs";
 import { appendChatDiscussion } from "./讨论记录.mjs";
 
 // ---------- 从 index.mjs 迁入的执行域工具 ----------
@@ -132,7 +136,7 @@ export function 创建执行句柄(初始依赖 = {}) {
   const deps = {
     agentManager: 默认管理器,
     // Run 生命周期依赖（默认直连 runs.mjs；契约测试注入替身，避免真实落盘）
-    runs: { beginRun, recordRunEvent, finishRun, getRun, listRuns, listRunArtifacts, requestRunCancellation, snapshotWorkspace },
+    runs: { beginRun, recordRunEvent, finishRun, getRun, listRuns, listRunArtifacts, validatableRunArtifacts, requestRunCancellation, snapshotWorkspace },
     stageWrite,
     waitForFlush,
     validateArtifacts,
@@ -359,6 +363,15 @@ export function 创建执行句柄(初始依赖 = {}) {
         deps.emit(entry, "memory_extraction_skipped", { runId, reason: decision.reason, words: decision.words });
         return;
       }
+      // 2026-11-23：自动抽取与 memory_update 工具走同一套项目策略与准入，不再绕过。
+      let memoryPolicy = "approval_required";
+      try {
+        memoryPolicy = getProjectForWorkspace(workspace)?.settings?.memoryPolicy || "approval_required";
+      } catch {}
+      if (memoryPolicy === "manual") {
+        deps.emit(entry, "memory_extraction_skipped", { runId, reason: "manual_policy", words: decision.words });
+        return;
+      }
       deps.emit(entry, "memory_extraction_started", { runId, words: decision.words });
       const text = await deps.agentManager.extractMemory?.({
         workspace,
@@ -373,6 +386,27 @@ export function 创建执行句柄(初始依赖 = {}) {
       const parsed = parseExtractionResult(text);
       if (parsed.action !== "save") {
         deps.emit(entry, "memory_extraction_skipped", { runId, reason: parsed.reason || parsed.action });
+        return;
+      }
+      let existing = [];
+      try {
+        existing = listMemoryProposals({ workspace }).filter((item) => ["pending", "approved"].includes(item.status));
+        existing = [...existing, ...scanMemoryEntries(workspace).map((entry) => ({ content: entry.content, status: "approved" }))];
+      } catch {}
+      const verdict = evaluateMemoryCandidate({
+        content: parsed.content,
+        category: parsed.category,
+        workspace,
+        existing,
+      });
+      if (!verdict.ok) {
+        // 事件不回显原文，只记规则码与原因。
+        deps.emit(entry, "memory_extraction_skipped", {
+          runId,
+          reason: verdict.code,
+          detail: verdict.reason,
+          contentChars: String(parsed.content || "").length,
+        });
         return;
       }
       const proposal = createMemoryProposal({
@@ -426,11 +460,10 @@ export function 创建执行句柄(初始依赖 = {}) {
       // 失败前已生成的权威文本也写入 run 记录，供前端断线兜底渲染
       if (run && entry?.lastFinalText) deps.runs.recordRunEvent(run.id, "assistant_final", { text: entry.lastFinalText });
       // 出错也检测产物（agent 可能已部分写入文件）；清单走内容哈希口径，
-      // 只碰了 mtime、内容没变的文件不算变更。
+      // 只碰了 mtime、内容没变的文件不算变更。validatableRunArtifacts：跳过 deleted 与画布内部文件。
       const stagedElsewhere = otherRunsStagedPaths(run?.id || "");
       if (tracksWorkspace) await deps.waitForFlush(before, runWorkspace);
-      const changed = deps.runs.listRunArtifacts(run, runWorkspace)
-        .map((item) => item.path)
+      const changed = deps.runs.validatableRunArtifacts(run, runWorkspace)
         .filter((p) => !stagedElsewhere.has(String(p).replace(/\\/g, "/")));
       const validations = deps.validateArtifacts(changed, runWorkspace);
       const stagedValidations = run ? deps.validateStagedArtifacts(run.id) : [];
@@ -487,8 +520,8 @@ export function 创建执行句柄(初始依赖 = {}) {
     if (tracksWorkspace) await deps.waitForFlush(before, runWorkspace);
     // 产物清单走内容哈希口径（与 run.artifacts 相同），而非 mtime 差异：
     // 后者会把 Office/CLI 只是读取过、内容未变的文件也算成本轮产物。
-    const changed = deps.runs.listRunArtifacts(run, runWorkspace)
-      .map((item) => item.path)
+    // 2026-11-11-010：validatableRunArtifacts 跳过 deleted 与画布内部文件。
+    const changed = deps.runs.validatableRunArtifacts(run, runWorkspace)
       .filter((p) => !stagedElsewhere.has(String(p).replace(/\\/g, "/")));
     const validations = deps.validateArtifacts(changed, runWorkspace);
     const stagedValidations = run ? deps.validateStagedArtifacts(run.id) : [];
@@ -590,7 +623,10 @@ export function 创建执行句柄(初始依赖 = {}) {
     const client = String(id || "");
     const thread = options.thread || "";
     const key = deps.agentKey(client, thread);
-    const result = 管理器().submitAnswer(key, String(answer ?? "").slice(0, 2000));
+    // 2026-11-24-005：批量追问的结构化答案（键 = 题目 id）随答案一起交给等待方，
+    // 由 ask_user 的结算回调写入交互记录；单问路径不传 values、行为不变。
+    const values = options.values && typeof options.values === "object" ? options.values : null;
+    const result = 管理器().submitAnswer(key, String(answer ?? "").slice(0, 2000), values);
     if (result?.ok) 通知("交互已响应", { key });
     return result;
   }

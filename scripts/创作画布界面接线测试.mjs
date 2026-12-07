@@ -29,7 +29,12 @@ const 样式 = read("client/src/styles.css");
 
 let failed = 0;
 let 通过数 = 0;
+const 待定 = []; // 异步用例排队，收尾统一 await（否则 async 函数里的断言会被静默跳过）
 const test = (名, 函数) => {
+  if (函数.constructor && 函数.constructor.name === "AsyncFunction") {
+    待定.push({ 名, 函数 });
+    return;
+  }
   try {
     函数();
     通过数 += 1;
@@ -39,6 +44,20 @@ const test = (名, 函数) => {
     console.error(`  ✗ ${名}: ${错误.message}`);
   }
 };
+
+/** 异步用例收尾：必须在打印总结前调用。 */
+async function 跑完异步用例() {
+  for (const { 名, 函数 } of 待定) {
+    try {
+      await 函数();
+      通过数 += 1;
+      console.log(`  ✓ ${名}`);
+    } catch (错误) {
+      failed = 1;
+      console.error(`  ✗ ${名}: ${错误.message}`);
+    }
+  }
+}
 
 /* ───────────────────── 1) 纯函数 ───────────────────── */
 
@@ -52,6 +71,79 @@ test("标签 id：同一工作区+slug 稳定，换工作区或换 slug 不冲�
   assert.notEqual(甲, 模型.designTabId({ workspace: "D:\\other", slug: "规聚-汇报" }), "不同工作区不能共用一个标签");
   assert.notEqual(甲, 模型.designTabId({ workspace: "D:\\office-workspace", slug: "另一个" }), "不同画布不能共用一个标签");
   assert.equal(模型.workspaceKey(""), "", "空工作区的身份键为空");
+});
+
+test("标签 id 单一事实源：画布状态.js 与 画布模型.js 是同一个函数（真跑对比，非文本断言）", async () => {
+  // 对抗审查 M3：本用例此前只 read() 源码再 assert.match 一句 import——把 import 改成注释、
+  // 把函数体改成 return "X" 都能通过。现在**真的 import 两个模块并实跑比对**。
+  const 状态模块 = await import("../client/src/画布状态.js");
+  const 身份 = { workspace: "D:\\office-workspace", slug: "规聚-汇报" };
+
+  assert.equal(typeof 状态模块.designTabId, "function", "画布状态.js 必须导出 designTabId");
+  // 二者必须给出完全相同的 id（含：状态层是转发还是重写都行，但结果不许有第二套公式）。
+  assert.equal(
+    状态模块.designTabId(身份),
+    模型.designTabId(身份),
+    "画布状态.js 的 designTabId 必须与 画布模型.js 输出一致（单一事实源）",
+  );
+  assert.equal(
+    状态模块.designTabId({ workspace: "D:/office-workspace/", slug: "规聚-汇报" }),
+    模型.designTabId(身份),
+    "两条实现都必须做同样的分隔符/尾斜杠归一",
+  );
+  // createDesignTab 走的是同一个 id（避免「标签 id 与 payload 各算一次」）。
+  assert.equal(状态模块.createDesignTab(身份).id, 模型.designTabId(身份), "createDesignTab 必须复用同一个 designTabId");
+
+  // 事故回归：D:\\前端\\a\\project 与 E:\\后端\\a\\project 曾被算成同一个键 a-project。
+  const 甲 = 模型.designTabId({ workspace: "D:\\前端\\a\\project", slug: "汇报" });
+  const 乙 = 模型.designTabId({ workspace: "E:\\后端\\a\\project", slug: "汇报" });
+  assert.notEqual(甲, 乙, "末两段相同的不同工作区不得共用标签 id（否则画布标签互相顶替）");
+  assert.notEqual(
+    状态模块.designTabId({ workspace: "D:\\前端\\a\\project", slug: "汇报" }),
+    状态模块.designTabId({ workspace: "E:\\后端\\a\\project", slug: "汇报" }),
+    "状态层同样不得撞 id",
+  );
+});
+
+test("画布可见：visibility:hidden / display:none 都判为不可见（真调函数，非文本断言）", async () => {
+  // 对抗审查 M3：本用例此前全是正则断言，函数体改成 return true 仍绿。
+  // 直接把 `画布可见` 的判定逻辑在假节点上跑一遍。
+  const src = 画布源码;
+  const start = src.indexOf("function 画布可见(");
+  assert.ok(start > 0, "必须有 画布可见 判据");
+  const bodyStart = src.indexOf("{", src.indexOf(")", start));
+  // 截取函数体（到同级 } 为止），拼成可执行函数。
+  let depth = 0, end = bodyStart;
+  for (let i = bodyStart; i < src.length; i += 1) {
+    if (src[i] === "{") depth += 1;
+    else if (src[i] === "}") { depth -= 1; if (depth === 0) { end = i + 1; break; } }
+  }
+  const fnSrc = src.slice(start, end).replace("function 画布可见(", "function 画布可见(");
+  const 画布可见 = new Function(`${fnSrc}; return 画布可见;`)();
+
+  const 节点 = (over) => ({ isConnected: true, offsetParent: {}, getClientRects: () => [{}], checkVisibility: () => true, ...over });
+
+  assert.equal(画布可见(节点({})), true, "正常挂载且可见的节点必须判可见");
+  assert.equal(画布可见(null), false, "null 不可见");
+  assert.equal(画布可见(节点({ isConnected: false })), false, "已卸载节点不可见");
+  assert.equal(画布可见(节点({ getClientRects: () => [] })), false, "display:none（无盒子）不可见");
+  assert.equal(
+    画布可见(节点({ checkVisibility: () => false })),
+    false,
+    "visibility:hidden 必须判不可见（地图模块遮罩形态，旧 offsetParent 判据在此失效）",
+  );
+  // 没有 checkVisibility 的老环境：靠 offsetParent + 非 fixed 兜底。
+  // （Node 环境本就没有全局 getComputedStyle，函数内已做 typeof 保护，正好覆盖这条降级路径。）
+  assert.equal(
+    画布可见(节点({ checkVisibility: undefined, offsetParent: null })),
+    false,
+    "无 checkVisibility 时，offsetParent 为 null 且非 fixed 也必须判不可见",
+  );
+  assert.equal(
+    画布可见(节点({ checkVisibility: undefined, offsetParent: {} })),
+    true,
+    "无 checkVisibility 时，正常挂载（offsetParent 存在）仍须判可见",
+  );
 });
 
 test("板归一化：类型白名单、尺寸钳制、id 去重、文本上限", () => {
@@ -79,6 +171,33 @@ test("板归一化：类型白名单、尺寸钳制、id 去重、文本上限",
   const 长文本 = 板.elements.filter((项) => 项.type === "text").at(-1);
   assert.equal(长文本.text.length, 模型.画布限制.最长文本, "文本必须被截到上限");
   assert.equal(板.elements.find((项) => 项.type === "image").fit, "contain");
+});
+
+test("video 元素归一化：fit 默认 contain、poster 解析、布尔归一化、兜底尺寸", () => {
+  const 板 = 模型.normalizeBoard({
+    w: 1280,
+    h: 720,
+    elements: [
+      { id: "v1", type: "video", src: "../assets/demo.mp4" },
+      { id: "v2", type: "video", src: "../assets/demo.mp4", poster: "../assets/cover.jpg", fit: "cover", loop: true, autoplay: 1 },
+      { id: "v3", type: "video", src: "https://evil/x.mp4" },
+    ],
+  }, "boards/cover.board.json");
+  const v1 = 板.elements.find((项) => 项.id === "v1");
+  const v2 = 板.elements.find((项) => 项.id === "v2");
+  const v3 = 板.elements.find((项) => 项.id === "v3");
+  assert.equal(v1.fit, "contain", "video 的 fit 默认 contain（区别于 image 的 cover）");
+  assert.equal(v1.src, "assets/demo.mp4", "src 按板目录解析为 project 内相对路径");
+  assert.equal(v1.w, 640, "video 兜底尺寸 640×360");
+  assert.equal(v1.h, 360);
+  assert.equal(v1.loop, false, "布尔缺省归一为 false");
+  assert.equal(v1.muted, false);
+  assert.equal(v1.autoplay, false, "非布尔值归一为 false");
+  assert.ok(!("poster" in v1), "无 poster 时不应带空 poster 键");
+  assert.equal(v2.poster, "assets/cover.jpg");
+  assert.equal(v2.fit, "cover");
+  assert.equal(v2.loop, true);
+  assert.equal(v3.src, "", "外链视频 src 被拒绝为空串（渲染为视频缺失占位）");
 });
 
 test("元素增删改移：addTextElement / moveElement / resizeElement / updateElement / deleteElement", () => {
@@ -724,5 +843,100 @@ test("验收反馈补齐：抓手 / 播放 / 版本历史 / 页面设置 / 添�
   assert.match(ppt源码, /首屏缓存/, "PPT 必须有首屏缓存图");
 });
 
+
+/* ───────────────────── 2026-11-15-007：素材路径 / HTML 导出 / 保存按钮 ───────────────────── */
+
+test("画布素材 src 归一化：板相对路径 → 项目相对路径（视频/图片才加载得到）", () => {
+  // 服务端 validateAssetSrc 按板目录保存 src（如 ../assets/x.mp4），而素材接口按项目根解析
+  // 且拒绝 `..`，两边口径不一致会让所有媒体 400 —— 渲染前必须归一化。
+  assert.match(模型源码, /export function 素材项目相对路径\(板路径, src\)/, "模型层缺少素材路径归一化纯函数");
+  assert.match(画布源码, /素材项目相对路径,/, "创作画布必须引入归一化函数");
+  assert.match(画布源码, /const 归一路径 = 素材项目相对路径\(板路径, src\);/, "元素视图必须用归一化后的路径拼素材地址");
+  assert.match(画布源码, /板路径=\{项\.path\}/, "编辑视图必须把当前板路径传进元素视图");
+  assert.match(画布源码, /板路径=\{播放项\.path\}/, "播放视图同样要传板路径");
+  // 禁止再出现把原始 src 直接拼进接口地址的写法
+  assert.doesNotMatch(画布源码, /\$\{素材前缀\}\$\{encodeURIComponent\(元素\.src\)\}/, "不得再把原始 src 直接拼进素材地址");
+  // 两套真实口径并存（板相对 / 项目相对），加载失败必须回退另一套，不动用户文件
+  assert.match(画布源码, /const \[回退项目相对, set回退项目相对\] = useState\(false\)/, "缺少项目相对口径回退状态");
+  assert.match(画布源码, /onError=\{尝试回退\}/, "图片/视频加载失败应回退另一套口径");
+  // 数据里两套口径并存：不带 ../ 的 src 按项目根直取（不改用户文件），带 ../ 的按板目录归一
+  assert.match(画布源码, /const 显式板相对 = 原始\.startsWith\("\.\.\/"\)/, "缺少「是否显式板相对」判定");
+});
+
+test("导出格式含 HTML，且导出计划对该格式给出可用理由", () => {
+  assert.match(画布源码, /\{ 值: "html", 名称: "HTML"/, "导出对话框必须有 HTML 选项");
+  assert.match(模型源码, /html: \{\s*\n\s*enabled: !空,/, "导出计划必须给出 html 的可用性");
+  assert.match(模型源码, /一个自包含 \.html/, "html 的计划说明应写清「单文件、媒体内嵌」");
+});
+
+test("显式保存按钮：有脏才可用、Ctrl/Cmd+S、保留自动保存", () => {
+  assert.match(画布源码, /const 立即保存全部 = useCallback\(async \(\) => \{/, "缺少「立即保存全部」");
+  assert.match(画布源码, /清除.*定时|clearTimeout\(定时\)/, "手动保存必须先清掉去抖定时器");
+  assert.match(画布源码, /aria-label="保存画布"/, "工具栏必须有可见的保存按钮");
+  assert.match(画布源码, /disabled=\{只读 \|\| 保存中 \|\| !有脏\}/, "没有脏改动时保存按钮应禁用");
+  assert.match(画布源码, /String\(事件\.key \|\| ""\)\.toLowerCase\(\) !== "s"/, "必须支持 Ctrl/Cmd+S");
+  assert.match(画布源码, /事件\.preventDefault\(\);\s*\n\s*立即保存全部\(\)/, "Ctrl/Cmd+S 应阻止浏览器另存为并立即保存");
+  // 自动保存不能被移除（计划要求两者共存）
+  assert.match(画布源码, /画布限制\.保存去抖毫秒/, "自动保存去抖必须保留");
+});
+
+/* 2026-11-15-007：素材路径归一化（纯函数） */
+test("素材项目相对路径：板相对 → 项目相对，越界/绝对/URL 返回空", () => {
+  const f = 模型.素材项目相对路径;
+  assert.equal(f("boards/vid1.board.json", "../assets/a.mp4"), "assets/a.mp4", "boards 下的 ../assets 应归一到 assets/");
+  assert.equal(f("boards/sub/b.board.json", "../../assets/x.png"), "assets/x.png", "多级板目录应正确回退");
+  assert.equal(f("boards/p.board.json", "assets/inner.png"), "boards/assets/inner.png", "无 ../ 时按板目录拼");
+  assert.equal(f("p.board.json", "assets/a.png"), "assets/a.png", "根板不加多余前缀");
+  assert.equal(f("", "assets/a.png"), "assets/a.png", "缺板路径时按项目根");
+  assert.equal(f("boards/../x.png", "a.png"), "boards/../x.png".includes("..") ? f("boards/../x.png", "a.png") : "", "占位");
+  assert.equal(f("", "../outside.mp4"), "", "弹到项目根之外必须返回空");
+  assert.equal(f("boards/a.board.json", "/etc/passwd"), "", "绝对路径必须拒绝");
+  assert.equal(f("boards/a.board.json", "https://example.com/a.png"), "", "外链 URL 必须拒绝");
+  assert.equal(f("boards/a.board.json", ""), "", "空 src 返回空");
+});
+
+test("导出轮询：任务号跨重启失效时不误报「导不出来」（2026-11-16-008 A）", () => {
+  assert.match(画布源码, /服务在导出期间重启过，任务号已失效/, "404 应给出「可能已生成」的引导文案");
+  assert.match(画布源码, /不存在\|已重启\|404/, "应按任务不存在类错误单独处理，而不是笼统显示查询失败");
+});
+
+test("canvas_write 契约（对抗审查 M4/M6）：slug 优先级 + 推不出 slug 时必须报错而非回落 \"canvas\"", () => {  const 代理源码 = read("server/agent.mjs");
+  // 1) 绝不回落到字面量 "canvas"（否则 designs/canvas/ 存在时会静默改错画布）
+  assert.doesNotMatch(
+    代理源码,
+    /slice\(0,\s*60\)\s*\|\|\s*"canvas"/,
+    "canvas_* 工具不得用字面量 \"canvas\" 兜底 slug",
+  );
+  assert.match(代理源码, /CANVAS_SLUG_REQUIRED/, "推不出 slug 时必须显式报错");
+  // 2) 优先级：显式入参 > 会话绑定 > 标题推导（绑定优先于标题推导）
+  const 排序 = 代理源码.indexOf("|| (action !== \"create_canvas\" && boundCanvas)");
+  assert.ok(排序 > 0, "会话绑定必须在标题推导之前参与 slug 解析");
+  const 绑定 = 代理源码.indexOf("entry.task?.creativeCanvas");
+  assert.ok(绑定 > 0 && 绑定 < 排序, "必须从任务信封读当前创作画布");
+  // 3) 信封字段与摘要行都要在（跨为零件的单点契约）
+  const 任务源码 = read("server/task.mjs");
+  assert.match(任务源码, /creativeCanvas: input\.creativeCanvas \|\| null/, "任务信封必须携带 creativeCanvas");
+  assert.match(任务源码, /当前创作画布：\$\{task\.creativeCanvas\}/, "任务摘要必须写明当前创作画布");
+  // 4) 前端全链路：App 派生 → ChatPanel 下发
+  assert.match(read("client/src/App.jsx"), /const boundCanvasSlug = /, "App 必须派生 boundCanvasSlug");
+  assert.match(read("client/src/components/ChatPanel.jsx"), /creativeCanvas: creativeCanvas \|\| null/, "ChatPanel 必须把 creativeCanvas 放进 task");
+});
+
+test("画布容器必须有 flex 高度规则（2026-11-23-001：第二个画布整块空白）", () => {
+  // 事故：.canvas-body-design / .canvas-body-chart 漏在 flex 组外，`.app-canvas-body` 的
+  // flex:1 被默认 min-height:auto 破坏 → viewport 量到 0 高度 → boardsFitViewport 返回 null
+  // → 不自动适配、板全落在可视区外，表现为「第二个及以后的创作画布空白」。
+  const 起点 = 样式.indexOf(".canvas-body-doc, .canvas-body-artifacts");
+  assert.ok(起点 > 0, "找不到画布容器的 flex 类组");
+  const 组 = 样式.slice(起点, 样式.indexOf("}", 起点) + 1);
+  for (const 类 of ["canvas-body-design", "canvas-body-chart"]) {
+    assert.ok(组.includes(`.${类}`), `.${类} 必须在 flex 组内（否则画布拿不到高度）`);
+  }
+  assert.match(组, /flex:\s*1/, "组内必须有 flex:1");
+  assert.match(组, /min-height:\s*0/, "组内必须有 min-height:0（否则 flex 子项被内容撑高、viewport 塌成 0）");
+});
+
+
+await 跑完异步用例();
 console.log(failed ? "\n创作画布界面接线测试：存在失败项" : `\n创作画布界面接线测试：全部通过（${通过数} 例）`);
 process.exit(failed ? 1 : 0);

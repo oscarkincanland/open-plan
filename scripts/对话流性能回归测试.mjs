@@ -41,8 +41,7 @@ try {
   assert.match(chatPanelSource, /function appendExecutionFlowEvent\(/, "执行流应合并重复的文件/总结事件");
   assert.doesNotMatch(chatPanelSource, /className="chat-topbar"/, "输入栏收敛后消息流上方不再有独立横带");
   assert.match(chatPanelSource, /const showExecutionFlow = busy &&/, "SSE 执行流只在当前运行期间呈现");
-  const chatBodyStart = chatPanelSource.indexOf('<div className="chat-body"');
-  assert.ok(chatBodyStart >= 0 && chatPanelSource.indexOf("<ExecutionFlow", chatBodyStart) > chatBodyStart, "实时执行流应作为当前消息流的一部分呈现");
+  assert.match(chatPanelSource, /const timelineEventsSource = timelinePath/, "SSE 事件应作为时间线数据源呈现");
   assert.doesNotMatch(chatPanelSource, /className="task-status-bar"/, "顶部不再重复展示复杂状态栏");
   assert.doesNotMatch(stylesSource, /\.chat-body > \.execution-flow \{\s*position: sticky/, "消息内执行流不能吸顶遮挡消息");
   assert.match(workProductSource, /import React, \{[^}]*useCallback/, "改动页签使用的 useCallback 必须正确从 React 导入");
@@ -52,26 +51,27 @@ try {
   assert.match(workProductSource, /abortRef\.current\?\.abort\(\)/, "切换会话/组件卸载时应取消过期的改动请求");
   assert.match(apiSource, /if \(options\.includeEvents\) params\.set\("includeEvents", options\.includeEvents\)/, "Run 列表接口应允许请求轻量元数据");
   assert.match(apiSource, /options\.signal \? \{ signal: options\.signal \} : \{\}/, "Run 数据请求应支持 AbortSignal");
-  assert.match(chatPanelSource, /useState\(Boolean\(defaultExpanded \|\| running\)\)/, "活动 SSE 执行流应在运行时展开");
-  assert.match(chatPanelSource, /if \(running && !wasRunning\)[\s\S]{0,180}setExpanded\(true\)/, "SSE 运行开始时应展开过程流");
-  assert.match(chatPanelSource, /else if \(!running && wasRunning\)[\s\S]{0,80}setExpanded\(false\)/, "SSE 运行结束后应自动收束");
-  assert.match(chatPanelSource, /executionListRef[\s\S]{0,260}list\.scrollTop = list\.scrollHeight/, "展开的实时事件流应自动跟随最新事件");
-  assert.match(chatPanelSource, /followExecutionTailRef\.current = list\.scrollHeight - list\.scrollTop - list\.clientHeight <= 28/, "用户向上回看时应暂停自动滚动，回到底部后恢复跟随");
-  assert.match(chatPanelSource, /const messageExecutionFlow = executionFlow \? \{ \.\.\.executionFlow, events: visibleExecutionEvents \} : null/, "SSE 工具事件应先与富交互工具卡去重");
+  assert.match(chatPanelSource, /className="tl-next-step" role="status"/, "下一步指引应以常驻状态行呈现");
+  assert.match(chatPanelSource, /className="tl-system-notes"/, "系统提示聚合应以常驻折叠行呈现");
+  assert.match(chatPanelSource, /className="tl-flow-restore"/, "隐藏态应提供流内恢复入口");
+  assert.doesNotMatch(chatPanelSource, /messageExecutionFlow|visibleExecutionEvents/, "C4 专属去重投影已删除（时间线自行归约）");
   const runSummarySource = chatPanelSource.slice(chatPanelSource.indexOf("function RunSummary("), chatPanelSource.indexOf("// ========== 消息组件"));
   assert.match(runSummarySource, /const \[resultTab, setResultTab\] = useState\("products"\)/, "本轮结果区应是页签结构，默认落在“本轮产物”");
   assert.match(runSummarySource, /role="tablist" aria-label="本轮结果视图"/, "本轮产物/文件改动/依据应是无障碍页签");
-  assert.match(runSummarySource, /className=\{`product-card\$\{item\.deliverable \? " deliverable" : ""\}\$\{item\.confirmed \? "" : " provisional"\}`\}/, "本轮产物应渲染为文件卡片（图标 + 名称 + 类型，未确认的带待确认标记）");
-  assert.match(runSummarySource, /className="product-card-badge">交付/, "产物卡片应标记交付项");
-  assert.match(runSummarySource, /className="product-card-open"[\s\S]{0,200}?>打开</, "产物卡片应有“打开”按钮");
-  assert.match(runSummarySource, /productCards\.slice\(0, 6\)\.map/, "产物卡片首屏最多 6 个，其余走产物面板");
+  // 2026-11-11-011：本轮产物统一交给 ArtifactCard 渲染（默认 3 条主要交付物 + 折叠行 +
+  // 常驻打开方式）。RunSummary 不再内联复制一份产物行，避免两处口径/上限漂移。
+  assert.match(runSummarySource, /<ArtifactCard products=\{productCards\} onOpenFile=\{onOpenFile\} onOpenPanel=\{onOpenArtifacts\} \/>/, "本轮产物应统一由 ArtifactCard 渲染");
+  assert.doesNotMatch(runSummarySource, /productCards\.slice\(0, 6\)\.map/, "RunSummary 不应再内联一份产物列表（已收敛到 ArtifactCard）");
+  assert.match(runSummarySource, /className="product-leads"/, "未归属线索应单独成组（默认折叠）");
   // 归属分层：write-ledger/已验收 = 已确认；"本轮写过 + 窗口内变更" = 待确认（可见但标注）；
   // 完全没有写入证据的差异才是"未归属线索"，不参与产物计数。
   assert.match(runSummarySource, /const attributedProducts = useMemo\(\(\) => products\.filter\(\(item\) => item\.attributed\)/, "产物应按归属过滤（未归属线索不计数）");
   assert.match(runSummarySource, /const confirmedProducts = useMemo\(\(\) => products\.filter\(\(item\) => item\.confirmed\)/, "已确认产物应按写入台账/验收结果单独归类");
   assert.match(runSummarySource, /本轮产物 <span className="result-tab-count">\{attributedProducts\.length\}/, "页签计数应包含归属到本轮的产物（含待确认）");
-  assert.match(runSummarySource, /className="product-card-badge provisional"/, "未确认的产物卡片应带待确认标记");
-  assert.match(runSummarySource, /本轮没有把该文件写进台账/, "待确认标记应解释原因（bash / officecli 不回报路径）");
+  // 产物卡片的徽标与「待确认」解释随渲染收敛到 ArtifactCard（2026-11-11-011）。
+  const artifactCardSource = fs.readFileSync(new URL("../client/src/components/会话流/ArtifactCard.jsx", import.meta.url), "utf8").replace(/\r\n/g, "\n");
+  assert.match(artifactCardSource, /className="product-card-badge provisional"/, "未确认的产物卡片应带待确认标记");
+  assert.match(artifactCardSource, /本轮没有把该文件写进台账/, "待确认标记应解释原因（bash / officecli 不回报路径）");
   assert.match(runSummarySource, /className="product-leads"/, "未归属线索应单独成组（默认折叠）");
   assert.match(runSummarySource, /未归属线索 \{leadProducts\.length\} · 可能来自其他运行，需人工确认/, "线索组应明确说明可能来自其他运行");
   assert.match(chatPanelSource, /const confirmedOf = \(change\) => change\?\.source === "write-ledger" \|\| change\?\.role === "deliverable"/, "只有写入台账或已验收的文件才算已确认");
@@ -86,7 +86,7 @@ try {
   assert.match(runSummarySource, /const fallbackSummary = finalAnswer \? "" : \(summaryText \|\|/, "终稿存在时结果卡不再重复摘要");
   assert.match(chatPanelSource, /foldedProcessBlocks/, "思考、工具及运行中的进度播报应并入消息级过程卡");
   assert.match(chatPanelSource, /message-process-scroll/, "过程内容应在一个有界滚动容器中回看");
-  assert.match(chatPanelSource, /<ExecutionFlow \{\.\.\.messageExecutionFlow\} embedded \/>/, "去重后的 SSE 轨迹应嵌入消息过程卡");
+  assert.doesNotMatch(chatPanelSource, /<ExecutionFlow/, "C4 旧执行流卡片已删除");
   assert.match(chatPanelSource, /authoritativeFinalText/, "权威终稿应与过程播报分离，避免折叠误吞结论");
   assert.doesNotMatch(chatPanelSource, /latestTextBlock\?\.text/, "不能把最后一条过程播报猜成最终答复并留在折叠区外");
   // 过程折叠的归属：只收思考/工具/审批/子代理/系统提醒；模型发言（小节结论）留在正文原位。
@@ -110,9 +110,10 @@ try {
   assert.match(stylesSource, /\.embedded-run-summary \.run-result-fold\.embedded > \.run-result \{[^}]*background: transparent;/, "嵌入式结果摘要底色也应压平");
   assert.match(chatPanelSource, /function ContextUsageRing\(/, "顶部应提供模型上下文用量环形圈");
   assert.match(chatPanelSource, /function ApprovalModeControl\(/, "顶部应提供 Codex 风格审批模式按钮");
-  // B02：执行过程显示改为外观设置驱动（compact|expanded|hidden）并走共享订阅；
+  // B02：执行过程显示由外观设置驱动（2026-11-19 起只剩 compact|hidden）并走共享订阅；
   // 旧独立开关只在 界面外观.js 里做一次性迁移。
   assert.match(chatPanelSource, /const flowHidden = appearance\.activityDisplay === "hidden"/, "执行流隐藏应由设置项决定");
+  assert.match(chatPanelSource, /const flowDefaultExpanded = false/, "结束后一律默认折叠（规范 §2 / ADR 0014），不得跟随设置");
   assert.match(chatPanelSource, /setAppearance\(\{ activityDisplay: next \? "hidden" : "compact" \}\)/, "隐藏/显示选择应写回设置并保留");
   assert.match(chatPanelSource, /useAppearance\(\)/, "执行流显示应订阅外观设置（立即生效，而不是只在挂载时读一次）");
   assert.match(appearanceSource, /LEGACY_EXECUTION_FLOW_HIDDEN_KEY/, "旧隐藏开关应保留常量用于迁移");
@@ -123,7 +124,7 @@ try {
   assert.match(chatPanelSource, /usage\?\.contextTokens \?\? usage\?\.context/, "上下文圈应优先使用服务端提供的上下文 token 数");
   assert.match(agentSource, /event\?\.message\?\.usage/, "服务端应读取 Pi message.usage 用量事件");
   assert.match(chatPanelSource, /approval-mode-control/, "每次询问/自动批准切换应始终可见");
-  assert.match(chatPanelSource, /body: JSON\.stringify\(\{ id: block\.id, decision \}\)/, "每次工具询问应提交用户的审批决定");
+  assert.match(chatPanelSource, /resolveAgentApproval\(block\.id, decision\)/, "每次工具询问应提交用户的审批决定");
   assert.match(appSource, /if \(switched !== false\) setConversationMode\(/, "模式切换失败时顶部状态不能误更新");
   assert.match(serverSource, /\/api\/agent\/approval-mode/, "审批模式应由服务端持久化");
   assert.match(agentSource, /windowInfo\.known && entry\?\.session\?\.autoCompactionEnabled !== false/, "已知模型应交给 Pi SDK 按模型上下文自动压缩");
@@ -170,27 +171,25 @@ try {
   assert.match(chatPanelSource, /onRunFinished\?\.\(data\)/, "前端应在 run_finished 后通知产物预览");
   assert.match(chatPanelSource, /className=\{`message-process-fold \$\{isTaskActivity \? "run-activity-fold" : ""\} \$\{isLiveFold \? "is-live" : ""\}`\}/, "思考、SSE 与工具归入同一个消息级折叠");
   // 输入栏待处理条：折叠过程收起时审批/提问仍可直接处理（计划 B01）
-  assert.match(chatPanelSource, /function PendingActionBar/, "输入栏应提供待处理入口组件");
+  assert.match(chatPanelSource, /import InteractionDock from "\.\/交互\/InteractionDock\.jsx"/, "输入栏应提供待处理交互坞组件");
   assert.match(chatPanelSource, /const pendingAsk = useMemo/, "应计算待回答项");
-  assert.match(chatPanelSource, /<PendingActionBar\s/, "待处理条应渲染进输入栏");
+  assert.match(chatPanelSource, /<InteractionDock\s/, "交互坞应渲染进输入栏");
   // 执行行去重：同一工具的调用/完成只保留一行；tool_start 不再重复工具名
-  assert.match(chatPanelSource, /const endedToolCalls = new Set/, "已结束的工具调用应从事件行中去重");
+  assert.match(chatPanelSource, /buildRunTimeline\(\{ blocks: timelineBlocks, trace: runTraceForTimeline \}\)/, "工具事件去重与聚合由时间线归约承担");
   assert.match(chatPanelSource, /className={`conn-status \$\{connectionNotice\.state\}`}/, "输入框旁应有连接状态点");
   assert.doesNotMatch(chatPanelSource, /pushSystem\("模型连接已恢复/, "恢复不应再作为系统消息堆在对话里");
-  assert.match(chatPanelSource, /if \(event\.type === "agent_retry_end"\) return false;/, "过程区不应显示“已恢复”行");
   assert.match(chatPanelSource, /blockIndex !== hiddenFinalTextIndex/, "与权威终稿同源的文本块不应重复渲染一份");
   assert.doesNotMatch(chatPanelSource, /block\?\.type === "text" && isTaskActivity && streaming\) return false/, "流式正文不能在首字后继续隐藏");
   assert.match(chatPanelSource, /let lastTextBlockIndex = -1/, "应显式计算最后一段文本块");
-  assert.match(chatPanelSource, /const dedupedEvents = visibleEvents.filter/, "事件行应使用去重后的序列");
-  assert.match(chatPanelSource, /event.type === "tool_start" \? "" : event.type === "file_changed"/, "tool_start 不应重复显示工具名 detail");
+  assert.doesNotMatch(chatPanelSource, /dedupedEvents|eventRows/, "旧执行流的事件行渲染已删除");
   // 嵌入事件直接进入同一个过程滚动区，不再添加第二层折叠。
   assert.doesNotMatch(chatPanelSource, /execution-flow-embedded-toggle/, "过程内部不应再有第二个事件折叠按钮");
   // 消息流不再摊开 SSE 事件时间线（计划/执行逐条事件是诊断信息），阶段分组已整体移除。
   assert.doesNotMatch(chatPanelSource, /execution-phase-group/, "计划/执行事件时间线不应再渲染进消息流");
   assert.doesNotMatch(chatPanelSource, /execution-flow-phase/, "阶段不再用逐条插入的平面标题");
   assert.match(chatPanelSource, /消息流里不再摊开 SSE 事件时间线/, "应以注释说明事件时间线的归属（诊断视图在右栏事件页签）");
-  assert.match(chatPanelSource, /if \(!notes\.length\) return null;/, "嵌入式执行流没有系统提示时不占位");
-  assert.match(chatPanelSource, /const eventRows = dedupedEvents\.map\(\(event, index\) => eventRow\(event, index\)\)/, "事件行仍供独立执行流使用");
+  assert.match(chatPanelSource, /const flowNotes = Array\.isArray\(executionFlow\?\.notes\)/, "系统提示应从 executionFlow 数据源读取");
+  assert.doesNotMatch(chatPanelSource, /if \(!notes\.length\) return null;/, "旧执行流的空占位逻辑已删除");
   // 每轮用时与 token：常驻指标行 + 可展开的逐轮明细，数据来自持久化的回合/用量事件。
   assert.match(chatPanelSource, /const turnMetrics = useMemo\(\(\) => \(Array\.isArray\(m\.events\) && m\.events\.length \? reduceTurnMetrics\(m\.events\) : \[\]\)/, "每轮指标应由回合事件归约得到");
   assert.match(chatPanelSource, /const metricsText = useMemo\(\(\) => turnMetricsText\(turnTotals, \{ durationMs: trace\?\.durationMs \}\)/, "指标行文案应由统一函数生成");
@@ -253,24 +252,23 @@ try {
   assert.match(widthStyles, /\.center-chat-slot \.msg\.user \.bubble \{ width: fit-content/, "用户气泡应为内容宽度");
   // 会话流改版（2026-10-31）把硬编码 880px 改为统一的内容列令牌：
   // .chat-body > .msg 由 --msg-content-max（min(100%, 720px)）限宽并居中。
-  assert.match(widthStyles, /--msg-content-max: min\(100%, 720px\)/, "消息内容列宽度应由 --msg-content-max 统一");
+  assert.match(widthStyles, /--msg-content-max: min\(100%, 780px\)/, "消息内容列宽度应由 --msg-content-max 统一");
   assert.match(widthStyles, /\.center-chat-slot \.chat-body > \.msg,[\s\S]{0,240}?max-width: var\(--msg-content-max\)/, "消息列应改用统一内容宽度令牌并按令牌居中");
   assert.doesNotMatch(widthStyles, /\.msg-main > \.message-process-fold \{ order: -1; \}/, "执行过程顺序应由 DOM 表达，不再用 flex order 制造视觉/阅读顺序错位");
   assert.match(chatPanelSource, /\{renderMessageBlocks\(\)\}[\s\S]{0,300}?<div className="msg-blocks">|className="msg-blocks">[\s\S]{0,60}?\{renderMessageBlocks\(\)\}/, "过程折叠与正文按输出顺序同列渲染");
   assert.match(widthStyles, /\.msg-main > \.msg-header \{ margin-bottom: 1px; order: -2; \}/, "标题应保持在最上方");
   // 规范 v2.0 §4：对话正文 14px / 行高 1.75（与 ZCode 同口径），不再压到 1.65。
   assert.match(widthStyles, /\.msg \.markdown-body \{ font-size: 14px; line-height: 1\.75; \}/, "对话正文应为 14px / 1.75");
-  assert.match(chatPanelSource, /待审批：\{approvalLabel\}/, "待审批应显示在输入栏");
-  assert.match(chatPanelSource, /待回答：\{String\(ask\.question/, "待回答应显示在输入栏");
-  assert.match(chatPanelSource, /\/api\/agent\/approval/, "输入栏可直接提交审批");
-  assert.match(chatPanelSource, /\/api\/agent\/answer/, "输入栏可直接提交回答");
-  assert.match(chatPanelSource, /messageId: messages\[index\]\.id/, "待回答应带所在消息 id");
-  assert.match(chatPanelSource, /onAnswered=\{\(blockId, answer\) => handleMessageAskAnswered\(pendingAsk\?\.messageId, blockId, answer\)\}/, "输入栏回答成功应标记已回答（待处理条消失）");
+  assert.match(chatPanelSource, /PendingActionModal/, "待审批/待回答应通过覆盖对话栏的弹窗");
+  assert.match(chatPanelSource, /ask=\{pendingAsk\}/, "弹窗应接收待回答项");
+  assert.match(chatPanelSource, /resolveAgentApproval\(/, "弹窗可直接提交审批");
+  assert.match(chatPanelSource, /answerAgentQuestion\(/, "弹窗可直接提交回答");
+  assert.match(chatPanelSource, /answerAgentQuestion\(clientId, threadId, \{ answer: value \}\)/, "弹窗回答应带客户端/线程上下文");
+  assert.match(chatPanelSource, /onAnswer=\{async \(block, value\) =>/, "弹窗回答成功应标记已回答（待处理交互消失）");
   assert.match(chatPanelSource, /const visibleMessages = useMemo\([\s\S]{0,100}associateRunMessages\(messages\.slice\(visibleStart\)\)/, "渲染层必须再次保障历史过程消息按 Run 归组");
   assert.doesNotMatch(chatPanelSource, /<span>\{activityCount\} 项/, "执行过程摘要不显示容易与模型轮次混淆的数量标签");
   // 唯一展示所有权：过程折叠（思考/工具/SSE）→ 小节结论 → 最终答复 → 结果与产物。
-  assert.match(chatPanelSource, /const renderMessageBlocks = \(\) => renderSegments\.map/, "过程折叠应按片段渲染，并包含去重后的 SSE 轨迹");
-  assert.match(chatPanelSource, /isLastProcess && messageExecutionFlow && <ExecutionFlow \{\.\.\.messageExecutionFlow\} embedded \/>/, "SSE 轨迹只挂在最后一个过程片段里");
+  assert.match(chatPanelSource, /const renderMessageBlocks = \(\) => renderSegments\.map/, "过程折叠应按片段顺序渲染");
   assert.doesNotMatch(chatPanelSource.slice(chatPanelSource.indexOf("const renderProcessBlock ="), chatPanelSource.indexOf("className=\"msg-blocks\"")), /RunSummary/, "结果卡不得再渲染进过程折叠容器");
   assert.match(chatPanelSource, /className="msg-blocks">[\s\S]{0,120}?\{renderMessageBlocks\(\)\}[\s\S]{0,900}?assistant-final-answer[\s\S]{0,1500}?\{runSummary && \(\s*<RunSummary/, "DOM 顺序应为：过程与正文 → 答案 → 结果与产物");
   // 2026-11-08：统一输入面板的 hook 必须先声明；依赖数组在 render 期求值，提前引用会 TDZ 崩页。
@@ -390,7 +388,8 @@ try {
   for (const name of ["ACTIVITY_DISPLAY_OPTIONS", "ANSWER_DETAIL_OPTIONS", "PREVIEW_AUTO_OPEN_OPTIONS"]) {
     assert.match(appearanceSource, new RegExp(`export const ${name} = Object.freeze\\(\\[`), `应导出 ${name} 供设置面板消费`);
   }
-  assert.match(appearanceSource, /const SETTINGS_VERSION = 2;/, "设置应有版本号以便一次性迁移");
+  // 2026-11-19：v3 迁移把历史上「默认展开」的 activityDisplay 回落为 compact。
+  assert.match(appearanceSource, /const SETTINGS_VERSION = 3;/, "设置应有版本号以便一次性迁移");
   assert.match(appearanceSource, /migrateLegacyAppearance\(\);\napplyAppearance\(\);/, "模块加载应先迁移再应用");
   assert.match(appearanceSource, /if \(Number\(raw\.settingsVersion \|\| 0\) >= SETTINGS_VERSION\) return false;/, "迁移必须幂等");
   // 设置面板：文案与计划一致

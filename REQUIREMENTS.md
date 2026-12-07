@@ -74,6 +74,9 @@ Office 文档、AI Agent 协作、对话流、知识库、地图/GIS、模板库
 - Excel：多 sheet 查看、单元格编辑并保存，保存后刷新预览。
 - Markdown/HTML/文本：GFM、KaTeX、代码高亮、目录浮窗、标题锚点。
 - 源码只读预览：`.js/.ts/.py/.json/.css/.yml/.sh` 等打开为带行号、语法高亮、搜索与复制的只读视图；HTML/Markdown 支持“预览 / 源码”切换；源码视图 2MB 截断；Markdown/HTML 预览保留完整内容（10MB 安全上限），超限可系统应用打开；UTF-16/GBK 文本可读；不执行代码。
+- 视频预览：`.mp4/.webm/.ogv` 打开为内嵌视频播放器（进度条、音量、全屏），拖动进度条按 Range 分段加载；文件树、产物卡片与 Markdown 结论里的本地视频链接均可点开播放；不自动播放声音。
+- 聚焦预览（2026-11-29 P0）：当前激活的预览类标签以 `task.focusedPreview`（tabId/kind/title/工作区相对 path/可选 page、scroll、selection.text≤2000）随任务下发；无预览或非预览模块时为 `null`。
+- 只读预览读取（2026-11-29 P0）：Work 持有 `preview_read`，可读取当前聚焦预览的 HTML / Markdown / 文本正文；路径经工作区双重校验，拒绝运行时目录与工作区外路径；Chat / Review 不持有该工具。
 - 原始文件流接口兼容中文文件名；文件修改后预览自动刷新。
 
 **验收**
@@ -84,6 +87,8 @@ Office 文档、AI Agent 协作、对话流、知识库、地图/GIS、模板库
 - 大文件/渲染失败有可理解回退，不静默失败。
 - 重复打开同一 PPT 不重复下载整包（命中 304 或内存缓存）；有首屏缓存图时先显示缓存图；Canvas 渲染超过 8 秒出现“可切换高保真”提示。
 - 代码文件可打开源码视图，行号/高亮/搜索可用，只读且不执行；HTML/Markdown 可切换源码；源码超 2MB 显示截断提示；Markdown/HTML 预览超 10MB 显示截断并提供系统打开；UTF-16/GBK 文本不乱码。
+- 打开 `.mp4/.webm/.ogv` 文件内嵌可播放（进度条可拖动），不白屏、不显示"无法内嵌预览"占位页；产物卡与结论链接打开视频同效。
+- 切到 HTML/Markdown/文本预览后发“看看当前预览”，任务信封带正确 path/title；`preview_read` 返回正文，有选区时优先返回选区；切换标签后下一次任务带新的 `focusedPreview`；路径穿越与运行时目录被拒绝。
 
 ### R2 AI Agent 对话协作
 
@@ -97,6 +102,7 @@ Office 文档、AI Agent 协作、对话流、知识库、地图/GIS、模板库
 - 团队按需触发：复杂任务可由能力计划给出“建议使用专家团队”（≥2 个正向信号，含原因与最少任务数）；建议不强制，模型可拒绝并说明理由；建议与创建写入事件，可计算采纳率。
 - 团队显式入口：Work/Review 输入区支持 `/team`，本轮 `teamIntent=required`；Chat 使用 `/team` 时提示切换 Work。required 模式允许子代理做并行只读准备，但团队必须 ≥2 个可认领任务，不得用子代理替代。
 - 团队护栏与来源：非 required 模式下，无可认领任务时阻断 `team_spawn`；`team_started` 记录来源 `trigger=user|suggested|model`，团队面板显示来源徽标。
+- 计划先行（`/plan`，2026-12-07-005）：输入区支持 `/plan <任务>`，本轮强制 Chat 只读工具集，只产出目标、步骤、涉及文件、风险、验收、待办；输入区显示计划条，可 `/plan run` 确认执行（自动切 Work）或 `/plan cancel` 取消。计划生成中/当前任务未结束时只提示等待，不排队、不降级成上下文注入；只读检索等 `forcedMode="chat"` 的嵌入式对话不执行计划；计划轮失败/中止/切会话后回收计划态。计划只存在当前会话上下文，不落计划文件。
 - 主动询问（ask_user）：任务不明确时弹窗提问，带快捷选项与超时回执。
 - 人机协作中枢：提问、确认、预览、审批统一为可追踪的交互；同一会话允许多个待处理交互按优先级展示；未决交互在消息流折叠体外常驻。
 - 提问预算：仅当关键信息缺失且不猜会做错时提问；篇幅/受众/风格等非阻塞项一律给默认假设并注明；禁止“是否继续/下一步/是否写回”类收尾提问。
@@ -117,6 +123,7 @@ Office 文档、AI Agent 协作、对话流、知识库、地图/GIS、模板库
 - 审批归属清晰，子代理写回带来源标签。
 - 团队：Work/Review 能创建最多 3 人（含 Lead）的团队；Chat 无创建入口但可查看历史团队；顶栏 chip 与画布“团队”标签同步显示成员/任务/失败状态；关闭标签不终止团队，Run 结束团队关闭；面板只读。
 - 团队触发：`/team` 后本轮必然出现团队与 ≥2 个任务，且 `team_started.trigger=user`；复杂任务在建议开启时出现 `team_suggested`，采纳后 `trigger=suggested`；单文件/单步任务不出现建议；无任务 `team_spawn` 被阻断并记 `team_spawn_blocked`；Run 收尾对“建议未采纳”给一句可操作提示。
+- 计划先行：`/plan <任务>` 后本轮为 Chat 只读，计划完成后出现计划条；`/plan run` 自动切 Work 并发送执行；忙碌态只提示等待且不产生排队/上下文注入；失败、中止或切会话后计划条消失（请求在途切会话后的迟到失败也不得回填旧计划/旧文本）；`forcedMode="chat"` 的只读检索对话拒绝执行。
 - 切换会话时旧内容不残留；resume 慢/失败不阻塞历史阅读，失败后不能继续发送。
 
 ### R3 对话流与运行可信度
@@ -157,6 +164,7 @@ Office 文档、AI Agent 协作、对话流、知识库、地图/GIS、模板库
 - 统一引用模型：`@文件`、`@知识库`、`@模板`、`&会话`、`@智能体`、`#技能`、`#插件` 共用同一解析契约；服务端与客户端使用同一组 fixture 保证解析一致。
 - 引用解析有状态：已解析/缺失/超出工作区；无法读取必须明示。
 - 引用 chip 三态：已解析/待解析/缺失；输入栏与气泡渲染同一 chip；删除 chip 与删除文本标记双向同步。
+- 通过引用 UI（文件行「@」/候选面板）选中的文件/知识库/模板/会话引用只渲染为输入卡 token，不把 `@路径` 或 `@文件[…]` 写进正文；手写 `@路径` 属正文，发送时仍按引用解析。
 - 生成类回复必须给出来源；不得编造未读取的文件内容。
 
 **验收**
@@ -172,7 +180,7 @@ Office 文档、AI Agent 协作、对话流、知识库、地图/GIS、模板库
 **需求**
 
 - 会话列表按时间排序，支持重命名、删除、置顶、搜索、按当前文档过滤。
-- 会话归档：只改 header、不移动/删除文件；默认列表隐藏归档；归档历史的查看/恢复/批量恢复/永久删除在设置「归档历史」tab；运行中的会话不可归档。
+- 会话归档：只改 header、不移动/删除文件；任何会话列表/目录与项目卡「会话 N」都不包含归档；归档历史的查看/恢复/批量恢复/永久删除在设置「归档历史」tab；运行中的会话不可归档；当前已打开的归档会话保持打开（不强制关闭）。
 - 最近会话入口；会话恢复、继续、fork 分支。
 - 兼容 Pi v3 历史会话格式；旧会话标题清洗不吞用户指令。
 - 会话与工作区/项目/文档上下文绑定，不串台。
@@ -193,7 +201,7 @@ Office 文档、AI Agent 协作、对话流、知识库、地图/GIS、模板库
 - 技能策略：每轮注入当前可用技能目录（workspace/project 优先，按预算截断），模型按任务与 description 判断是否 `skills_read`；目录被截断或不确定时用 `skills_search`，不再按简单/复杂任务硬性禁用。技能草稿只写工作区 `.oaw/skill-drafts`，安装到技能库必须由用户确认；运行宪法（L0）内置只读，工作区 `AGENTS.md`（L1）只加载一次，记忆（L2）不重复规则。
 - 技能目录质量：frontmatter 支持 `description: >`/`|` 块标量；所有本地技能的名称与描述必须完整出现在 `/api/skills` 与每轮目录注入中（预算不足时截断描述而不是删除条目）。
 - 技能策略只有“开/关”两档：开启时每轮注入目录，由模型按任务与 description 自行判断是否 `skills_read`/`skills_search`；关闭时不注入目录（显式 `@技能` 仍可预检）；旧值 `auto/always` 读取映射为开。
-- 技能依赖：技能必须用 `requires` 声明运行时/包/平台/网络需求；缺失时返回 `ready/degraded/blocked` 与可执行替代方案；未获用户确认不得执行任何安装命令；确认后只允许安装到当前工作区 `.oaw/skill-deps/`。
+- 技能依赖：技能必须用 `requires` 声明运行时/包/平台/网络需求；缺失时返回 `ready/degraded/blocked` 与可执行替代方案；未获用户确认不得执行任何安装命令；确认后只允许安装到当前工作区 `.oaw/skill-deps/`。本机解释器与包已满足声明时可复用、不下载；依赖就绪时模型必须使用预检给出的解释器执行技能脚本。
 - 技能搜索：自然语言查询（含中文别名）必须命中并返回命中理由；同一 Run 搜索次数受限，无命中时直接执行主任务，不换词反复空搜。
 - 结构化工作流：服务端注册表声明依赖，启动前 preflight 校验，缺失依赖可解释拦截。
 - 支持创建/编辑/删除自定义 Agent，配置持久化。
@@ -209,6 +217,7 @@ Office 文档、AI Agent 协作、对话流、知识库、地图/GIS、模板库
 - 中文自然语言查询（`PPT 演示`、`生成PPT`、`幻灯片` 等 17 个查询）≥14 个有合理 top3 且带命中理由。
 - `/api/skills` 返回 `requires/depsStatus/aliases/descriptionComplete` 等字段；`skills_read` 不因字符截断丢失技能步骤（≤64KB 全文返回，更大返回目录 + 分段提示）。
 - 未获用户确认时 Run 内安装命令 = 0；确认后只安装到 `office-workspace/.oaw/skill-deps/`，manifest 与锁文件生成。
+- 本机已满足声明时安装为 0 下载（manifest `installStatus=reused`）；`skills_read`/`@技能` 给出的解释器路径与该轮 bash 实际使用的解释器一致；包存在性按 pip 分发名与 `>=` 下限判断，不因 import 名不同误报缺失。
 - 技能依赖状态 ready/degraded/blocked 三态可解释；blocked 时给出替代方案且不自动安装。
 - workspace 级技能热更新后缓存正确失效，无需重启。
 - 自定义 Agent 重启后仍在；工作流依赖校验有测试。
@@ -306,7 +315,8 @@ Office 文档、AI Agent 协作、对话流、知识库、地图/GIS、模板库
 - **草稿层**：Agent 生成点/线/面草稿后，正式库（`layers/`/`style.json`/`tiles/`/`map.config.json`）零变化；用户确认固化后正式层、瓦片、注册表、操作日志与 manifest 一致；丢弃草稿不影响正式层。
 - **审批边界**：`map_fixate_layer`/`map_import`/`map_save_analysis`/`map_template`/`map_reset`/`map_project_create` 必须走审批；`auto` 模式不得自动批准；破坏性 REST 缺 `confirmed:true` 返回 409；共享数据集写入被拒绝。
 - **创建即绑定交付（2026-11-11-004）**：Work 会话中 agent 新建地图项目（审批通过）后，无需手动切换——当前会话 header `mapProject` 自动指向新项目，“地图预览”标签被动打开且回放草稿；对话提交的 `task.mapProject` 随之指向新项目；多会话并行时只绑定事件归属的会话。
-- **地图截图导出（2026-11-11-004）**：`map_export` 仅 Work 可调、需审批；`OAW_MAP_EXPORT=0` 时返回明确错误不改行为；PNG/PDF 产物落 `maps/{project}/agent/exports/`，manifest 追加 `action:"export"` 记录，产物面板可见；G7 批量导出行为与产物位置不变；agent 导出与用户导出并发时后者等待并得到明确提示。
+- **地图截图导出（2026-11-11-004；010 修订）**：`map_export` 仅 Work 可调、需审批；`OAW_MAP_EXPORT=0` 时返回明确错误不改行为；PNG/PDF 产物落 `maps/{project}/agent/exports/`，manifest 追加 `action:"export"` 记录，产物面板可见；G7 批量导出行为与产物位置不变；agent 导出与用户导出并发时后者等待并得到明确提示；产物越界校验以"产物落在调用方 outDir 内"为准，工作区基准差异不产生误报。
+- **地图项目画布联动（2026-11-11-012）**：地图模块内 agent 新建地图项目（`map_project_create`）后，地图面板自动刷新项目列表并切换到新项目（`project_created` 分支先于跨项目守卫处理，列表确认新项目已入列才切换）；agent 调用地图写类工具（草稿/固化/导入/导出/建项目等）期间，地图视图浮动显示活动 pill（"Agent 正在编辑地图项目《项目名》· 工具名"+呼吸点），Run 终态后消失、不残留；pill 点击就地切换到对应项目（不退出地图模块）；会话恢复时目标项目不在列表则自动重拉一次项目列表再跟随（防循环守卫）。
 
 ### R11 模板库
 
@@ -352,6 +362,7 @@ Office 文档、AI Agent 协作、对话流、知识库、地图/GIS、模板库
 - 写作一次成稿：Markdown 正文直接生成 docx/pptx；预览即终稿；仅在用户显式要求或预计正文 >8000 字时提供可选大纲。
 - 版式精修使用 officecli 批处理（一次 `batch`），禁止逐属性 `set`。
 - 创作画布导出产物（SVG/PNG/PDF/PPTX）进入产物台账并按文件类型验收；SVG 按图片类预览与验收。
+- **产物视图收敛（2026-11-11-010）**：创作画布内部文件（`designs/<slug>/project/**`、`operations.jsonl`）不进产物清单与会话结果卡（交付物是导出文件与数据产物）；已删除（`deleted`）的产物不参与结构验收送检——重新导出覆盖旧文件不得把整轮误降级为"失败"。
 
 **验收**
 
@@ -365,6 +376,7 @@ Office 文档、AI Agent 协作、对话流、知识库、地图/GIS、模板库
 - 写作默认一次成稿：不产生独立大纲轮；Markdown 直通产出 docx/pptx；预览自动打开即终稿入口，修改后重排一次不重走流程。
 - 版式精修使用 officecli 批处理（一次 `batch`），officecli 调用/文档 p90 ≤40（max ≤80），不再逐属性 `set`。
 - 创作画布导出产物归属到对应画布与 Run；SVG 可预览、尺寸与内容一致；PPTX 文本可编辑。
+- **产物与终态（2026-11-11-010）**：画布写入类任务的产物清单只出现交付物（导出文件/数据/文档）；含导出覆盖（deleted 产物）的 Run 终态不因"产物文件不存在"误报失败。
 
 ### R14 记忆治理
 
@@ -393,6 +405,7 @@ Office 文档、AI Agent 协作、对话流、知识库、地图/GIS、模板库
 - 支持在界面中从零新建任意自定义供应商：供应商 ID、显示名称、Base URL、协议、API Key 与至少 1 个模型；不依赖内置目录。
 - 新增模型时可声明上下文窗口、图片（视觉）输入、推理/思考能力；能力保存后模型选择器与能力标签如实展示。
 - 模型选择浮层提供「管理模型与供应商」入口；搜索无结果时提供添加入口。
+- 逐模型常用参数（2026-11-29 P0）：已接入供应商下每个本地模型可单独编辑 9 项——启用、显示名、上下文窗口、最大输出、支持推理、思考档位（缺省/空=供应商默认支持到 high，null=不支持）、图片输入、温度、Top P；保存以旧条目为基底合并，`cost/headers/compat/inputLimits/promptCache/samplingParamsByThinkingLevel` 等未编辑字段原样保留；`cost` P0 只读不编辑。
 - 模型 ID 允许包含 `/`（命名空间式，如 `deepseek/deepseek-v4-flash`、`Qwen/Qwen3.8-27B`）；只拒绝空白、反斜线与路径穿越。
 - 内置套餐包含 Command Code；同一套餐可按模型声明不同协议（Claude → Anthropic Messages，其余 → OpenAI Completions），接入时按模型写入 `api`/`baseUrl` 与真实上下文窗口。
 
@@ -406,22 +419,25 @@ Office 文档、AI Agent 协作、对话流、知识库、地图/GIS、模板库
 - 自定义供应商可保存带 `/` 的模型 ID；非法输入（空白、反斜线、路径穿越）仍被拒绝并给出明确错误。
 - Command Code 套餐可拉取公开模型目录并接入；Claude 与 OpenAI 兼容模型分别使用正确协议与 Base URL。
 - 新增模型勾选视觉后出现图片徽标且发送图片不再被非视觉确认拦截；勾选推理后出现思考徽标。
+- 逐模型参数保存后刷新页面与重启服务仍保留；模型行上下文/图片/思考徽标同步更新；旧 `cost` 等未编辑字段不丢失；非法值（负数、超上限、原型污染键）返回 400 且不写盘；测试连接仍可用。
 
 ### R16 系统集成与体验
 
 **需求**
 
 - 内置浏览器：打开/截图/点击/输入/滚动/标签管理；外部网页内容不可信。
+- 浏览器体验 P0（2026-11-29）：Agent 写操作 / 导航期间面板四周蓝色呼吸光（1.2s 无动作自动熄灭，只读 snapshot/extract 不亮）；`window.open` / `target=_blank` 进入同一受管浏览器的新标签；Agent 操作结束后焦点在用户空闲时回到输入框；Ctrl/Cmd+滚轮或触控板捏合缩放 50–200% 且点击坐标准确、缩放按标签记忆、Ctrl/Cmd+0 重置；切标签不重载页面。
 - 联网搜索：失败分类（未配置/认证/配额/网络/超时/无结果），可重试。
+- 长连接预算：配额、去重、退避抖动，防切工作区/切会话卡死；同一浏览器的全局事件流由 leader 标签页持有，其余标签页通过 BroadcastChannel 接收；关闭流先释放本地连接再通知服务端。
 - 原生文件选择、文件夹选择、文件管理器定位（Windows）。
 - 设置、命令面板、反馈组件（toast/确认框）、错误边界。
-- 长连接预算：配额、去重、退避抖动，防切工作区/切会话卡死；同一浏览器的全局事件流由 leader 标签页持有，其余标签页通过 BroadcastChannel 接收；关闭流先释放本地连接再通知服务端。
 - 服务监督：后台启动、前台调试、重启恢复。
 
 **验收**
 
 - 浏览器/搜索失败有分类提示，不拖垮主流程。
 - 内置浏览器：会话流实时显示浏览步骤与站点；面板操作记录默认收起且只列数据，不写摘要。
+- 浏览器体验 P0：Agent 写操作/导航时蓝色呼吸光出现并于 1.2s 无动作后熄灭（动效档位 off 变静态描边）；`window.open`/`target=_blank` 出现在标签栏且不重复；用户输入时 Agent 操作不抢焦点、结束后焦点回输入框；150% 缩放下点击命中正确元素；多标签切换不重载、计数器/滚动/表单保留。
 - 错误页（`chrome-error://`）与跨站重定向显示真实最终站点并标注，不冒充目标站点。
 - 长连接切换不卡死、不重复推送；断线可恢复。
 - 3 个标签页同时打开时每浏览器 SSE ≤4 条（1 条 leader 全局事件流 + 每标签页对话流），切换会话与控制面请求不超时。
@@ -433,18 +449,23 @@ Office 文档、AI Agent 协作、对话流、知识库、地图/GIS、模板库
 **需求**
 
 - 创作画布仅在 Work 模式可用；Chat/Review 不持有任何 `canvas_*` 工具，入口只在 Work 开放。
-- 画布为可编辑对象模型：多画布、多画板、多页；对象含文本、矩形/线、图片、SVG 矢量块；支持移动、缩放、文本编辑、样式编辑、撤销/重做、保存与脏标记。
+- 画布为可编辑对象模型：多画布、多画板、多页；对象含文本、矩形/线、图片、SVG 矢量块、视频（`video` 元素：src 限 project 内 mp4/webm/ogv，poster 封面可选；画布内双击播放，导出降级为封面帧/占位框，不嵌真实媒体）；支持移动、缩放、文本编辑、样式编辑、撤销/重做、保存与脏标记。
 - 多画布多标签：同一工作区可创建多个创作画布，以右侧工作区画布标签并行打开、关闭、恢复。
 - Agent 工具：`canvas_read / canvas_write / canvas_delete / canvas_import / canvas_export`（写入工作区 `designs/`；导出落 `designs/<slug>/exports/`）。
 - 兼容：可直接打开 `claude-design` / `baoyu-design` 的 `project/canvas.json` + `.dc.html` 画布目录；只读渲染与整页导出，V1 不编辑其内部对象、不改写原文件。
 - 导出：SVG（对象板）、PNG、PDF（同尺寸多板分页）、PPTX（对象板文本为可编辑文本框、形状为形状、图片/SVG 为图片；兼容板为整页图片并在界面标注）。
 - 运行开关 `OAW_CREATIVE_CANVAS` 默认关闭；关闭时无入口、无工具、API 404，行为回到基线。
 - 画布 slug 与会话绑定，切回历史会话可恢复上次创作画布（与地图预览同一恢复口径）。
+- **当前画布上下文与 slug 单一事实源（2026-11-21-001）**：当前激活的画布 slug 随任务信封下发（`task.creativeCanvas`，与 `mapProject` 同构），任务摘要显示「当前创作画布：<slug>」；`canvas_*` 工具的 slug 优先级 = 显式入参 > 会话绑定 > 标题推导（`create_canvas` 不沿用绑定）。slug 推导只有一份规则（`创作画布.mjs` 的 `slugifyTitle`、`图表工作台.mjs` 的 `slugifyWorkbench`），agent 工具复用而不是内联；`create_canvas` 命中同名画布时幂等复用并明确告知模型，不再静默生成第二张同名画布。
+- **新板不得叠加（2026-11-21-001）**：`add_board` 的 `layout` 只当意图坐标；服务端保证新板不与已有板相交，冲突时下移到最下方板底 +120px，并以返回值 `layoutMoved` 回报。既有叠加的旧画布用工具条「整理画板」一次性重排（不做自动迁移）。
+- **画布标签身份（2026-11-21-001）**：`design` / `chartWorkbench` 标签 id 由 `画布/画布模型.js` 的 `workspaceKey` 统一生成，不同工作区的同名画布不得共用标签 id。键盘快捷键（Ctrl/Cmd+S、Space、`H`、Delete、Ctrl+Z）只在画布真正可见时生效，地图模块 `visibility:hidden` 遮罩下不抢键。
+
 - 画板/页：一个画布内可新建、复制、重命名、排序、软删除画板；`pages` 是画板分组（新建/重命名/排序/删除页，删除页不删除板）；空画布可直接从 UI 新建画板。
 - 画布切换：工具条常驻画布切换器，列出当前工作区全部画布并可切换；页标签条显示当前页上下文（工作区/画布/页/板由切换器与页标签表达）。
 - 实时：Agent 与 UI 的所有写路径都发画布事件；前端按 slug/boardPath 增量刷新，只拉变化的板，保留当前板/选中/撤销栈；脏画布只提示“查看版本/刷新/保留我的”；Agent 新建画布在当前会话自动开标签；工具条有手动刷新。
 - **Agent 编辑联动标识（2026-11-11-004 增量，009 修订）**：Agent 调用 `canvas_*` 工具编辑期间，三处联动标识——被编辑画板加蓝色发光边框动画（`--map-accent` 令牌）、对应画布标签加发光呼吸点、工具条“Agent 正在编辑《板名》…”pill 高亮。活动自第一次带 slug 的 canvas 工具调用起持续整轮（Run 终态权威收口），不再随单次工具的 `canvas_changed` 中断；`canvas_changed` 只负责内容刷新不触碰活动状态。活动跟踪由 App 全局事件流（`/api/agent/events`）单一事实源驱动，会话切换/后台会话不丢 `tool_end`。
 - **Agent 编辑自动定位与视口跟随（2026-11-11-009 增量）**：agent 开始编辑某个画布时自动打开/激活对应画布标签并展开画布槽（用户 10s 内手动切换过画布标签则不抢焦点）；agent 换板编辑且该板不在可视范围时画布自动平移居中（不改当前选中板，用户 5s 内手动平移/缩放过则让位）。
+- **地图模式画布联动（2026-11-11-010 增量）**：地图模块下画布槽被地图遮罩隐藏——agent 编辑画布期间地图视图浮动显示活动指示 pill（画布标题 + 呼吸点 + 「查看」），点击退出地图并打开对应画布；当前会话 agent 新建画布时自动退出地图模块并打开新画布标签（后台会话新建不打断地图视图）。
 - **底部板条与一键全览（2026-11-11-004 增量）**：画布视图底部常驻画板缩略图条（可折叠，折叠状态按用户级偏好记忆；卡片含轻量色块缩略与"N · 片"序号标签，当前板高亮、Agent 编辑板叠加呼吸点）；点击卡片把该板设为当前板并居中定位；工具条“全览”打开网格浮层，按页分节展示全部画板缩略卡片，点击跳转定位并关闭，支持 Esc/遮罩关闭与“适应全部”（缩放适配显示全部画板）；播放态板条隐藏。
 - 选中加入对话：当前板或选中元素可作为 `@画布[...]` 引用加入对话；服务端解析为结构化上下文（画布/板/元素），Agent 只改引用范围。
 - 编辑体验补齐：抓手平移（快捷键 `H`）、全屏播放（deck 按页放映，←/→/空格/Esc 控制）、页面主题与间距（画板背景、网格/板距/安全边距、“整理画板”）。
@@ -457,6 +478,7 @@ Office 文档、AI Agent 协作、对话流、知识库、地图/GIS、模板库
 - 新建画布 → 添加文本板 → 改字/移动/缩放 → 刷新后一致；撤销/重做有效。
 - Agent 生成 2 块板（含 1 个 SVG 块）→ 画布出现、可继续编辑、可导出。
 - 导出 PPTX 打开后文本可编辑、页数/尺寸正确；兼容板标注“图片页”。
+- 视频元素：画板含 mp4 视频元素 → 封面/占位正常显示、双击可播放；导出 SVG/PPTX 后视频位置为封面帧或占位框、不阻塞导出。
 - 导出 SVG/PNG/PDF 可打开、尺寸正确、中文不丢字。
 - 打开既有 `designs/open-plan-deck` 画布可渲染/导出，原 `.dc.html` 字节不变。
 - 关闭开关后入口、工具、API 全部不可用（基线守护测试通过）。
@@ -475,6 +497,55 @@ Office 文档、AI Agent 协作、对话流、知识库、地图/GIS、模板库
 - **Agent 编辑联动标识（2026-11-11-004，009 修订）**：Agent 编辑画布期间标识持续整轮可见——被编辑画板蓝色发光、对应标签发光呼吸、工具条 pill 高亮；agent 开始编辑时画布标签自动定位（10s 内手动切换过则不抢）；`run_finished`/失败/取消后 1s 内标识全部清除，会话切换与服务重启不产生残留；`data-motion-level="calm"/"off"` 与系统减少动效下降级为静态描边；双主题下均可辨识。
 - **底部板条与一键全览（2026-11-11-004）**：多板画布点击板条卡片定位并高亮；折叠状态刷新后保持（用户级偏好）；全览浮层按页分节、点击卡片跳转并关闭；Esc/遮罩关闭；播放态板条隐藏；未加载板显示骨架占位不报错。
 - **ECharts 图表技能（2026-11-11-007）**：`echarts-canvas-chart` 技能把 ECharts option 渲染为静态矢量 SVG（依赖经技能中心装到工作区 skill-deps），落画布 assets 并以 svg 元素上板；画布内为静态图；导出 PPTX 中图表为内嵌矢量图片（不可在 PPT 内改数据）；依赖未安装时提供内置浏览器截图兜底。
+
+### R18 图表工作台（Work）
+
+> 依据：[方案 2026-11-19-001（v2 已确认）](docs/plans/2026-11-19-001-ECharts图表工作台与展板方案.md)、[ADR 0041](docs/决策记录/0041-图表工作台采用独立模块与ECharts依赖.md)。分期交付：0 地基 → 1a 单图闭环 → 1b-1/1b-2 数据表 → 2 展板 → 3 上画布与技能收编。
+
+**需求**
+
+- 图表工作台仅在 Work 模式可用；Chat/Review 不持有任何 `chart_*` / `board_*` / `data_*` 工具，Chat 中历史图表可只读预览（对齐地图先例）。
+- 数据表（「agent 版多维表格」的表）：记录（rows）+ 字段（fields，type ∈ number|string|date）；用户在表格编辑视图与 agent 经 `data_write` 均可读写；CSV 导入统一落成数据表（gb18030/BOM 自动探测，`expectRows vs actual` 校验，不一致产出 `data_integrity_failed`）。
+- 图表：ECharts 交互式图表（Bar/Line/Pie/Scatter/Sankey 按需注册，动态 import 不进主包），绑定数据表（`data.kind=dataset`）或内联数据（inline）；绑定数据表时 series 不得直连 data、option 不得自带 dataset（渲染时由数据表合并 source，两种形态并存拒绝写入）。
+- 展板：多图表网格布局（单板 ≤24 图），引用缺失图表/数据表渲染标记 `missing` 不阻塞整板。
+- Agent 工具 12 个：`chart_read / chart_write / chart_set_data / chart_export / chart_delete / board_read / board_write / board_export / board_delete / data_read / data_write / data_delete`（写入工作区 `charts/<slug>/`；导出落 `charts/<slug>/exports/`；删除软删除进 `.trash`）。
+- 审批边界对齐画布：read/write/set_data 默认 allow；delete/export 默认 ask（delete 为 destructive+forceConfirm，auto 模式不得自动放行）。
+- 落盘限额（建议值）：单数据表 ≤5000 行 ×64 列；单 option ≤512KB；单工作台 ≤200 图/50 表/50 板。
+- 双主题：图表主题 token 对齐 DESIGN.md 设计令牌，随 `[data-theme]`/`[data-skin]` 切换自动重建。
+- 会话集成：工作台选中图表/数据表 → 结构化引用注入输入栏 → agent 改图/改数 → `chart_changed` 事件驱动工作台刷新（datasetId 粒度扇出，去抖窗口可注入，dirty 冲突提示不静默覆盖）。
+- 演示数据必须带「演示数据」标注；图表产物落当前工作区。
+- 运行开关 `OAW_CHART_WORKBENCH`（ADR 0043 约定默认开）；关闭时无工具、无能力声明、行为回基线；设置面板可逐会话开关。
+- 上画布（阶段 3）：图表导出静态 SVG 后经既有 `canvas_write` svg 元素上板；画布继续只收静态 SVG/PNG，不做交互图表嵌入。
+
+**验收**
+
+- agent 从自然语言建图（内联数据）→ 改 option → `chart_changed` 事件驱动刷新全链路可用；`test:capability-contract` 声明 12 工具与 chartWorkbench 能力一致。
+- 数据表直写/CSV 导入：行数/行宽/类型/空表校验与 `data_integrity_failed` 全部有测试（`test:chart-model`）；gb18030 与 BOM 编码解码正确。
+- 绑定数据表的图表在数据变更后联动刷新；删数据表后图表 missing 降级；编辑中收到远端变更出冲突提示（阶段 1b-2 验收）。
+- 展板组装与导出（阶段 2）、SVG 上板与技能收编（阶段 3）按分期验收。
+- 关闭 `OAW_CHART_WORKBENCH=0` 后工具、能力声明全部不可用（基线守护）。
+
+### R19 功能开关设置
+
+> 依据：[方案 2026-11-19-002（已确认）](docs/plans/2026-11-19-002-运行开关设置页与热更方案.md)、[ADR 0042](docs/决策记录/0042-运行开关热更与设置页.md)。
+
+**需求**
+
+- 设置面板新增「功能开关」分区：只暴露用户可感知的功能开关（服务端 `USER_EDITABLE_FLAGS` 白名单为唯一事实源，含常用/高级分组、一句话说明、护栏 `confirmOnDisable`、反向语义 `reverse`、重启生效 `restartRequired` 元数据）；数值调参（心跳/阈值/字节上限）与域名白名单不进设置页。
+- 切换即热更：POST `/api/runtime-flags` 原子写盘（merge 保留未知键）→ `reloadRuntimeFlags()` 重建快照 → 无需重启即时生效；`dataAdapters` 等模块级注册项标注「重启后生效」。
+- 来源冲突提示：每行展示来源徽标（默认 / 配置文件 / 环境变量）；被环境变量接管的开关锁定不可切换并提示「环境变量接管，修改不生效」（env 优先级语义不变）。
+- 跨标签页同步：保存后服务端经 `runtime_flags_changed` 事件（persist 落盘、携带发起页 clientId）广播全量生效快照，同 client 其他标签页不刷新即更新；新开页面经 `/api/status` 全量拉取兜底。
+- 护栏与族总开关（`teamGuard`/`teamRequiredEntry`/`browserUrlGuard`/`runBudgetUnlimited`/`qoderAlign`/`harnessAlign`/`browserAtomic`）关闭前需应用内二次确认。
+- 白名单外键 / 非布尔值 → 400；写盘失败 → 500 且快照不变、不广播；配置文件缺失/损坏回落代码默认值。
+- UI 自操作开关（2026-11-29 P0，`uiSelfOperation` / `OAW_UI_SELF_OPERATION`）：默认关闭，置于高级组并在关闭前二次确认；开启后 Work 持有 `ui_state` / `ui_action`，关闭时工具可见但执行返回 `UI_SELF_OPERATION_DISABLED`；Chat / Review 不持有。
+
+**验收**
+
+- `test:flags-e2e`（隔离实例 + playwright）：分区渲染按组计数、切换即生效、跨标签页同步、env 接管锁定、restartRequired 徽标、护栏二次确认、重启持久化恢复、坏路径 400/500、JSON 容错、无错误边界（判据 1–10）。
+- `scripts/运行开关热更测试.mjs`：reload 管道、env 优先、白名单/加载期求值点函数化后集合不变、创建时快照项运行中稳定。
+- `scripts/运行开关API契约测试.mjs`：GET/POST 契约、envLocked、写盘失败、事件全量快照与 clientId。
+- `test:capability-contract`、`test:gis-flags`、`test:runtime-flags-file` 守护既有语义不回退。
+- `test:ui-actions`：动作白名单/禁止动作、目标标签过滤（client+tab+thread）、一次性消费与 409、超时与限流、默认关闭、工具元数据；手工验证开启后 Agent 能打开设置并高亮、双标签只有目标标签执行、审计文件可查。
 
 ## 5. 非功能需求
 
@@ -521,7 +592,7 @@ Office 文档、AI Agent 协作、对话流、知识库、地图/GIS、模板库
 | 需求 | 主要落点 | 主要验证 |
 |---|---|---|
 | R1 文档办公 | `client/src/components/DocViewer.jsx`、`DocxViewer.jsx`、`PptxViewer.jsx`、`ExcelGrid.jsx`、`server/文档引擎.mjs` | `test:doc-engine`、`test:preview-identity`、`npm run verify` |
-| R2 Agent 协作 | `server/agent.mjs`、`server/团队编排器.mjs`、`server/Pi运行时管理.mjs`、`server/交互中枢.mjs`、`client/src/components/ChatPanel.jsx`、`client/src/components/交互/*`、`TeamPanel.jsx`、`client/src/团队投影.js` | `test:capability-contract`、`test:team`、`test:team-panel`、`test:pi-config`、`test:abort-drain`、`test:interaction-hub`、`test:ava-question` |
+| R2 Agent 协作 | `server/agent.mjs`、`server/问答批次.mjs`、`server/团队编排器.mjs`、`server/Pi运行时管理.mjs`、`server/交互中枢.mjs`、`client/src/components/ChatPanel.jsx`、`client/src/components/交互/*`、`TeamPanel.jsx`、`client/src/团队投影.js` | `test:capability-contract`、`test:team`、`test:team-panel`、`test:pi-config`、`test:abort-drain`、`test:interaction-hub`、`test:ask-batch`、`test:ava-question` |
 | R3 对话流/运行 | `client/src/运行展示投影.js`、`ChatPanel.jsx`、`server/runs.mjs` | `test:chat-flow`、`test:conclusion`、`test:run-trace` |
 | R4 上下文引用 | `server/context.mjs`、`client/src/引用标记.js`、`client/src/components/输入区/*`、`client/src/App.jsx` | `test:main-flow`、`test:composer-refs`、`test:ref-parser`、`npm run verify` |
 | R5 会话管理 | `server/index.mjs` 会话路由、`SessionSidebar.jsx` | `test:startup`、`test:interaction-owner` |
@@ -532,11 +603,12 @@ Office 文档、AI Agent 协作、对话流、知识库、地图/GIS、模板库
 | R10 地图/GIS | `server/map.mjs`、`map-analysis.mjs`、`地图导出执行器.mjs`、`MapPanel.jsx`、`LayerPanel.jsx`、`AttributeTable.jsx`、`MiniMapPreview.jsx`、`预览策略.js` | `test:map-readonly`、`test:map-layers`、`test:map-visual`、`test:map-chat`、`test:spatial`、`test:map-export`、`test:map-export-executor`、`test:capability-contract` |
 | R11 模板库 | `server/tpl.mjs`、`TemplateLibrary.jsx` | `npm run verify`、手工验收 |
 | R12 工作区/项目 | `server/workspace.mjs`、`项目管理.mjs`、`项目信任.mjs` | `test:workspace-isolation`、`npm run verify` |
-| R13 任务/产物 | `server/runs.mjs`、`执行句柄.mjs`、`写入协调.mjs`、`成果管理.mjs`、`server/编辑流水线.mjs`、`server/轮次预算.mjs`、`server/运行预算.mjs` | `test:artifacts`、`test:run-budget`、`test:write-lock`、`test:writing-oneshot`、`test:writing-style` |
+| R13 任务/产物 | `server/runs.mjs`、`执行句柄.mjs`、`写入协调.mjs`、`成果管理.mjs`、`server/编辑流水线.mjs`、`server/轮次预算.mjs`、`server/运行预算.mjs` | `test:artifacts`、`test:run-budget`、`test:write-lock`、`test:writing-oneshot` |
 | R14 记忆治理 | `server/记忆管理.mjs`、`记忆准入.mjs` | `test:memory-admission`、`test:workflow-contract` |
 | R15 供应商/配置 | `server/供应商目录.mjs`、`Pi配置管理.mjs`、`供应商库.jsx` | `test:provider-catalog`、`test:pi-config-api` |
 | R16 系统集成 | `server/内置浏览器.mjs`、`联网搜索.mjs`、`client/src/长连接预算.js` | `test:browser`、`test:search`、`test:stream-budget` |
 | R17 创作画布 | `server/创作画布.mjs`、`server/创作画布导出.mjs`、`server/agent.mjs`、`server/task.mjs`、`client/src/components/创作画布.jsx`、`创作画布导出视图.jsx`、`画布状态.js`、`引用标记.js`、`server/context.mjs` | `test:canvas-model`、`test:canvas-export`、`test:canvas-ui`、`test:ref-parser`、`test:capability-contract`、`test:event-payload` |
+| R19 功能开关设置 | `server/运行开关.mjs`、`server/index.mjs`、`server/事件注册表.mjs`、`server/task.mjs`、`server/workspace.mjs`、`server/context.mjs`、`client/src/运行开关.js`、`client/src/api.js`、`client/src/components/SettingsPanel.jsx`、`client/src/App.jsx`、`client/src/components/ChatPanel.jsx` | `test:flags-e2e`、`scripts/运行开关热更测试.mjs`、`scripts/运行开关API契约测试.mjs`、`test:capability-contract`、`test:gis-flags`、`test:runtime-flags-file`、`test:event-registry`、`test:ui-smoke` |
 
 ## 10. 需求变更记录
 
@@ -547,3 +619,6 @@ Office 文档、AI Agent 协作、对话流、知识库、地图/GIS、模板库
 | 2026-11-09 | R17 补画板/页、画布切换器、板级增量实时、选中加入对话、画布级版本时间线；验收口径与追踪矩阵同步 | 画布交互与版本范围扩大；新增 ADR-0033/0034/0035 |
 | 2026-11-11 | R10 补"创建即绑定交付"与 `map_export` 截图工具（[计划 2026-11-11-004](docs/plans/2026-11-11-004-Agent地图OD工作流与画布导航联动修改计划.md)）；R17 补 Agent 编辑三处联动标识与底部板条/一键全览 | 验收口径（R10/R17）扩大；新增 ADR-0038；追踪矩阵 R10 行补 `test:map-export-executor`/`test:capability-contract` |
 | 2026-11-11 | R17 修订 Agent 编辑联动标识：活动持续整轮、全局流单一事实源、Run 终态权威收口；补自动定位标签与视口跟随（[计划 2026-11-11-009](docs/plans/2026-11-11-009-Agent画布编辑联动标识修复与强化计划.md)） | 缺陷修复（标识亚秒级不可见、结束后残留）；验收口径（R17）修订；`test:canvas-ui` 补两条回归 |
+| 2026-11-11 | R13 产物视图收敛（画布内部文件/deleted 不进产物与送检）；R10 map_export 越界校验改 outDir 基准；R17 地图模式画布活动 pill 与新建画布自动切换；模型选择器紧凑化与新会话默认模型（[计划 2026-11-11-010](docs/plans/2026-11-11-010-五项体验修复计划.md)） | 验收口径（R10/R13/R17）修订；`test:run-attribution`/`test:map-chat`/`test:map-export-executor` 补用例 |
+| 2026-11-11 | R10 补地图项目画布联动（面板自动切换 + 地图写工具活动 pill）；R17 活动 pill 修正为双态（地图项目态优先就地切项目/创作画布态退出开画布）（[计划 2026-11-11-012](docs/plans/2026-11-11-012-地图项目画布联动修正计划.md)，原编号 011 与工作区开始页计划冲突改号） | 验收口径（R10/R17）修订；`test:map-chat` 补 §4.6 七条断言；`test:motion` 误伤判定改按选择器 token 精确豁免 |
+| 2026-11-19 | 新增 R19 功能开关设置：设置页暴露用户可感知开关（USER_EDITABLE_FLAGS 白名单）+ 热更（GET/POST /api/runtime-flags）+ 来源冲突提示 + 护栏二次确认 + 跨标签页同步（[方案 2026-11-19-002](docs/plans/2026-11-19-002-运行开关设置页与热更方案.md)）；新增 ADR-0042 | 产品范围（新增 R19）；追踪矩阵新增 R19 行；新增 `test:flags-e2e`/热更测试/API 契约测试 |

@@ -17,7 +17,7 @@ import { fileURLToPath } from "node:url";
 import { parseFrontmatter } from "../server/技能目录.mjs";
 import { parseRequires } from "../server/技能依赖.mjs";
 import { buildSkillCatalog, buildSkillReadPayload } from "../server/Skill注入.mjs";
-import { searchSkills, rankSkills, scoreSkill } from "../server/技能检索.mjs";
+import { pickSkillExcerpt, searchSkills, rankSkills, scoreSkill } from "../server/技能检索.mjs";
 import { expandToken, tokenizeQuery } from "../server/技能别名.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -217,6 +217,43 @@ test("pptx/docx/powerpoint 技能已声明 requires（防假绿灯回归）", ()
     assert.ok(parsed, `${path.basename(path.dirname(file))} 必须声明 requires`);
     assert.ok(parsed.python.length || parsed.npm.length || parsed.exec.length, `${file} 声明不能为空`);
   }
+});
+
+// ---- 2026-11-19-001 批次 C：技能检索返回正文摘录 ----
+
+test("pickSkillExcerpt：跳过 frontmatter/标题，优先返回含命中词的行", () => {
+  const text = [
+    "---",
+    "name: ppt-master",
+    "description: 生成演示文稿",
+    "---",
+    "",
+    "# PPT 制作流程",
+    "",
+    "本技能用于生成汇报材料。",
+    "先确定受众与页数，再套模板。",
+  ].join("\n");
+  const 命中 = pickSkillExcerpt(text, ["模板"]);
+  assert.equal(命中, "先确定受众与页数，再套模板。");
+  const 无命中 = pickSkillExcerpt(text, ["完全不存在的词"]);
+  assert.equal(无命中, "本技能用于生成汇报材料。", "无命中词时回落到正文首行");
+  assert.ok(!命中.includes("name: ppt-master"), "不得把 frontmatter 当摘录");
+});
+
+test("pickSkillExcerpt：超长截断，空正文返回空串", () => {
+  const long = "很长的正文".repeat(80);
+  const 摘录 = pickSkillExcerpt(long, [], { maxChars: 40 });
+  assert.ok(摘录.length <= 40, `摘录应 ≤40 字，实际 ${摘录.length}`);
+  assert.ok(摘录.endsWith("…"), "截断应有省略号");
+  assert.equal(pickSkillExcerpt("", []), "");
+  assert.equal(pickSkillExcerpt("---\nname: x\n---\n", []), "", "只有 frontmatter 时返回空");
+});
+
+test("skills_search 输出接入摘录与别名（静态接线）", () => {
+  const agent = fs.readFileSync(path.join(ROOT, "server/agent.mjs"), "utf8");
+  assert.match(agent, /pickSkillExcerpt/, "skills_search 未使用摘录函数");
+  assert.match(agent, /摘录：/, "输出未包含摘录字段");
+  assert.match(agent, /别名：/, "输出未展示别名");
 });
 
 console.log(failed ? "\n技能发现与依赖测试：存在失败" : "\n技能发现与依赖测试：全部通过");

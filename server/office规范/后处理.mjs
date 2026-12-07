@@ -18,19 +18,41 @@ function countOccurrences(text, needle) {
   return String(text).split(needle).length - 1;
 }
 
-/** 确保 settings.xml 开启 updateFields。 */
+/**
+ * `w:updateFields` 在 CT_Settings 的 sequence 里位置固定，不能直接追加到 `</w:settings>` 前。
+ *
+ * 2026-11-29：此前一律插在 settings 末尾，带目录的文档 schema 校验报
+ * "unexpected child element ... updateFields / Path: /w:settings[1]"（OfficeCLI validate 退出码 1），
+ * 整份产物因此判 revise。这里按 schema 顺序：插在这些"必须排在它之后"的元素之前。
+ */
+const SETTINGS_AFTER_UPDATE_FIELDS = Object.freeze([
+  "w:hdrShapeDefaults", "w:footnotePr", "w:endnotePr", "w:compat", "w:docVars", "w:rsids",
+  "m:mathPr", "w:themeFontLang", "w:clrSchemeMapping", "w:doNotIncludeSubdocsInStats",
+  "w:doNotAutoCompressPictures", "w:forceUpgrade", "w:captions", "w:readModeInkLockDown",
+  "w:shapeDefaults", "w:doNotEmbedSmartTags", "w:decimalSymbol", "w:listSeparator", "sl:schemaLibrary",
+]);
+
+function insertUpdateFields(xml, node) {
+  let at = -1;
+  for (const tag of SETTINGS_AFTER_UPDATE_FIELDS) {
+    const index = xml.search(new RegExp(`<${tag}(?:\\s|/|>)`));
+    if (index >= 0 && (at < 0 || index < at)) at = index;
+  }
+  if (at >= 0) return `${xml.slice(0, at)}${node}${xml.slice(at)}`;
+  if (/<\/w:settings>/.test(xml)) return xml.replace(/<\/w:settings>/, `${node}</w:settings>`);
+  return null;
+}
+
+/** 确保 settings.xml 开启 updateFields（并在 schema 合法位置）。 */
 export function ensureUpdateFields(settingsXml) {
   const xml = String(settingsXml || "");
-  if (/<w:updateFields\b/.test(xml)) {
-    if (/<w:updateFields\b[^>]*w:val="(?:false|0)"/i.test(xml)) {
-      return { xml: xml.replace(/<w:updateFields\b[^>]*\/>/, '<w:updateFields w:val="true"/>'), changed: true };
-    }
-    return { xml, changed: false };
-  }
-  if (/<\/w:settings>/.test(xml)) {
-    return { xml: xml.replace(/<\/w:settings>/, '<w:updateFields w:val="true"/></w:settings>'), changed: true };
-  }
-  return { xml, changed: false };
+  // 已存在时先摘出来，再按正确位置放回：旧文档的"末尾追加"写法同样要被纠正。
+  const existing = xml.match(/<w:updateFields\b[^>]*\/>/);
+  const want = '<w:updateFields w:val="true"/>';
+  const stripped = existing ? xml.replace(existing[0], "") : xml;
+  const next = insertUpdateFields(stripped, want);
+  if (!next) return { xml, changed: false };
+  return { xml: next, changed: next !== xml };
 }
 
 /** 修正页脚/页眉里的 PAGE 域开关。 */

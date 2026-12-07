@@ -1,7 +1,8 @@
 import React, { useEffect, useLayoutEffect, useRef, useState, useCallback, useMemo, forwardRef, useImperativeHandle } from "react";
 import { createPortal } from "react-dom";
-import { fileToBase64, listModels, setAgentModel, compactAgentContext, getApprovalMode, setApprovalMode as saveApprovalMode, deleteSession, deleteSessions, archiveSession, archiveSessions, renameSession, forkSession, branchAgentSession, getSession, getSessionMessageVersions, getSessionGoal, setSessionGoal, sessionGoalAction, clearSessionGoal, approveMemoryProposal, rejectMemoryProposal, rollbackRun, getRun, listRuns, getTabId, listAgents, listPendingQuestions } from "../api.js";
+import { fileToBase64, listModels, setAgentModel, compactAgentContext, getApprovalMode, setApprovalMode as saveApprovalMode, deleteSession, deleteSessions, archiveSession, archiveSessions, renameSession, forkSession, branchAgentSession, getSession, getSessionMessageVersions, getSessionGoal, setSessionGoal, sessionGoalAction, clearSessionGoal, approveMemoryProposal, rejectMemoryProposal, rollbackRun, getRun, listRuns, getTabId, listAgents, listPendingQuestions, mapDrafts, resolveAgentApproval, answerAgentQuestion } from "../api.js";
 import MarkdownBody from "./MarkdownBody.jsx";
+import MiniMapPreview from "./MiniMapPreview.jsx";
 import 提及菜单 from "./提及菜单.jsx";
 import { detectMentionTrigger, filterAgentsForMention, buildMentionPrefix } from "./提及逻辑.js";
 // 输入区统一面板（D3，ADR-0029，默认关）：共享引用解析器 + 单一候选面板 + 引用 chip 三态。
@@ -9,7 +10,8 @@ import { detectMentionTrigger, filterAgentsForMention, buildMentionPrefix } from
 import { lintReferenceMarkers, parseAgentMentions, parseReferenceMarkers as parseUnifiedReferenceMarkers, REFERENCE_KIND_META, referenceChipLabel, referenceStatusTone, removeReferenceMarker, stripReferenceMarkers } from "../引用标记.js";
 import Composer from "./输入区/Composer.jsx";
 import ComposerTokenBar from "./输入区/ComposerTokenBar.jsx";
-import { applyComposerPick, resolveComposerKey, useComposerState } from "./输入区/useComposerState.js";
+import ComposerStatusBar from "./输入区/ComposerStatusBar.jsx";
+import { applyComposerPick, removeComposerTrigger, resolveComposerKey, useComposerState } from "./输入区/useComposerState.js";
 import 欢迎卡片 from "./欢迎卡片.jsx";
 import { ATTACHMENT_SIZE_LIMIT, ATTACHMENT_ALLOWED_EXT, mediaKindFor, formatBytes } from "./媒体工具.js";
 import { clipboardImageFiles, imageDedupeKey, imageContentKey, imageFileName, limitImages, compressImage, compressionSummary } from "../图片处理.js";
@@ -20,37 +22,40 @@ import Logo from "./Logo.jsx";
 import ChatTimeline from "./ChatTimeline.jsx";
 import QueueDock from "./QueueDock.jsx";
 import GoalBar from "./GoalBar.jsx";
-import AgentBrainGraph from "./AgentBrainGraph.jsx";
 import { 提取消息展示文本, 计算展示字符数, 计算权威文本缺口, 追加流式文本块 } from "./流式文本队列.js";
-import { completionLabel, formatDuration, formatTokenCount, reduceRunTrace, reduceTurnMetrics, resolveRunElapsedMs, runToolDetailText, runTraceProgressText, runTraceSummaryText, summarizeRunTrace, summarizeTurnMetrics, turnMetricsText, verificationLabel } from "../运行轨迹.js";
+import { completionLabel, formatDuration, formatTokenCount, reduceRunTrace, reduceTurnMetrics, resolveRunElapsedMs, runToolDetailText, summarizeTurnMetrics, turnMetricsText, verificationLabel } from "../运行轨迹.js";
 import { associateRunMessages, findAssistantEntryByText, hiddenLegacySummaryRuns, isInternalHarnessMessage, projectLegacyRunSummary, upsertRunSummaryMessage } from "../运行展示投影.js";
-import { FLOW_EVENT_TYPES, PHASE_LABELS, STAGE_ONLY_EVENTS, flowEventLabel, flowEventTone, toolIdentity } from "../事件展示.js";
+import { FLOW_EVENT_TYPES, toolIdentity } from "../事件展示.js";
 import { buildArtifactIndex } from "../产物类型.js";
-import 文件类型图标 from "./文件类型图标.jsx";
 import { SessionList } from "./SessionSidebar.jsx";
 import { loadSettings } from "./SettingsPanel.jsx";
 import { isStaleChunkError, recoverFromStaleChunk } from "../分包恢复.js";
 import { isMotionReduced, motionScrollBehavior, useAppearance, useAppearanceSetter } from "../界面外观.js";
-import { startLatencyProbe, markLatency, patchLatencyMeta, markFirstDomText, finalizeLatencyProbe } from "../首字延迟埋点.js";
+import { startLatencyProbe, markLatency, patchLatencyMeta, markFirstDomText, finalizeLatencyProbe, getActiveProbe } from "../首字延迟埋点.js";
 import { acquireStream, closeEventSourceQuietly, noteCursorGap } from "../长连接预算.js";
 import { notifyError, askConfirm, askText } from "./Feedback.jsx";
-import { flag, flagsReady, numberFlag } from "../运行开关.js";
+import { flag, flagsReady, numberFlag, subscribeRuntimeFlags } from "../运行开关.js";
 import { getBrowserStreamState } from "../浏览器联动.js";
 import TimelineRow from "./会话流/TimelineRow.jsx";
+import ProcessGroup from "./会话流/ProcessGroup.jsx";
+import { buildProcessSegments, groupCallCount } from "../会话流/过程分组.js";
+import TextShimmer from "../会话流/TextShimmer.jsx";
+import { createScrollIntent, restoreFollow, FOLLOW_THRESHOLD_GRAY } from "../会话流/滚动意图.js";
 import RunFoldBar from "./会话流/RunFoldBar.jsx";
 import SummaryBlock from "./会话流/SummaryBlock.jsx";
-import ArtifactCard from "./会话流/ArtifactCard.jsx";
-import RunChangesCard from "./会话流/RunChangesCard.jsx";
+import ArtifactCard from "./会话流/ArtifactCard.jsx";import RunChangesCard from "./会话流/RunChangesCard.jsx";
 import { TypewriterText } from "./会话流/useTypewriter.jsx";
 import 跑马灯文本 from "./跑马灯文本.jsx";
-import { assignTimelineTurns, buildRunTimeline, describeRunFold, splitCompletionSummary, summarizeTimeline } from "../会话流投影.js";
+import { assignTimelineTurns, buildRunTimeline, describeRunFold, isNarrationText, splitCompletionSummary, splitRunTimelineSections, summarizeTimeline } from "../会话流投影.js";
 import { BROWSER_STEP_VERBS, browserStepHost } from "../浏览器动作.js";
 import { applyToolMetadata, toolPresentationOf } from "../工具展示.js";
 import { reduceTeamEvent, teamFromEvents } from "../团队投影.js";
+import { decidePlanGenerate, decidePlanRun, parsePlanCommand } from "../计划命令.js";
 import { stripAnswerPrefill, stripToolMarkup, hasToolMarkup } from "../工具标签清洗.js";
 // 人机协作中枢（D2，ADR-0026，默认关）：交互坞 / 卡片 / 纯函数模型。
 import InteractionDock from "./交互/InteractionDock.jsx";
 import InteractionCard from "./交互/InteractionCard.jsx";
+import PendingActionModal from "./交互/PendingActionModal.jsx";
 import { isActiveInteraction, mergeInteractionEvent, normalizeInteraction, normalizeInteractions, sortInteractions } from "./交互/交互模型.js";
 
 // 浏览器活动统一拉起面板（用户要求实时看到访问了哪些站点）；browser_close 是收尾动作，不拉起。
@@ -103,6 +108,10 @@ const THINKING_MIGRATION_KEY = "oaw_thinking_level_v3";
 // 2026-11-07：默认推理档位改为「高」。此前默认 default（跟随模型），
 // 对规划分析类问题深度不够；用户可在工具栏显式改回。
 const DEFAULT_THINKING_EFFORT = "high";
+// 一次性系统提示（已排队 / 已中断保留队列 / 已切换模式 / 已加入上下文…）显示过一次就够：
+// 永久留在会话流里会越积越多、挤占正文（2026-11-15-004）。悬停暂停，移开后重新计时。
+const TRANSIENT_NOTICE_TTL_MS = 6000;
+const TRANSIENT_NOTICE_FADE_MS = 220;
 
 /**
  * 读取初始推理档位。
@@ -129,9 +138,10 @@ const DEFAULT_CONTEXT_WINDOW = 128000;
 const PI_COMPACTION_RESERVE_TOKENS = 16384;
 const PI_COMPACTION_KEEP_RECENT_TOKENS = 20000;
 const LIVE_RUN_STATUSES = new Set(["running", "queued", "waiting_user", "recovering", "cancel_requested", "finishing"]);
-// 提问卡片的时间窗口兜底（服务端 ASK_TIMEOUT_MS = 30 分钟，正常由事件里的 expiresAt 给出）：
+// 提问卡片的时间窗口兜底（服务端 ASK_TIMEOUT_MS = 24 小时，正常由事件里的 expiresAt 给出）：
 // 缺少 expiresAt 时按同一口径计时，到期把卡片置为已超时，不再留下点得动却必然 404 的死卡片。
-const ASK_TIMEOUT_FALLBACK_MS = 30 * 60 * 1000;
+// 2026-11-23：30 分钟 → 24 小时（用户拍板「一直等待」，与 askAssumeTimeoutMs 对齐）。
+const ASK_TIMEOUT_FALLBACK_MS = 24 * 60 * 60 * 1000;
 const MAX_VISIBLE_MESSAGES = 120;
 const MESSAGE_PAGE_SIZE = 80;
 const COMPOSER_COMMANDS = [
@@ -142,7 +152,8 @@ const COMPOSER_COMMANDS = [
   { insert: "/agent", label: "切换到 Agent", hint: "执行任务、调用工具并生成产物" },
   { insert: "/review", label: "切换到 Review", hint: "按规范审查材料，先生成报告和副本" },
   { insert: "/team ", label: "团队模式", hint: "本轮要求必须使用专家团队（Work/Review，先建 ≥2 个任务）" },
-  { insert: "/help", label: "查看输入帮助", hint: "显示 /、@、#、& 与 /team 的使用方式" },
+  { insert: "/plan ", label: "计划模式（只读）", hint: "先只读规划，确认后用 /plan run 执行；/plan cancel 取消" },
+  { insert: "/help", label: "查看输入帮助", hint: "显示 /、@、#、& 与 /team、/plan 的使用方式" },
 ];
 const THINKING_OPTIONS = [
   { id: "default", label: "跟随默认", shortLabel: "默认", desc: "沿用当前模型/项目默认的思考档位" },
@@ -202,9 +213,18 @@ function modelProviderMeta(model) {
   return MODEL_PROVIDER_META[provider] || { label: provider === "custom" ? "自定义供应商" : provider, icon: "custom" };
 }
 
+function prettyModelName(value) {
+  const raw = String(value || "").trim();
+  if (!raw) return "";
+  const bare = raw.split("/").pop();
+  const looksLikeId = !/\s/.test(bare) && /^[a-z0-9][a-z0-9._-]*$/i.test(bare) && (/[-_]/.test(bare) || bare === bare.toLowerCase());
+  if (!looksLikeId) return bare;
+  return bare.replace(/[-_]+/g, " ").replace(/\b\w/g, (char) => char.toUpperCase());
+}
+
 function modelDisplayName(model) {
   if (!model) return "按 Pi 配置";
-  return model.name || String(model.id || "").split("/").slice(1).join("/") || model.id;
+  return prettyModelName(model.name || String(model.id || "").split("/").slice(1).join("/") || model.id);
 }
 
 function eventMessageText(value, fallback = "") {
@@ -363,6 +383,8 @@ const MAX_RECENT_MODELS = 5;
 const DRAFT_CACHE_LIMIT = 20;
 const DRAFT_STORAGE_PREFIX = "oaw_draft_v1:";
 const DRAFT_INDEX_KEY = "oaw_draft_index_v1";
+// 引用 token 与正文分开存：正文键保持旧格式，引用键只存 token（刷新/模块重挂后恢复）。
+const DRAFT_REFS_PREFIX = "oaw_draft_refs_v1:";
 const draftCache = new Map();
 function draftStorage() {
   try {
@@ -408,6 +430,7 @@ function writeDraft(threadId, value) {
     const stale = draftCache.keys().next().value;
     draftCache.delete(stale);
     try { store?.removeItem(DRAFT_STORAGE_PREFIX + stale); } catch {}
+    try { store?.removeItem(DRAFT_REFS_PREFIX + stale); } catch {}
   }
   if (!store) return;
   try {
@@ -415,8 +438,38 @@ function writeDraft(threadId, value) {
     const index = readDraftIndex();
     const next = [threadId, ...index.filter((id) => id !== threadId)].slice(0, DRAFT_CACHE_LIMIT);
     store.setItem(DRAFT_INDEX_KEY, JSON.stringify(next));
-    for (const stale of index.filter((id) => !next.includes(id))) store.removeItem(DRAFT_STORAGE_PREFIX + stale);
+    for (const stale of index.filter((id) => !next.includes(id))) {
+      store.removeItem(DRAFT_STORAGE_PREFIX + stale);
+      store.removeItem(DRAFT_REFS_PREFIX + stale);
+    }
   } catch {}
+}
+
+function readDraftReferences(threadId) {
+  if (!threadId) return [];
+  try {
+    const raw = draftStorage()?.getItem(DRAFT_REFS_PREFIX + threadId) || "";
+    const list = raw ? JSON.parse(raw) : [];
+    return Array.isArray(list) ? list.filter((item) => item && item.target) : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeDraftReferences(threadId, references) {
+  if (!threadId) return;
+  const list = (Array.isArray(references) ? references : []).filter((item) => item?.target);
+  const store = draftStorage();
+  if (!store) return;
+  try {
+    if (!list.length) store.removeItem(DRAFT_REFS_PREFIX + threadId);
+    else store.setItem(DRAFT_REFS_PREFIX + threadId, JSON.stringify(list));
+  } catch {}
+}
+
+function clearDraftReferences(threadId) {
+  if (!threadId) return;
+  try { draftStorage()?.removeItem(DRAFT_REFS_PREFIX + threadId); } catch {}
 }
 
 // v0.12.1：队列按 thread 隔离保存在模块作用域，切会话/模块导航后仍能恢复；
@@ -736,7 +789,10 @@ export function extractSessionLinks(messages = []) {
   return [...seen.values()];
 }
 
-export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "", project = null, mapProject = null, frozen = false, agentReady = true, onFileChanged, onMapAction, onDraftChanged, onCanvasChanged, currentDoc, mapContext, models: modelsProp, defaultModel, onModelChange, onAgentEnd, onRunFinished, onOpenRunChanges, onOpenRunArtifacts, historyMessages, historyThreadId = null, historyWindow = null, historyHydrating = false, sessionId = "", onLoadOlderHistory, onReloadHistory, onLinksChange, onNewSession, onOpenFile, referenceFiles = [], sessions = [], unreadByThread = {}, onSelectSession, onSessionChange, onRefreshSessions = () => {}, onDeleteSession, onBatchDeleteSession, onArchiveSession, onBatchArchiveSession, onForkSession, onPinSession, onFreezeSession, embedded = false, compact = false, forcedMode = null, initialReferences = [], contextText = "", panelTitle = "Open Plan", onPromoteToAgent, onModeChange, onPhaseChange, onBrowserActivity, onOpenSubagent, onSubagentUpdate, sessionAgentId = "", onTeamChange, onOpenSettings, onOpenModelSettings, canvasOpen = false }, ref) {
+export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "", project = null, mapProject = null, creativeCanvas = null, focusedPreview = null, frozen = false, agentReady = true, onFileChanged, onMapAction, onDraftChanged, onCanvasChanged, currentDoc, mapContext, models: modelsProp, defaultModel, onModelChange, onAgentEnd, onRunFinished, onOpenRunChanges, onOpenRunArtifacts, historyMessages, historyThreadId = null, historyWindow = null, historyHydrating = false, sessionId = "", onLoadOlderHistory, onReloadHistory, onLinksChange, onNewSession, onOpenFile, referenceFiles = [], sessions = [], unreadByThread = {}, onSelectSession, onSessionChange, onRefreshSessions = () => {}, onDeleteSession, onBatchDeleteSession, onArchiveSession, onBatchArchiveSession, onForkSession, onPinSession, onFreezeSession, embedded = false, compact = false, forcedMode = null, initialReferences = [], contextText = "", panelTitle = "Open Plan", onPromoteToAgent, onModeChange, onPhaseChange, onBrowserActivity, onOpenSubagent, onSubagentUpdate, sessionAgentId = "", onTeamChange, onOpenSettings, onOpenModelSettings, canvasOpen = false }, ref) {
+  // 会话流 v3（计划 2026-11-14-001 / OAW_TRANSCRIPT_V3，默认关）：
+  // 行式过程区 + 运行扫光 + 折叠解析式补偿；关闭时下面的分支完全不生效。
+  const transcriptV3 = flag("transcriptV3");
   const [messages, setMessages] = useState(() => loadEmbeddedMessages(threadId, embedded));
   // 供非渲染事件（重试复用气泡、终态清理）同步读取最新消息，避免依赖异步 state。
   const messagesRef = useRef([]);
@@ -744,6 +800,11 @@ export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "
   const [messageWindowSize, setMessageWindowSize] = useState(MAX_VISIBLE_MESSAGES);
   // 草稿按 thread 恢复（交互 3）：模块导航会卸载本组件，重挂载时从缓存取回未发送内容。
   const [input, setInput] = useState(() => readDraft(threadId));
+  // 2026-11-29 P0（切片 C）：当前预览提示 chip；切换预览后重新显示，用户可本轮关闭。
+  const [previewChipHidden, setPreviewChipHidden] = useState(false);
+  useEffect(() => {
+    setPreviewChipHidden(false);
+  }, [focusedPreview?.tabId, focusedPreview?.path]);
   // v0.12.5：服务端游标续拉更早历史的状态（loading / 已到顶）与滚动锚点。
   const [olderHistory, setOlderHistory] = useState({ loading: false, exhausted: false, status: "" });
   const scrollAnchorRef = useRef(null);
@@ -804,7 +865,9 @@ export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "
     const apply = () => { if (active) setComposerUnified(flag("composerUnified") === true); };
     apply();
     flagsReady.then(apply).catch(() => {});
-    return () => { active = false; };
+    // 热更接线（2026-11-19-002）：设置页/其他标签页切换开关后重新 apply，不必重挂组件。
+    const unsubscribe = subscribeRuntimeFlags(() => apply());
+    return () => { active = false; unsubscribe(); };
   }, []);
   // `#` 组技能来源改为 /api/skills（全量已装技能），首次打开带加载态（审查 C-03/C-08）。
   const [skillCatalog, setSkillCatalog] = useState([]);
@@ -852,7 +915,12 @@ export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "
     writeDraft(threadId, "");
     setInput("");
   }, [threadId]);
-  const [references, setReferences] = useState([]);
+  const [references, setReferences] = useState(() => readDraftReferences(threadId));
+  // 本轮引用 token 与草稿引用一起清；发送失败时由 restoreDraft 恢复。
+  const clearReferences = useCallback(() => {
+    setReferences([]);
+    clearDraftReferences(threadId);
+  }, [threadId]);
   const [histOpen, setHistOpen] = useState(false); // 会话历史抽屉（默认隐藏，点击展开）
   const [images, setImages] = useState([]);
   const [attachments, setAttachments] = useState([]); // 非图片附件
@@ -939,7 +1007,10 @@ export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "
   const setFlowHidden = useCallback((next) => {
     setAppearance({ activityDisplay: next ? "hidden" : "compact" });
   }, [setAppearance]);
-  const flowDefaultExpanded = appearance.activityDisplay === "expanded";
+  // 2026-11-19（用户裁定）：结束后一律默认折叠，不被「活动显示」设置绕过——
+  // 《会话流前端规范》§2 与 ADR 0014 §4.2 是硬约束；activityDisplay 只控制
+  // 过程区「常显 / 隐藏（保留流内恢复入口）」，不再提供「默认展开」。
+  const flowDefaultExpanded = false;
   // 弹层定位：以触发器为锚点向上展开（原本 bottom:34px 的语义），
   // 再按视口与安全边距夹取，保证任何一栏布局下四边都在可视范围内。
   const positionModelPop = useCallback(() => {
@@ -999,6 +1070,29 @@ export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "
   const [todoItems, setTodoItems] = useState([]);
   const [executionEvents, setExecutionEvents] = useState([]);
   const executionEventsRef = useRef([]);
+  // 方案 2026-12-04-001 §4.1：输入卡下方状态栏的 TTFT（轮末会被 finalize 覆盖，
+  // 运行中靠活动探针快照先给一次，避免「首字已出但指标空白」）。
+  const [statusTtftMs, setStatusTtftMs] = useState(null);
+  // token/s 的分母：本轮首个→末个正文 delta 的时间跨度（含工具停顿，只作整轮平均）。
+  const statusStreamRef = useRef({ runId: "", firstAt: 0, lastAt: 0 });
+  // 本轮用量实时累计：每个回合结束时把该回合最后一条 stats 并入本轮。
+  // 不依赖 runSummary.events（历史/回放常缺失），保证每轮收口就能看到「本轮 tok · 缓存命中」。
+  const statusUsageRef = useRef({ runId: "", turn: null, total: 0, input: 0, cacheRead: 0, output: 0 });
+  const [statusRunUsage, setStatusRunUsage] = useState(null);
+  const resetStatusUsage = useCallback(() => {
+    statusUsageRef.current = { runId: "", turn: null, total: 0, input: 0, cacheRead: 0, output: 0 };
+    setStatusRunUsage(null);
+  }, []);
+  const flushStatusTurn = useCallback(() => {
+    const usage = statusUsageRef.current;
+    if (!usage.turn) return;
+    usage.total += Number(usage.turn.total) || 0;
+    usage.input += Number(usage.turn.input) || 0;
+    usage.cacheRead += Number(usage.turn.cacheRead) || 0;
+    usage.output += Number(usage.turn.output) || 0;
+    usage.turn = null;
+    setStatusRunUsage({ runId: usage.runId, total: usage.total, input: usage.input, cacheRead: usage.cacheRead, output: usage.output });
+  }, []);
   const executionEventQueueRef = useRef([]);
   const executionEventTimerRef = useRef(null);
   const replaceExecutionEvents = useCallback((nextOrUpdater) => {
@@ -1047,6 +1141,8 @@ export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "
   // 模型连接状态：重试中/已恢复（输入框旁小状态点；过程区不再堆这类提示）
   const [connectionNotice, setConnectionNotice] = useState(null);
   const connectionTimerRef = useRef(null);
+  // 地图草稿批次摘要累计（方案 2026-11-18-002 A4）：batchId → {count, names, demo, action}。
+  const draftBatchNotesRef = useRef(new Map());
   const [busyInputMode, setBusyInputMode] = useState("queue"); // "queue" | "context"
   const [composerMenu, setComposerMenu] = useState(null);
   const [composerIndex, setComposerIndex] = useState(0);
@@ -1074,11 +1170,19 @@ export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "
   useEffect(() => { onPhaseChange?.(busy ? (agentPhase || "正在处理") : ""); }, [agentPhase, busy, onPhaseChange]);
   const bodyRef = useRef(null);
   const followLatestRef = useRef(true);
+  // 2026-11-24：最近一次“程序跟底”的目标 scrollTop。程序滚动触发的 scroll 事件
+  // 不能反过来把跟尾意图判成阅读——流式内容在 scrollTop 落位后继续增高，onScroll
+  // 重算距离会超过 40px 阈值，导致每个 token 都退出跟尾（用户只能反复点“回到底部”）。
+  const lastPinTopRef = useRef(-1);
   // v0.12.5：历史分页状态随会话/服务端窗口重置；“加载更早”后恢复滚动锚点，
   // 避免用户正在看第 300 条时被新插入的旧消息顶到列表底部。
   // 切会话：完全重置分页状态与提示文案。
   useEffect(() => {
     setOlderHistory({ loading: false, exhausted: false, status: "" });
+    // 切换会话：状态栏指标属于上一轮，必须一起清空，否则新会话会显示旧轮数字。
+    setStatusTtftMs(null);
+    statusStreamRef.current = { runId: "", firstAt: 0, lastAt: 0 };
+    resetStatusUsage();
   }, [threadId, historyThreadId]);
   // hasMore 变化：只同步 exhausted，保留"已加载 N 条 / 已到最早"这类提示文案。
   useEffect(() => {
@@ -1091,6 +1195,7 @@ export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "
     const el = bodyRef.current;
     if (!anchor || !el) return;
     scrollAnchorRef.current = null;
+    lastPinTopRef.current = -1;
     el.scrollTop = el.scrollHeight - anchor.height + anchor.top;
   }, [messages, messageWindowSize]);
   // 切回历史会话时恢复上次阅读位置（在消息渲染完成后执行一次）。
@@ -1099,10 +1204,19 @@ export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "
     const el = bodyRef.current;
     if (target == null || !el) return;
     pendingScrollRestoreRef.current = null;
+    lastPinTopRef.current = -1;
     // 内容可能还没撑开（图片/表格），夹到有效范围避免被浏览器截断到 0。
     el.scrollTop = Math.min(target, Math.max(0, el.scrollHeight - el.clientHeight));
-    // 只更新跟随意图；"回到底部"按钮与未读数由后续 onScroll 自动同步。
-    followLatestRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+    // 2026-11-20 跟底修复：跟随意图改由滚动意图模块统一表达——
+    // restoreFollow(recordedTop)：记录值非 null = 用户当时在阅读 → 阅读态；
+    // 按钮显隐与未读数由随后的 onScroll 按几何重算。followLatestRef 为镜像。
+    const intentFollow = restoreFollow(target);
+    const restoreIntent = transcriptV3 ? scrollIntentRef.current : null;
+    if (restoreIntent) {
+      if (intentFollow) restoreIntent.toBottom();
+      else restoreIntent.interrupt();
+    }
+    followLatestRef.current = intentFollow;
   }, [messages]);
   const assistantIdRef = useRef(null);
   // agent_end 可能先于 run_finished 到达；保留本轮最后一个气泡，
@@ -1151,10 +1265,17 @@ export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "
   const teamHydrateKeyRef = useRef("");
   // 2026-11-09（计划 2026-11-09-001）：/team 团队模式 + “建议未采纳”收尾提示。
   const [teamRequired, setTeamRequired] = useState(false);
+  // /plan 的 Plan-first 轮：本轮以只读 Chat 工具集生成计划，确认后再在 Work 执行。
+  const [planPending, setPlanPending] = useState(false);
+  // 标记“正在生成计划”：用于失败/中止时回收 planPending，避免留下空计划。
+  const planGeneratingRef = useRef(false);
+  // 团队任务是只读投影（teamRef），单独存一份 state 让任务圆环能随 team_* 事件重渲染。
+  const [teamSnapshot, setTeamSnapshot] = useState(null);
   const teamSuggestedRunRef = useRef("");
   const teamStartedRunRef = useRef("");
   const emitTeam = useCallback((next, source = "event") => {
     teamRef.current = next || null;
+    setTeamSnapshot(next || null);
     try { onTeamChangeRef.current?.(next || null, { source }); } catch {}
   }, []);
   const runtimeConnectingEventRef = useRef(null);
@@ -1191,7 +1312,9 @@ export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "
     const apply = () => { if (active) setInteractionHub(flag("interactionHub") === true); };
     apply();
     flagsReady.then(apply).catch(() => {});
-    return () => { active = false; };
+    // 热更接线（2026-11-19-002）：设置页/其他标签页切换开关后重新 apply。
+    const unsubscribe = subscribeRuntimeFlags(() => apply());
+    return () => { active = false; unsubscribe(); };
   }, []);
   // 交互列表对账：进入会话/切线程/开关打开/SSE 重连时用 GET /api/interactions 重建，
   // 刷新或切换会话不丢、不重复（服务端列表是活动交互的唯一事实源）。
@@ -1304,10 +1427,70 @@ export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "
   const selectedCompactionKeepRecent = Number(runState.usage?.compactionKeepRecentTokens) > 0
     ? Number(runState.usage.compactionKeepRecentTokens)
     : PI_COMPACTION_KEEP_RECENT_TOKENS;
+  // 输入卡下方状态栏（方案 2026-12-04-001 §4）：
+  //   1) 实时累计（statusRunUsage）——每个回合结束时把该回合最后一条 stats 并入本轮；
+  //   2) 落盘回退（statusRunMetrics）——从最近一条带 events 的 runSummary 归约，供历史会话使用。
+  // 实时累计不依赖 runSummary.events（回放/历史常缺失），保证每轮结束就能看到本轮用量。
+  const statusRunMessage = useMemo(() => {
+    const list = Array.isArray(messages) ? messages : [];
+    for (let index = list.length - 1; index >= 0; index -= 1) {
+      const item = list[index];
+      if (Array.isArray(item?.events) && item.events.length) return item;
+    }
+    return null;
+  }, [messages]);
+  const statusRunMetrics = useMemo(() => {
+    if (!statusRunMessage) return null;
+    const turns = reduceTurnMetrics(statusRunMessage.events);
+    if (!turns.length) return null;
+    const totalTokens = turns.reduce((sum, turn) => sum + (Number.isFinite(turn?.tokens?.total) ? turn.tokens.total : 0), 0);
+    return { runId: String(statusRunMessage.runId || ""), totals: summarizeTurnMetrics(turns), totalTokens };
+  }, [statusRunMessage]);
+  const statusLive = Boolean(busy) || runState.status === "running";
+  const statusCacheHitRatio = useMemo(() => {
+    const cacheRead = Number(statusRunUsage ? statusRunUsage.cacheRead : statusRunMetrics?.totals?.cacheRead);
+    const input = Number(statusRunUsage ? statusRunUsage.input : statusRunMetrics?.totals?.input);
+    if (!Number.isFinite(cacheRead) || !Number.isFinite(input)) return null;
+    const denominator = input + cacheRead;
+    return denominator > 0 ? cacheRead / denominator : null;
+  }, [statusRunUsage, statusRunMetrics]);
+  // 本轮 tok：优先实时累计；运行中且还没有任何回合收口时留空，避免显示上一轮数字。
+  const statusTurnTokens = statusRunUsage?.total > 0
+    ? statusRunUsage.total
+    : (statusLive ? null : statusRunMetrics?.totalTokens);
+  const statusTokensPerSec = useMemo(() => {
+    const output = Number(statusRunUsage?.output > 0 ? statusRunUsage.output : statusRunMetrics?.totals?.output);
+    const span = statusStreamRef.current;
+    if (!Number.isFinite(output) || output <= 0) return null;
+    const runId = statusRunUsage?.output > 0 ? statusRunUsage.runId : statusRunMetrics?.runId;
+    // 只有分母区间与统计口径指向同一轮时才给速度，避免拿本轮时长除上一轮输出。
+    if (!runId || runId !== span.runId) return null;
+    const duration = span.lastAt - span.firstAt;
+    if (!(duration > 0)) return null;
+    return output / (duration / 1000);
+  }, [statusRunUsage, statusRunMetrics]);
+  // 2026-12-01：对话模型选择器只展示可用模型，并按模型 ID 去重（同一网关双协议配置不重复出现）。
+  const usableModels = useMemo(() => {
+    const currentProvider = String(model || "").split("/")[0];
+    const sorted = [...models].sort((a, b) => (a.provider === currentProvider ? -1 : b.provider === currentProvider ? 1 : 0));
+    const seen = new Set();
+    const list = [];
+    for (const item of sorted) {
+      if (!item?.id || item.available === false || item.authError) continue;
+      const bare = String(item.id).split("/").pop();
+      const gateway = item.gateway || item.provider || "";
+      const key = `${gateway}|${bare}`;
+      if (!bare || seen.has(key)) continue;
+      seen.add(key);
+      list.push(item);
+    }
+    return list;
+  }, [models, model]);
+
   const modelGroups = useMemo(() => {
     const query = modelQ.trim().toLowerCase();
     const groups = new Map();
-    for (const item of models) {
+    for (const item of usableModels) {
       const searchable = `${item.id || ""} ${item.name || ""} ${item.provider || ""}`.toLowerCase();
       if (query && !searchable.includes(query)) continue;
       const provider = modelProvider(item);
@@ -1316,18 +1499,18 @@ export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "
       groups.get(provider).push(item);
     }
     return [...groups.entries()];
-  }, [models, modelQ, modelProviderFilter]);
+  }, [usableModels, modelQ, modelProviderFilter]);
 
   // 供应商选项：从真实模型目录推导，不写死名单；顺序按名称，数量用于条上小字。
   const providerChoices = useMemo(() => {
     const map = new Map();
-    for (const item of models) {
+    for (const item of usableModels) {
       const id = modelProvider(item);
       if (!map.has(id)) map.set(id, { id, label: modelProviderMeta(item).label, count: 0, sample: item });
       map.get(id).count += 1;
     }
     return [...map.values()].sort((a, b) => String(a.label).localeCompare(String(b.label), "zh"));
-  }, [models]);
+  }, [usableModels]);
 
   // 切换模型时记入“最近”，并在选中失败回退时也记录实际生效的那个。
   const rememberModel = useCallback((id) => {
@@ -1344,12 +1527,12 @@ export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "
     // 兼容两种调用方：模型对象（输入栏触发器、弹层）与模型 id 字符串（模型切换提示）。
     // 本函数在组件内遮蔽了模块级同名函数，若只接受字符串，传对象会显示成 "[object Object]"。
     if (spec && typeof spec === "object") {
-      return spec.name || String(spec.id || "").split("/").slice(1).join("/") || String(spec.id || "").trim();
+      return prettyModelName(spec.name || String(spec.id || "").split("/").slice(1).join("/") || String(spec.id || "").trim());
     }
     const value = String(spec || "").trim();
     if (!value) return "";
     const found = (models || []).find((item) => item.id === value);
-    return found?.name || value;
+    return prettyModelName(found?.name || value);
   }, [models]);
 
   const toggleFavoriteModel = useCallback((id) => {
@@ -1364,21 +1547,23 @@ export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "
   // 模型选择分区：搜索时有结果就直接铺全量，无搜索时按 当前/最近/收藏/全部 分区，
   // 每个分区按 id 去重且保留真实元数据标签。
   const modelSections = useMemo(() => {
-    const byId = new Map(models.map((item) => [item.id, item]));
+    const byId = new Map(usableModels.map((item) => [item.id, item]));
     const inFilter = (m) => modelProviderFilter === "all" || modelProvider(m) === modelProviderFilter;
     const pick = (ids) => ids.map((id) => byId.get(id)).filter(Boolean).filter(inFilter);
     if (modelQ.trim()) {
       return [{ key: "search", title: `搜索结果（${modelGroups.reduce((sum, [, list]) => sum + list.length, 0)}）`, items: modelGroups.flatMap(([, list]) => list) }];
     }
     const sections = [];
-    const current = selectedModelInfo || byId.get(model);
+    const current = (selectedModelInfo && selectedModelInfo.available !== false && !selectedModelInfo.authError)
+      ? selectedModelInfo
+      : byId.get(model);
     if (current && inFilter(current)) sections.push({ key: "current", title: "当前使用", items: [current] });
     const recent = pick(recentModels.filter((id) => id !== model));
     if (recent.length) sections.push({ key: "recent", title: "最近使用", items: recent });
     const favorites = pick(favoriteModels);
     if (favorites.length) sections.push({ key: "favorites", title: "收藏", items: favorites });
     return sections;
-  }, [models, modelGroups, modelQ, model, recentModels, favoriteModels, selectedModelInfo, modelProviderFilter]);
+  }, [usableModels, modelGroups, modelQ, model, recentModels, favoriteModels, selectedModelInfo, modelProviderFilter]);
 
   // 打开的当前文件发生变化时，恢复“本轮带上当前文件”的默认行为。
   useEffect(() => { setContextFileDismissed(false); }, [currentDoc]);
@@ -1542,7 +1727,8 @@ export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "
   }, [composerUnified, unifiedComposer.menu?.group]);
 
   // 统一面板选中：`/` 命令选中即执行（复用 send() 的命令分支，命令不进消息流）；
-  // 其余项把触发区间替换为引用标记，由 input→references 的同步 effect 生成 chip。
+  // 文件/知识库/模板/会话引用只登记 token 并清掉触发词，不把 `@文件[…]` 写进正文。
+  // 技能/插件/智能体保持原有“插入文本”路径（发送标记由各自逻辑处理）。
   const pickUnifiedComposerItem = (item) => {
     if (!item) return;
     const menu = unifiedComposer.menu;
@@ -1550,15 +1736,33 @@ export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "
     if (item.execute === "command") {
       const command = String(item.command || item.insert || "").trim();
       if (!command) return;
-      // /goal 仍需参数：插入文本，发送时走既有 goal 命令分支（参数浮层按计划简化为插入）。
-      if (/^\/goal$/i.test(command)) {
-        updateInput((value) => applyComposerPick(value, menu, "/goal"));
+      // 2026-12-07：带尾随空格的命令需要参数（/goal <目标>、/team <任务>、/plan <任务>）。
+      // 只把命令插入输入框并保留用户已键入的后缀，由用户 Enter 发送；
+      // 直接 send(command) 会丢掉参数，导致 /team <任务> 只剩 /team。
+      if (/\s$/.test(String(item.insert || ""))) {
+        updateInput((value) => applyComposerPick(value, menu, command));
         requestAnimationFrame(() => textareaRef.current?.focus());
         return;
       }
-      // 命令分支在 send() 内执行并 clearInput()，不会新增用户消息。
+      // 无参数命令在 send() 内执行并 clearInput()，不会新增用户消息。
       void send(command);
       return;
+    }
+    const referencePickKinds = ["file", "knowledge", "knowledge_dir", "template", "template_dir", "session", "canvas", "chart"];
+    if (menu && item.group === "reference" && referencePickKinds.includes(item.kind)) {
+      const markers = parseUnifiedReferenceMarkers(item.insert);
+      if (markers.length) {
+        setReferences((prev) => [...prev, ...markers.filter((ref) => !prev.some((existing) => existing.id === ref.id))]);
+        updateInput((value) => removeComposerTrigger(value, menu));
+        requestAnimationFrame(() => {
+          const node = textareaRef.current;
+          if (!node) return;
+          const caret = Math.max(0, Math.min(menu.start, node.value.length));
+          node.focus();
+          node.setSelectionRange(caret, caret);
+        });
+        return;
+      }
     }
     updateInput((value) => applyComposerPick(value, menu, item.insert));
     requestAnimationFrame(() => textareaRef.current?.focus());
@@ -1617,9 +1821,27 @@ export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "
   }, [editMode, forcedMode]);
 
   const initialReferenceKey = initialReferences.map((r) => `${r.id || ""}:${r.kind || ""}:${r.target || ""}`).join("|");
+  const initialReferenceAppliedRef = useRef(false);
+  const referencesThreadRef = useRef(threadId);
   useEffect(() => {
+    // 主对话面板不传 initialReferences（默认 []）；首次空值不能覆盖已从草稿恢复的 token。
+    // 之后父组件显式改成非空/空，仍按 prop 覆盖（嵌入检索面板关闭文档时需要清空）。
+    const hasExplicit = initialReferences.some((item) => item?.target);
+    if (!initialReferenceAppliedRef.current && !hasExplicit) {
+      initialReferenceAppliedRef.current = true;
+      return;
+    }
+    initialReferenceAppliedRef.current = true;
     setReferences(initialReferences.filter((item) => item?.target));
   }, [initialReferenceKey]);
+
+  // 引用 token 单独持久化到草稿：正文清空但 token 仍在时，刷新/模块重挂后还能恢复。
+  // 切会话的同一轮 render 里 references 还是旧 thread 的，必须先由切会话 effect 换成新值再写，
+  // 否则会把 A 的 token 写进 B 的草稿键。
+  useEffect(() => {
+    if (referencesThreadRef.current !== threadId) return;
+    writeDraftReferences(threadId, references);
+  }, [threadId, references]);
 
   useEffect(() => {
     if (!embedded || !threadId) return;
@@ -1690,6 +1912,7 @@ export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "
         setMessages(normalizeHistoryMessages(historyMessages));
         return;
       }
+      scrollIntentRef.current?.toBottom(); // 跟底修复：进入会话默认跟尾，intent 与镜像同步
       followLatestRef.current = true;
       setUnreadBelow(0); // 切会话未读归零：旧会话的未读不再延续到新会话
       // 历史水合会整体替换 messages：已渲染的提问卡也被清掉，
@@ -1706,7 +1929,15 @@ export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "
       // 旧实现 setMessages(normalizedHistory) 直接替换，正在流式的 thinking / 运行中工具行
       // （JSONL 里还没写）会整块消失 —— 用户看到的就是「点击会话后思考栏和跑马灯没了」。
       // 处理：保留当前 streaming 气泡追加到末尾，并按 toolCallId / 文本重叠去重已落盘内容。
-      const liveStreaming = (messagesRef.current || []).find((item) => item?.role === "assistant" && item?.status === "streaming");
+      // 2026-11-20 串页修复：streaming 气泡必须携带 threadId 归属标记；切换会话的提交里
+      // 水合先于线程 effect 执行，messagesRef 此刻仍是上一个会话的消息，不校验归属会把
+      // 上一会话的运行中气泡并入当前会话（实测复现的跨会话泄漏）。无标记的旧气泡按
+      // 「非当前会话」丢弃（安全默认：实时气泡均经 4 个创建点打标）。
+      const liveStreaming = (messagesRef.current || []).find((item) => (
+        item?.role === "assistant"
+        && item?.status === "streaming"
+        && String(item?.threadId || "") === String(threadId || "")
+      ));
       let mergedHistory = normalizedHistory;
       let keptLiveId = null;
       if (liveStreaming) {
@@ -1875,6 +2106,7 @@ export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "
                 images: [],
                 createdAt: Date.now(),
                 runId: question.runId || null,
+                threadId, // 归属标记：水合合并按它判定气泡属于哪个会话（串页修复）
               });
             }
           }
@@ -1893,9 +2125,13 @@ export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "
   useEffect(() => {
     const previous = previousThreadRef.current;
     if (previous === threadId) return;
+    // 计划只属于当前会话上下文：切走即失效，避免在另一个会话里 /plan run 执行空计划。
+    planGeneratingRef.current = false;
+    setPlanPending(false);
     // 每次切入会话都允许重新做一次"是否有活跃 Run"的对账探测：
     // 只按 thread 记一次会导致"切回第二次就再也不探测"，重新触发自举死锁。
     if (threadId) replayProbedThreadsRef.current.delete(threadId);
+    scrollIntentRef.current?.toBottom(); // 跟底修复：切入新会话默认跟尾，intent 与镜像同步
     followLatestRef.current = true;
     runtimeConnectingEventRef.current = null;
     // 切到另一个会话：提问去重集合只对当前线程有意义，清空后重新进入才能恢复。
@@ -1957,7 +2193,10 @@ export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "
     queueRef.current = restoredQueue;
     setQueuedMessages(restoredQueue);
     setInjectedContext([]);
-    setReferences([]);
+    // 切走前列先把旧 thread 的引用 token 写回它自己的草稿键，避免只依赖异步 effect。
+    if (previous && previous !== threadId) writeDraftReferences(previous, references);
+    referencesThreadRef.current = threadId;
+    setReferences(readDraftReferences(threadId));
     setImages([]);
     setAttachments([]);
     setPendingBranch(null);
@@ -1975,8 +2214,14 @@ export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "
     systemEventKeysRef.current.clear();
     // 记录目标会话的阅读位置：等 messages 水合完成后由下面的 layout effect 恢复。
     // 运行中的会话不恢复（应继续跟随底部）。
-    const savedScroll = scrollPositionsRef.current.get(threadId);
-    pendingScrollRestoreRef.current = (savedScroll != null && !hydratedIsLive) ? savedScroll : null;
+    // 2026-11-15-003：只有「真的换了会话」才重新武装恢复位置。本 effect 也会因
+    // historyMessages 更新（刷新/补拉历史）重跑，旧实现每次都拿 scrollPositionsRef
+    // 里的旧值重新武装一次——用户已经滚到底部或读到别处后，下一次水合又把他拽回
+    // 历史位置，观感就是"几轮之后还在跳"。
+    if (previousThreadRef.current !== threadId) {
+      const savedScroll = scrollPositionsRef.current.get(threadId);
+      pendingScrollRestoreRef.current = (savedScroll != null && !hydratedIsLive) ? savedScroll : null;
+    }
     previousThreadRef.current = threadId;
   }, [historyMessages, historyThreadId, threadId]);
 
@@ -2012,47 +2257,8 @@ export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "
     return () => { cancelled = true; };
   }, [threadId, clientId, emitTeam]);
 
-  // 新建会话：清空消息
-    const handleNewSession = useCallback(() => {
-      emitTeam(null, "event");
-      setMessages([]);
-      setMessageWindowSize(MAX_VISIBLE_MESSAGES);
-      setBusy(false);
-      stoppingRef.current = false;
-      stopRequestedRef.current = false;
-      roundStoppedRef.current = false;
-      setStopping(false);
-    assistantIdRef.current = null;
-    lastAssistantIdRef.current = null;
-    streamBufRef.current = null;
-    streamingMsgIdRef.current = null;
-    if (textRevealRafRef.current) cancelAnimationFrame(textRevealRafRef.current);
-    textRevealRafRef.current = null;
-    textRevealRef.current = null;
-    setInput("");
-    writeDraft(threadId, "");
-    setLastPrompt(null);
-    setAgentPhase("");
-    agentEventAtRef.current = 0;
-    agentErrorRef.current = false;
-    setReferences([]);
-    setImages([]);
-    setAttachments([]);
-    writeQueueCache(threadId, []);
-    queueRef.current = [];
-    setQueuedMessages([]);
-    setInjectedContext([]);
-    setGoal(null);
-    setPendingBranch(null);
-    pendingBranchRef.current = null;
-    setRunState({ status: "idle", runId: null, artifacts: [], references: [], task: null, mode: normalizeUiMode(editMode) });
-    setTodoItems([]);
-    replaceExecutionEvents([]);
-    activeRunIdRef.current = null;
-    runInProgressRef.current = false;
-    systemEventKeysRef.current.clear();
-    if (onNewSession) onNewSession();
-  }, [onNewSession, replaceExecutionEvents, threadId]);
+  // 2026-12-04-001：输入栏「新建会话」按钮移除后，原 handleNewSession 成为死代码，已删除。
+  // 新建会话仍由 App 侧 handleNewSession（侧栏「新建任务」/项目卡「+」）与 /new 斜杠命令承担。
 
   // 暴露插入文本方法（供 @ 按钮调用）
   useImperativeHandle(ref, () => ({
@@ -2256,7 +2462,7 @@ export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "
     let state = textRevealRef.current;
     if (!state || state.id !== id) {
       if (textRevealRafRef.current) cancelAnimationFrame(textRevealRafRef.current);
-      state = { id, fullText: displayedTextRef.current.get(id) || "", pending: "", lastAt: performance.now(), completeWhenDrained: false, instant: isMotionReduced() };
+      state = { id, fullText: displayedTextRef.current.get(id) || "", pending: "", lastAt: performance.now(), completeWhenDrained: false, instant: isMotionReduced(), rhythm: {} };
       textRevealRef.current = state;
       textRevealRafRef.current = null;
     }
@@ -2305,7 +2511,9 @@ export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "
         return;
       }
       active.lastAt = now;
-      const count = 计算展示字符数({ remaining: active.pending.length, elapsedMs, reducedMotion: active.instant === true });
+      // 拟人节奏（方案 2026-11-20-001 E1）：pending 传剩余文本供标点停顿判定，
+      // state 持有跨帧停顿债（积压追赶时自动关闭）。
+      const count = 计算展示字符数({ remaining: active.pending.length, elapsedMs, reducedMotion: active.instant === true, pending: active.pending, state: active.rhythm });
       if (count) {
         const chunk = active.pending.slice(0, count);
         active.pending = active.pending.slice(count);
@@ -2411,8 +2619,11 @@ export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "
       const cachedModel = threadCacheRef.current.get(threadId)?.model || "";
       // 计划 006 D2：会话模型 sessionStorage 缓存优先于全局偏好——刷新后本会话模型不丢，
       // 也不会被（可能来自其他窗口的）全局偏好覆盖。
+      // 2026-11-11-010（计划 010 §2.4）：服务端默认（运行设置 defaultModel）优先于
+      // "上次使用"（localStorage）——用户要求刷新默认 DeepSeek V4.1 Flash，而不是上次手动选的模型；
+      // 会话级模型仍由 thread 缓存/sessionStorage 保持，此链只决定"新会话"的初始显示。
       const storedThreadModel = readThreadModelCache()[threadId] || "";
-      const preferred = cachedModel || storedThreadModel || saved || d.default || "";
+      const preferred = cachedModel || storedThreadModel || d.default || saved || "";
       const cur = nextModels.some((m) => m.id === preferred) ? preferred : (nextModels[0]?.id || "");
       setModel(cur);
       // 只做显示层初始化，不写全局偏好、不回推 onModelChange：
@@ -2877,8 +3088,10 @@ export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "
     }
     const eventRunId = data?.runId || null;
     // 终态围栏：Run 已经 run_finished 后，服务端/通道回放仍可能送来迟到增量。
-    // 这些事件只允许 connected/run_finished 通过，避免文本继续增长或界面复活。
-    if (eventRunId && finishedRunIdsRef.current.has(String(eventRunId)) && !["connected", "run_finished"].includes(type)) return;
+    // 这些事件只允许 connected/run_finished/memory_extraction_* 通过——记忆抽取是
+    // Run 成功后服务端异步补发的轻量状态行（执行句柄.mjs，不携带正文），归位到
+    // C1/C2 时间线展示（2026-11-20 记忆归位），其余增量继续拦截以免界面复活。
+    if (eventRunId && finishedRunIdsRef.current.has(String(eventRunId)) && !["connected", "run_finished"].includes(type) && !type.startsWith("memory_extraction")) return;
     // 重连会回放历史事件。已知当前 Run 时，旧 Run 的事件不能污染当前对话。
     if (eventRunId && activeRunIdRef.current && eventRunId !== activeRunIdRef.current) return;
     // 断线重连可能从 capability_plan 之后开始回放；run_admitted 也可以作为
@@ -2911,7 +3124,11 @@ export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "
     // 这两个时刻与服务端的 provider 事件成对，可以把“服务端慢”和“前端渲染慢”分开。
     if (type !== "connected") markLatency("firstEventAt");
     if (type === "run_admitted" && data?.runId) patchLatencyMeta({ runId: data.runId });
-    if (FLOW_EVENT_TYPES.has(type) && (runInProgress || eventRunId === activeRunIdRef.current)) {
+    // 记忆抽取在 Run 收尾后异步补发（此时已不在运行态）：放行进执行流，
+    // 只作为 C1/C2 时间线的状态行展示（2026-11-20 记忆归位）。
+    const flowGateOpen = FLOW_EVENT_TYPES.has(type)
+      && (runInProgress || eventRunId === activeRunIdRef.current || type.startsWith("memory_extraction"));
+    if (flowGateOpen) {
       const sequence = Number(envelope.id || envelope.seq || 0);
       const eventKey = sequence ? `seq:${sequence}` : `${type}:${eventRunId || "current"}:${envelope.at || Date.now()}`;
       enqueueExecutionEvent({ key: eventKey, type, data, at: envelope.at || new Date().toISOString() });
@@ -2938,7 +3155,7 @@ export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "
       const recoveredRunId = activeRunIdRef.current || runState.runId || null;
       setMessages((ms) => ms.some((message) => message.id === recoveredId)
         ? ms
-        : [...ms, { id: recoveredId, role: "assistant", runId: recoveredRunId || undefined, runStatus: runState.status || undefined, blocks: [], status: "streaming", images: [], createdAt: Date.now() }]);
+        : [...ms, { id: recoveredId, role: "assistant", runId: recoveredRunId || undefined, runStatus: runState.status || undefined, blocks: [], status: "streaming", images: [], createdAt: Date.now(), threadId: threadId || undefined }]);
       aid = recoveredId;
       return recoveredId;
     };
@@ -2990,6 +3207,14 @@ case "runtime_connecting":
         setAgentPhase("事件流已重同步");
         replayProbedThreadsRef.current.delete(threadId);
         window.dispatchEvent(new CustomEvent("oaw:force-reconcile"));
+        // P3 快照兜底（2026-11-30）：把会话定位交给 App，从持久 JSONL 重建
+        // 消息基线——普通问答不再只依赖 Run 对账（切回/刷新"变样/丢内容"）。
+        window.dispatchEvent(new CustomEvent("oaw:snapshot-hydrate", {
+          detail: {
+            sessionId: data?.snapshotHint?.sessionId || sessionId || "",
+            threadId: threadId || "",
+          },
+        }));
         setReplayFlagsTick((t) => t + 1);
         break;
       case "connected":
@@ -3033,12 +3258,27 @@ case "runtime_connecting":
         setAgentPhase("模型正在生成");
         break;
       // 文本 token：节流合并到 blocks
-      case "token":
+      case "token": {
         setAgentPhase("生成回复");
         if (!aid) aid = ensureAssistant();
         if (aid) enqueueTextReveal(aid, data.text);
         markLatency("firstTextDeltaAt");
+        // 状态栏 TTFT（方案 2026-12-04-001 §4.1）：首个正文 delta 落地即取一次活动探针快照，
+        // 轮末再由 finalize 覆盖为权威值。优先用函数式更新，避免逐 token 重复写入。
+        try {
+          const snapshot = getActiveProbe()?.snapshot?.();
+          const ttft = Number(snapshot?.submitToFirstTextDeltaMs);
+          if (Number.isFinite(ttft) && ttft > 0) {
+            setStatusTtftMs((previous) => (previous != null ? previous : ttft));
+          }
+        } catch {}
+        // token/s 分母：同一 runId 内记首末 delta 时间；换轮则重开区间。
+        const streamRunId = String(activeRunIdRef.current || "");
+        const span = statusStreamRef.current;
+        if (span.runId !== streamRunId) statusStreamRef.current = { runId: streamRunId, firstAt: Date.now(), lastAt: Date.now() };
+        else span.lastAt = Date.now();
         break;
+      }
       // 思考过程：节流合并到 blocks
       case "thinking":
         setAgentPhase("模型思考");
@@ -3229,6 +3469,9 @@ case "runtime_connecting":
               block.status = String(data.status || "completed");
               if (data.deliverable) block.deliverable = String(data.deliverable);
               if (Array.isArray(data.issues)) block.issues = data.issues.slice(0, 8);
+              if (data.verdict) block.verdict = String(data.verdict);
+              if (data.verdictLabel) block.verdictLabel = String(data.verdictLabel);
+              block.reviseFailed = Boolean(data.reviseFailed);
             }
             return { ...m, blocks };
           });
@@ -3519,9 +3762,23 @@ case "runtime_connecting":
         setAgentPhase(data.steering ? "正在调整当前任务" : "正在等待后续任务");
         break;
       case "agent_turn_end":
+        // 回合收口：把本回合最后一条 stats 并入本轮累计，状态栏随即刷新。
+        flushStatusTurn();
         if (!agentErrorRef.current) setAgentPhase("整理回复");
         break;
-      case "stats":
+      case "stats": {
+        // 状态栏实时累计：同一回合可能来多条 stats，以最后一条为准；换回合在 agent_turn_end 合并。
+        const tokens = data.tokens || {};
+        const usageRunId = String(activeRunIdRef.current || "");
+        if (statusUsageRef.current.runId !== usageRunId) {
+          statusUsageRef.current = { runId: usageRunId, turn: null, total: 0, input: 0, cacheRead: 0, output: 0 };
+        }
+        statusUsageRef.current.turn = {
+          total: Number(tokens.totalTokens ?? tokens.total) || 0,
+          input: Number(tokens.inputTokens ?? tokens.input) || 0,
+          cacheRead: Number(tokens.cacheReadTokens ?? tokens.cacheRead) || 0,
+          output: Number(tokens.outputTokens ?? tokens.output) || 0,
+        };
         setRunState((s) => ({
           ...s,
           usage: data.tokens
@@ -3536,6 +3793,7 @@ case "runtime_connecting":
           cost: data.cost ?? null,
         }));
         break;
+      }
       case "agent_retry":
         // Pi 结算失败后，工作台可能会在同一请求内重放一次。失败回合
         // 已经发出 agent_end 并清空了 assistant 引用，这里重新建立一个
@@ -3574,6 +3832,7 @@ case "runtime_connecting":
             setMessages((ms) => [...ms, {
               id: retryAid, role: "assistant", blocks: [],
               status: "streaming", images: [], createdAt: Date.now(),
+              threadId, // 归属标记：水合合并按它判定气泡属于哪个会话（串页修复）
             }]);
           }
         } else {
@@ -3615,7 +3874,7 @@ case "runtime_connecting":
         }
         break;
       case "agent_model_fallback_failed":
-        pushSystem(`备用模型切换失败：${data.message || "请在设置中检查模型授权"}`, `agent_model_fallback_failed:${data.from || "unknown"}`);
+        pushSystem(`备用模型切换失败：${data.message || "请在设置中检查模型授权"}`, `agent_model_fallback_failed:${data.from || "unknown"}`, { sticky: true });
         break;
       case "model_switched": {
         // 模型切换的统一事实来源：排队（本轮结束前不生效）/ 生效 / 通道回退 / 失败。
@@ -3879,8 +4138,27 @@ case "runtime_connecting":
         if (data.files?.length) onFileChanged(data.files);
         break;
       case "map_draft_changed":
-        // 草稿层只用于地图面板实时刷新；对话流不逐条播报，避免噪音。
+        // 草稿层：地图面板实时刷新（onDraftChanged）；对话流不逐条播报，但按 batchId
+        // 聚合出一条轻量摘要（方案 2026-11-18-002 A4），复用 pushSystemNote 既有系统提示
+        // 聚合通道（不新增渲染通道），弥补"agent 画了草稿但对话流毫无感知"的断层。
         onDraftChanged?.(data);
+        {
+          const batchKey = String(data.batchId || data.draftId || "");
+          if (batchKey) {
+            draftBatchNotesRef.current.set(batchKey, {
+              count: (draftBatchNotesRef.current.get(batchKey)?.count || 0) + Number(data.features || 0),
+              names: [...new Set([...(draftBatchNotesRef.current.get(batchKey)?.names || []), String(data.name || "")].filter(Boolean))],
+              demo: Boolean(draftBatchNotesRef.current.get(batchKey)?.demo || data.demo),
+              action: data.action,
+            });
+            const note = draftBatchNotesRef.current.get(batchKey);
+            pushSystemNote({
+              key: `map_draft_batch:${batchKey}`,
+              kind: "map-draft",
+              text: `地图草稿${note.action === "remove" ? "已丢弃" : "已生成/更新"}：${note.names.join("、") || "未命名"}（${note.count} 要素 · 待确认固化${note.demo ? " · 含演示数据" : ""}）`,
+            });
+          }
+        }
         break;
       case "canvas_changed":
         // 创作画布：统一由 App 的 /api/agent/events 全局流按 slug/boardPath 增量刷新，
@@ -3895,6 +4173,9 @@ case "runtime_connecting":
           } else if (data.action === "project_created") {
             // 创建即交付（2026-11-11-004 §3.1）：不弹“地图分析已生成”，交 App 绑定会话并开预览。
           } else {
+            // 2026-11-24：地图分析提示属于信息性消息，不再 sticky 常驻；默认 6s 淡出并
+            // 从会话流移除，避免每生成一张图就堆一条永久系统卡片。地图结果本身在地图
+            // 面板/产物里，用户仍可查看。需要常驻的只有错误/需用户行动的消息。
             pushSystem(`地图分析已生成：${data.title || data.analysis || "分析结果"}${data.source === "demo" ? "（演示数据）" : ""}`);
             // 阶段 4.4：记住最近一次地图可视化，结果区据此提示"临时，未保存"。
             // 数据源就是既有 map_action 事件（persist:false，不落盘），不新增 SSE。
@@ -3944,7 +4225,14 @@ case "runtime_connecting":
         }
         // 首字延迟结算：run_finished 是本轮唯一的终态信号，
         // 成功后上报一次（sendBeacon，刷新/关闭页面也不丢）。
-        finalizeLatencyProbe({ runId: data?.runId || activeRunIdRef.current || runState.runId || null, finalStatus: data?.status || null });
+        // 返回值同时供输入卡下方状态栏使用（方案 2026-12-04-001 §4.1）。
+        const latencySample = finalizeLatencyProbe({ runId: data?.runId || activeRunIdRef.current || runState.runId || null, finalStatus: data?.status || null });
+        {
+          const finalTtft = Number(latencySample?.submitToFirstTextDeltaMs);
+          if (Number.isFinite(finalTtft) && finalTtft > 0) setStatusTtftMs(finalTtft);
+        }
+        // 终态兜底：最后一个回合可能没有 agent_turn_end（中断/失败），把残留回合并进本轮。
+        flushStatusTurn();
         // SSE 可能只保留了终结事件，或 agent_end 先清理了本地气泡。
         // 服务端从 Pi 的 assistant_final 事件带回权威全文，在这里补齐回复。
         // 断线重连回放时旧 run 的 run_finished 会穿透 runId 过滤：只允许把
@@ -3966,6 +4254,11 @@ case "runtime_connecting":
           // R04：run_finished 是终态信号，但缺失 status 时不得谎报“完成”——显示“状态待同步”，
           // 同时照常释放 busy（运行确实已结束，不能永久卡在运行态）。
           const finalStatus = data.status || "unknown";
+          // 计划轮终态：只有正常完成才亮计划条；失败/取消/未知都回收，避免执行半份计划。
+          if (planGeneratingRef.current) {
+            planGeneratingRef.current = false;
+            setPlanPending(["completed", "success"].includes(String(finalStatus).toLowerCase()));
+          }
           setRunState((s) => ({
             ...s,
             status: finalStatus,
@@ -4016,6 +4309,23 @@ case "runtime_connecting":
         onRunFinished?.(data);
         if (data.runId && !["cancelled", "aborted"].includes(data.status)) flushQueued(true);
         break;
+      case "memory_recall_selected": {
+        // 2026-11-24：把「本轮用了哪几条记忆」作为过程行显示（原来只登记了标签，实际没进过程流）。
+        const items = Array.isArray(data.items) ? data.items : [];
+        const preview = items.slice(0, 3).map((item) => String(item?.content || "").slice(0, 30)).filter(Boolean).join("；");
+        const fallback = Array.isArray(data.selected) ? data.selected.slice(0, 3).join("、") : "";
+        if (!preview && !fallback) break;
+        const targetRunId = data.runId || eventRunId || activeRunIdRef.current || runState.runId || null;
+        const blockId = `memory-recall:${targetRunId || "current"}`;
+        const note = `本轮记忆：${preview || fallback}${items.length > 3 ? ` 等 ${items.length} 条` : ""}`;
+        if (!aid) aid = ensureAssistant();
+        if (aid) {
+          patch(aid, (m) => m.blocks?.some((block) => block.id === blockId)
+            ? m
+            : ({ ...m, blocks: [...(m.blocks || []), { type: "process_note", id: blockId, text: note }] }));
+        }
+        break;
+      }
       case "memory_proposal": {
         // A03：记忆建议不再插入主消息流（会与任务结论争注意力），只挂到本轮结果卡的待审核入口；
         // 审核与状态在「设置 → 记忆」的待审核列表里进行。
@@ -4075,11 +4385,79 @@ case "runtime_connecting":
     }
   }, [patch]);
 
-  const pushSystem = useCallback((text, key = text) => {
+  const pushSystem = useCallback((text, key = text, options = {}) => {
     if (!mountedRef.current) return;
     if (!acceptSystemEvent(key)) return;
-    setMessages((ms) => [...ms, { id: newId(), role: "system", text, status: "done", createdAt: Date.now() }]);
+    // sticky=true 的提示必须常驻（错误 / 需用户行动 / 用户主动索取的信息），
+    // 其余按一次性提示处理：到点淡出后从会话流移除（2026-11-15-004）。
+    const sticky = options?.sticky === true;
+    setMessages((ms) => [...ms, {
+      id: newId(),
+      role: "system",
+      text,
+      status: "done",
+      createdAt: Date.now(),
+      ...(sticky ? {} : { transient: true, expiresAt: Date.now() + TRANSIENT_NOTICE_TTL_MS }),
+    }]);
   }, [acceptSystemEvent]);
+
+  // 一次性提示的生命周期：到点标 leaving（淡出）→ 过渡结束后从 messages 移除。
+  // 悬停暂停通过提示气泡上的 data-notice-id 做事件委托（不穿透 MemoMessage 的 props）。
+  const noticeHoverIdRef = useRef(null);
+  const transientNotices = messages.filter((m) => m?.transient && !m.leaving);
+  useEffect(() => {
+    const active = transientNotices.filter((m) => m.id !== noticeHoverIdRef.current);
+    if (!active.length) return undefined;
+    const nextAt = Math.min(...active.map((m) => Number(m.expiresAt) || 0));
+    const timer = window.setTimeout(() => {
+      const due = new Set(
+        messages
+          .filter((m) => m?.transient && !m.leaving && m.id !== noticeHoverIdRef.current && (Number(m.expiresAt) || 0) <= Date.now() + 50)
+          .map((m) => m.id),
+      );
+      if (!due.size) return;
+      setMessages((list) => list.map((m) => (due.has(m.id) ? { ...m, leaving: true } : m)));
+    }, Math.max(0, nextAt - Date.now()));
+    return () => window.clearTimeout(timer);
+  }, [messages, transientNotices.length]);
+  // 移除阶段只按「正在淡出的 id 集合」重排定时器：若依赖整个 messages，流式期间
+  // 每 16ms 一次更新都会重置 220ms 定时器，提示就永远删不掉。
+  const leavingNoticeIds = messages.filter((m) => m?.transient && m.leaving).map((m) => m.id);
+  const leavingNoticesKey = leavingNoticeIds.join("|");
+  useEffect(() => {
+    if (!leavingNoticesKey) return undefined;
+    const ids = new Set(leavingNoticesKey.split("|"));
+    const timer = window.setTimeout(() => {
+      setMessages((list) => list.filter((m) => !ids.has(m.id)));
+    }, isMotionReduced() ? 0 : TRANSIENT_NOTICE_FADE_MS);
+    return () => window.clearTimeout(timer);
+  }, [leavingNoticesKey]);
+  useEffect(() => {
+    const el = bodyRef.current;
+    if (!el) return undefined;
+    const noticeIdOf = (node) => node?.closest?.(".msg.system[data-notice-id]")?.getAttribute("data-notice-id") || "";
+    const onOver = (event) => {
+      const id = noticeIdOf(event.target);
+      if (!id || noticeHoverIdRef.current === id) return;
+      noticeHoverIdRef.current = id;
+      // 暂停：把到期时间推远，其它提示的计时不受影响。
+      setMessages((list) => list.map((m) => (m.id === id && m.transient ? { ...m, expiresAt: Number.MAX_SAFE_INTEGER } : m)));
+    };
+    const onOut = (event) => {
+      const id = noticeIdOf(event.target);
+      if (!id || noticeHoverIdRef.current !== id) return;
+      // 在提示内部移动（子元素之间）不算离开。
+      if (event.relatedTarget && noticeIdOf(event.relatedTarget) === id) return;
+      noticeHoverIdRef.current = null;
+      setMessages((list) => list.map((m) => (m.id === id && m.transient ? { ...m, expiresAt: Date.now() + TRANSIENT_NOTICE_TTL_MS } : m)));
+    };
+    el.addEventListener("pointerover", onOver);
+    el.addEventListener("pointerout", onOut);
+    return () => {
+      el.removeEventListener("pointerover", onOver);
+      el.removeEventListener("pointerout", onOut);
+    };
+  }, []);
 
   // v0.13.0–v0.13.1：Goal 读写（会话级，经服务端 .oaw/goals 持久化）。
   const runGoalAction = useCallback(async (action, payload = {}) => {
@@ -4124,7 +4502,7 @@ case "runtime_connecting":
       }
       pushSystem(result?.goal ? `长期目标：${result.goal.text}（${result.goal.status}）` : "长期目标已清除。", `goal-command:${Date.now()}`);
     } catch (error) {
-      pushSystem("目标操作失败：" + (error?.message || "未知错误"), `goal-error:${Date.now()}`);
+      pushSystem("目标操作失败：" + (error?.message || "未知错误"), `goal-error:${Date.now()}`, { sticky: true });
     }
   }, [goal, pushSystem, runGoalAction, saveGoal]);
 
@@ -4187,6 +4565,11 @@ case "runtime_connecting":
     streamBufRef.current = null;
     streamingMsgIdRef.current = null;
     activeRunIdRef.current = null;
+    // 计划轮被中止：没有完整计划可执行，回收计划条，避免发空计划。
+    if (planGeneratingRef.current) {
+      planGeneratingRef.current = false;
+      setPlanPending(false);
+    }
     stoppingRef.current = false;
     stopRequestedRef.current = false;
     roundStoppedRef.current = true;
@@ -4229,6 +4612,75 @@ case "runtime_connecting":
       if (!proceed) return;
     }
     let rawText = String(source.rawText ?? overrideText ?? input).trim();
+    // 2026-12-07：/plan Plan-first。带任务时本轮强制走 Chat 只读工具集，
+    // 只产出计划；/plan run 再在 Work 执行，/plan cancel 取消。
+    let planOnly = false;
+    let planRun = false;
+    const planCommand = options.payload ? { kind: "none" } : parsePlanCommand(rawText);
+    if (planCommand.kind !== "none") {
+      clearInput();
+      setComposerMenu(null);
+      if (planCommand.kind === "cancel") {
+        planGeneratingRef.current = false;
+        setPlanPending(false);
+        pushSystem("已取消计划模式。", "plan-cancel");
+        return;
+      }
+      if (planCommand.kind === "run") {
+        const decision = decidePlanRun({
+          planPending,
+          forcedMode: forcedMode ? normalizeUiMode(forcedMode) : "",
+          busy,
+          editMode: normalizeUiMode(editMode),
+        });
+        if (decision.action === "empty") {
+          pushSystem(planGeneratingRef.current
+            ? "计划还在生成；完成后才能执行。"
+            : "还没有待执行的计划；先用 /plan <任务> 生成计划。", "plan-run-empty", { sticky: true });
+          return;
+        }
+        // 只读检索等嵌入式对话用 forcedMode 锁死工具边界，/plan run 不得把它升级成 Work。
+        if (decision.action === "readonly") {
+          pushSystem("当前是只读检索对话，不能执行计划；请在主对话的 Work 中执行。", "plan-run-forced-readonly", { sticky: true });
+          return;
+        }
+        // 计划还在生成或当前任务未结束：不排队、不降级成上下文，保留计划态等本轮结束。
+        if (decision.action === "busy") {
+          pushSystem("计划还在生成或当前任务未结束；等本轮结束后再点「执行」。", "plan-run-busy", { sticky: true });
+          return;
+        }
+        planRun = true;
+        // 计划轮会把 UI 切到 Chat；用户点“执行”就是确认执行，自动回 Work，不再要求手动切换。
+        if (decision.switchToWork) {
+          setEditMode(decision.nextMode);
+          pushSystem("已切换到 Work，开始执行计划。", "plan-run-mode");
+        }
+        setPlanPending(false);
+        rawText = "执行刚才的计划。";
+      } else if (planCommand.kind === "help") {
+        pushSystem(planPending
+          ? "已生成待执行的计划；用 /plan run 执行，/plan cancel 取消。"
+          : "用法：/plan <任务> 生成只读计划；/plan run 执行；/plan cancel 取消。", "plan-help", { sticky: true });
+        return;
+      } else {
+        // 忙碌时不把计划丢进普通队列：队列 payload 没有 planOnly/planPrefix，
+        // 会被当普通 Work 任务执行，计划边界和 /plan cancel 都会失效。
+        if (decidePlanGenerate({ busy }).action === "busy") {
+          pushSystem("当前任务未结束；等本轮结束后再生成计划。", "plan-busy", { sticky: true });
+          updateInput((value) => value || rawText);
+          return;
+        }
+        planOnly = true;
+        rawText = planCommand.task;
+        pushSystem("计划模式：本轮只读生成计划，不写文件；确认后用 /plan run 执行。", "plan-mode-on");
+      }
+    }
+    // 2026-12-07：/team 分支要先判断模式，selectedEditMode 必须在这里就初始化；
+    // 放到后面的“当前文件上下文”段会形成 TDZ，按 Enter 直接抛 ReferenceError。
+    const selectedEditMode = planOnly ? "chat" : planRun ? normalizeUiMode(forcedMode || "agent") : normalizeUiMode(forcedMode || source.editMode || editMode);
+    const planPrefix = planOnly
+      ? "[计划模式：只读规划] 本轮只做只读分析与计划，不写文件、不执行修改、不调用 bash/Office/地图/画布写操作。请给出：目标、步骤、涉及文件、风险、验收、待办；用户确认后会执行。\n"
+      : "";
     // 2026-11-09（/team）：Team 只需要在 Work/Review；命令可单独开启，也可 /team 任务 直接带任务。
     let teamRequiredForSend = teamRequired;
     if (!options.payload && /^\/team(?:\s|$)/i.test(rawText)) {
@@ -4236,11 +4688,11 @@ case "runtime_connecting":
       clearInput();
       setComposerMenu(null);
       if (selectedEditMode === "chat") {
-        pushSystem("专家团队只在 Work/Review 可用；请先切换到 Work 再使用 /team。", "team-mode-rejected");
+        pushSystem("专家团队只在 Work/Review 可用；请先切换到 Work 再使用 /team。", "team-mode-rejected", { sticky: true });
         return;
       }
       if (!flag("teamRequiredEntry")) {
-        pushSystem("团队模式入口已关闭（服务端 OAW_TEAM_REQUIRED_ENTRY=0）。", "team-mode-disabled");
+        pushSystem("团队模式入口已关闭（服务端 OAW_TEAM_REQUIRED_ENTRY=0）。", "team-mode-disabled", { sticky: true });
         return;
       }
       teamRequiredForSend = true;
@@ -4251,7 +4703,7 @@ case "runtime_connecting":
       }
       rawText = rest;
     }
-    if (!rawText && sourceImages.length === 0 && sourceAttachments.length === 0) return;
+    if (!rawText && sourceImages.length === 0 && sourceAttachments.length === 0 && sourceReferences.length === 0) return;
     // 失败兜底（D3）：统一面板开启时，发送前扫描无法识别的标记并明示，不静默降级为普通文字。
     if (composerUnified && !options.payload) {
       const lint = lintReferenceMarkers(rawText);
@@ -4277,10 +4729,11 @@ case "runtime_connecting":
         pushSystem("已切换到 " + (mode === "chat" ? "Chat（只读检索）" : mode === "review" ? "Review（审查与安全副本）" : "Work（执行与产出）") + "。");
         return;
       }
-      pushSystem("输入帮助：/goal 设置长期目标；/compact 压缩上下文；/new 新建会话；/chat、/agent 或 /review 切换模式；/team 开启团队模式（Work/Review）；@ 选择文件；& 选择历史会话。", "composer-help");
+      pushSystem("输入帮助：/goal 设置长期目标；/plan 先只读规划、确认后执行；/compact 压缩上下文；/new 新建会话；/chat、/agent 或 /review 切换模式；/team 开启团队模式（Work/Review）；@ 选择文件；& 选择历史会话。", "composer-help", { sticky: true });
       return;
     }
-    const text = rawText || (sourceImages.length ? "（图片消息）" : "（附件消息）");
+    const text = rawText || (sourceImages.length ? "（图片消息）" : sourceAttachments.length ? "（附件消息）" : "（引用材料）");
+    scrollIntentRef.current?.toBottom(); // 跟底修复：发送即跟尾，intent 与镜像同步
     followLatestRef.current = true;
     const contextNotes = source.contextNotes || injectedContext;
     const contextImages = contextNotes.flatMap((note) => note.images || []);
@@ -4299,8 +4752,11 @@ case "runtime_connecting":
     const pendingAskOpen = messages.some((message) => (message.blocks || []).some((block) => block?.type === "ask" && !block.answer && !block.expired));
     if (busy && !options.force) {
       if (busyInputMode === "context") {
-        setInjectedContext((prev) => [...prev, { text, images: sourceImages, attachments: sourceAttachments }]);
+        // 注入下一轮：把引用展开成标记随文本一起保存，避免引用在注入轮丢失。
+        const contextBody = expandReferenceMarkers(text, sourceReferences);
+        setInjectedContext((prev) => [...prev, { text: contextBody, images: sourceImages, attachments: sourceAttachments }]);
         clearInput();
+        clearReferences();
         setImages([]);
         setAttachments([]);
         pushSystem("已加入待注入上下文，不会打断当前任务。", `context:${Date.now()}:${text.slice(0, 40)}`);
@@ -4337,6 +4793,7 @@ case "runtime_connecting":
           createdAt: Date.now(),
         }]);
         clearInput();
+        clearReferences();
         setImages([]);
         setAttachments([]);
         setInjectedContext([]);
@@ -4355,7 +4812,6 @@ case "runtime_connecting":
     // 注入当前文件上下文。用户在本轮目标标签里移除当前文件后，本轮不再注入，
     // 但真正打开的文件和后续轮次不受影响。
     const selectedCurrentDoc = source.currentDoc ?? (contextFileDismissed ? null : currentDoc);
-    const selectedEditMode = normalizeUiMode(forcedMode || source.editMode || editMode);
     // 发送用「有效档位」：当前模型不支持用户偏好时按降级档执行，而不是把不支持的档位发下去。
     const selectedEffort = source.effort ?? effectiveEffort;
     if (selectedEditMode === "review" && !selectedCurrentDoc && !sendReferences.some((item) => item?.kind === "file") && !allAttachments.length) {
@@ -4411,7 +4867,7 @@ case "runtime_connecting":
     // 2026-11-11-005：引用在输入框里以 token 呈现，发出去的文本必须补回结构化标记——
     // 模型靠标记定位文件，会话 JSONL 也靠标记在重开时还原 chip。
     const expandedText = expandReferenceMarkers(rawText || text, sendReferences);
-    const fullText = mentionPrefix + contextPrefix + mapContextPrefix + contextPrefixWithSpacing + attachPrefix + expandedText;
+    const fullText = mentionPrefix + contextPrefix + mapContextPrefix + contextPrefixWithSpacing + attachPrefix + planPrefix + expandedText;
 
     if (!mountedRef.current) return;
 
@@ -4442,10 +4898,14 @@ case "runtime_connecting":
       model: model || "",
       status: "streaming", images: [],
       createdAt: Date.now(),
+      threadId, // 归属标记：水合合并按它判定气泡属于哪个会话（串页修复）
     }]);
     clearInput();
     setImages([]);
     setAttachments([]);
+    // 本轮引用已随消息发送；清掉 token 与草稿引用，避免残留到下一轮。
+    // payload/队列来源的引用属于那条排队消息，不清当前输入区（也不回填）。
+    if (!options.payload) clearReferences();
     setInjectedContext([]);
     setContextFileDismissed(false);
       setBusy(true);
@@ -4463,15 +4923,29 @@ case "runtime_connecting":
     // 不用重新打一遍；队列来源的 payload 不属于草稿，不重复回填。
     const restoreDraft = () => {
       if (options.payload) return;
+      // 切到别的会话后不要把旧 thread 的正文/引用回填到新会话；旧草稿只在发送时清过，
+      // 这里不再尝试跨 thread 恢复（避免串页）。
+      if (referencesThreadRef.current !== threadId) return;
       updateInput((value) => (value ? value : rawText));
+      if (sourceReferences.length) {
+        setReferences(sourceReferences);
+        writeDraftReferences(threadId, sourceReferences);
+      }
       if (mountedRef.current) requestAnimationFrame(() => textareaRef.current?.focus());
     };
     try {
+      // 状态栏（方案 2026-12-04-001 §4.1）：新一轮从零开始，
+      // 避免同一会话上一轮的 TTFT / token-s 串到本轮。
+      setStatusTtftMs(null);
+      statusStreamRef.current = { runId: "", firstAt: 0, lastAt: 0 };
+      resetStatusUsage();
       // 首字延迟分项（方案 §3.5）：提交即开始计时。
       startLatencyProbe({ model: model || null, mode: selectedEditMode || null, reducedMotion: isMotionReduced() });
       // prompt 是异步 admission；SSE 未完成握手时，本轮最早的 run_admitting/首个 token
       // 可能先于 EventSource 到达。但已经建立的连接没有任何理由再等——
       // 新连接的事件由服务端 channel.history 按游标回放补齐，不必用固定 3 秒门槛拦住发送。
+      // 计划轮从请求真正发出时开始算；分支切换等提前 return 不应留下“生成中”状态。
+      if (planOnly) planGeneratingRef.current = true;
       const currentStreamKey = `${clientId}::${threadId || ""}`;
       const streamReady = streamReadyRef.current?.streamKey === currentStreamKey
         ? streamReadyRef.current.promise
@@ -4495,6 +4969,8 @@ case "runtime_connecting":
         body: JSON.stringify({
           client: clientId,
           thread: threadId,
+          // 2026-11-29 P0：UI 自操作按 client+tab 定向；旧客户端不带 tab 时服务端拒绝而不广播。
+          tab: getTabId(),
           text: fullText,
           // 能力规划只读用户原始意图；完整 prompt 仍走 text（含当前文件/地图/引用/附件）。
           intentText: text,
@@ -4509,6 +4985,9 @@ case "runtime_connecting":
              workspace,
              projectId: project?.id || null,
              mapProject: mapProject || null,
+             // 2026-11-20-003：当前创作画布 slug（与 mapProject 同款），供 canvas_* 工具定位。
+             creativeCanvas: creativeCanvas || null,
+             focusedPreview: focusedPreview || null,
              currentFile: selectedCurrentDoc || null,
             references: sendReferences,
             workflowId: text.match(/@工作流\[([^\]]+)\]/)?.[1] || null,
@@ -4554,7 +5033,14 @@ case "runtime_connecting":
         if (mountedRef.current) setBusy(false);
         setAgentPhase("请求失败");
         setRunState((s) => ({ ...s, status: "failed" }));
+        const sameThread = referencesThreadRef.current === threadId;
+        if (planOnly && sameThread) {
+          planGeneratingRef.current = false;
+          setPlanPending(false);
+        }
+        if (planRun && sameThread) setPlanPending(true);
         restoreDraft();
+        if (planOnly && sameThread) updateInput((value) => (value === rawText ? `/plan ${rawText}` : value));
       }
     } catch (e) {
       if (!mountedRef.current) return;
@@ -4563,7 +5049,14 @@ case "runtime_connecting":
       lastAssistantIdRef.current = null;
       if (mountedRef.current) setBusy(false);
       setAgentPhase("网络请求失败");
+      const sameThread = referencesThreadRef.current === threadId;
+      if (planOnly && sameThread) {
+        planGeneratingRef.current = false;
+        setPlanPending(false);
+      }
+      if (planRun && sameThread) setPlanPending(true);
       restoreDraft();
+      if (planOnly && sameThread) updateInput((value) => (value === rawText ? `/plan ${rawText}` : value));
     }
   };
 
@@ -4584,7 +5077,7 @@ case "runtime_connecting":
         stopConfirmTimerRef.current = null;
         if (!stoppingRef.current) return;
         finalizeStopped();
-        pushSystem(`已受理中断，但服务端在 ${seconds} 秒内仍未确认收尾（可能卡在不响应中断的工具里）；如仍在输出可再点一次中断或刷新页面。`, "stop-unconfirmed");
+        pushSystem(`已受理中断，但服务端在 ${seconds} 秒内仍未确认收尾（可能卡在不响应中断的工具里）；如仍在输出可再点一次中断或刷新页面。`, "stop-unconfirmed", { sticky: true });
       }, ms);
     };
     armStopConfirm(defaultConfirmMs);
@@ -4630,7 +5123,7 @@ case "runtime_connecting":
       stoppingRef.current = false;
       stopRequestedRef.current = false;
       setStopping(false);
-      pushSystem(`中断失败：${e.message || "网络错误"}`, "stop-failed");
+      pushSystem(`中断失败：${e.message || "网络错误"}`, "stop-failed", { sticky: true });
     }
   };
 
@@ -4840,9 +5333,15 @@ case "runtime_connecting":
       });
       const result = await response.json().catch(() => ({}));
       if (response.status === 409) {
-        // 服务端已结算/已超时：从列表移除并提示，避免留下点得动却必然 409 的死卡片。
+        // 服务端已就地结算该交互（响应带 settled 后的记录）：移除卡片 + 落一行持久回执，
+        // 不再只弹一闪而过的 toast——用户需要看到「Agent 已按假设继续、回答未进入上下文」。
         setInteractions((list) => list.filter((item) => item.interactionId !== id));
-        notifyError("该交互已失效（可能已超时或已在别处处理）");
+        const settled = result?.interaction ? normalizeInteraction(result.interaction) : null;
+        if (settled?.interactionId) {
+          setInteractionReceipts((list) => [...list.filter((item) => item.interactionId !== settled.interactionId), settled].slice(-6));
+        }
+        notifyError("回答窗口已关闭：Agent 已按默认假设继续，本次回答没有进入上下文；如需补充请直接发送新消息");
+        refreshInteractionsRef.current?.();
         return { ok: false, expired: true };
       }
       if (!response.ok) {
@@ -4888,6 +5387,13 @@ case "runtime_connecting":
     }
   }, []);
 
+  // 已决交互回执只保留最近 3 条；用户可手动收起，避免 ask 回执长期占住会话流。
+  const dismissInteractionReceipt = useCallback((target) => {
+    const id = String(target?.interactionId || "");
+    if (!id) return;
+    setInteractionReceipts((list) => list.filter((item) => item.interactionId !== id));
+  }, []);
+
   // 消息列表把这些操作作为稳定回调传入 memo 子项；否则每个 SSE 事件都会
   // 生成一组新函数，抵消长历史消息的 memo 优化。
   const handleMessageAskAnswered = useCallback((messageId, blockId, answer) => {
@@ -4906,18 +5412,64 @@ case "runtime_connecting":
       : { ...msg, blocks: (msg.blocks || []).map((block) => (block.id === blockId ? { ...block, expired: true } : block)) });
   }, [patch]);
 
-  // 本轮被中断：把仍待回答的提问卡统一置为失效。
+  /**
+   * 审批卡结算（2026-11-23-001）。
+   *
+   * 弹窗与对话流卡片共用：把 block.decision 落定成 allow / always / deny / expired，
+   * 卡片随「已结算」收起，弹窗因 pendingApproval 变 null 自然消失。
+   * 不发请求——请求由调用方（弹窗回调 / ApprovalBlock.decide）负责，
+   * 这里只做「前端状态收口」，保证无论哪条路径结算，卡片都不会残留。
+   */
+  const markApprovalResolved = useCallback((messageId, blockId, decision) => {
+    if (!messageId || !blockId) return;
+    const next = ["allow", "always", "deny", "expired"].includes(String(decision || "")) ? String(decision) : "expired";
+    patch(messageId, (msg) => (msg.blocks || []).some((block) => block.id === blockId && block.decision)
+      ? msg
+      : { ...msg, blocks: (msg.blocks || []).map((block) => (block.id === blockId ? { ...block, decision: next } : block)) });
+  }, [patch]);
+
+  /** 按 block.id 反查所属消息后结算（弹窗只知道 block，不知道 messageId）。 */
+  const settleApprovalById = useCallback((block, decision) => {
+    const blockId = String(block?.id || "");
+    if (!blockId) return;
+    setMessages((messages) => {
+      let hit = false;
+      const next = messages.map((message) => {
+        const blocks = message.blocks || [];
+        if (!blocks.some((item) => item?.id === blockId && !item.decision)) return message;
+        hit = true;
+        return { ...message, blocks: blocks.map((item) => (item?.id === blockId && !item.decision ? { ...item, decision } : item)) };
+      });
+      return hit ? next : messages;
+    });
+  }, []);
+
+  // 本轮被中断：把仍待回答的提问卡与仍待审批的审批卡统一置为失效。
   // 服务端已经结算 ask（不会再接受回答），卡片不能继续显示成可点击状态。
-  const expireOpenAsks = useCallback(() => {
+  //
+  // 2026-11-23-001：原实现只管 `type === "ask"`，完全不管 `approval`——而审批卡的
+  // "已结算"判定是 `!block.decision`，于是 Run 结束 / agent_error / 中断三处清理都
+  // 不会给 approval 补 decision，卡片永久停在「待审批」（用户：「卡片一直留在对话栏」）。
+  const expireOpenInteractions = useCallback(() => {
     setMessages((messages) => messages.map((message) => {
       const blocks = message.blocks || [];
-      if (!blocks.some((block) => block?.type === "ask" && !block.answer && !block.expired)) return message;
+      const hasAsk = blocks.some((block) => block?.type === "ask" && !block.answer && !block.expired);
+      const hasApproval = blocks.some((block) => block?.type === "approval" && !block.decision);
+      if (!hasAsk && !hasApproval) return message;
       return {
         ...message,
-        blocks: blocks.map((block) => (block?.type === "ask" && !block.answer && !block.expired ? { ...block, expired: true, cancelled: true } : block)),
+        blocks: blocks.map((block) => {
+          if (block?.type === "ask" && !block.answer && !block.expired) return { ...block, expired: true, cancelled: true };
+          // 审批用 decision="expired" 表达「本轮已结束/未获批准」，与 allow/deny/always 区分。
+          if (block?.type === "approval" && !block.decision) return { ...block, decision: "expired" };
+          return block;
+        }),
       };
     }));
   }, []);
+
+  // 兼容旧名（多处调用点）：语义扩展后仍走同一实现。
+  const expireOpenAsks = expireOpenInteractions;
 
   const resendRef = useRef(null);
   resendRef.current = send;
@@ -4999,15 +5551,101 @@ case "runtime_connecting":
 
   // 滚动：用户向上滑动查看历史时暂停自动滚动；在底部才自动滚到最新
   const scrollTimerRef = useRef(null);
+  // v3：跟尾改为单帧写入；意图实例统一管理"跟尾/阅读"（阈值 40px 灰度）
+  const v3PinFrameRef = useRef(null);
+  const scrollIntentRef = useRef(null);
+  if (transcriptV3 && !scrollIntentRef.current) {
+    scrollIntentRef.current = createScrollIntent({ threshold: FOLLOW_THRESHOLD_GRAY });
+  }
+  // 跟底修复（2026-11-20）：折叠补偿等程序滚动期间冻结跟随意图判定，
+  // 防止动画中段的瞬时几何把 intent 翻成"阅读"又翻回来（视口抖动）。
+  // 桥接走 window CustomEvent（与 oaw:force-reconcile / oaw:force-reconnect 同模式），
+  // RunFoldBar 不必层层透传 intent 实例。
+  useEffect(() => {
+    if (!transcriptV3) return undefined;
+    const onIntentLock = (event) => {
+      const intent = scrollIntentRef.current;
+      if (!intent) return;
+      if (event.detail?.lock) intent.lock();
+      else intent.unlock();
+    };
+    window.addEventListener("oaw:scroll-intent-lock", onIntentLock);
+    return () => window.removeEventListener("oaw:scroll-intent-lock", onIntentLock);
+  }, [transcriptV3]);
+  // 跟底修复（2026-11-20）：展开/收起行明细（思考、命令行等 tl-detail grid-rows 过渡）
+  // 会改变行高，把贴底的视口顶离底部。若跟尾意图仍为真，在过渡期间持续重挂底部
+  // （约 300ms，覆盖 --dur-base 过渡）；期间用户上滚（意图翻转为阅读）则立即停手。
+  useEffect(() => {
+    if (!transcriptV3) return undefined;
+    let raf = 0;
+    const onFollowRepin = () => {
+      const intent = scrollIntentRef.current;
+      const el = bodyRef.current;
+      if (!intent?.isFollowing?.() || !el) return;
+      cancelAnimationFrame(raf);
+      const startAt = performance.now();
+      const tick = () => {
+        if (!intent.isFollowing?.()) return; // 用户上滚 → 停止重挂
+        el.scrollTop = el.scrollHeight;
+        if (performance.now() - startAt < 300) raf = requestAnimationFrame(tick);
+      };
+      tick();
+    };
+    window.addEventListener("oaw:follow-repin", onFollowRepin);
+    return () => {
+      window.removeEventListener("oaw:follow-repin", onFollowRepin);
+      cancelAnimationFrame(raf);
+    };
+  }, [transcriptV3]);
   const textareaRef = useRef(null);
+  // 2026-11-29 P0（切片 B）：浏览器 Agent 操作结束后，若用户空闲则把焦点还给输入框。
+  // 守卫：用户正在输入/选中文本/打开浮层时不抢焦点。
+  useEffect(() => {
+    const onFocusComposer = () => {
+      const active = document.activeElement;
+      const tag = String(active?.tagName || "").toLowerCase();
+      if (["input", "textarea", "select"].includes(tag) || active?.isContentEditable === true) return;
+      const selected = String(window.getSelection?.()?.toString?.() || "").trim();
+      if (selected) return;
+      if (document.querySelector(".pending-modal-mask, .fb-confirm-mask, .composer-panel, .mention-menu")) return;
+      window.requestAnimationFrame(() => textareaRef.current?.focus?.({ preventScroll: true }));
+    };
+    window.addEventListener("oaw:focus-composer", onFocusComposer);
+    return () => window.removeEventListener("oaw:focus-composer", onFocusComposer);
+  }, []);
   // 按会话记录阅读位置：切回同一会话时恢复到上次停留处（只在用户主动滚离底部时记录，
   // 停在底部的会话下次仍跟到底部）。
   const scrollPositionsRef = useRef(new Map());
   const pendingScrollRestoreRef = useRef(null);
+  // 立即定位（2026-11-15-003）：`.chat-body` 带 `scroll-behavior: smooth`，而 CSSOM 里
+  // `scrollTo({ behavior: "auto" })` 会解析成 CSS 计算值——同样是平滑动画。
+  // 自动跟随底部每 60ms 触发一次，每次平滑动画都会被下一次打断，表现为视口一直在"跳"。
+  // 这里在定位瞬间把 inline scroll-behavior 临时改成 auto：用户主动点「回到底部」
+  // 仍走 motionScrollBehavior() 保留动效，只有自动跟随走瞬时定位。
+  const jumpScrollTo = (el, top) => {
+    if (!el) return;
+    const previous = el.style.scrollBehavior;
+    el.style.scrollBehavior = "auto";
+    el.scrollTop = top;
+    el.style.scrollBehavior = previous;
+  };
   const updateScrollFollowState = () => {
     const el = bodyRef.current;
     if (!el) return;
-    const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+    // 2026-11-20 跟底修复：v3 跟随意图改由滚动意图状态机表达（手势中断/滚回恢复/
+    // lock 冻结，阈值 40px 灰度）；followLatestRef 仅作镜像（既有写点与源码断言依赖）。
+    // flag 关时 scrollIntentRef 为 null，保持基线 80px 判断不变。
+    const intent = transcriptV3 ? scrollIntentRef.current : null;
+    // 贴住最近一次程序跟底目标时直接保持跟尾：滚动事件是程序触发的，不是用户上滚；
+    // 流式内容增高不应把意图翻成阅读。用户一旦上滚离开该目标，下面再走正常 onScroll。
+    const pinned = followLatestRef.current && lastPinTopRef.current >= 0
+      && el.scrollTop >= lastPinTopRef.current - 2;
+    if (pinned) intent?.toBottom();
+    const atBottom = pinned
+      ? true
+      : intent
+        ? intent.onScroll({ scrollTop: el.scrollTop, scrollHeight: el.scrollHeight, clientHeight: el.clientHeight })
+        : el.scrollHeight - el.scrollTop - el.clientHeight < 80;
     followLatestRef.current = atBottom;
     if (atBottom) scrollPositionsRef.current.delete(threadId);
     else scrollPositionsRef.current.set(threadId, el.scrollTop);
@@ -5017,10 +5655,15 @@ case "runtime_connecting":
   const scrollToLatest = () => {
     const el = bodyRef.current;
     if (!el) return;
+    scrollIntentRef.current?.toBottom(); // 跟底修复：回到底部 = 重建跟尾意图
     followLatestRef.current = true;
+    lastPinTopRef.current = el.scrollHeight - el.clientHeight;
     setShowScrollToBottom(false);
     setUnreadBelow(0);
-    el.scrollTo({ top: el.scrollHeight, behavior: motionScrollBehavior() });
+    // 运行中内容还在持续增高：平滑滚动会被下一帧的新内容反复打断（观感就是"还在跳"），
+    // 此时直接瞬时到底；空闲时仍保留动效（DESIGN 的动效基线）。
+    if (runInProgressRef.current || busy) jumpScrollTo(el, el.scrollHeight);
+    else el.scrollTo({ top: el.scrollHeight, behavior: motionScrollBehavior() });
   };
   // v0.13.8 未读累计：以"最后一条助手消息 id"为准——只有尾部新到达的回复才计数，
   // 历史分页向头部插入旧消息、切会话重放都不会误增；离开底部期间到达才累计。
@@ -5039,6 +5682,19 @@ case "runtime_connecting":
     // messages → 定时器永远等不到触发 → 表现为"有时跟、有时不跟"。
     // 改为：已有排队就复用，不再重置；定时器自己触发一次后清位。
     if (!followLatestRef.current) return;
+    if (transcriptV3) {
+      // v3：一帧只写一次 scrollTop，避免每个 token 都触发布局与滚动回调。
+      if (v3PinFrameRef.current) return;
+      v3PinFrameRef.current = requestAnimationFrame(() => {
+        v3PinFrameRef.current = null;
+        const el = bodyRef.current;
+        if (!el || !followLatestRef.current) return;
+        const target = el.scrollHeight - el.clientHeight;
+        lastPinTopRef.current = target;
+        el.scrollTop = target;
+      });
+      return;
+    }
     if (scrollTimerRef.current) return;
     scrollTimerRef.current = setTimeout(() => {
       scrollTimerRef.current = null;
@@ -5046,7 +5702,10 @@ case "runtime_connecting":
       if (!el || !followLatestRef.current) return;
       // 用用户滚动时记录的跟随意图，而不是在流式内容增高后重新判断距离。
       // 否则回复变长就会让滚动距离超过阈值，后续 token 留在视口外。
-      el.scrollTo({ top: el.scrollHeight, behavior: "auto" });
+      // 2026-11-15-003：必须瞬时定位——CSS 的 scroll-behavior: smooth 会把
+      // `behavior: "auto"` 也变成动画，60ms 一次的新跟随会不断打断上一次动画（"一直在跳"）。
+      lastPinTopRef.current = el.scrollHeight - el.clientHeight;
+      jumpScrollTo(el, el.scrollHeight);
     }, 60);
   }, [messages]);
   // 卸载时清掉排队中的跟底定时器（effect 本身不再每次清理，见上）。
@@ -5091,7 +5750,7 @@ case "runtime_connecting":
       list.push({
         key: `attachment:${index}:${att.name || ""}`,
         kind: "file",
-        icon: att.mediaKind === "video" ? "play" : att.mediaKind === "audio" ? "file" : "file",
+        icon: att.mediaKind === "video" ? "play" : att.mediaKind === "audio" ? "audio" : "file",
         label: att.name || `附件 ${index + 1}`,
         meta: att.size ? formatBytes(att.size) : "",
         title: `${att.name || "附件"}${att.size ? ` · ${formatBytes(att.size)}` : ""}${mediaHint}`,
@@ -5135,6 +5794,18 @@ case "runtime_connecting":
     }
     return null;
   }, [messages]);
+  // 2026-11-23-001：待审批卡片同样需要带上 messageId，弹窗结算时要按消息定位并收起。
+  const pendingApprovalRef = useMemo(() => {
+    if (!pendingApproval) return null;
+    for (let index = messages.length - 1; index >= 0; index -= 1) {
+      const blocks = messages[index]?.blocks;
+      if (!Array.isArray(blocks)) continue;
+      if (blocks.some((block) => block?.id === pendingApproval.id)) {
+        return { ...pendingApproval, messageId: messages[index].id };
+      }
+    }
+    return pendingApproval;
+  }, [messages, pendingApproval]);
   // 提问时间窗口（服务端 ASK_TIMEOUT_MS）：到点把卡片标记为已超时，不再等用户去撞 404。
   useEffect(() => {
     if (!pendingAsk?.expiresAt) return undefined;
@@ -5188,6 +5859,13 @@ case "runtime_connecting":
     () => (interactionHub ? interactionReceipts.slice(-3) : []),
     [interactionHub, interactionReceipts],
   );
+  // 2026-11-24-005：弹窗与消息流只由一方展示同一待处理交互，避免两份独立题号/草稿。
+  // hub 开启时待答项从 interactions 列表来（ask_user 事件不再插旧 ask 块）。
+  const pendingModalInteraction = useMemo(
+    () => (interactionHub ? (interactionCards[0] || null) : null),
+    [interactionHub, interactionCards],
+  );
+  const pendingModalInteractionId = String(pendingModalInteraction?.interactionId || "");
   // 新审批到达时只在用户本来就跟在底部时自动定位，避免把正在回看历史的用户拽走。
   const locatedApprovalRef = useRef("");
   useEffect(() => {
@@ -5196,15 +5874,43 @@ case "runtime_connecting":
     locatedApprovalRef.current = id;
     if (followLatestRef.current) requestAnimationFrame(() => locateApproval());
   }, [pendingApproval, locateApproval]);
+  // 任务圆环同时投影 todo 与团队任务：/team 建的任务此前只进 TeamPanel，圆环看不到。
+  const taskOrbItems = useMemo(() => {
+    const teamTasks = (teamSnapshot?.tasks || []).map((task, index) => {
+      const status = String(task.status || "pending");
+      const statusNote = status === "pending"
+        ? "待认领"
+        : status === "review"
+          ? "待验收"
+          : (status === "claimed" || status === "running")
+            ? "进行中"
+            : status === "failed"
+              ? "失败"
+              : status === "cancelled"
+                ? "已取消"
+                : "";
+      const note = [task.ownerName ? `负责人 ${task.ownerName}` : "", statusNote].filter(Boolean).join(" · ");
+      return {
+        id: `team:${task.id || index}`,
+        title: task.title || task.name || "团队任务",
+        status,
+        done: status === "done",
+        terminal: ["done", "failed", "cancelled"].includes(status),
+        note,
+      };
+    });
+    return [...todoItems, ...teamTasks];
+  }, [todoItems, teamSnapshot]);
   // 运行态只讲“当前关键步骤 + 下一步”，详细事件留给可展开轨迹。
   const nextStepText = useMemo(() => {
     if (pendingApproval) return `等待你批准「${pendingApproval.tool || "工具"}」，批准后继续`;
     if (runState.status === "waiting_user") return "等待你的回答后继续";
-    const nextTodo = todoItems.find((item) => !(item.done || ["completed", "skipped"].includes(item.status)));
+    const nextTodo = taskOrbItems.find((item) => !(item.done || item.terminal || ["completed", "skipped", "done", "failed", "cancelled"].includes(item.status)));
     const label = String(nextTodo?.title || nextTodo?.name || "").trim();
     return label ? `下一步：${label}` : "";
-  }, [pendingApproval, runState.status, todoItems]);
-  const hasDraft = Boolean(input.trim() || images.length || attachments.length);
+  }, [pendingApproval, runState.status, taskOrbItems]);
+  const hasDraft = Boolean(input.trim() || images.length || attachments.length || references.length);
+  const planExecuteBlocked = busy || Boolean(forcedMode && normalizeUiMode(forcedMode) !== "agent");
   const visibleStart = Math.max(0, messages.length - messageWindowSize);
   const visibleMessages = useMemo(
     () => associateRunMessages(messages.slice(visibleStart)),
@@ -5279,23 +5985,6 @@ case "runtime_connecting":
     || "";
   // 实时事件属于当前消息流，不做固定在对话上方的第二条状态栏；终态轨迹由 RunSummary 收纳。
   const showExecutionFlow = busy && (executionEvents.length > 0 || runInProgressRef.current);
-  // 最近一段"像进度小结"的模型正文：进度行右侧展示"最近小结"，
-  // 只在正文出现进度关键词时摘取首行，避免把普通正文误当小结。
-  // E03：进度文本只来自结构化事件（待办 / 工具边界 / 阶段），
-  // 不再用正则从模型正文里猜“进度句”，避免把结论误当进度、也避免每轮重复叙述。
-  const recentNarration = useMemo(() => {
-    const active = (Array.isArray(todoItems) ? todoItems : [])
-      .find((item) => ["in_progress", "running"].includes(String(item?.status || "")));
-    if (active?.title) return String(active.title).slice(0, 68);
-    for (let index = executionEvents.length - 1; index >= 0; index -= 1) {
-      const event = executionEvents[index];
-      const type = String(event?.type || "");
-      if (!type || STAGE_ONLY_EVENTS.has(type) || type === "stats" || type === "token") continue;
-      const label = String(flowEventLabel(event) || "").trim();
-      if (label) return label.length > 68 ? `${label.slice(0, 68)}…` : label;
-    }
-    return "";
-  }, [executionEvents, todoItems]);
 
   return (
     <ErrorBoundary>
@@ -5437,7 +6126,18 @@ case "runtime_connecting":
         )}
 
         <div className="chat-stream-shell">
-          <div className="chat-body" data-task-orb={todoItems.length > 0 ? "true" : undefined} ref={bodyRef} onScroll={updateScrollFollowState} aria-busy={historyHydrating || undefined}>
+          <div className="chat-body" data-transcript-v3={transcriptV3 ? "1" : undefined} data-task-orb={taskOrbItems.length > 0 ? "true" : undefined} ref={bodyRef} onScroll={updateScrollFollowState} onWheel={transcriptV3 ? (event) => {
+            // 2026-11-20 跟底修复：仅「上滚意图」（deltaY<0）才中断跟尾——
+            // 此前任意 wheel 都杀跟随，贴底向下滚/轻微误触也会被踢出，
+            // 流式期间只能反复点「回到底部」。滚回 40px 阈值内由 onScroll 自动恢复。
+            // （对标 DSH use-scroll-follow 手势中断语义；键盘/触摸板滚动由 onScroll 双向重算兜底。）
+            const intent = scrollIntentRef.current;
+            if (!intent || Number(event.deltaY || 0) >= 0) return;
+            intent.interrupt();
+            followLatestRef.current = false;
+            const wheelEl = bodyRef.current;
+            if (wheelEl && wheelEl.scrollHeight > wheelEl.clientHeight + 80) setShowScrollToBottom(true);
+          } : undefined} aria-busy={historyHydrating || undefined}>
           {/* 切换历史会话且缓存未命中：渲染骨架屏，替代此前的空白等待。
               只在还没有任何消息时出现，避免覆盖正在进行的对话。 */}
           {historyHydrating && messages.length === 0 && (
@@ -5526,15 +6226,10 @@ case "runtime_connecting":
               finishing: isExecutionAnchor && showExecutionFlow && runState.status === "finishing",
               onFocusTool: focusTool,
               notes: isExecutionAnchor ? systemNotes : [],
-              note: isExecutionAnchor ? recentNarration : "",
-              compaction: isExecutionAnchor ? runState.compaction || null : null,
               hidden: isExecutionAnchor ? flowHidden : false,
               defaultExpanded: isExecutionAnchor && flowDefaultExpanded,
               onHiddenChange: setFlowHidden,
-              statusText: frozen ? "会话已冻结" : agentPhase || "任务执行中",
               nextStep: nextStepText,
-              pendingApproval: isExecutionAnchor ? pendingApproval : null,
-              onLocateApproval: locateApproval,
             } : null;
             return (
               <React.Fragment key={m.id}>
@@ -5543,14 +6238,17 @@ case "runtime_connecting":
                     <span>模型切换为 <b>{modelDisplayName(roundModel)}</b></span>
                   </div>
                 )}
-                <MemoMessage m={m} index={visibleStart + firstIndex} prevRole={visibleMessages[firstIndex - 1]?.role} model={roundModel || model} clientId={clientId} threadId={threadId} sessionId={sessionId} isLastAssistant={m?.role === "assistant" && m.id === lastAssistantVisibleId} versionSwitching={versionSwitching} onOpenFile={onOpenFile} onMemoryApprove={handleMemoryApprove} onMemoryReject={handleMemoryReject} onRollbackRun={handleRollbackRun} onOpenRunChanges={onOpenRunChanges} onOpenRunArtifacts={onOpenRunArtifacts} onOpenSubagent={onOpenSubagent} onAskAnswered={handleMessageAskAnswered} onAskExpired={markAskExpired} onResend={handleMessageResend} onEditMessage={handleEditMessage} onForkMessage={handleForkMessage} onRegenerate={handleRegenerateMessage} onSwitchVersion={handleSwitchVersion} onToggleTool={toggleToolExpanded} expandedToolIds={expandedToolIds} runSummary={runSummary} executionFlow={executionFlow} onOpenSettings={onOpenSettings} unifiedComposer={composerUnified} />
+                <MemoMessage m={m} index={visibleStart + firstIndex} prevRole={visibleMessages[firstIndex - 1]?.role} model={roundModel || model} clientId={clientId} threadId={threadId} sessionId={sessionId} workspace={workspace} isLastAssistant={m?.role === "assistant" && m.id === lastAssistantVisibleId} versionSwitching={versionSwitching} onOpenFile={onOpenFile} onMemoryApprove={handleMemoryApprove} onMemoryReject={handleMemoryReject} onRollbackRun={handleRollbackRun} onOpenRunChanges={onOpenRunChanges} onOpenRunArtifacts={onOpenRunArtifacts} onOpenSubagent={onOpenSubagent} onAskAnswered={handleMessageAskAnswered} onAskExpired={markAskExpired} onApprovalResolved={markApprovalResolved} onResend={handleMessageResend} onEditMessage={handleEditMessage} onForkMessage={handleForkMessage} onRegenerate={handleRegenerateMessage} onSwitchVersion={handleSwitchVersion} onToggleTool={toggleToolExpanded} expandedToolIds={expandedToolIds} runSummary={runSummary} executionFlow={executionFlow} onOpenSettings={onOpenSettings} unifiedComposer={composerUnified} />
               </React.Fragment>
             );
            }); })()}
-          {/* 人机协作中枢：未决交互卡常驻折叠体外（ADR 0014），已决交互收一行回执。开关关闭时不渲染、不占位。 */}
+          {/* 人机协作中枢：未决交互卡常驻折叠体外（ADR 0014），已决交互收一行回执。开关关闭时不渲染、不占位。
+              2026-11-24-005：弹窗已展示当前待处理交互时，消息流不再重复渲染同一张卡——
+              两份分页器各有独立题号与草稿，用户点到隐藏那份会看起来"点了没反应"。 */}
           {interactionHub && (interactionCards.length > 0 || interactionReceiptViews.length > 0) && (
             <div className="interaction-card-list" aria-label="人机协作交互">
               {interactionCards.map((item) => (
+                item.interactionId === pendingModalInteractionId ? null : (
                 <InteractionCard
                   key={item.interactionId}
                   interaction={item}
@@ -5559,12 +6257,14 @@ case "runtime_connecting":
                   onAssume={assumeHubInteraction}
                   onOpenFile={onOpenFile}
                 />
+                )
               ))}
               {interactionReceiptViews.map((item) => (
                 <InteractionCard
                   key={`receipt:${item.interactionId}`}
                   interaction={item}
                   onAssume={assumeHubInteraction}
+                  onDismiss={dismissInteractionReceipt}
                 />
               ))}
             </div>
@@ -5592,6 +6292,16 @@ case "runtime_connecting":
             <span className="reference-chip team-mode-chip" title="本轮要求必须使用专家团队（先建 ≥2 个任务）">
               必须使用专家团队
               <button type="button" onClick={() => setTeamRequired(false)} aria-label="取消团队模式">×</button>
+            </span>
+          </div>
+        )}
+        {planPending && (
+          <div className="reference-bar plan-mode-bar" aria-label="计划模式">
+            <span className="reference-bar-label">计划模式</span>
+            <span className="reference-chip plan-mode-chip" title="本轮只读生成计划；确认后在 Work 执行">
+              只读规划
+              <button type="button" onClick={() => void send("/plan run")} aria-label="执行计划" disabled={planExecuteBlocked} title={busy ? "计划生成中，完成后可执行" : planExecuteBlocked ? "当前为只读检索对话，不能执行计划" : "执行计划"}>{busy ? "生成中…" : "执行"}</button>
+              <button type="button" onClick={() => void send("/plan cancel")} aria-label="取消计划模式">×</button>
             </span>
           </div>
         )}
@@ -5641,7 +6351,7 @@ case "runtime_connecting":
               <span>松开以添加附件（视频/音频/文档 ≤100MB）</span>
             </div>
           )}
-          {todoItems.length > 0 && <TaskProgressCard tasks={todoItems} running={busy} />}
+          {taskOrbItems.length > 0 && <TaskProgressCard tasks={taskOrbItems} running={busy} />}
           <div className="chat-input">
           {/* 本轮随输入发送的材料：图片 / 附件 / 引用统一为卡内只读 token（在输入卡边界内）；
               忙碌时同一行右侧是「新输入投递方式」控件（原「当前任务中新输入」三按钮条已合并进来）。 */}
@@ -5678,16 +6388,93 @@ case "runtime_connecting":
               <i /> {connectionNotice.message || (connectionNotice.state === "retrying" ? "模型正在重试…" : "连接已恢复")}
             </div>
           )}
-          <PendingActionBar
-            approval={pendingApproval}
+          {/* 2026-11-23-001：待审批 / 待回答改成覆盖对话栏的弹窗（用户诉求）。
+              原 `PendingActionBar` 是一条贴在输入栏上方的窄条，用户容易看不见、也容易被误以为"没反应"；
+              弹窗把阻塞动作放大到眼前，结算即收起。 */}
+          <PendingActionModal
+            approval={pendingApprovalRef}
             ask={pendingAsk}
-            onLocateApproval={locateApproval}
-            onLocateAsk={locateAsk}
-            clientId={clientId}
-            threadId={threadId}
-            onAnswered={(blockId, answer) => handleMessageAskAnswered(pendingAsk?.messageId, blockId, answer)}
-            onExpired={(blockId) => markAskExpired(pendingAsk?.messageId, blockId)}
+            // 2026-11-24-005：hub 开启时 ask_user 事件不再插旧 ask 块，待答项只能从
+            // interactions 列表来。不接这个口子，批次卡就埋在消息流里要滚动找
+            // （用户反馈「很容易看不到」）。取优先级最高的活动交互。
+            interaction={pendingModalInteraction}
+            now={Date.now()}
+            // 注意：不传 `busy`。它在等待审批期间恒为 true（Agent 正在跑），
+            // 会把这弹窗的三个按钮永久禁用（用户实测「允许一次是灰的、点不动」）。
+            // 弹窗自带发送态防重复点击。
+            onSettleInteraction={settleHubInteraction}
+            onApprove={async (block, decision) => {
+              // 走 api.js 通道（2026-11-23-001）：组件不再自己拼 URL，架构边界棘轮不涨。
+              // 404 = 已超时/已在别处结算 → 收起卡片并说明；网络失败保留卡片可重试。
+              try {
+                await resolveAgentApproval(block.id, decision);
+                settleApprovalById(block, decision);
+                setAgentPhase(decision === "deny" ? "操作已被拒绝" : "审批已通过，继续执行");
+              } catch (error) {
+                // 2026-11-23-002 v2：409 = 磁盘仍有 pending，但本进程不持有 Promise。
+                // 既不假装成功、也不断言「未执行」——执行结果未知，保留卡片让用户自查。
+                if (Number(error?.status) === 409) {
+                  notifyError(
+                    "本次审批未能确认送达（可能服务已重启或运行在其他实例），该操作是否执行未知；"
+                    + "请先查看本轮状态，再决定是否重发。",
+                  );
+                  return;
+                }
+                if (Number(error?.status) === 404) {
+                  settleApprovalById(block, "expired");
+                  notifyError("该审批已失效（已超时或已在别处处理）");
+                  return;
+                }
+                notifyError(`审批提交失败：${error?.message || error}`);
+              }
+            }}
+            onDeny={(block) => {
+              void (async () => {
+                try {
+                  await resolveAgentApproval(block.id, "deny");
+                } catch {}
+                // 拒绝是用户的明确决定，无论服务端是否还在等待都收起卡片。
+                settleApprovalById(block, "deny");
+                setAgentPhase("操作已被拒绝");
+              })();
+            }}
+            onAnswer={async (block, value) => {
+              try {
+                await answerAgentQuestion(clientId, threadId, { answer: value });
+                handleMessageAskAnswered(block.messageId, block.id, value);
+              } catch (error) {
+                // 404（弹窗通道）/409（坞通道）：等待窗口已关闭，Agent 已按假设继续——
+                // 卡片必须收起并给明确提示，否则用户重复提交只会反复失败（2026-11-23 桌面端反馈）。
+                if (Number(error?.status) === 404 || Number(error?.status) === 409) {
+                  markAskExpired(block.messageId, block.id);
+                  notifyError("该问题已失效：Agent 已按默认假设继续，回答没有提交；如需补充请直接发送新消息");
+                  return;
+                }
+                notifyError(`回答失败：${error?.message || error}`);
+              }
+            }}
+            onSkip={(block) => {
+              void (async () => {
+                try {
+                  await answerAgentQuestion(clientId, threadId, { skip: true });
+                  handleMessageAskAnswered(block.messageId, block.id, "（已跳过，按专业判断继续）");
+                } catch (error) {
+                  if (Number(error?.status) === 404 || Number(error?.status) === 409) {
+                    markAskExpired(block.messageId, block.id);
+                    notifyError("该问题已失效：Agent 已按默认假设继续，无需再跳过");
+                  } else notifyError(`跳过失败：${error?.message || error}`);
+                }
+              })();
+            }}
+            onExpire={(block) => {
+              if (pendingApprovalRef) settleApprovalById(block, "expired");
+              else markAskExpired(block.messageId, block.id);
+            }}
+            onOpenFile={onOpenFile}
           />
+          {/* 旧窄条 PendingActionBar 已于 2026-11-23-001 删除：它和弹窗各自发一次
+              /api/agent/approval 会造成重复结算。`locateApproval` / `locateAsk`
+              仍保留，供「回到底部」等路径定位到卡片。 */}
           {/* 人机协作中枢交互坞：输入栏上方、PendingActionBar 附近；无交互不占位。 */}
           {interactionHub && (
             <InteractionDock
@@ -5706,6 +6493,15 @@ case "runtime_connecting":
               </span>
             </div>
           )}
+          {focusedPreview && !previewChipHidden && (focusedPreview.path || focusedPreview.title) && (
+            <div className="composer-preview-chip" role="status" title="Agent 已知你当前查看的预览；需要正文时会用 preview_read 只读读取">
+              <Icon name="file" size={12} />
+              <span>当前预览：</span>
+              <strong>{focusedPreview.title || focusedPreview.path}</strong>
+              {focusedPreview.selection?.text ? <span>· 已选 {focusedPreview.selection.text.length} 字</span> : null}
+              <button type="button" onClick={() => setPreviewChipHidden(true)} aria-label="关闭当前预览提示">×</button>
+            </div>
+          )}
           {/* 统一输入区（D3，flag 开）：未识别标记提示 + 引用 chip 条 + 唯一候选面板。
               flag 关闭时整块不渲染，旧 composer-suggestions / 提及菜单路径保持基线行为。 */}
           {composerUnified && (
@@ -5719,7 +6515,6 @@ case "runtime_connecting":
               onPick={pickUnifiedComposerItem}
               onHover={unifiedComposer.setActiveIndex}
               onClose={unifiedComposer.close}
-              references={references}
               agentMentions={parseAgentMentions(input)}
               onRemoveReference={removeUnifiedReference}
               notice={composerNotice}
@@ -5756,6 +6551,7 @@ case "runtime_connecting":
             )}
             <textarea
               ref={textareaRef}
+              data-ui-id="composer-input"
               value={input}
               disabled={frozen || !agentReady}
               placeholder={!agentReady ? "正在恢复会话，请稍候…" : frozen ? "会话已冻结，可新建分支继续分析" : busy ? "输入后可排队执行，或仅注入下一轮上下文…" : "输入消息…"}
@@ -5841,30 +6637,10 @@ case "runtime_connecting":
                 setMentionIndex(0);
               }}
             />
-            <div className="input-send">
-              {busy ? (
-                <>
-                  {hasDraft && <button className="btn primary pending-send-btn" onClick={() => send()} disabled={compacting || !agentReady} title={!agentReady ? "正在恢复会话" : compacting ? "正在压缩上下文，请稍候" : busyInputMode === "steer" ? "打断当前回合立即执行（Enter）" : busyInputMode === "queue" ? "排队执行（Enter）" : "注入上下文（Enter）"}>
-                    <Icon name={busyInputMode === "steer" ? "send" : busyInputMode === "queue" ? "list" : "layers"} size={14} />
-                    <span>{busyInputMode === "steer" ? "立即" : busyInputMode === "queue" ? "排队" : "注入"}</span>
-                  </button>}
-                  <button className="btn danger stop-btn" onClick={stop} disabled={stopping} title={stopping ? "正在中断当前回复" : "中断当前回复"} aria-label={stopping ? "正在中断当前回复" : "中断当前回复"}>
-                    <Icon name={stopping ? "loading" : "stop"} size={14} className={stopping ? "icon-loading" : ""} />
-                    <span>{stopping ? "中断中" : "中断"}</span>
-                  </button>
-                </>
-              ) : (
-                <button
-                  className="btn primary send-btn"
-                  onClick={() => send()}
-                  disabled={frozen || !agentReady || compacting || !hasDraft}
-                  title={!agentReady ? "正在恢复会话" : frozen ? "会话已冻结" : compacting ? "正在压缩上下文，请稍候" : !hasDraft ? "请输入内容后发送" : "发送 (Enter)"}
-                ><Icon name="send" size={14} /></button>
-              )}
-            </div>
           </div>
-          {/* 输入栏工具条：左侧「添加 + 权限」，右侧「上下文 · 模型 · 新会话」。
-              上下文用量与压缩都收进上下文 chip，不再在消息流上方单独占一条横带。 */}
+          {/* 输入栏工具条：左侧「添加 + 权限」，右侧「模型 · 发送」。
+              2026-12-04-001：发送/停止三态从文本框右侧移到工具条最右，与模式切换、模型同一行；
+              上下文用量与压缩入口移到输入卡下方的用量状态栏。 */}
           <div className="chat-toolbar">
             <input ref={fileInputRef} type="file" accept="image/*" multiple hidden onChange={(e) => { handleFiles(e.target.files); e.target.value = ""; }} />
             <input ref={attInputRef} type="file" accept=".docx,.xlsx,.pptx,.md,.markdown,.txt,.pdf,.html,.htm,.csv,.json,.mp4,.webm,.mov,.mp3,.wav,.m4a" multiple hidden onChange={(e) => { handleFiles(e.target.files); e.target.value = ""; }} />
@@ -5941,7 +6717,8 @@ case "runtime_connecting":
               </div>
             )}
             <span className="chat-toolbar-spacer" />
-            {/* 右：上下文用量（含压缩入口）、模型与思考程度 */}
+            {/* 右：上下文用量（含压缩入口）、模型与思考程度。
+                2026-12-04 用户反馈：上下文必须保留原来的圆环入口，不能只留状态栏文字。 */}
             <ContextUsageRing
               variant="inline"
               usage={runState.usage}
@@ -5999,7 +6776,7 @@ case "runtime_connecting":
                         onClick={() => setModelProviderFilter("all")}
                         title="显示全部供应商的模型"
                       >
-                        全部<small>{models.length}</small>
+                        全部<small>{usableModels.length}</small>
                       </button>
                       {providerChoices.map((provider) => (
                         <button
@@ -6121,12 +6898,30 @@ case "runtime_connecting":
                 )}
               </div>
             </div>
-            <div className="chat-toolbar-group toolbar-session-group">
-              <提示气泡 label="新建会话">
-                <button className="ct-btn" aria-label="新建会话" onClick={handleNewSession}>
-                  <Icon name="chatPlus" size={14} />
-                </button>
-              </提示气泡>
+            {/* 发送/停止三态：2026-12-04-001 起从文本框右侧移到工具条最右，
+                与模式切换、模型同一行；窄宽度靠容器查询把手写按钮收成图标，
+                避免被 .chat-toolbar 的 overflow-x: clip 裁掉。 */}
+            <div className="input-send">
+              {busy ? (
+                <>
+                  {hasDraft && <button className="btn primary pending-send-btn" onClick={() => send()} disabled={compacting || !agentReady} title={!agentReady ? "正在恢复会话" : compacting ? "正在压缩上下文，请稍候" : busyInputMode === "steer" ? "打断当前回合立即执行（Enter）" : busyInputMode === "queue" ? "排队执行（Enter）" : "注入上下文（Enter）"}>
+                    <Icon name={busyInputMode === "steer" ? "send" : busyInputMode === "queue" ? "list" : "layers"} size={14} />
+                    <span>{busyInputMode === "steer" ? "立即" : busyInputMode === "queue" ? "排队" : "注入"}</span>
+                  </button>}
+                  <提示气泡 label={stopping ? "正在终止当前回复" : "终止当前回复"}>
+                    <button className="btn danger stop-btn" onClick={stop} disabled={stopping} title={stopping ? "正在终止当前回复" : "终止当前回复"} aria-label={stopping ? "正在终止当前回复" : "终止当前回复"}>
+                      <Icon name={stopping ? "loading" : "stop"} size={15} className={stopping ? "icon-loading" : ""} />
+                    </button>
+                  </提示气泡>
+                </>
+              ) : (
+                <button
+                  className="btn primary send-btn"
+                  onClick={() => send()}
+                  disabled={frozen || !agentReady || compacting || !hasDraft}
+                  title={!agentReady ? "正在恢复会话" : frozen ? "会话已冻结" : compacting ? "正在压缩上下文，请稍候" : !hasDraft ? "请输入内容后发送" : "发送 (Enter)"}
+                ><Icon name="send" size={14} /></button>
+              )}
             </div>
             {modelMsg && <span className={`model-msg${pendingModel ? " pending" : ""}`} title={pendingModel ? `已排队：本轮结束后切换为 ${pendingModel}` : undefined}>{modelMsg}</span>}
             {modelFallbackNotice?.to && (
@@ -6147,6 +6942,16 @@ case "runtime_connecting":
             )}
           </div>
           </div>
+          {/* 输入卡下方用量状态栏（方案 2026-12-04-001）：只放 TTFT / token/s / 缓存命中 / 本轮 tok；
+              上下文圆环仍在工具条。embedded（检索对话）不渲染指标。 */}
+          {!embedded && (
+            <ComposerStatusBar
+              ttftMs={statusTtftMs}
+              tokensPerSec={statusTokensPerSec}
+              cacheHitRatio={statusRunUsage ? statusCacheHitRatio : (statusLive ? null : statusCacheHitRatio)}
+              turnTokens={statusTurnTokens}
+            />
+          )}
         </div>
       </div>
     </ErrorBoundary>
@@ -6192,12 +6997,12 @@ function normalizeThinkingText(value) {
     .trim();
 }
 
-function SafeMarkdown({ text, onOpenFile, artifacts, numberSections = false }) {
+function SafeMarkdown({ text, onOpenFile, artifacts, numberSections = false, docToc = false, cwd = "" }) {
   const [showRaw, setShowRaw] = useState(false);
   if (!text) return null;
   // 结论正文开启「一、二、三」自动编号（渲染层确定性兜底，见 markdown规范化.js）：
   // 只有助手最终答复/结论才算分节文档；阶段小结、思考、工具输出不编号。
-  if (text.length <= MAX_MARKDOWN_CHARS) return <MarkdownBody onOpenFile={onOpenFile} artifacts={artifacts} numberSections={numberSections}>{text}</MarkdownBody>;
+  if (text.length <= MAX_MARKDOWN_CHARS) return <MarkdownBody onOpenFile={onOpenFile} artifacts={artifacts} numberSections={numberSections} docToc={docToc} copyable={docToc} cwd={cwd}>{text}</MarkdownBody>;
   if (!showRaw) {
     return (
       <button className="large-msg-reveal" onClick={() => setShowRaw(true)}>
@@ -6247,7 +7052,7 @@ function artifactsFromView(view) {
   return byPath.size ? [...byPath.values()] : null;
 }
 
-function RunSummary({ m, onOpenFile, onRollbackRun, onOpenChanges, onOpenArtifacts, view: viewOverride = null, embedded = false }) {
+function RunSummary({ m, onOpenFile, onRollbackRun, onOpenChanges, onOpenArtifacts, view: viewOverride = null, embedded = false, workspace = "" }) {
   // W1/A01：结果卡只消费「统一展示投影」，实时构建的消息与旧历史走同一条路径，
   // 不再各自拼装状态 / 产物 / 文件清单（R01/R02 的重复展示即源于此）。
   // 消息层已算过的投影直接复用（viewOverride），避免同一条消息归约两遍事件流。
@@ -6404,7 +7209,7 @@ function RunSummary({ m, onOpenFile, onRollbackRun, onOpenChanges, onOpenArtifac
           {fallbackSummary && (
             <div className="run-result-fallback">
               <strong>本轮总结</strong>
-              <SafeMarkdown text={fallbackSummary} onOpenFile={onOpenFile} artifacts={products.length ? products : null} numberSections />
+              <SafeMarkdown text={fallbackSummary} onOpenFile={onOpenFile} artifacts={products.length ? products : null} numberSections cwd={workspace} />
             </div>
           )}
           {!!completion?.incomplete?.length && <div className="run-result-note warn">未完成：{completion.incomplete.join("；")}</div>}
@@ -6540,35 +7345,16 @@ function RunSummary({ m, onOpenFile, onRollbackRun, onOpenChanges, onOpenArtifac
             </div>
             {resultTab === "products" && products.length > 0 && (
               <div className="result-tab-panel" role="tabpanel" aria-label="本轮产物">
-                <div className="product-cards-head">
-                  <span>
-                    <Icon name="folder" size={12} /> 交付产物 {deliverables.length} · 已确认 {confirmedProducts.length}
-                    {attributedProducts.length > confirmedProducts.length ? ` · 待确认 ${attributedProducts.length - confirmedProducts.length}` : ""}
-                    {leadProducts.length ? ` · 未归属线索 ${leadProducts.length}` : ""}
-                  </span>
-                  {onOpenArtifacts && <button type="button" className="product-cards-link" onClick={() => onOpenArtifacts()} title="在右侧“产物”面板查看版本与固定">在产物面板查看</button>}
-                </div>
+                {/* 2026-11-11-011：本轮产物统一由 ArtifactCard 渲染（默认 3 条主要交付物 + 折叠 +
+                    常驻打开方式）。此前这里另有一份内联副本，两处口径/上限不一致（6 vs 8），
+                    且都被 .product-cards 的 320px 内部滚动裁掉第 6 条。 */}
                 {productCards.length > 0 && (
-                  <div className="product-cards">
-                    {productCards.slice(0, 6).map((item) => (
-                      <div className={`product-card${item.deliverable ? " deliverable" : ""}${item.confirmed ? "" : " provisional"}`} key={item.path}>
-                        <button type="button" className="product-card-main" onClick={() => onOpenFile?.(item.path)} title={item.path}>
-                          <span className="product-card-icon"><文件类型图标 file={item.path} size={15} /></span>
-                          <span className="product-card-meta">
-                            <strong>{item.name}</strong>
-                            <small>{item.typeLabel}{item.sizeText ? ` · ${item.sizeText}` : ""}</small>
-                          </span>
-                          {item.deliverable && <span className="product-card-badge">交付</span>}
-                          {!item.confirmed && (
-                            <span
-                              className="product-card-badge provisional"
-                              title="本轮没有把该文件写进台账（bash / officecli 写文件不回报路径），按“本轮确有写入 + 文件在运行窗口内变化”归属到本轮；若同一工作区有并行运行，也可能来自它"
-                            >待确认</span>
-                          )}
-                        </button>
-                        <button type="button" className="product-card-open" onClick={() => onOpenFile?.(item.path)} title={`打开 ${item.path}`}>打开</button>
-                      </div>
-                    ))}
+                  <ArtifactCard products={productCards} onOpenFile={onOpenFile} onOpenPanel={onOpenArtifacts} />
+                )}
+                {productCards.length === 0 && (
+                  <div className="product-cards-head">
+                    <span><Icon name="folder" size={12} /> 交付产物 {deliverables.length} · 已确认 {confirmedProducts.length}</span>
+                    {onOpenArtifacts && <button type="button" className="product-cards-link" onClick={() => onOpenArtifacts()} title="在右侧“产物”面板查看版本与固定">在产物面板查看</button>}
                   </div>
                 )}
                 {/* 未归属线索：本轮没有任何写入证据（纯读取的一轮）时，快照差异无法证明属于本轮，
@@ -6680,7 +7466,11 @@ function LiveRunSummaryBar({ m }) {
 }
 
 // ========== 消息组件（Proma 风格：头部 + 无气泡长文 AI / 淡色气泡用户） ==========
-function Message({ m, model, onToggleTool, expandedToolIds = EMPTY_TOOL_IDS, onOpenFile, onMemoryApprove, onMemoryReject, onRollbackRun, onOpenRunChanges, onOpenRunArtifacts, onOpenSubagent, onAskAnswered, onAskExpired, onResend, onEditMessage, onForkMessage, onRegenerate, onSwitchVersion, isLastAssistant = false, versionSwitching = false, index, prevRole, clientId, threadId, sessionId = "", runSummary = null, executionFlow = null, onOpenSettings, unifiedComposer = false }) {
+function Message({ m, model, onToggleTool, expandedToolIds = EMPTY_TOOL_IDS, onOpenFile, onMemoryApprove, onMemoryReject, onRollbackRun, onOpenRunChanges, onOpenRunArtifacts, onOpenSubagent, onAskAnswered, onAskExpired, onApprovalResolved, onResend, onEditMessage, onForkMessage, onRegenerate, onSwitchVersion, isLastAssistant = false, versionSwitching = false, index, prevRole, clientId, threadId, sessionId = "", workspace = "", runSummary = null, executionFlow = null, onOpenSettings, unifiedComposer = false }) {
+  // 会话流 v3 开关（计划 2026-11-14-001）。Message 与 ChatPanel 是两个同级组件，
+  // 开关必须在各自作用域内读取；此前只在 ChatPanel 里声明，导致打开会话即
+  // "transcriptV3 is not defined" 被错误边界捕获。
+  const transcriptV3 = flag("transcriptV3");
   if (m.role === "system") {
     if (m.summary) {
       const runId = m.runId || null;
@@ -6691,6 +7481,7 @@ function Message({ m, model, onToggleTool, expandedToolIds = EMPTY_TOOL_IDS, onO
       return (
         <RunSummary
           m={m}
+          workspace={workspace}
           onOpenFile={onOpenFile}
           onRollbackRun={onRollbackRun}
           onOpenChanges={onOpenRunChanges ? () => onOpenRunChanges(runId) : undefined}
@@ -6699,7 +7490,10 @@ function Message({ m, model, onToggleTool, expandedToolIds = EMPTY_TOOL_IDS, onO
       );
     }
     return (
-      <div className="msg system">
+      <div
+        className={`msg system${m.transient ? " transient" : ""}${m.leaving ? " is-leaving" : ""}`}
+        data-notice-id={m.transient ? m.id : undefined}
+      >
         <div className="bubble">
           {m.text}
           {m.memoryProposal && (
@@ -6817,54 +7611,12 @@ function Message({ m, model, onToggleTool, expandedToolIds = EMPTY_TOOL_IDS, onO
   const isProcessBlock = (block) => Boolean(block) && processBlockTypes.has(block.type);
   const foldedProcessBlocks = blocks.filter(isProcessBlock);
   const lastThinkingBlockIndex = foldedProcessBlocks.reduce((last, block, blockIndex) => block.type === "thinking" ? blockIndex : last, -1);
-  // 工具既有富交互 block，也会出现在 SSE 轨迹中；保留工具卡，只让轨迹补充缺少卡片的调用。
-  const processToolIds = new Set(foldedProcessBlocks
-    .filter((block) => block.type === "tool")
-    .map((block) => String(block.toolCallId || block.id || "").trim())
-    .filter(Boolean));
-  const processToolNames = new Set();
-  foldedProcessBlocks.filter((block) => block.type === "tool").forEach((block) => {
-    const name = String(block.name || "").trim();
-    if (name) processToolNames.add(name);
-  });
-  const processAskIds = new Set(foldedProcessBlocks
-    .filter((block) => block.type === "ask")
-    .map((block) => String(block.id || "").trim())
-    .filter(Boolean));
-  const processApprovalIds = new Set(foldedProcessBlocks
-    .filter((block) => block.type === "approval")
-    .map((block) => String(block.id || "").trim())
-    .filter(Boolean));
-  const processSubagentIds = new Set(foldedProcessBlocks
-    .filter((block) => block.type === "subagent")
-    .map((block) => String(block.id || "").trim())
-    .filter(Boolean));
-  const toolEventTypes = new Set(["tool_start", "tool_end"]);
-  const visibleExecutionEvents = (executionFlow?.events || []).filter((event) => {
-    const data = event?.data || {};
-    if (toolEventTypes.has(event?.type)) {
-      const id = String(data.toolCallId || "").trim();
-      if (id) return !processToolIds.has(id);
-      const name = String(data.name || "").trim();
-      return !(name && processToolNames.has(name));
-    }
-    if (event?.type === "ask_user") {
-      const id = String(data.askId || `${data.runId || "ask"}:${data.question || ""}`).trim();
-      return !processAskIds.has(id);
-    }
-    if (["tool_approval_request", "tool_approval_resolved"].includes(event?.type)) {
-      const id = String(data.id || `${data.runId || "approval"}:${data.tool || ""}:${data.input || ""}`).trim();
-      return !processApprovalIds.has(id);
-    }
-    if (["subagent_start", "subagent_tool", "subagent_update", "subagent_end"].includes(event?.type)) {
-      const id = String(data.childId || data.parentToolCallId || "").trim();
-      return !processSubagentIds.has(id);
-    }
-    return true;
-  });
-  const messageExecutionFlow = executionFlow ? { ...executionFlow, events: visibleExecutionEvents } : null;
   // 权威终稿若与某个文本块对应，该块由"最终答复"通道单独渲染，避免重复一份。
-  const hiddenFinalTextIndex = authoritativeFinalText && !streaming && finalTextBlockIndex >= 0 ? finalTextBlockIndex : -1;
+  // v3：最终答复不再走「隐藏文本块 + 单独渲染总结卡」的双通道，而是作为正文常显在折叠体外，
+  // 因此不隐藏该文本块（否则 v3 下终稿会消失）。
+  const hiddenFinalTextIndex = transcriptV3
+    ? -1
+    : (authoritativeFinalText && !streaming && finalTextBlockIndex >= 0 ? finalTextBlockIndex : -1);
   const visibleBlocks = blocks.filter((block, blockIndex) => {
     if (block?.type === "message_boundary" || isProcessBlock(block)) return false;
     return blockIndex !== hiddenFinalTextIndex;
@@ -6893,10 +7645,15 @@ function Message({ m, model, onToggleTool, expandedToolIds = EMPTY_TOOL_IDS, onO
     () => (timelinePath && timelineEventsSource.length ? reduceRunTrace(timelineEventsSource, m.runId) : null),
     [timelinePath, timelineEventsSource, m.runId],
   );
-  const timelineBlocks = useMemo(
-    () => (timelinePath ? blocks.filter((block, blockIndex) => blockIndex !== hiddenFinalTextIndex) : []),
-    [timelinePath, blocks, hiddenFinalTextIndex],
-  );
+  // 终稿之后的块不再进入过程流：模型偶尔会在终稿后继续输出思考或正文，
+  // 渲染出来就是"结论下面又跑一轮"和第二份结论（2026-11-18 用户反馈）。
+  const timelineBlocks = useMemo(() => {
+    if (!timelinePath) return [];
+    const stopIndex = finalTextBlockIndex >= 0 ? finalTextBlockIndex : -1;
+    return blocks.filter((block, blockIndex) => (
+      blockIndex !== hiddenFinalTextIndex && (stopIndex < 0 || blockIndex <= stopIndex)
+    ));
+  }, [timelinePath, blocks, hiddenFinalTextIndex, finalTextBlockIndex]);
   const runTimeline = useMemo(
     () => (timelinePath ? buildRunTimeline({ blocks: timelineBlocks, trace: runTraceForTimeline }) : []),
     [timelinePath, timelineBlocks, runTraceForTimeline],
@@ -6912,6 +7669,50 @@ function Message({ m, model, onToggleTool, expandedToolIds = EMPTY_TOOL_IDS, onO
     () => (timelinePath ? assignTimelineTurns(runTimeline, timelineEventsSource) : []),
     [timelinePath, runTimeline, timelineEventsSource],
   );
+  // v3：把时间流切成「过程组 / 独立条目」。组头承载活动摘要（阶段 5，对标 DSH process-groups）。
+  const runTimelineSegments = useMemo(
+    () => (transcriptV3 && timelinePath ? buildProcessSegments(runTimelineView, { running: isTaskLive }) : null),
+    [transcriptV3, timelinePath, runTimelineView, isTaskLive],
+  );
+  // R4（计划 2026-12-07-001）：用户手动展开/收起过的过程组，本轮内不再自动收起。
+  // key = 消息 id + 组 id；放在父级 Map 而不是组件 state——组 id 因边界拆分变化导致
+  // ProcessGroup 重挂载时状态也不丢（复审 P0-A 的落点之一）。值三态：true=手动开、
+  // false=手动关、undefined=未动过（按 active/settled 默认落定）。
+  const groupManualOpenRef = useRef(new Map());
+  // 2026-11-12：结构化小节（标题/表格/列表/长论述）不是「过程」，不能收进折叠体——
+  // 从时间流里挑出来放到折叠体外按原顺序渲染，折叠体只留真正的过程（思考/工具/播报）。
+  // 注意：失败/取消轮仍必须默认折叠（既有规范），所以不能靠「默认展开」绕过。
+  // 2026-11-15-002：二分下沉到 splitRunTimelineSections（纯函数，可测）——
+  //   运行中整条时间流直铺、不外提（旧实现会把中途过程文本立刻搬到消息底部）；
+  //   收尾后只外提「最后一次过程条目之后」的结论小节，中段结构化文本留在过程原位。
+  // （基线路径使用；v3 有自己的折叠归属机制，见 renderTimeline 段的 transcriptV3 门禁。）
+  const { foldTimelineItems, liftedTimelineItems } = useMemo(() => {
+    if (!timelinePath) return { foldTimelineItems: [], liftedTimelineItems: [] };
+    return splitRunTimelineSections(runTimelineView, { live: isTaskLive });
+  }, [timelinePath, runTimelineView, isTaskLive]);
+  // v3 段落拆分（2026-11-15 用户口径 + 2026-11-17-001 方案融合远端「小节沉底」）：
+  //   折叠体内 = 过程组 + 过程旁白；折叠体外 = 结构化小节（lifted）+ 最终答复。
+  // 最终答复识别：优先用投影层 finalTextBlockIndex（block id 对齐），对不上回退"最后一个 text 条目"。
+  // lifted 小节（远端 splitRunTimelineSections 外提项）在 v3 下同样归折叠体外，并从折叠体内剔除防重复；
+  // 终稿本身也会被远端逻辑算进 lifted，需从 liftedOutside 里排除（终稿由 outside 单独渲染）。
+  const v3SegmentSplit = useMemo(() => {
+    if (!transcriptV3 || !runTimelineSegments) return null;
+    const isTextItem = (segment) => segment?.type === "item" && segment.item?.kind === "text";
+    const liftedIds = new Set((liftedTimelineItems || []).map((item) => String(item.id)));
+    const finalBlockId = finalTextBlockIndex >= 0 ? String(blocks[finalTextBlockIndex]?.id || "") : "";
+    let finalItemId = finalBlockId;
+    if (!finalItemId) {
+      const texts = runTimelineSegments.filter(isTextItem);
+      finalItemId = texts.length ? String(texts[texts.length - 1].item.id) : "";
+    }
+    const isLiftedSegment = (segment) => segment?.type === "item" && liftedIds.has(String(segment.item?.id || ""));
+    return {
+      finalItemId,
+      inside: runTimelineSegments.filter((segment) => !isLiftedSegment(segment) && !(isTextItem(segment) && String(segment.item.id) === finalItemId)),
+      outside: runTimelineSegments.filter((segment) => isTextItem(segment) && String(segment.item.id) === finalItemId),
+      liftedOutside: (liftedTimelineItems || []).filter((item) => String(item.id) !== finalItemId),
+    };
+  }, [transcriptV3, runTimelineSegments, liftedTimelineItems, finalTextBlockIndex, blocks]);
   // 「已运行 xx」：运行中按 startedAt 实时累加，结束后用实测总时长。
   // 不能整轮隐藏——用户需要一眼看到这一轮跑了多久；也不能再包回运行框。
   //
@@ -7011,9 +7812,13 @@ function Message({ m, model, onToggleTool, expandedToolIds = EMPTY_TOOL_IDS, onO
       );
     }
     if (item.kind === "approval") {
+      // 2026-11-23-001：未决审批不再在对话流的「等待审批」行里重复渲染——它由
+      // PendingActionModal 覆盖展示（用户要求「做成弹窗覆盖对话栏」）。已结算的审批
+      // 由下面的 timeline case 留一行只读回执。
+      if (!item.block?.decision) return null;
       const toolName = String(item.block?.tool || item.block?.name || "工具");
       return (
-        <TimelineRow key={item.id} icon="shield" verb="等待审批" obj={toolName} state="run" locked>
+        <TimelineRow key={item.id} icon="shield" verb={item.block.decision === "deny" ? "已拒绝" : item.block.decision === "expired" ? "已失效" : "已允许"} obj={toolName} state={item.block.decision === "deny" ? "err" : "ok"} locked>
           <ApprovalBlock block={item.block} />
         </TimelineRow>
       );
@@ -7023,6 +7828,27 @@ function Message({ m, model, onToggleTool, expandedToolIds = EMPTY_TOOL_IDS, onO
   // 时间流锚点一次算清：避免每个条目都对整个时间流做两次 reduce（O(n²)）。
   const lastTextIndex = runTimeline.reduce((last, candidate, candidateIndex) => (candidate.kind === "text" ? candidateIndex : last), -1);
   const lastThinkingIndex = runTimeline.reduce((last, candidate, candidateIndex) => (candidate.kind === "thinking" ? candidateIndex : last), -1);
+  // v3 段落渲染：组 → ProcessGroup（组头摘要 + 组体），其它条目回退单条渲染。
+  // 注意 renderTimelineItem 定义在下方，这里只做闭包引用，调用发生在渲染期，不会踩 TDZ。
+  const renderTimelineSegment = (segment) => {
+    if (!segment || segment.type === "item") return renderTimelineItem(segment.item);
+    const manualKey = `${m.id || m.entryId || "msg"}:${segment.id}`;
+    return (
+      <ProcessGroup
+        key={segment.id}
+        groupId={manualKey}
+        label={segment.label}
+        count={groupCallCount(segment.counts)}
+        running={segment.running}
+        active={segment.active}
+        settled={segment.settled}
+        userOpen={groupManualOpenRef.current.get(manualKey)}
+        onManualToggle={(key, next) => { groupManualOpenRef.current.set(key, Boolean(next)); }}
+      >
+        {segment.members.map(renderTimelineItem)}
+      </ProcessGroup>
+    );
+  };
   const renderTimelineItem = (item) => {
     switch (item.kind) {
       case "thinking": {
@@ -7035,7 +7861,7 @@ function Message({ m, model, onToggleTool, expandedToolIds = EMPTY_TOOL_IDS, onO
           ? <span className="tl-think-preview"><跑马灯文本 text={previewText} active title={tail} /></span>
           : item.obj;
         return (
-          <TimelineRow key={item.id} icon={item.icon} verb={item.verb} obj={objNode} objTitle={item.obj} timeText={item.timeText} state={item.state}>
+          <TimelineRow key={item.id} icon={item.icon} verb={item.verb} obj={objNode} objTitle={item.obj} timeText={item.timeText} state={item.state} shimmer={transcriptV3 && isLiveThinking} className={transcriptV3 ? (isLiveThinking ? "tl-row-think is-live" : "tl-row-think") : ""}>
             {isLiveThinking
               ? <TypewriterText text={thinkingText} enabled autoScroll className="tl-thinking-text" />
               : <div className="tl-thinking-text">{thinkingText}</div>}
@@ -7046,13 +7872,15 @@ function Message({ m, model, onToggleTool, expandedToolIds = EMPTY_TOOL_IDS, onO
         const isStreamingText = streaming && item === runTimeline[lastTextIndex];
         // 流式中间态不显示「阶段结论」标签：模型还在吐字，此时只是半句；
         // 过短（<8 字）的碎片也不当作阶段结论，避免出现「阶段结论 15」之类的假结论。
-        const showCap = !isStreamingText && String(item.text || "").trim().length >= 8;
+        // 2026-11-12：结构化小节不是「阶段小结」，不加这个标签（它本来就属于结论）。
+        // 2026-11-17-001（B 项）：v3 去掉「阶段小结」标签——位置不动（按模型输出时序），标签不要。
+        const showCap = !transcriptV3 && !isStreamingText && String(item.text || "").trim().length >= 8 && isNarrationText(item.text);
         return (
           <div className="textblock flow-markdown" key={item.id}>
             {showCap && <div className="tb-cap">{item.cap}</div>}
             {isStreamingText
               ? <TypewriterText text={item.text} enabled className="flow-stream-text" />
-              : <SafeMarkdown text={item.text} onOpenFile={onOpenFile} artifacts={answerArtifacts} />}
+              : <SafeMarkdown text={item.text} onOpenFile={onOpenFile} artifacts={answerArtifacts} cwd={workspace} />}
           </div>
         );
       }
@@ -7064,6 +7892,7 @@ function Message({ m, model, onToggleTool, expandedToolIds = EMPTY_TOOL_IDS, onO
             expanded={expandedToolIds.has(toolExpandKey(item.block, item.id))}
             onToggle={() => onToggleTool?.(toolExpandKey(item.block, item.id))}
             onOpenFile={onOpenFile}
+            settled={!isTaskLive}
           />
         );
       case "ask": {
@@ -7078,12 +7907,13 @@ function Message({ m, model, onToggleTool, expandedToolIds = EMPTY_TOOL_IDS, onO
         );
       }
       case "approval": {
-        // 同理：未决审批在折叠体外；已决审批在时间流里留一行只读回执。
+        // 同理：未决审批在折叠体外（由 PendingActionModal 展示）；已决审批在时间流里留一行只读回执。
         const b = item.block || {};
         if (!b.decision) return null;
         const toolName = String(b.tool || b.name || "工具");
+        const verb = b.decision === "deny" ? "已拒绝" : b.decision === "expired" ? "已失效" : "已允许";
         return (
-          <TimelineRow key={item.id} icon="shield" verb={b.decision === "deny" ? "已拒绝" : "已允许"} obj={toolName} state={b.decision === "deny" ? "err" : "ok"}>
+          <TimelineRow key={item.id} icon="shield" verb={verb} obj={toolName} state={b.decision === "deny" ? "err" : "ok"}>
             <ApprovalBlock block={b} />
           </TimelineRow>
         );
@@ -7133,9 +7963,13 @@ function Message({ m, model, onToggleTool, expandedToolIds = EMPTY_TOOL_IDS, onO
   let processOrder = -1;
   blocks.forEach((block, blockIndex) => {
     if (block?.type === "message_boundary" || blockIndex === hiddenFinalTextIndex) return;
+    // 2026-11-12：只折叠「过程播报」，结构化结论（标题/表格/列表/长论述）必须留在正文。
+    // 原实现只判断「是不是终稿块」，导致模型在两次工具调用之间写的 `##` 小节被整段吞进
+    // 「执行过程」（用户反馈「结构化回复又被折叠了」）。
     const isIntermediateText = foldIntermediateText
       && block?.type === "text"
-      && blockIndex !== finalAnswerBlockIndex;
+      && blockIndex !== finalAnswerBlockIndex
+      && isNarrationText(block.text);
     if (isProcessBlock(block) || isIntermediateText) {
       processOrder += 1;
       const item = { block, blockIndex, processOrder };
@@ -7146,10 +7980,6 @@ function Message({ m, model, onToggleTool, expandedToolIds = EMPTY_TOOL_IDS, onO
     }
     renderSegments.push({ kind: "block", block, blockIndex });
   });
-  // SSE 轨迹（事件流）挂在最后一个过程区里；没有过程块时单独补一个，保证轨迹仍可回看。
-  if (messageExecutionFlow && !renderSegments.some((segment) => segment.kind === "process")) {
-    renderSegments.push({ kind: "process", items: [], flowOnly: true });
-  }
   const lastProcessSegmentIndex = renderSegments.reduce((last, segment, segmentIndex) => (segment.kind === "process" ? segmentIndex : last), -1);
   const renderProcessBlock = ({ block, blockIndex, processOrder }) => {
     const key = block.id || `block-${blockIndex}`;
@@ -7179,21 +8009,20 @@ function Message({ m, model, onToggleTool, expandedToolIds = EMPTY_TOOL_IDS, onO
     }
     if (block.type === "tool") {
       const key = toolExpandKey(block, `block-${blockIndex}`);
-      return <ToolCard key={key} tool={block} expanded={expandedToolIds.has(key)} onToggle={() => onToggleTool?.(key)} onOpenFile={onOpenFile} />;
+      return <ToolCard key={key} tool={block} expanded={expandedToolIds.has(key)} onToggle={() => onToggleTool?.(key)} onOpenFile={onOpenFile} settled={!streaming} />;
     }
     if (block.type === "subagent") return <SubagentCard key={key} block={block} onOpenDetail={onOpenSubagent} />;
     if (block.type === "pipeline") return <PipelineCard key={key} block={block} onOpenFile={onOpenFile} />;
     if (block.type === "browser-steps") return <BrowserStepsCard key={key} steps={block.steps || []} />;
     if (block.type === "ask") return <AskBlock key={key} block={block} clientId={clientId} threadId={threadId} onAnswered={(blockId, answer) => onAskAnswered?.(m.id, blockId, answer)} onExpired={(blockId) => onAskExpired?.(m.id, blockId)} />;
-    if (block.type === "approval") return <ApprovalBlock key={key} block={block} />;
-    if (block.type === "text") return (
+    if (block.type === "approval") return <ApprovalBlock key={key} block={block} onExpire={(b, decision) => onApprovalResolved?.(m.id, b.id, decision)} />;    if (block.type === "text") return (
       <div className="flow-markdown process-narration" key={key}>
-        <SafeMarkdown text={block.text} onOpenFile={onOpenFile} />
+        <SafeMarkdown text={block.text} onOpenFile={onOpenFile} cwd={workspace} />
       </div>
     );
     if (block.type === "process_note") return (
       <div className="flow-markdown process-narration process-note" key={key}>
-        <SafeMarkdown text={String(block.text || "").replace(/^\s*\[系统提醒\]\s*/, "")} />
+        <SafeMarkdown text={String(block.text || "").replace(/^\s*\[系统提醒\]\s*/, "")} cwd={workspace} />
       </div>
     );
     return null;
@@ -7210,7 +8039,7 @@ function Message({ m, model, onToggleTool, expandedToolIds = EMPTY_TOOL_IDS, onO
         <div className="flow-markdown" key={block.id || `text-${segment.blockIndex}`}>
           {streaming
             ? <div className="flow-stream-text" aria-live="polite">{readableProgressText(block.text)}</div>
-            : <SafeMarkdown text={shown} onOpenFile={onOpenFile} artifacts={answerArtifacts} />}
+            : <SafeMarkdown text={shown} onOpenFile={onOpenFile} artifacts={answerArtifacts} cwd={workspace} />}
         </div>
       );
     }
@@ -7259,7 +8088,6 @@ function Message({ m, model, onToggleTool, expandedToolIds = EMPTY_TOOL_IDS, onO
             {/* 过程条目统一用会话流时间线容器（左侧 1px 竖线 + 2px 行距），
                 与 Run 轮次的新路径视觉一致；旧的过程卡片样式不再使用。 */}
             <div className="tl-list">{segment.items.map(renderProcessBlock)}</div>
-            {isLastProcess && messageExecutionFlow && <ExecutionFlow {...messageExecutionFlow} embedded />}
           </div>
         </div>
       </details>
@@ -7292,7 +8120,7 @@ function Message({ m, model, onToggleTool, expandedToolIds = EMPTY_TOOL_IDS, onO
     const list = processScrollRef.current;
     if (!isTaskLive || !list || !followProcessTailRef.current) return;
     list.scrollTop = list.scrollHeight;
-  }, [blocks, messageExecutionFlow?.events, runSummary, isTaskLive, processOpenMap]);
+  }, [blocks, executionFlow?.events, runSummary, isTaskLive, processOpenMap]);
 
   const handleProcessScroll = (event) => {
     const list = event.currentTarget;
@@ -7324,6 +8152,40 @@ function Message({ m, model, onToggleTool, expandedToolIds = EMPTY_TOOL_IDS, onO
     const hasVisibleAnswer = visibleBlocks.some((block) => block?.type === "text" && String(block.text || "").trim());
     if (hasVisibleAnswer) markFirstDomText();
   }, [streaming, visibleBlocks]);
+  // C4 删除后的常驻提示行：下一步与系统提示不再依赖「执行流」卡片，
+  // 运行中/收尾后都在过程区附近可见。流式正文存在时关掉 next-step 的播报，
+  // 保证任一时刻只有一条 aria-live 出口（正文由 .flow-stream-text 播报）。
+  // 消息流里不再摊开 SSE 事件时间线（诊断信息留在右栏事件页签与任务中心）。
+  const hasStreamingTextBlock = streaming && blocks.some((block) => block.type === "text" && String(block.text || "").trim());
+  const flowNotes = Array.isArray(executionFlow?.notes) ? executionFlow.notes : [];
+  const renderFlowExtras = () => (
+    <>
+      {executionFlow?.nextStep ? (
+        <div className="tl-next-step" role="status" aria-live={hasStreamingTextBlock ? "off" : "polite"}>
+          <Icon name="arrowRight" size={11} />
+          <span>{executionFlow.nextStep}</span>
+        </div>
+      ) : null}
+      {!executionFlow?.hidden && flowNotes.length > 0 ? (
+        <details className="tl-system-notes">
+          <summary><Icon name="info" size={12} /><span>系统提示 {flowNotes.length} 条</span></summary>
+          <div className="tl-system-notes-list">
+            {flowNotes.map((item) => (
+              <div key={item.key} className={`tl-note-item kind-${item.kind || "info"}`}>
+                <span className="tl-note-text">{item.text}</span>
+                {Number(item.count) > 1 ? <span className="tl-note-count">×{item.count}</span> : null}
+              </div>
+            ))}
+          </div>
+        </details>
+      ) : null}
+    </>
+  );
+  const renderFlowRestore = () => (
+    <button type="button" className="tl-flow-restore" onClick={() => executionFlow?.onHiddenChange?.(false)}>
+      <Icon name="eye" size={12} /> 过程区已隐藏 · 显示
+    </button>
+  );
   return (
     <div className={`msg ${isUser ? "user" : "assistant"} ${m.status || ""}`} data-msg-index={index}>
       <div className="msg-main">
@@ -7364,14 +8226,58 @@ function Message({ m, model, onToggleTool, expandedToolIds = EMPTY_TOOL_IDS, onO
                     不再单独占一行——否则结算瞬间这一行消失会让整段内容上跳。
                     compact/嵌入式隐藏消息头时仍保留独立行作为兜底。 */}
                 {runElapsedText && hideHeader && !showTimelineSummary && <div className="tl-elapsed">{runElapsedText}</div>}
-                <div className={`tl-list ${isTaskLive ? "is-live" : ""}`}>{runTimelineView.map(renderTimelineItem)}</div>
-                {messageExecutionFlow && <ExecutionFlow {...messageExecutionFlow} embedded />}
+                {executionFlow?.hidden ? renderFlowRestore() : (
+                  <div className={`tl-list ${isTaskLive ? "is-live" : ""}`}>{(runTimelineSegments || null) ? runTimelineSegments.map(renderTimelineSegment) : foldTimelineItems.map(renderTimelineItem)}</div>
+                )}
+                {renderFlowExtras()}
               </>
+            ) : v3SegmentSplit ? (
+              <>
+                {/* v3（2026-11-15 用户口径 + 2026-11-17-001 融合远端小节沉底）：
+                    折叠体内 = 过程组 + 过程旁白（无「阶段小结」标签）；
+                    折叠体外 = 结构化小节（liftedOutside，按时间序）+ 最终答复（常显、带编号目录）。
+                    不再渲染「本轮总结」卡片，避免与模型正文重复。 */}
+                {executionFlow?.hidden ? renderFlowRestore() : (
+                  <RunFoldBar state={runFold.state} label={runFold.label} steps={runTimeline.length} pendingLabel={runFoldPending} defaultOpen={Boolean(executionFlow?.defaultExpanded)} v3>
+                    <div className="tl-list">{v3SegmentSplit.inside.map(renderTimelineSegment)}</div>
+                    {renderFlowExtras()}
+                  </RunFoldBar>
+                )}
+                {v3SegmentSplit.liftedOutside.length > 0 && (
+                  <div className="tl-lifted-sections">{v3SegmentSplit.liftedOutside.map(renderTimelineItem)}</div>
+                )}
+                {v3SegmentSplit.outside.length > 0 ? (
+                  <div className="tl-list tl-list-replies">
+                    {/* 折叠外只放最终答复：不带「阶段小结」标签——它已经是本轮结论。
+                        编号分节保留（numberSections）；目录条/复制按钮按用户口径去掉
+                        （2026-11-18-001 D1：对话内结论不做文档页眉形态）。 */}
+                    {v3SegmentSplit.outside.map((segment) => (
+                      <div className="textblock flow-markdown assistant-final-answer" key={segment.item?.id || "final-reply"}>
+                        <SafeMarkdown text={segment.item?.text || ""} onOpenFile={onOpenFile} artifacts={answerArtifacts} numberSections cwd={workspace} />
+                      </div>
+                    ))}
+                  </div>
+                ) : (showTimelineSummary && summaryBody ? (
+                  // 兜底：历史会话的终稿可能没能对到时间流里的文本块（finalTextBlockIndex 匹配失败），
+                  // 此时不能因为没有"最终答复条目"就不显示结论——直接用总结正文兜底渲染。
+                  <div className="tl-list tl-list-replies">
+                    <div className="textblock flow-markdown assistant-final-answer">
+                      <SafeMarkdown text={summaryBody} onOpenFile={onOpenFile} artifacts={answerArtifacts} numberSections cwd={workspace} />
+                    </div>
+                  </div>
+                ) : null)}
+              </>
+            ) : executionFlow?.hidden ? (
+              renderFlowRestore()
             ) : (
-              <RunFoldBar state={runFold.state} label={runFold.label} steps={runTimeline.length} pendingLabel={runFoldPending} defaultOpen={false}>
-                <div className="tl-list">{runTimelineView.map(renderTimelineItem)}</div>
-                {messageExecutionFlow && <ExecutionFlow {...messageExecutionFlow} embedded />}
+              <RunFoldBar state={runFold.state} label={runFold.label} steps={runTimeline.length} pendingLabel={runFoldPending} defaultOpen={Boolean(executionFlow?.defaultExpanded)} v3={transcriptV3}>
+                <div className="tl-list">{runTimelineSegments ? runTimelineSegments.map(renderTimelineSegment) : foldTimelineItems.map(renderTimelineItem)}</div>
+                {renderFlowExtras()}
               </RunFoldBar>
+            )}
+            {/* 结构化小节属结论、折叠体外按原顺序；仅基线渲染（v3 归属由 v3SegmentSplit 接管，避免重复）。 */}
+            {!transcriptV3 && liftedTimelineItems.length > 0 && (
+              <div className="tl-lifted-sections">{liftedTimelineItems.map(renderTimelineItem)}</div>
             )}
             {timelineInteractionItems.map(renderTimelineInteraction)}
             {finalAnswerMissing && (
@@ -7385,11 +8291,13 @@ function Message({ m, model, onToggleTool, expandedToolIds = EMPTY_TOOL_IDS, onO
                 </div>
               </div>
             )}
-            {showTimelineSummary && (
+            {/* v3 下不再渲染「本轮总结」卡片（与模型正文重复）；总结正文已由 v3SegmentSplit 兜底通道接管。 */}
+            {showTimelineSummary && !transcriptV3 && (
               <SummaryBlock
                 body={summaryBody}
                 onOpenFile={onOpenFile}
                 artifacts={answerArtifacts}
+                cwd={workspace}
               />
             )}
             {!streaming && timelineUsageText && (
@@ -7448,7 +8356,7 @@ function Message({ m, model, onToggleTool, expandedToolIds = EMPTY_TOOL_IDS, onO
             </div>
             {!streaming && authoritativeFinalText && !replaceLegacyFinalCandidate && !summaryCoversFinal && (
               <>
-                <div className="flow-markdown assistant-final-answer"><SafeMarkdown text={clampAnswer(authoritativeFinalText)} onOpenFile={onOpenFile} artifacts={answerArtifacts} numberSections /></div>
+                <div className="flow-markdown assistant-final-answer"><SafeMarkdown text={clampAnswer(authoritativeFinalText)} onOpenFile={onOpenFile} artifacts={answerArtifacts} numberSections cwd={workspace} /></div>
                 {answerClamped && (
                   <button type="button" className="answer-detail-toggle" onClick={() => setAnswerExpanded((value) => !value)} aria-expanded={answerExpanded}>
                     {answerExpanded ? "收起完整答案" : "展开完整答案"}
@@ -7473,6 +8381,7 @@ function Message({ m, model, onToggleTool, expandedToolIds = EMPTY_TOOL_IDS, onO
                 m={runCardSource || runSummary}
                 view={runCardView}
                 embedded
+                workspace={workspace}
                 onOpenFile={onOpenFile}
                 onRollbackRun={onRollbackRun}
                 onOpenChanges={onOpenRunChanges ? () => onOpenRunChanges(runSummary.runId || m.runId) : undefined}
@@ -7562,6 +8471,7 @@ const MemoMessage = React.memo(Message, (previous, next) => {
     && previous.sessionId === next.sessionId
     && previous.isLastAssistant === next.isLastAssistant
     && previous.versionSwitching === next.versionSwitching
+    && previous.workspace === next.workspace
     && previous.onOpenFile === next.onOpenFile
     && previous.onOpenSubagent === next.onOpenSubagent
     && previous.onEditMessage === next.onEditMessage
@@ -7739,12 +8649,26 @@ function PipelineCard({ block, onOpenFile }) {
   const [expanded, setExpanded] = useState(block.status === "running");
   const stages = Array.isArray(block.stages) ? block.stages : [];
   const runningStage = stages.find((stage) => stage.status === "running");
-  const failed = stages.some((stage) => ["failed", "revise_failed", "error"].includes(String(stage.status))) || block.status === "failed";
-  const statusText = block.status === "completed" ? "已交付" : block.status === "failed" ? "未通过验收" : block.status === "cancelled" ? "已取消" : runningStage ? `进行中：${runningStage.label || runningStage.stage}` : "进行中";
+  const failed = stages.some((stage) => ["failed", "error"].includes(String(stage.status))) || block.status === "failed";
+  const needsAttention = !failed && (block.reviseFailed || block.verdict === "revise" || stages.some((stage) => String(stage.status) === "revise_failed"));
+  const statusText = block.status === "failed"
+    ? "未通过验收"
+    : block.status === "cancelled"
+      ? "已取消"
+      : block.reviseFailed
+        ? "已生成首稿（修订未完成）"
+        : block.status === "completed" && block.verdict === "revise"
+          ? "已交付（有未通过项）"
+          : block.status === "completed"
+            ? "已交付"
+            : runningStage
+              ? `进行中：${runningStage.label || runningStage.stage}`
+              : "进行中";
+  const statusIcon = failed ? "close" : needsAttention ? "warning" : block.status === "completed" ? "check" : "flow";
   return (
     <section className={`pipeline-card ${block.status || "running"}`} aria-label={`编辑流水线（${block.format === "pptx" ? "PPT" : "Word"}）`}>
       <button type="button" className="pipeline-card-head" onClick={() => setExpanded((value) => !value)} aria-expanded={expanded}>
-        <span className="pipeline-card-icon"><Icon name={failed ? "close" : block.status === "completed" ? "check" : "flow"} size={14} /></span>
+        <span className="pipeline-card-icon"><Icon name={statusIcon} size={14} /></span>
         <span className="pipeline-card-title">
           <strong>编辑流水线 · {block.format === "pptx" ? "PPT" : "Word"}</strong>
           <small>{stages.length ? stages.map((stage) => stage.label || stage.stage).join(" → ") : "规划 → 撰写 → 排版 → 验收"}</small>
@@ -7763,6 +8687,9 @@ function PipelineCard({ block, onOpenFile }) {
                   <b>{stage.label || stage.stage}</b>
                   <em>{meta.label}{stage.artifact ? ` · ${stage.artifact}` : ""}</em>
                   {stage.issues?.length > 0 && <span className="pipeline-stage-issues">{stage.issues.slice(0, 3).join("；")}</span>}
+                  {Array.isArray(stage.checks) && stage.checks.includes("qa_skipped_environment") && (
+                    <span className="pipeline-stage-issues">验收跳过：环境不可用</span>
+                  )}
                 </div>
               </li>
             );
@@ -7828,125 +8755,6 @@ function SubagentCard({ block, onOpenDetail }) {
   );
 }
 
-// ========== 主动提问卡片（ask_user：agent 遇不明确处询问用户） ==========
-/**
- * 输入栏常驻的待处理条：待审批可直接允许/拒绝，待回答可直接提交；
- * 折叠过程收起或正在回看历史时，不必先找到卡片再操作。
- */
-function PendingActionBar({ approval, ask, onLocateApproval, onLocateAsk, clientId, threadId, onAnswered, onExpired }) {
-  const [sending, setSending] = useState("");
-  const [error, setError] = useState("");
-  const [answer, setAnswer] = useState("");
-  if (!approval && !ask) return null;
-  const toolNames = { officecli: "Office CLI", bash: "命令", write: "写入文件", map_edit: "地图样式编辑", map_import: "地图数据导入" };
-  const approvalLabel = toolNames[String(approval?.tool || "").toLowerCase()] || approval?.tool || "工具";
-
-  const decide = async (decision) => {
-    if (sending || !approval?.id) return;
-    setSending("approval");
-    setError("");
-    try {
-      const res = await fetch("/api/agent/approval", {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ id: approval.id, decision }),
-      });
-      const result = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(result.error || `审批提交失败（${res.status}）`);
-    } catch (e) { setError(e.message || "审批提交失败，请重试"); }
-    setSending("");
-  };
-
-  const submitAnswer = async (text) => {
-    const value = String(text ?? answer).trim();
-    if (!value || sending) return;
-    setSending("ask");
-    setError("");
-    try {
-      const res = await fetch("/api/agent/answer", {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ client: clientId, thread: threadId, answer: value }),
-      });
-      const result = await res.json().catch(() => ({}));
-      if (res.status === 404) {
-        // 服务端已无该问题（30 分钟窗口已过或已在别处回答）：收起卡片，
-        // 而不是留一张点得动、一发就报 no pending question 的死卡片。
-        onExpired?.(ask?.id);
-        throw new Error("该问题已失效（超过 30 分钟未回答或已在别处回答），回答未提交");
-      }
-      if (!res.ok) throw new Error(result.error || `回答失败（${res.status}）`);
-      onAnswered?.(ask?.id, value);
-      setAnswer("");
-    } catch (e) { setError(e.message || "回答失败，请重试"); }
-    setSending("");
-  };
-
-  const skipAsk = async () => {
-    if (sending || !ask?.id) return;
-    setSending("ask");
-    setError("");
-    try {
-      const res = await fetch("/api/agent/answer", {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ client: clientId, thread: threadId, skip: true }),
-      });
-      const result = await res.json().catch(() => ({}));
-      if (res.status === 404) {
-        onExpired?.(ask.id);
-        throw new Error("该问题已失效（超过 30 分钟未回答或已在别处回答）");
-      }
-      if (!res.ok) throw new Error(result.error || `跳过失败（${res.status}）`);
-      onAnswered?.(ask.id, "（已跳过，按专业判断继续）");
-    } catch (e) { setError(e.message || "跳过失败，请重试"); }
-    setSending("");
-  };
-
-  return (
-    <div className="pending-action-bar" role="status" aria-live="polite">
-      {approval && (
-        <>
-          <span className="pending-action-label"><Icon name="shield" size={12} /> 待审批：{approvalLabel}</span>
-          <span className="pending-action-command" title={String(approval.input || "")}>{String(approval.input || "").slice(0, 80)}</span>
-          <span className="pending-action-buttons">
-            <button className="btn primary" onClick={() => decide("allow")} disabled={Boolean(sending)}>允许一次</button>
-            <button className="btn" onClick={() => decide("deny")} disabled={Boolean(sending)}>拒绝</button>
-            <提示气泡 label="滚动到审批卡片"><button className="btn-xs" onClick={onLocateApproval} aria-label="定位到审批卡片"><Icon name="locate" size={12} /></button></提示气泡>
-          </span>
-        </>
-      )}
-      {ask && (
-        <>
-          <span className="pending-action-label"><Icon name="comment" size={12} /> 待回答：{String(ask.question || "").slice(0, 120)}</span>
-          {ask.fields?.length > 0 ? (
-            <span className="pending-action-form-hint">请在上方问题卡片填写表单后提交</span>
-          ) : (
-            <>
-              {ask.options?.length > 0 && (
-                <span className="pending-action-buttons">
-                  {ask.options.map((opt, i) => <button key={i} className="btn-xs" onClick={() => submitAnswer(opt)} disabled={Boolean(sending)}>{opt}</button>)}
-                </span>
-              )}
-              <input
-                className="pending-action-input"
-                placeholder="输入你的回答…"
-                value={answer}
-                onChange={(e) => setAnswer(e.target.value)}
-                onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); submitAnswer(); } }}
-              />
-              <span className="pending-action-buttons">
-                <button className="btn primary" onClick={() => submitAnswer()} disabled={Boolean(sending) || !answer.trim()}>{sending === "ask" ? "…" : "发送"}</button>
-              </span>
-            </>
-          )}
-          <span className="pending-action-buttons">
-            <button className="btn" onClick={skipAsk} disabled={Boolean(sending)}>{sending === "ask" ? "…" : "跳过并继续"}</button>
-            <提示气泡 label="滚动到提问卡片"><button className="btn-xs" onClick={onLocateAsk} aria-label="定位到提问卡片"><Icon name="locate" size={12} /></button></提示气泡>
-          </span>
-        </>
-      )}
-      {error && <span className="pending-action-error" role="alert">{error}</span>}
-    </div>
-  );
-}
 
 function AskBlock({ block, clientId, threadId, onAnswered, onExpired }) {
   const [input, setInput] = useState("");
@@ -8166,30 +8974,74 @@ function 交互归属文案(owner) {
   return null;
 }
 
-function ApprovalBlock({ block }) {
+// 地图审批上下文（方案 2026-11-18-002 B）：固化卡展示影响半径（要素数/几何/演示标记），
+// 数据取自既有草稿列表接口（mapDrafts），不新增事件；仅卡片未决时拉取一次。
+const MAP_FIXATE_TOOL = "map_fixate_layer";
+// 破坏性地图工具：审批卡须明示"不可自动撤销"（B2 可逆性声明）。
+const MAP_DESTRUCTIVE_TOOLS = new Set(["map_reset", "map_edit", "map_import"]);
+function useMapApprovalContext(tool, input, active) {
+  const [info, setInfo] = useState(null);
+  useEffect(() => {
+    if (!active || String(tool || "").toLowerCase() !== MAP_FIXATE_TOOL) return undefined;
+    const raw = String(input || "");
+    const slash = raw.lastIndexOf("/");
+    const project = slash > 0 ? raw.slice(0, slash) : "";
+    const draftId = slash > 0 ? raw.slice(slash + 1) : "";
+    if (!project || !draftId) return undefined;
+    let cancelled = false;
+    (async () => {
+      try {
+        const r = await mapDrafts(project);
+        const draft = (r?.drafts || []).find((d) => String(d.id) === draftId) || null;
+        if (!cancelled) setInfo({ project, draftId, draft });
+      } catch {
+        if (!cancelled) setInfo({ project, draftId, draft: null });
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [active, tool, input]);
+  return info;
+}
+
+function ApprovalBlock({ block, onExpire }) {
   const [sending, setSending] = useState(false);
   const [error, setError] = useState("");
+  const toolKey = String(block.tool || "").toLowerCase();
+  const fixateInfo = useMapApprovalContext(block.tool, block.input, !block.decision);
   const toolNames = {
     officecli: "Office CLI", bash: "命令", write: "写入文件", map_edit: "地图样式编辑", map_import: "地图数据导入",
+    map_fixate_layer: "地图草稿固化", map_reset: "地图基线重置",
   };
-  const toolLabel = toolNames[String(block.tool).toLowerCase()] || block.tool || "工具";
+  const toolLabel = toolNames[toolKey] || block.tool || "工具";
+  const destructive = MAP_DESTRUCTIVE_TOOLS.has(toolKey);
 
   const decide = async (decision) => {
     if (sending || block.decision) return;
     setSending(true);
     setError("");
     try {
-      const res = await fetch("/api/agent/approval", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ id: block.id, decision }),
-      });
-      const result = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(result.error || `审批提交失败（${res.status}）`);
+      await resolveAgentApproval(block.id, decision);
+      // 成功也立刻收起：不等 tool_approval_resolved 回传（重连/丢帧时可能漏发）。
+      onExpire?.(block, String(decision));
     } catch (e) {
+      if (Number(e?.status) === 409) {
+        // 磁盘仍有 pending，但当前进程不持有 Promise（2026-11-23-002 v2）。
+        // 保留卡片：执行结果未知，不能宣告成功、也不能断言未执行。
+        setError("本次审批未能确认送达（可能服务已重启或运行在其他实例），该操作是否执行未知；请先查看本轮状态，再决定是否重发。");
+        return;
+      }
+      if (Number(e?.status) === 404) {
+        // 审批已超时/已在别处结算（服务端 APPROVAL_TIMEOUT_MS 5 分钟）。此时 Agent 侧
+        // 早已 reject，点与不点都不会执行——直接收起卡片，避免用户反复点、每次都撞 404。
+        onExpire?.(block, "expired");
+        setError("该审批已失效（已超时或已在别处处理），本轮操作不会执行");
+        return;
+      }
+      // 网络层失败（服务不可达）不能判为失效，保留卡片让用户重试。
       setError(e.message || "审批提交失败，请重试");
+    } finally {
+      setSending(false);
     }
-    setSending(false);
   };
 
   return (
@@ -8203,6 +9055,42 @@ function ApprovalBlock({ block }) {
         {block.decision === "deny" && <span className="approval-status denied">✕ 已拒绝</span>}
       </div>
       <div className="approval-command">{block.input}</div>
+      {/* B1/B2 影响半径与可逆性声明（方案 2026-11-18-002）：固化卡回读真实草稿状态，
+          避免用户只凭 agent 文字摘要无脑放行；安全语义（allow/always/deny）不变。 */}
+      {toolKey === MAP_FIXATE_TOOL && !block.decision && (
+        <div className="approval-impact">
+          {fixateInfo?.draft ? (
+            <>
+              <div className="approval-impact-row">
+                <b>影响半径</b>：固化 {fixateInfo.draft.features} 个要素（{fixateInfo.draft.geometryType || "未知几何"}{fixateInfo.draft.demo ? " · 演示数据" : ""}）→ 正式图层「{fixateInfo.draft.name || "未命名"}」
+              </div>
+              <div className="approval-impact-row">
+                <b>可逆性</b>：固化生成新正式层，不进入回收站；回退须删除该正式层（需审批）或整体 map_reset 基线重置。
+              </div>
+              {/* B5 缩略预览（方案 2026-11-18-002）：复用只读小地图按 draftId 过滤回放，
+                  不切面板即可核对；预览只读，不含固化/编辑入口。 */}
+              <div className="approval-preview">
+                <MiniMapPreview
+                  project={fixateInfo.project}
+                  height={140}
+                  draftIdFilter={fixateInfo.draftId}
+                  compact
+                  refreshToken={fixateInfo.draft.revision || 0}
+                />
+              </div>
+            </>
+          ) : fixateInfo ? (
+            <div className="approval-impact-row">草稿 {fixateInfo.draftId} 不存在或已被固化/丢弃，执行将返回失败。</div>
+          ) : (
+            <div className="approval-impact-row"><b>可逆性</b>：固化生成新正式层，不进入回收站；回退须删除该正式层（需审批）或整体 map_reset 基线重置。</div>
+          )}
+        </div>
+      )}
+      {destructive && !block.decision && (
+        <div className="approval-impact">
+          <div className="approval-impact-row"><b>可逆性</b>：该操作写入正式图层/基线，不可自动撤销；删除的图层进入回收站（.trash），基线重置不可撤销。</div>
+        </div>
+      )}
       {block.decision && (
         <div className="approval-scope resolved-scope">
           {block.decision === "always"
@@ -8215,7 +9103,9 @@ function ApprovalBlock({ block }) {
       {!block.decision && (
         <>
           <div className="approval-actions">
-            <button className="btn primary approval-allow" onClick={() => decide("allow")} disabled={sending}>允许一次</button>
+            <button className="btn primary approval-allow" onClick={() => decide("allow")} disabled={sending}>
+              {toolKey === MAP_FIXATE_TOOL && fixateInfo?.draft ? `固化 ${fixateInfo.draft.features} 个要素` : "允许一次"}
+            </button>
             <button className="btn approval-always" onClick={() => decide("always")} disabled={sending} title="写入本机全局权限规则：同一工具的同类命令不再逐次询问，跨会话、跨项目立即生效，可在设置中撤销">总是允许</button>
             <button className="btn approval-deny" onClick={() => decide("deny")} disabled={sending}>拒绝</button>
           </div>
@@ -8230,8 +9120,8 @@ function ApprovalBlock({ block }) {
 }
 
 // ========== Proma 风格上下文用量圈 ==========
-// variant="inline"：输入栏工具条里的紧凑形态（迷你环 + 百分比 + token 数），
-// 弹层内容不变，仍提供「压缩上下文」入口。
+// variant="text"：输入卡下方状态栏里的纯文本形态（「上下文 34%」），弹层向上展开；
+// 弹层内容不变，仍提供「压缩上下文」入口。其余形态保留环形触发器。
 function ContextUsageRing({ usage, contextWindow, contextTokens, compactThreshold, compactionMode, compactionReserveTokens, compactionKeepRecentTokens, compaction, model, compacting, busy, onCompact, variant = "default" }) {
   const [open, setOpen] = useState(false);
   const wrapRef = useRef(null);
@@ -8407,236 +9297,44 @@ function ApprovalModeControl({ mode, saving, onChange }) {
   );
 }
 
-// ========== SSE 执行流（运行时跟随消息流，完成后可折叠回看） ==========
-function ExecutionFlow({ events = [], running = false, onFocusTool, notes = [], note = "", compaction = null, hidden = false, defaultExpanded = false, onHiddenChange, statusText = "", statusChips = [], statusDotClass = "", nextStep = "", pendingApproval = null, onLocateApproval, embedded = false }) {
-  // 运行时自动展开并跟随最新事件；结束后收束为一行，可随时展开回看。
-  // 隐藏状态仍由用户设置控制；折叠/展开偏好只影响空闲时和下一轮启动前。
-  const [expanded, setExpanded] = useState(Boolean(defaultExpanded || running));
-  const defaultExpandedRef = useRef(Boolean(defaultExpanded));
-  useEffect(() => {
-    if (defaultExpandedRef.current === Boolean(defaultExpanded)) return;
-    defaultExpandedRef.current = Boolean(defaultExpanded);
-    setExpanded(Boolean(defaultExpanded));
-  }, [defaultExpanded]);
-  const [notesOpen, setNotesOpen] = useState(false);
-  // 事件明细列表默认折叠（只保留一行摘要）；运行中的过程内容由消息级区域平铺展示
-  const executionListRef = useRef(null);
-  const followExecutionTailRef = useRef(true);
-  const wasRunningRef = useRef(running);
-  // 纯阶段状态事件（准备/受理/请求模型/回合切换等）合并为一行，不逐条刷屏；清单来自事件展示注册表
-  const contentEvents = events.filter((event) => !STAGE_ONLY_EVENTS.has(event.type));
-  const latest = contentEvents[contentEvents.length - 1] || events[events.length - 1];
-  const visibleEvents = contentEvents.length > 0
-    ? contentEvents
-    : (running ? [{ key: "local:stream_waiting", type: "stream_waiting", data: {}, at: new Date().toISOString() }] : []);
-  // 归约为执行轨迹：工具按 toolCallId 聚合，折叠态展示聚合统计而不是最后一条事件
-  const runTrace = useMemo(() => reduceRunTrace(contentEvents), [contentEvents]);
-  const traceStats = summarizeRunTrace(runTrace);
-  // 完成语义由状态位承载，摘要不再重复"已完成"
-  const traceSummary = runTraceSummaryText(runTrace, { includeCompletion: false });
-  const completion = traceStats.completion;
-  const handleExecutionScroll = (event) => {
-    const list = event.currentTarget;
-    followExecutionTailRef.current = list.scrollHeight - list.scrollTop - list.clientHeight <= 28;
-  };
-  const toggleExpanded = () => {
-    setExpanded((value) => {
-      const next = !value;
-      if (next && running) followExecutionTailRef.current = true;
-      return next;
-    });
-  };
-  useEffect(() => {
-    const wasRunning = wasRunningRef.current;
-    if (running && !wasRunning) {
-      followExecutionTailRef.current = true;
-      setExpanded(true);
-    } else if (!running && wasRunning) {
-      setExpanded(false);
-    }
-    wasRunningRef.current = running;
-  }, [running]);
-  useEffect(() => {
-    const list = executionListRef.current;
-    if (!expanded || !running || !list || !followExecutionTailRef.current) return;
-    list.scrollTop = list.scrollHeight;
-  }, [visibleEvents, expanded, running]);
-  // 运行中的进度行：秒级刷新"用时"，让长任务一眼看出进行到哪一步
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    if (!running) return undefined;
-    const timer = window.setInterval(() => setNow(Date.now()), 1000);
-    return () => window.clearInterval(timer);
-  }, [running]);
-  const progressText = runTraceProgressText(runTrace, { now, running });
-  // 去重：同一工具的“调用/完成”只保留一行（完成行），避免同一动作刷三条。
-  const endedToolCalls = new Set(contentEvents.filter((event) => event.type === "tool_end")
-    .map((event) => String(event.data?.toolCallId || "")).filter(Boolean));
-  const endedToolNames = new Set(contentEvents.filter((event) => event.type === "tool_end")
-    .map((event) => String(event.data?.name || "")).filter(Boolean));
-  const dedupedEvents = visibleEvents.filter((event, index, list) => {
-    // 连接重试：连续重试只保留最后一条；“已恢复”不再单独成行（由输入框旁状态点承担）
-    if (event.type === "agent_retry_end") return false;
-    if (event.type === "agent_retry") return !(list[index + 1]?.type === "agent_retry");
-    if (event.type !== "tool_start") return true;
-    const id = String(event.data?.toolCallId || "");
-    if (id) return !endedToolCalls.has(id);
-    const name = String(event.data?.name || "");
-    return !(name && endedToolNames.has(name));
-  });
-  // 事件行：文案/明细/语气/时间（只服务非嵌入的独立执行流；消息流不再摊开事件时间线）。
-  const eventRow = (event, index) => {
-    const data = event.data || {};
-    const internalProgressSignal = event.type === "steer" && /^(turn-progress|turn-budget)/.test(String(data.source || ""));
-    const detail = internalProgressSignal ? "" : data.message || (event.type === "tool_start" ? "" : event.type === "file_changed" ? (data.files || []).join(", ") : "");
-    const label = flowEventLabel(event);
-    const showDetail = detail && String(detail).trim() !== String(label).trim();
-    return (
-      <div className={`execution-flow-item ${flowEventTone(event)}`} key={event.key || `${event.seq || event.id || index}:${event.type}`}>
-        <span className="execution-flow-dot" />
-        {(event.type === "tool_start" || event.type === "tool_end") && data.name && <ToolIdentityIcon name={data.name} size={12} className="tool-identity-inline" />}
-        <span className="execution-flow-label">{label}</span>
-        {showDetail && <span className="execution-flow-detail" title={detail}>{String(detail).slice(0, 100)}</span>}
-        <time>{event.at ? new Date(event.at).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", second: "2-digit" }) : ""}</time>
-      </div>
-    );
-  };
-  const eventRows = dedupedEvents.map((event, index) => eventRow(event, index));
-  if (!visibleEvents.length) return null;
-  if (hidden) {
-    return (
-      <div className="execution-flow execution-flow-hidden">
-        <button type="button" onClick={() => onHiddenChange?.(false)}>
-          <Icon name="eye" size={12} /> 显示执行流 <span>{events.length ? `${events.length} 个事件` : "等待首个事件"}</span>
-        </button>
-      </div>
-    );
-  }
-  // 会话流统一以 embedded 挂载（会话流三处调用点均传 embedded=true）；下方非嵌入分支
-  // 保留给任务中心 / 诊断视图备用，当前无生产调用点，勿据此判断线上形态。
-  if (embedded) {
-    // 消息流里不再摊开 SSE 事件时间线（计划/执行/验证/交付 逐条事件属于诊断信息，
-    // 右栏「事件」页签与任务中心保留完整轨迹）。这里只留需要用户知道的系统提示；
-    // 每轮用时与 token 由结果卡的「每轮明细」承担。
-    if (!notes.length) return null;
-    return (
-      <div className="execution-flow-embedded" aria-label="系统提示">
-        <div className="execution-flow-embedded-notes">
-          {notes.map((item) => <div key={item.key} className={`efn-item kind-${item.kind || "info"}`}><span className="efn-text">{item.text}</span>{Number(item.count) > 1 && <span className="efn-count">×{item.count}</span>}</div>)}
-        </div>
-      </div>
-    );
-  }
-  const phaseLabel = PHASE_LABELS[runTrace.phase] || "执行";
-  // 单行执行流：状态/阶段 · 工具统计 · 用时 · 产物/校验 · 实时。
-  // 事件数、模式、上下文、引用、精细阶段来自父层拼好的悬停说明（statusTitle）。
-  return (
-    <div className={`execution-flow ${expanded ? "expanded" : ""} ${running ? "live" : ""}`}>
-      <div className="execution-flow-head">
-        <button type="button" className="execution-flow-toggle" onClick={toggleExpanded} aria-expanded={expanded}>
-          <span className="execution-flow-chevron"><Icon name={expanded ? "chevronDown" : "chevronRight"} size={12} /></span>
-          <Icon name="flow" size={12} />
-          <strong>执行过程</strong>
-          <span className="execution-flow-count">{contentEvents.length ? `${contentEvents.length} 个事件` : "等待首个事件"}</span>
-          <span className="execution-flow-current">{traceSummary || flowEventLabel(latest || visibleEvents[0])}</span>
-          {completion && (
-            <span
-              className={`flow-completion ${completion.status}`}
-              title={completion.source === "inferred" ? "由回合结束推断（模型未显式声明完成状态）" : `模型显式声明${completion.summary ? `：${completion.summary}` : ""}`}
-            >
-              {completionLabel(completion.status)}
-            </span>
-          )}
-          {running && <span className="execution-flow-live"><i /> 实时</span>}
-        </button>
-        <button type="button" className="execution-flow-hide" onClick={() => onHiddenChange?.(true)} title="隐藏当前执行过程" aria-label="隐藏执行流"><Icon name="eyeOff" size={12} /></button>
-      </div>
-      {/* 运行状态行：并入原独立状态栏，只占一条，避免上下两条横栏重复 */}
-      {(statusText || statusChips.length > 0 || pendingApproval) && (
-        <div className="execution-flow-status" role="status" aria-live="polite">
-          <span className={`task-status-dot ${statusDotClass}`} />
-          <span className="efs-text">{statusText}</span>
-          {statusChips.map((chip) => (
-            <span className="efs-chip" key={chip.key} title={chip.title || ""}>{chip.label}</span>
-          ))}
-          {/* 上游新增： 待审批一键定位 + 当前下一步（并入单行，不再单独占行） */}
-          {pendingApproval && (
-            <button
-              type="button"
-              className="efs-approval"
-              onClick={() => onLocateApproval?.(pendingApproval)}
-              title="定位到需要你审批的工具卡片；任务中心里也能打开同一条运行"
-            >
-              <Icon name="shield" size={12} /> 待批准：{pendingApproval.tool || "工具"} · 去处理
-            </button>
-          )}
-          {running && nextStep && (
-            <span className="execution-flow-next" role="status" aria-live="polite" title={`下一步：${nextStep}`}>
-              <Icon name="arrowRight" size={11} />
-              <span className="efn-next">{nextStep}</span>
-            </span>
-          )}
-        </div>
-      )}
-      {/* 上游的“运行状态行 / 下一步 / 进度行”三行已并入上方单行状态栏（待审批与下一步在上面） */}
-      {/* 系统提示聚合：压缩 / 文件变更等只留一条可展开摘要，不再逐条堆气泡 */}
-      {notes.length > 0 && (
-        <div className={`execution-flow-notes ${notesOpen ? "open" : ""}`}>
-          <button type="button" className="efn-toggle" onClick={() => setNotesOpen((value) => !value)} aria-expanded={notesOpen}>
-            <Icon name="info" size={12} />
-            <span>系统提示 {notes.length} 条</span>
-            {Number(compaction?.count) > 0 && <span className="efn-chip">上下文压缩 {compaction.count} 次</span>}
-            {notes.some((item) => item.kind === "file") && <span className="efn-chip">文件变更</span>}
-            {notes.some((item) => item.kind === "progress") && <span className="efn-chip">进度播报</span>}
-            <span className="efn-chevron"><Icon name={notesOpen ? "chevronDown" : "chevronRight"} size={12} /></span>
-          </button>
-          {notesOpen && (
-            <div className="efn-list">
-              {notes.map((item) => (
-                <div className={`efn-item kind-${item.kind || "info"}`} key={item.key}>
-                  <span className="efn-text">{item.text}</span>
-                  {Number(item.count) > 1 && <span className="efn-count">×{item.count}</span>}
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-      )}
-      {expanded && (
-        <>
-          {/* 脑回路执行图：工具按类别聚合，点击可在消息流中定位工具卡 */}
-          <AgentBrainGraph trace={runTrace} running={running} onFocusTool={onFocusTool} />
-          <div className="execution-flow-list" ref={executionListRef} onScroll={handleExecutionScroll}>
-          {eventRows}
-          </div>
-        </>
-      )}
-    </div>
-  );
-}
-
 // ========== 输入框上方任务入口：点击查看，离开后自动收起 ==========
 function TaskProgressCard({ tasks, running = false }) {
   const [open, setOpen] = useState(false);
+  // 点击打开后钉住：运行结束或鼠标移开都不能把用户正在看的清单收走。
+  const [pinned, setPinned] = useState(false);
   const [panelMaxHeight, setPanelMaxHeight] = useState(260);
   const cardRef = useRef(null);
+  const orbButtonRef = useRef(null);
   const closeTimerRef = useRef(null);
   const done = tasks.filter((t) => t.done || ["completed", "skipped"].includes(t.status)).length;
   const failed = tasks.filter((t) => t.status === "failed").length;
 
   useEffect(() => {
-    if (!running) setOpen(false);
-  }, [running]);
+    if (!running && !pinned) setOpen(false);
+  }, [running, pinned]);
   useEffect(() => () => {
     if (closeTimerRef.current) window.clearTimeout(closeTimerRef.current);
   }, []);
   useEffect(() => {
     if (!open) return undefined;
     const handleOutsidePointer = (event) => {
-      if (!cardRef.current?.contains(event.target)) setOpen(false);
+      if (!cardRef.current?.contains(event.target)) {
+        setPinned(false);
+        setOpen(false);
+      }
+    };
+    const handleKeyDown = (event) => {
+      if (event.key !== "Escape") return;
+      setPinned(false);
+      setOpen(false);
+      orbButtonRef.current?.focus();
     };
     document.addEventListener("pointerdown", handleOutsidePointer);
-    return () => document.removeEventListener("pointerdown", handleOutsidePointer);
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", handleOutsidePointer);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
   }, [open]);
   // 清单从卡片向上弹出，而外层容器（.center-chat-slot）是 overflow:hidden：
   // 矮窗口下按"卡片上方可用空间"夹取高度，否则清单顶部会被裁掉（实测 420px 窗口裁 25px、360px 裁 85px）。
@@ -8668,8 +9366,14 @@ function TaskProgressCard({ tasks, running = false }) {
     setOpen(true);
   };
   const scheduleClose = () => {
+    if (pinned) return;
     if (closeTimerRef.current) window.clearTimeout(closeTimerRef.current);
     closeTimerRef.current = window.setTimeout(() => setOpen(false), 350);
+  };
+  const toggleOpen = () => {
+    const next = !open;
+    setPinned(next);
+    setOpen(next);
   };
   const total = tasks.length;
   const percent = total ? Math.round((done / total) * 100) : 0;
@@ -8684,7 +9388,8 @@ function TaskProgressCard({ tasks, running = false }) {
       <button
         type="button"
         className="task-orb-btn"
-        onClick={() => setOpen((v) => !v)}
+        ref={orbButtonRef}
+        onClick={toggleOpen}
         aria-expanded={open}
         aria-label={`任务进度：${done}/${total} 完成${failed ? `，${failed} 项失败` : ""}`}
         title={running ? "任务进行中，悬停查看任务清单" : "悬停查看任务清单"}
@@ -8902,16 +9607,17 @@ function toolPathOf(input, kind = "generic") {
   }
 }
 
-function ToolCard({ tool, expanded = false, onToggle, onOpenFile }) {
+function ToolCard({ tool, expanded = false, onToggle, onOpenFile, settled = false }) {
   const { name, input, output, done, isError, duration } = tool;
   // 运行中的工具显示「已运行 Xs」：长命令/长检索期间通道没有新事件，缺这个活性提示
   // 用户会以为界面卡死（2026-11-06 实测：编译类 bash 静默数十秒）。
   const [, setElapsedTick] = useState(0);
   useEffect(() => {
     if (done) return undefined;
+    if (settled) return undefined;
     const timer = window.setInterval(() => setElapsedTick((value) => value + 1), 1000);
     return () => window.clearInterval(timer);
-  }, [done]);
+  }, [done, settled]);
   const pendingElapsed = !done && tool.startTime ? Math.max(0, Math.floor((Date.now() - tool.startTime) / 1000)) : 0;
   // 命令预览：bash/officecli 等命令行工具显示 $ 前缀
   // 注意：JSON.stringify(undefined) 返回 undefined，历史会话中 tool.input 可能缺失
@@ -8971,8 +9677,12 @@ function ToolCard({ tool, expanded = false, onToggle, onOpenFile }) {
     && getBrowserStreamState().status === "reconnecting"
     && Date.now() - getBrowserStreamState().since > 3000;
 
+  const v3 = flag("transcriptV3");
+  // 2026-11-17-001（E 项）：已完成轮次里缺终态事件的工具行按「未结转」中性显示，
+  // 不再跑运行态动画（pulse / 旋转 / 扫光），避免历史会话看起来还在执行。
+  const pendingUnknown = settled && !done;
   return (
-    <div className={`tool-card ${done ? (isError ? "error" : "success") : "pending"} ${isMapTool ? "tool-card-map" : ""}`}>
+    <div className={`tool-card ${done ? (isError ? "error" : "success") : "pending"} ${pendingUnknown ? "is-unknown" : ""} ${isMapTool ? "tool-card-map" : ""}`}>
       <div
         className="tool-header"
         role="button"
@@ -8984,17 +9694,40 @@ function ToolCard({ tool, expanded = false, onToggle, onOpenFile }) {
           if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onToggle(); }
         }}
       >
-        <span className={`tool-icon ${done ? (isError ? "err" : "ok") : "run"}`}>
-          {done ? (isError ? <Icon name="close" size={12} /> : <Icon name="check" size={12} />) : <Icon name="loading" size={12} className="icon-loading" />}
+        {/* v3 行式（计划 2026-11-19-001）：左侧 12px chevron 占位 + 16px 图标列，
+            与时间线行头共用同一网格。图标列同时承担状态与语义：运行/未结转显示 spinner，
+            完成/失败显示工具语义图标（失败态由 .tool-card.error 落到 --error）。 */}
+        {v3 && <span className="tool-chevron-lead" aria-hidden="true" />}
+        {v3 ? (
+          <span className={`tool-icon ${done ? (isError ? "err" : "") : (pendingUnknown ? "unknown" : "run")}`}>
+            {done
+              ? <ToolIdentityIcon name={name} size={12} />
+              : <Icon name="loading" size={12} className={pendingUnknown ? "" : "icon-loading"} />}
+          </span>
+        ) : (
+          <>
+            {/* 完成态不再显示对勾：勾色（--success）在过程流里过于抢眼，
+                行首交给工具语义图标；失败态仍保留关闭标记，运行态保留加载指示。 */}
+            {done ? (isError && (
+              <span className="tool-icon err"><Icon name="close" size={12} /></span>
+            )) : (
+              <span className={`tool-icon ${pendingUnknown ? "unknown" : "run"}`}>
+                <Icon name="loading" size={12} className={pendingUnknown ? "" : "icon-loading"} />
+              </span>
+            )}
+            <ToolIdentityIcon name={name} size={12} className="tool-identity-inline" />
+          </>
+        )}
+        <span className="tool-phrase" title={inputStr}>
+          {v3 && !done && !pendingUnknown ? <TextShimmer active>{toolPhrase(name, input, done)}</TextShimmer> : toolPhrase(name, input, done)}
         </span>
-        <ToolIdentityIcon name={name} size={12} className="tool-identity-inline" />
         {isMapTool && <span className="tool-map-badge" title="地图操作：结果会实时反映到地图上">地图</span>}
-        <span className="tool-phrase" title={inputStr}>{toolPhrase(name, input, done)}</span>
         {resultChip && <span className={`tool-result-chip${isError ? " err" : ""}`} title={resultFirstLine || resultChip}>{resultChip}</span>}
         {tool.startMissing && <span className="tool-recovered" title="开始事件已丢失，状态由结束事件恢复">已恢复</span>}
+        {pendingUnknown && <span className="tool-recovered" title="运行记录缺少结束事件，状态未知">未结转</span>}
         {isCmd && <code className="cmd-code" title={fullInput}>$ {cmdPreview}</code>}
         {duration && <span className="tool-duration">{duration}s</span>}
-        {!done && pendingElapsed >= 1 && <span className="tool-pending-elapsed">已运行 {pendingElapsed}s</span>}
+        {!done && !pendingUnknown && pendingElapsed >= 1 && <span className="tool-pending-elapsed">已运行 {pendingElapsed}s</span>}
         <span className={`tool-chevron ${expanded ? "open" : ""}`}><Icon name="chevronRight" size={12} /></span>
       </div>
       {expanded && (

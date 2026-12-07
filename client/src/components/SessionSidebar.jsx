@@ -1,5 +1,4 @@
 import React, { useRef, useState, useEffect, useCallback } from "react";
-import { Document, Packer, Paragraph } from "docx";
 import { uploadFile, deleteFile, fileToBase64, searchFiles, listRuns, listPublishedArtifacts, getRunAcceptance, confirmArtifactAcceptance, publishArtifact, rollbackPublishedArtifact, validateWorkspace, pickWorkspace, cancelWorkspacePick, listFileRoots, addFileRoot, removeFileRoot, pickNativeFiles, openInSystem, revealInSystem, archiveProject } from "../api.js";
 import { sortFiles } from "./文件排序.js";
 import 文件类型图标 from "./文件类型图标.jsx";
@@ -11,6 +10,7 @@ import SettingsPanel from "./SettingsPanel.jsx";
 import 跑马灯文本 from "./跑马灯文本.jsx";
 import 提示气泡 from "./提示气泡.jsx";
 import { notifyError, notifySuccess, askConfirm, askText } from "./Feedback.jsx";
+import { hostBridge } from "../平台/宿主.js";
 
 // 运行中的状态集合：这些会话的名字用跑马灯 + 灯效展示，一眼看出"还在跑"
 const RUNNING_SESSION_STATUSES = new Set(["running", "queued", "waiting_user", "recovering", "cancel_requested"]);
@@ -596,6 +596,24 @@ export default function SessionSidebar({ files, currentName, onOpenFile, onRefre
 
   const pickCustomWorkspace = async () => {
     if (applying || picking) return;
+    // 桌面宿主（ADR 0044）：Electron 原生模态对话框优先（服务端 PowerShell 选择器
+    // 依赖子进程弹窗，常被主窗口遮挡造成"点了没反应"的观感）；浏览器形态回退服务端。
+    const bridge = hostBridge();
+    if (bridge?.openDirectory) {
+      setApplying(true);
+      setPicking(true);
+      try {
+        const picked = await bridge.openDirectory({ title: "选择 Open Plan 可写工作区" });
+        if (picked?.canceled) return;
+        const dir = picked?.paths?.[0] || picked?.path;
+        if (!dir) return;
+        setCustomPath(dir);
+        await applyCustom();
+      } catch (e) {
+        notifyError("选择工作区失败: " + e.message);
+      } finally { setApplying(false); setPicking(false); }
+      return;
+    }
     setApplying(true);
     setPicking(true);
     setPickNotice("已打开系统文件夹对话框：请在弹出的窗口里选择文件夹（若没看到，请查看任务栏——它可能被浏览器窗口挡住）。");
@@ -622,8 +640,24 @@ export default function SessionSidebar({ files, currentName, onOpenFile, onRefre
 
   // 侧栏"+"直达（2026-11-10 流程简化）：先选文件夹，选完直接打开新建项目表单并填入路径；
   // 取消选择视为放弃，不报错、不打开面板。
+  // 桌面宿主（ADR 0044）：优先走 Electron 原生模态对话框（服务端 PowerShell 选择器
+  // 依赖子进程弹窗，常被主窗口遮挡造成"点了没反应"的观感）；浏览器形态回退服务端选择器。
   const handleNewProjectPick = async () => {
     try {
+      const bridge = hostBridge();
+      if (bridge?.openDirectory) {
+        const picked = await bridge.openDirectory({ title: "选择 Open Plan 可写工作区" });
+        if (picked?.canceled) return;
+        const dir = picked?.paths?.[0] || picked?.path;
+        if (!dir) return;
+        const check = await validateWorkspace(dir);
+        if (!check?.ok) {
+          notifyError(`无法将此目录用作项目工作区：${check?.writeAccess?.message || check?.error || "无效目录"}`);
+          return;
+        }
+        onOpenSettings?.("project", check.workspace || dir);
+        return;
+      }
       const result = await pickWorkspace();
       if (result.canceled) return;
       if (!result.ok) {
@@ -665,6 +699,9 @@ export default function SessionSidebar({ files, currentName, onOpenFile, onRefre
     if (creatingWord) return;
     setCreatingWord(true);
     try {
+      // 方案 2026-12-04-001 阶段 3：docx 只服务「新建空白 Word」一个低频动作，
+      // 静态 import 会把它整包打进首屏主包（约 300–500KB），改为点击时按需加载。
+      const { Document, Packer, Paragraph } = await import("docx");
       // 含一个空段落，保证各版本 Word/WPS 正常打开
       const doc = new Document({ sections: [{ children: [new Paragraph("")] }] });
       const blob = await Packer.toBlob(doc);
@@ -833,23 +870,40 @@ export default function SessionSidebar({ files, currentName, onOpenFile, onRefre
     <div className="sidebar">
       <div className="sidebar-brand">
         <Logo size={24} />
-        <div className="sidebar-brand-copy">
-          <strong>Open Plan</strong>
-          <span>规聚工作台</span>
-        </div>
-        <提示气泡 label={theme === "dark" ? "切换到亮色主题" : "切换到暗色主题"}>
-          <button className="sidebar-brand-action" onClick={onToggleTheme} aria-label={theme === "dark" ? "切换到亮色主题" : "切换到暗色主题"}>
-            <Icon name={theme === "dark" ? "sun" : "moon"} size={15} />
-          </button>
-        </提示气泡>
-        <提示气泡 label="命令面板（Ctrl/Cmd+K）">
-          <button className="sidebar-brand-action" onClick={onOpenCommandPalette} aria-label="打开命令面板"><Icon name="search" size={15} /></button>
-        </提示气泡>
-        {onCollapseSidebar && (
-          <提示气泡 label="收起侧栏">
-            <button className="sidebar-brand-action sidebar-collapse" onClick={onCollapseSidebar} aria-label="收起侧栏"><Icon name="chevronLeft" size={15} /></button>
+        <div className="sidebar-brand-actions">
+          <提示气泡 label={theme === "dark" ? "切换到亮色主题" : "切换到暗色主题"}>
+            <button className="sidebar-brand-action" onClick={onToggleTheme} aria-label={theme === "dark" ? "切换到亮色主题" : "切换到暗色主题"}>
+              <Icon name={theme === "dark" ? "sun" : "moon"} size={15} />
+            </button>
           </提示气泡>
-        )}
+          <提示气泡 label="命令面板（Ctrl/Cmd+K）">
+            <button className="sidebar-brand-action" onClick={onOpenCommandPalette} aria-label="打开命令面板"><Icon name="search" size={15} /></button>
+          </提示气泡>
+          {onCollapseSidebar && (
+            <提示气泡 label="收起侧栏">
+              <button className="sidebar-brand-action sidebar-collapse" data-ui-id="sidebar-toggle" onClick={onCollapseSidebar} aria-label="收起侧栏"><Icon name="chevronLeft" size={15} /></button>
+            </提示气泡>
+          )}
+        </div>
+      </div>
+      {/* 侧栏顶部整行「新建任务」（方案 2026-12-04-001 §1.1）：
+          与项目卡「+」同一动作 onCreateTask，不新增第二套新建入口；
+          目录缺失或项目操作进行中时与项目卡同样禁用。 */}
+      <div className="sidebar-new-task-wrap">
+        <button
+          type="button"
+          className="sidebar-new-task"
+          onClick={() => onCreateTask?.(currentProject || undefined)}
+          disabled={Boolean(currentProject?.rootMissing) || (currentProject ? projectActionBusy === currentProject.id : false)}
+          title={currentProject?.rootMissing
+            ? "项目目录不存在，无法新建会话"
+            : currentProject
+              ? `在「${currentProject.name}」中新建会话`
+              : "在当前工作区新建会话"}
+        >
+          <Icon name="plus" size={14} />
+          <span>新建任务</span>
+        </button>
       </div>
       <div className="sidebar-primary-tabs" role="tablist" aria-label="工作台导航">
         <button className={primaryTab === "project" ? "active" : ""} onClick={() => setPrimaryTab("project")}><Icon name="folder" size={14} /> 项目</button>
@@ -966,7 +1020,7 @@ export default function SessionSidebar({ files, currentName, onOpenFile, onRefre
                     {projects.filter((project) => (project.type || "综合项目") === type).map((project) => (
                       <button type="button" key={project.id} className={"workspace-switcher-option " + (project.id === currentProjectId ? "active" : "")} onClick={() => { if (project.rootMissing) { notifyError(`项目目录已不存在（${project.rootPath}），未切换`); return; } onProjectChange?.(project.id); setSwitcherOpen(false); }}>
                         <Icon name="folder" size={14} />
-                        <span><strong>{project.name}</strong><small>{project.status || "进行中"} · 会话 {project.sessionCount ?? projectSessions(project).length}</small></span>
+                        <span><strong>{project.name}</strong><small>{project.status || "进行中"} · 会话 {projectSessions(project).length}</small></span>
                         {project.rootMissing && <em title={`目录已不存在：${project.rootPath}`}>目录缺失</em>}
                         {project.pendingMemoryCount > 0 && <em>待沉淀 {project.pendingMemoryCount}</em>}
                       </button>
@@ -1031,7 +1085,7 @@ export default function SessionSidebar({ files, currentName, onOpenFile, onRefre
           {projects.map((project) => (
             <div key={project.id} className={"sidebar-project-card " + (project.id === currentProjectId ? "active" : "") + (projectMenuId === project.id ? " menu-open" : "")} role="button" tabIndex={0}
               onClick={() => { if (project.rootMissing) { notifyError(`项目目录已不存在（${project.rootPath}），未切换；可归档该项目或重新指向有效目录`); return; } onProjectChange?.(project.id); }}
-              onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { if (project.rootMissing) { notifyError(`项目目录已不存在（${project.rootPath}），未切换；可归档该项目或重新指向有效目录`); return; } onProjectChange?.(project.id); } }} onMouseLeave={() => setProjectMenuId(null)}>
+              onKeyDown={(e) => { if (e.target !== e.currentTarget) return; if (e.key === "Enter" || e.key === " ") { if (project.rootMissing) { notifyError(`项目目录已不存在（${project.rootPath}），未切换；可归档该项目或重新指向有效目录`); return; } onProjectChange?.(project.id); } }} onMouseLeave={() => setProjectMenuId(null)}>
               <Icon name="folder" size={15} />
               <span className="sidebar-project-main">
                 <跑马灯文本
@@ -1043,12 +1097,15 @@ export default function SessionSidebar({ files, currentName, onOpenFile, onRefre
               </span>
               {/* v0.13.8：工作区菜单——创建新任务 / 在资源管理器打开 / 归档（仅移除记录不删磁盘） */}
               <span className="sidebar-project-tools" onClick={(e) => e.stopPropagation()}>
+                <提示气泡 label="新建会话">
+                  <button type="button" className="project-menu-btn" aria-label={`在项目内新建会话：${project.name}`} title={project.rootMissing ? "项目目录不存在，无法新建会话" : "新建会话"} onClick={() => onCreateTask?.(project)} disabled={projectActionBusy === project.id || project.rootMissing}><Icon name="plus" size={12} /></button>
+                </提示气泡>
                 <提示气泡 label="项目操作">
                   <button type="button" className="project-menu-btn" aria-label={`项目操作：${project.name}`} aria-expanded={projectMenuId === project.id} aria-haspopup="menu" onClick={() => setProjectMenuId(projectMenuId === project.id ? null : project.id)}><Icon name="more" size={12} /></button>
                 </提示气泡>
                 {projectMenuId === project.id && (
                   <div className="project-menu" role="menu" aria-label={`项目操作菜单：${project.name}`}>
-                    <button role="menuitem" onClick={() => { setProjectMenuId(null); onCreateTask?.(project); }} disabled={projectActionBusy === project.id}>
+                    <button role="menuitem" onClick={() => { setProjectMenuId(null); onCreateTask?.(project); }} disabled={projectActionBusy === project.id || project.rootMissing} title={project.rootMissing ? "项目目录不存在，无法新建会话" : undefined}>
                       <Icon name="chatPlus" size={12} /> 创建新任务
                     </button>
                     <button role="menuitem" onClick={() => { setProjectMenuId(null); if (project.rootPath) handleRevealInFileManager(project.rootPath); }} disabled={!project.rootPath || projectActionBusy === project.id}>
@@ -1061,13 +1118,15 @@ export default function SessionSidebar({ files, currentName, onOpenFile, onRefre
                 )}
               </span>
               {project.rootMissing && <span className="sidebar-project-badge" title={`目录已不存在：${project.rootPath}`}>目录缺失</span>}
-              {project.pendingMemoryCount > 0 && <span className="sidebar-project-badge">待沉淀 {project.pendingMemoryCount}</span>}
-              <span className="sidebar-project-count">会话 {project.sessionCount ?? projectSessions(project).length}</span>
+              {/* 2026-11-25：待沉淀/会话数是次要信息，平时隐藏，与右侧操作按钮同 hover 显隐 */}
+              <span className="sidebar-project-meta">
+                {project.pendingMemoryCount > 0 && <span className="sidebar-project-badge">待沉淀 {project.pendingMemoryCount}</span>}
+                <span className="sidebar-project-count">会话 {projectSessions(project).length}</span>
+              </span>
               {project.id === currentProjectId && projectSessions(project).length > 0 && (
                 <div className="project-session-preview" onClick={(e) => e.stopPropagation()}>
                   <div className="project-session-preview-head">
                     <span><Icon name="history" size={12} /> 最近会话</span>
-                    <button type="button" onClick={() => { setHistoryProjectId(project.id); setModal("history"); }}>查看全部</button>
                   </div>
                   {projectSessions(project).slice(0, 4).map((session) => (
                     <div className={"project-session-row " + (RUNNING_SESSION_STATUSES.has(session.runStatus) ? "is-running" : "")} key={session.id}>
@@ -1083,7 +1142,7 @@ export default function SessionSidebar({ files, currentName, onOpenFile, onRefre
                       <button type="button" className="project-session-more" onClick={(event) => openProjectSessionMenu(event, project, session)} title="会话操作" aria-label="会话操作" aria-haspopup="menu"><Icon name="more" size={13} /></button>
                     </div>
                   ))}
-                  {projectSessions(project).length > 4 && <button type="button" className="project-history-more" onClick={() => { setHistoryProjectId(project.id); setModal("history"); }}>还有 {projectSessions(project).length - 4} 个会话</button>}
+                  {projectSessions(project).length > 4 && <button type="button" className="project-history-more" onClick={() => { setHistoryProjectId(project.id); setModal("history"); }}>显示更多</button>}
                 </div>
               )}
             </div>
@@ -1097,14 +1156,14 @@ export default function SessionSidebar({ files, currentName, onOpenFile, onRefre
       {primaryTab === "tools" && (
         <div className="sidebar-capabilities">
           <div className="sidebar-view-title"><span>工作能力</span><span>按需打开</span></div>
-          <button onClick={onOpenKnowledgeBase}><Icon name="book" size={16} /><span><strong>知识库</strong><small>检索与引用</small></span></button>
-          <button onClick={onOpenSkills}><Icon name="sparkles" size={16} /><span><strong>Skills</strong><small>技能搜索与调用</small></span></button>
-          <button onClick={onOpenTemplates}><Icon name="file" size={16} /><span><strong>模板库</strong><small>结构与样式</small></span></button>
+          <button data-ui-id="nav-knowledge" onClick={onOpenKnowledgeBase}><Icon name="book" size={16} /><span><strong>知识库</strong><small>检索与引用</small></span></button>
+          <button data-ui-id="nav-skills" onClick={onOpenSkills}><Icon name="sparkles" size={16} /><span><strong>Skills</strong><small>技能搜索与调用</small></span></button>
+          <button data-ui-id="nav-templates" onClick={onOpenTemplates}><Icon name="file" size={16} /><span><strong>模板库</strong><small>结构与样式</small></span></button>
           <button onClick={onOpenMap}><Icon name="map" size={16} /><span><strong>地图</strong><small>GIS 分析</small></span></button>
-          <button onClick={onOpenAgents}><Icon name="robot" size={16} /><span><strong>智能体广场</strong><small>预置 Agent</small></span></button>
-          <button onClick={onOpenTasks}><Icon name="list" size={16} /><span><strong>任务中心</strong><small>并行任务与历史</small></span></button>
-          <button onClick={onOpenMcp}><Icon name="plug" size={16} /><span><strong>MCP</strong><small>外部工具与服务</small></span></button>
-          <button onClick={onOpenPiPlugins}><Icon name="package" size={16} /><span><strong>Pi 插件</strong><small>官方目录与扩展</small></span></button>
+          <button data-ui-id="nav-agents" onClick={onOpenAgents}><Icon name="robot" size={16} /><span><strong>智能体广场</strong><small>预置 Agent</small></span></button>
+          <button data-ui-id="nav-tasks" onClick={onOpenTasks}><Icon name="list" size={16} /><span><strong>任务中心</strong><small>并行任务与历史</small></span></button>
+          <button data-ui-id="nav-mcp" onClick={onOpenMcp}><Icon name="plug" size={16} /><span><strong>MCP</strong><small>外部工具与服务</small></span></button>
+          <button data-ui-id="nav-piPlugins" onClick={onOpenPiPlugins}><Icon name="package" size={16} /><span><strong>Pi 插件</strong><small>官方目录与扩展</small></span></button>
         </div>
       )}
 
@@ -1241,10 +1300,10 @@ export default function SessionSidebar({ files, currentName, onOpenFile, onRefre
 
       {/* 底部：产物 / 设置（弹窗） */}
       <div className="sidebar-bottom-tabs">
-        <button className={`bt-btn ${modal === "artifacts" ? "active" : ""}`} onClick={() => { if (onOpenArtifacts) onOpenArtifacts(); else { if (modal !== "artifacts") onBeforeOpenModal?.(); setModal(modal === "artifacts" ? null : "artifacts"); } }} title="产物（agent 生成的文件）">
+        <button className={`bt-btn ${modal === "artifacts" ? "active" : ""}`} data-ui-id="nav-artifacts" onClick={() => { if (onOpenArtifacts) onOpenArtifacts(); else { if (modal !== "artifacts") onBeforeOpenModal?.(); setModal(modal === "artifacts" ? null : "artifacts"); } }} title="产物（agent 生成的文件）">
           <Icon name="package" size={14} /> 产物
         </button>
-        <button className={`bt-btn ${modal === "settings" ? "active" : ""}`} onClick={() => { if (onOpenSettings) onOpenSettings("settings"); else { if (modal !== "settings") onBeforeOpenModal?.(); setModal(modal === "settings" ? null : "settings"); } }} title="设置（含记忆）">
+        <button className={`bt-btn ${modal === "settings" ? "active" : ""}`} data-ui-id="nav-settings" onClick={() => { if (onOpenSettings) onOpenSettings("settings"); else { if (modal !== "settings") onBeforeOpenModal?.(); setModal(modal === "settings" ? null : "settings"); } }} title="设置（含记忆）">
           <Icon name="gear" size={14} /> 设置
         </button>
       </div>

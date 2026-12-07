@@ -47,6 +47,20 @@ check("buildExportViewUrl：query 拼接与端口解析（显式 > env > 3002）
   assert.match(envPort, /^http:\/\/127\.0\.0\.1:\d+\/\?/, "缺省端口应落到 env PORT 或 3002");
   const envResolved = Number(new URL(envPort).port) || 80;
   assert.ok(envResolved === (Number(process.env.PORT) || 3002), `env 兜底端口应与 index.mjs 同源，实际 ${envResolved}`);
+
+  // 2026-11-24：启用 OAW_API_TOKEN 时导出 URL 必须带 token（独立浏览器 profile 无 Cookie）。
+  const withToken = new URL(执行器.buildExportViewUrl(job, 4321, { token: "secret-token" }));
+  assert.equal(withToken.searchParams.get("token"), "secret-token");
+  const withoutToken = new URL(执行器.buildExportViewUrl(job, 4321, { token: "" }));
+  assert.equal(withoutToken.searchParams.get("token"), null, "未启用认证时不应出现 token 参数");
+  const previousToken = process.env.OAW_API_TOKEN;
+  process.env.OAW_API_TOKEN = "env-token";
+  try {
+    assert.equal(new URL(执行器.buildExportViewUrl(job, 4321)).searchParams.get("token"), "env-token", "生产路径应读取 env token");
+  } finally {
+    if (previousToken === undefined) delete process.env.OAW_API_TOKEN;
+    else process.env.OAW_API_TOKEN = previousToken;
+  }
 });
 
 check("单飞闸门：占用互斥、owner 校验释放、空 owner 拒绝", () => {
@@ -98,6 +112,20 @@ check("task.mjs：Work 白名单含 map_export，Chat/Review 不含", () => {
 check("审批策略与元数据：map_export → ask + 登记", () => {
   assert.match(审批源码, /\{ tool: "map_export", pattern: "\*", action: "ask" \}/, "审批策略必须 ask");
   assert.match(元数据源码, /meta\("map_export"/, "工具元数据必须登记");
+});
+
+check("越界校验以 outDir 为基准（2026-11-11-010）：agent 侧 workspace 与项目基准不一致不再误报", () => {
+  const 执行器源码 = read("server/地图导出执行器.mjs");
+  assert.match(
+    执行器源码,
+    /target\.startsWith\(path\.resolve\(dir\) \+ path\.sep\)/,
+    "执行器必须校验产物落在 outDir 内（path.sep 收尾，防止同前缀目录绕过）",
+  );
+  assert.doesNotMatch(
+    执行器源码,
+    /target\.startsWith\(path\.resolve\(workspace\)\)/,
+    "不得再用调用方 workspace 前缀校验（ctx.workspace 与项目基准不一致会误报越界）",
+  );
 });
 
 if (failed) {

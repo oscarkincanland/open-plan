@@ -242,9 +242,9 @@ test("CAD 分支返回 kind=cad + 解析产物，实体数受 CAD_ENTITY_LIMIT �
   assert.match(serverSource, /readCadDocument\(p, \{ maxEntities: CAD_ENTITY_LIMIT \}\)/);
   assert.match(serverSource, /truncated: cad\.truncated/);
 });
-test("文件树白名单按 flag 动态包含 dxf|dwg（关闭 = 与基线逐字节一致）", () => {
-  assert.match(workspaceSource, /CAD_EXT_SEGMENT = RUNTIME_FLAGS\.cadPreview \? "\|dxf\|dwg" : ""/);
-  assert.match(workspaceSource, /avif\$\{CAD_EXT_SEGMENT\}\)\$`/);
+test("文件树白名单按 flag 动态包含 dxf|dwg（2026-11-19-002 起 cadExtSegment 调用期求值，支持热更）", () => {
+  assert.match(workspaceSource, /function cadExtSegment\(\) \{\s*return RUNTIME_FLAGS\.cadPreview \? "\|dxf\|dwg" : "";/);
+  assert.match(workspaceSource, /avif\$\{cadExtSegment\(\)\}\)\$`/);
 });
 test("产物图标单一映射：dxf/dwg → layers 图标 + CAD 图纸文案", () => {
   assert.match(extSource, /dxf: \{ icon: "layers", label: "CAD 图纸" \}/);

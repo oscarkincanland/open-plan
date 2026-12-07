@@ -7,22 +7,29 @@
  *   - 平台/环境限制跳过（refresh 需 Word、screenshot 需渲染器、install 有副作用）
  *   ✗ 命令不可用或行为异常
  *
- * 用法: node scripts/OfficeCLI全量能力验证.mjs
- * 退出码: 0 通过（含跳过），1 有失败
+ * 用法: node scripts/OfficeCLI全量能力验证.mjs [--require-binary]
+ * 退出码: 0 通过（含环境性跳过），1 有失败；带 --require-binary 时缺二进制也返回 1
  */
 import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { officecliRuntime } from "../server/平台/外部二进制.mjs";
 
-const BIN = process.env.OFFICECLI_BIN || "C:/Users/jijec/AppData/Local/OfficeCLI/officecli.exe";
+const REQUIRE_BINARY = process.argv.includes("--require-binary");
+const office = officecliRuntime();
+const BIN = office.executable;
 if (!fs.existsSync(BIN)) {
   console.log(`SKIP: 未找到 officecli（${BIN}）`);
-  process.exit(0);
+  process.exit(REQUIRE_BINARY ? 1 : 0);
 }
+const manifest = JSON.parse(fs.readFileSync(new URL("../bin/清单.json", import.meta.url), "utf8"));
+const cliItem = (manifest.items || []).find((item) => item.id === "officecli") || {};
 
-const ws = fs.mkdtempSync(path.join(os.tmpdir(), "oaw-cli-full-"));
-const run = (args, options = {}) => spawnSync(BIN, args, { cwd: ws, encoding: "utf8", timeout: 90000, ...options });
+// 测试工作区与 CLI temp 分开：staged/Medium 时用系统 Temp；回退态用 runtime temp。
+const wsBase = ["staged", "install-fallback", "env"].includes(office.source) ? os.tmpdir() : office.tempDir;
+const ws = fs.mkdtempSync(path.join(wsBase, "oaw-cli-full-"));
+const run = (args, options = {}) => spawnSync(BIN, args, { cwd: ws, env: office.env, encoding: "utf8", timeout: 90000, ...options });
 const parseJson = (result) => {
   const text = String(result.stdout || "").trim();
   if (!text.startsWith("{") && !text.startsWith("[")) return null;
@@ -38,6 +45,17 @@ const test = async (name, fn) => {
 };
 const skip = (name, reason) => { skipped += 1; console.log(`  - ${name}（跳过：${reason}）`); };
 const assert = (condition, message) => { if (!condition) throw new Error(message); };
+
+console.log("\n▶ 随包二进制身份");
+await test("staged 二进制与清单版本一致", () => {
+  assert(office.source === "staged", `officecli 来源应为 staged，实际 ${office.source}`);
+  assert(cliItem.id === "officecli", "清单缺少 officecli 条目");
+  const r = run(["--version"]);
+  const version = String(r.stdout || r.stderr || "").trim();
+  assert(version, `--version 无输出（exit ${r.status}）`);
+  if (cliItem.version) assert(version.includes(cliItem.version), `版本不一致：CLI ${version}，清单 ${cliItem.version}`);
+  console.log(`    version=${version} source=${office.source} path=${BIN}`);
+});
 
 console.log("\n▶ 帮助与 schema");
 await test("help docx paragraph --json 返回 schema", () => {
@@ -138,6 +156,11 @@ await test("view annotated / forms", () => {
 await test("view html / svg 输出文件", () => {
   const html = run(["view", docx, "html", "-o", "a.html"]);
   assert(html.status === 0 && fs.existsSync(path.join(ws, "a.html")), `html 失败：${html.stderr}`);
+  if (cliItem.version && cliItem.version >= "1.0.163") {
+    const page = fs.readFileSync(path.join(ws, "a.html"), "utf8");
+    assert(/http-equiv=["']Content-Security-Policy["']/i.test(page), "1.0.163+ 预览 HTML 应带 CSP meta");
+    assert(/'nonce-[0-9a-f]{32}'/.test(page), "CSP 应包含 32 位小写 hex nonce");
+  }
   const pptx = "svg-test.pptx";
   assert(run(["create", pptx, "--type", "pptx", "--json"]).status === 0, "create svg pptx 失败");
   assert(run(["add", pptx, "/", "--type", "slide", "--prop", "title=Hi", "--prop", "text=Body", "--json"]).status === 0, "add slide 失败");
@@ -222,7 +245,7 @@ await test("help mcp / skills / install 可用（不执行副作用）", () => {
 
 console.log("\n▶ watch / mark / marks / goto / unwatch");
 await test("watch 预览 + mark + marks + goto + unwatch", async () => {
-  const child = spawn(BIN, ["watch", docx, "--port", "26477"], { cwd: ws, windowsHide: true });
+  const child = spawn(BIN, ["watch", docx, "--port", "26477"], { cwd: ws, windowsHide: true, env: office.env });
   let output = "";
   child.stdout.on("data", (d) => (output += d));
   child.stderr.on("data", (d) => (output += d));

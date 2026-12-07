@@ -213,13 +213,15 @@ test("「## 结论」分节提取为结论，且从详细展开中移除避免�
   assert.ok(r.detail.includes("| 情况 | 处理 |"));
   assert.equal(r.what, "");
 });
-test("「做了什么」分节进入 what；「你需要执行」等其余分节保留在 detail", () => {
+test("「做了什么」分节进入 what，同时必须保留在 detail（内容不得丢失）", () => {
   const summary = "## 结论\n\n装不了。\n\n## 做了什么\n\n定位根因并写成操作单。\n\n## 你需要执行\n\nwsl --install";
   const r = splitCompletionSummary(summary);
   assert.equal(r.what, "定位根因并写成操作单。");
   assert.equal(r.conclusion, "装不了。");
   assert.ok(r.detail.includes("你需要执行"));
-  assert.ok(!r.detail.includes("做了什么"));
+  // 2026-11-12：旧实现把该节从 detail 移除，而渲染层从不用 what → 整节消失（用户反馈被吞）。
+  assert.ok(r.detail.includes("做了什么"), "「做了什么」节必须保留在 detail，否则界面上会整节消失");
+  assert.ok(r.detail.includes("定位根因并写成操作单。"), "该节正文也必须保留");
 });
 test("无标题结构的纯文本：首段为结论，其余为详细展开", () => {
   const r = splitCompletionSummary("第一段是结论。\n\n第二段是细节。\n\n第三段也是细节。");
@@ -236,10 +238,12 @@ test("单段结语：结论即全文，详细展开为空（不得重复渲染�
   assert.equal(r.conclusion, "按用户确认，就此收尾并交付当前版本。");
   assert.equal(r.detail, "");
 });
-test("有分节但无「结论」：结论段从详细展开中移除，不出现两次", () => {
+test("有分节但无「结论」：不提升首段，全部内容保留在 detail（2026-11-10 口径）", () => {
+  // 2026-11-12 同步：该用例原断言「首段被提升为结论并从 detail 移除」，与 2026-11-10
+  // 「只有显式结论节才提升」的修复冲突（首段会被搬到开场白和 ## 标题之前）。
   const r = splitCompletionSummary("## 交付物\n\n交通专题地图已生成。\n\n## 已知限制\n\n未做实地核验。");
-  assert.equal(r.conclusion, "交通专题地图已生成。");
-  assert.equal(r.detail.includes("交通专题地图已生成。"), false);
+  assert.equal(r.conclusion, "", "无「结论」节时不得提升任何段落");
+  assert.ok(r.detail.includes("交通专题地图已生成。"), "正文内容必须保留");
   assert.ok(r.detail.includes("已知限制"));
 });
 
@@ -320,6 +324,51 @@ test("积压自动追赶：大段文本快速追平（比例收敛 + 每帧保�
 test("关闭动效（reducedMotion）直接给全文；空文本为 0", () => {
   assert.equal(advanceTypewriter("12345", 0, 16, true), 5);
   assert.equal(advanceTypewriter("", 0, 16, false), 0);
+});
+
+// ---------- 7b. 拟人节奏（方案 docs/plans/2026-11-20-001 §3 E1，拍板点 3 开启） ----------
+console.log("\n▶ 拟人节奏（标点停顿）");
+test("句末标点记停顿债，下一帧 0 字，债务耗尽后恢复推进", () => {
+  const text = "甲乙丙。丁";
+  const state = {};
+  let shown = advanceTypewriter(text, 0, 16, false, state); // 揭示 2：末字=乙，无债
+  assert.equal(shown, 2);
+  shown = advanceTypewriter(text, shown, 16, false, state); // 揭示「丙。」→ 末字=句号，记强停顿债
+  assert.equal(shown, 4);
+  assert.equal(state.pauseDebtMs, 120, "句号应记 120ms 停顿债");
+  shown = advanceTypewriter(text, shown, 16, false, state); // 债 ≥ 帧预算 → 整帧停顿
+  assert.equal(shown, 4, "停顿帧不推进");
+  let frames = 0;
+  while (shown < text.length && frames < 60) {
+    shown = advanceTypewriter(text, shown, 16, false, state);
+    frames += 1;
+  }
+  assert.equal(shown, text.length, "债务耗尽后应恢复推进至全文");
+});
+test("软标点记 50ms 停顿债", () => {
+  const text = "甲，丙丁";
+  const state = {};
+  const shown = advanceTypewriter(text, 0, 16, false, state); // 揭示 2：「甲，」→ 末字=逗号
+  assert.equal(shown, 2);
+  assert.equal(state.pauseDebtMs, 50, "逗号应记 50ms 停顿债");
+});
+test("积压追赶时自动关闭停顿（大 backlog 不被拖慢）", () => {
+  const text = "甲".repeat(500) + "。" + "乙".repeat(5000);
+  const state = {};
+  let shown = 0;
+  for (let i = 0; i < 5 && shown < text.length; i += 1) shown = advanceTypewriter(text, shown, 16, false, state);
+  assert.ok(shown > 1000, `追赶期应快速推进：${shown}`);
+  assert.equal(state.pauseDebtMs, 0, "追赶期不记停顿债");
+  let frames = 0;
+  while (shown < text.length && frames < 120) {
+    shown = advanceTypewriter(text, shown, 16, false, state);
+    frames += 1;
+  }
+  assert.equal(shown, text.length, "追赶最终应到达全文");
+});
+test("缺省（不传 rhythmState）行为与旧版逐字等价", () => {
+  assert.equal(advanceTypewriter("甲乙。丙", 0, 16, false), 2);
+  assert.equal(advanceTypewriter("12345", 0, 16, true), 5);
 });
 
 // ---------- 8. 历史恢复合并（运行中 Run 不得退回旧渲染） ----------

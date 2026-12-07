@@ -78,12 +78,27 @@ export function interactionView(record) {
   };
 }
 
-/** 活动交互（按优先级、创建时间排序）。 */
+/**
+ * 活动交互（按优先级、创建时间排序）。
+ *
+ * 2026-11-20 提问卡恢复修复（方案 docs/plans/2026-11-19-012 §3）：
+ *   - 记录的 clientId 写侧存 agentKey 全键（`client-x::thread-y`，见 agent.mjs createInteraction
+ *     调用点），而浏览器恢复查询传裸键（getClientId() 产 `client-xxxxxxxx`）。此前裸键全等
+ *     恒不匹配 → GET /api/interactions 对真实客户端恒返回空 → 切会话/刷新时 refreshInteractions
+ *     用空列表冲掉实时提问卡（实测复现）。读侧改为「全等或 client 段相等」双兼容；
+ *   - 线程匹配按「生效线程」：threadId 字段优先，缺省回退 clientId 内嵌线程段；仍为空的
+ *     legacy 记录维持放行（真无线程记录跨会话可见的旧行为，拍板点 3 保留现状）。
+ *   - 空参短路（!clientId / !threadId）保留不变：metrics 无参调用（index.mjs）依赖它放行。
+ */
 export function listActiveInteractions({ clientId = "", threadId = "", kind = "" } = {}) {
+  const clientPart = (value) => String(value || "").split("::")[0] || "";
+  const threadPartOf = (item) => String(item?.threadId || "").trim()
+    || String(item?.clientId || "").split("::")[1]
+    || "";
   return readAll()
     .filter((item) => ACTIVE_STATUSES.has(item.status))
-    .filter((item) => !clientId || item.clientId === clientId)
-    .filter((item) => !threadId || !item.threadId || item.threadId === threadId)
+    .filter((item) => !clientId || item.clientId === clientId || clientPart(item.clientId) === clientPart(clientId))
+    .filter((item) => !threadId || !threadPartOf(item) || threadPartOf(item) === threadId)
     .filter((item) => !kind || item.kind === kind)
     .sort((left, right) =>
       (right.priority ?? priorityOf(right.kind)) - (left.priority ?? priorityOf(left.kind))

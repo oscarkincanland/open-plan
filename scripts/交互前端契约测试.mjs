@@ -207,6 +207,41 @@ test("Card：三形态 + 已决回执 + 必填校验", () => {
   assert.match(card, /kind === "confirm"[\s\S]*?跳过/, "confirm 不得提供假设跳过（安全约束）");
 });
 
+/* ===== 2026-11-24-005：批量追问（题内分页器）===== */
+console.log("\n▸ 批量追问（2026-11-24-005）");
+
+const pagerPath = "client/src/components/交互/问题分页器.jsx";
+
+test("分页器组件存在且复用既有控件/令牌，键盘不抢光标", () => {
+  assert.ok(exists(pagerPath), "问题分页器.jsx 不存在");
+  const pager = read(pagerPath);
+  assert.match(pager, /interaction-field-options/, "选项应复用既有表单控件样式");
+  assert.match(pager, /interaction-card-input/, "自定义输入应复用既有输入样式");
+  assert.match(pager, /pageLabel\(index, total\)/, "缺少「第 n/N 题」标签");
+  assert.match(pager, /pageActionLabel\(index, total\)/, "缺少翻页/提交按钮文案");
+  assert.match(pager, /tag === "input" \|\| tag === "textarea" \|\| tag === "select"/, "焦点在输入控件时必须让出方向键");
+  assert.match(pager, /isComposing/, "IME 组字期间 Enter 不得提交");
+});
+
+test("多题走分页器、单题走原路，批量时旧操作条不渲染", () => {
+  const card = read(cardPath);
+  assert.match(card, /const isBatch = questions\.length > 1;/, "缺少分流判定");
+  assert.match(card, /\) : isBatch \? \(/, "缺少分页器分支");
+  assert.match(card, /!isApproval && !isBatch && \(/, "批量时不得渲染旧操作条（防双提交）");
+  assert.match(card, /batchDraftValues\(questions, batchDraft\)/, "提交应走批量 values 组装");
+});
+
+test("分页器样式在人机协作中枢分节内且只用 14/12 字号档", () => {
+  const styles = read("client/src/styles.css");
+  const 中枢起 = styles.indexOf("/* ===== 人机协作中枢");
+  const 画布起 = styles.indexOf("/* ===== 创作画布", 中枢起);
+  assert.ok(中枢起 >= 0 && 画布起 > 中枢起, "缺少分节标记");
+  const slice = styles.slice(中枢起, 画布起);
+  assert.ok(slice.includes(".interaction-pager {"), "分页器样式必须落在中枢分节内（否则令牌守卫扫不到）");
+  assert.doesNotMatch(slice, /font-size: (10|11|13|16)px/, "字号只用 14/12 档");
+  assert.doesNotMatch(slice, /#[0-9a-fA-F]{3,8}\b/, "交互样式不得新增色值");
+});
+
 console.log("\n▶ 样式与脚本接线");
 
 test("styles.css 含交互坞/卡片样式且只用既有令牌", () => {
@@ -214,7 +249,13 @@ test("styles.css 含交互坞/卡片样式且只用既有令牌", () => {
   for (const selector of [".interaction-dock {", ".interaction-item {", ".interaction-card {", ".interaction-receipt {", ".interaction-card-list {"]) {
     assert.ok(styles.includes(selector), `缺少样式 ${selector}`);
   }
-  const interactionStyles = styles.slice(styles.indexOf("/* ===== 人机协作中枢"));
+  // 只截交互坞/卡片自身段落：右界到下一分节「创作画布」为止。2026-11-18 修正统计口径——
+  // 原先切到文件末尾，把后加入的工作区开始页（10/11/13px 属 DESIGN §5.6 全局四档令牌）
+  // 一并扫入导致误报；交互坞段落自身仍按 DESIGN §6.4 只用 12/14 两档。
+  const 中枢起 = styles.indexOf("/* ===== 人机协作中枢");
+  const 画布起 = styles.indexOf("/* ===== 创作画布", 中枢起);
+  assert.ok(中枢起 >= 0 && 画布起 > 中枢起, "styles.css 缺少人机协作中枢/创作画布分节标记");
+  const interactionStyles = styles.slice(中枢起, 画布起);
   assert.match(interactionStyles, /border-radius: var\(--radius-lg\)/, "圆角应使用 --radius-lg");
   for (const token of ["--border", "--success", "--warning", "--danger", "--muted"]) {
     assert.ok(interactionStyles.includes(`var(${token})`), `样式应使用既有令牌 ${token}`);
@@ -227,6 +268,139 @@ test("styles.css 含交互坞/卡片样式且只用既有令牌", () => {
 test("package.json 注册 test:interaction-ui", () => {
   const pkg = JSON.parse(read("package.json"));
   assert.equal(pkg.scripts?.["test:interaction-ui"], "node scripts/交互前端契约测试.mjs");
+});
+
+/* ===== 2026-11-23-001：待处理动作弹窗（用户：审批/提问卡片一直留在对话栏）===== */
+console.log("\n▸ 待处理动作弹窗（2026-11-23-001）");
+
+const modalPath = "client/src/components/交互/PendingActionModal.jsx";
+const stylesPath = "client/src/styles.css";
+
+test("弹窗组件存在且覆盖对话栏（fixed + 高层级 + 不点遮罩关闭）", () => {
+  assert.ok(exists(modalPath), "PendingActionModal.jsx 不存在");
+  const src = read(modalPath);
+  assert.match(src, /pending-modal-mask/, "必须有遮罩类");
+  const styles = read(stylesPath);
+  const maskRule = styles.slice(styles.indexOf(".pending-modal-mask"), styles.indexOf(".pending-modal-mask") + 400);
+  assert.match(maskRule, /position:\s*fixed/, "遮罩必须 fixed 才能覆盖对话栏");
+  assert.match(maskRule, /inset:\s*0/, "遮罩必须铺满视口");
+  assert.match(maskRule, /z-index:\s*var\(--z-confirm\)/, "弹窗层级必须高于对话栏（走 --z-confirm 令牌，不写死数字）");
+  // 阻塞式动作：点遮罩不得关闭（只有显式放弃才收起），否则用户会误以为已处理。
+  assert.doesNotMatch(src, /pending-modal-mask[^>]*onClick/, "点击遮罩不得关闭弹窗");
+});
+
+test("弹窗结算后自动收起：approval/ask 变空即不渲染", () => {
+  const src = read(modalPath);
+  assert.match(src, /const visible = Boolean\(id\)/, "可见性必须由待处理项驱动");
+  assert.match(src, /if \(!visible\) return null/, "结算后必须返回 null（自动收起，不留空壳）");
+});
+
+/* 2026-11-24-005：hub 路径的待处理交互必须覆盖对话栏，不能只埋在消息流里
+   （用户反馈「很容易看不到」——实测批次卡在 chat-body 滚动区内 top=603，需滚动才可见）。 */
+test("hub 待处理交互走覆盖对话栏的弹窗，并复用题内分页器", () => {
+  const src = read(modalPath);
+  assert.match(src, /interaction = null/, "弹窗需接受 hub 交互");
+  assert.match(src, /interactionQuestions\(hubItem\)/, "需按 hub 交互归一化题目");
+  assert.match(src, /<问题分页器/, "批次必须在弹窗内复用分页器");
+  assert.match(src, /onSettleInteraction/, "结算回调由 ChatPanel 注入，弹窗不自拼接口");
+  const styles = read("client/src/styles.css");
+  const mask = styles.slice(styles.indexOf(".pending-modal-mask {"), styles.indexOf(".pending-modal-mask {") + 300);
+  assert.match(mask, /position:\s*fixed/, "遮罩必须 fixed 才能覆盖对话栏");
+  assert.match(mask, /inset:\s*0/, "遮罩必须铺满对话栏");
+});
+
+test("ChatPanel 把活动交互接进弹窗（hub 开启时）", () => {
+  const chat = read(chatPath);
+  assert.match(chat, /interaction=\{pendingModalInteraction\}/, "未接 hub 交互，批次卡会埋在消息流里");
+  assert.match(chat, /onSettleInteraction=\{settleHubInteraction\}/, "缺结算回调，弹窗提交无处去");
+});
+
+test("弹窗与消息流不重复渲染同一交互（避免两份独立题号/草稿）", () => {
+  const chat = read(chatPath);
+  assert.match(chat, /pendingModalInteractionId/, "缺少「当前弹窗展示的交互」标识");
+  assert.match(chat, /item\.interactionId === pendingModalInteractionId \? null/, "消息流未跳过弹窗已展示的那条");
+  // 弹窗消失后卡片应自动回来：跳过的判定只依赖该 id，不引入额外常驻状态。
+  assert.match(chat, /interactionHub \? \(interactionCards\[0\] \|\| null\) : null/, "弹窗数据源应取活动交互首项");
+});
+
+
+test("回答超过时限自动放弃：Esc 需二次确认（防误触把阻塞动作当已处理）", () => {
+  const src = read(modalPath);
+  assert.match(src, /confirmLeave/, "Esc 必须有二次确认");
+  assert.match(src, /确认放弃/, "二次确认要有明确文案");
+});
+
+test("审批卡不残留：expire 同时处理 ask 与 approval，且失败/超时即收起", () => {
+  const chat = read(chatPath);
+  // 1) 清理函数必须同时覆盖 approval（原实现只处理 ask → 卡片永久停留）
+  assert.match(chat, /const expireOpenInteractions = useCallback/, "必须有统一清理函数");
+  const expireBlock = chat.slice(chat.indexOf("const expireOpenInteractions"), chat.indexOf("const expireOpenAsks = expireOpenInteractions"));
+  assert.match(expireBlock, /"approval"[\s\S]*?!block\.decision/, "清理函数必须处理未结算的 approval");
+  assert.match(expireBlock, /decision: "expired"/, "未结算审批必须落定为 expired，否则 !block.decision 永远为真");
+  // 2) 审批结算必须区分「已失效(404)」与「网络失败」：前者收起卡片，后者保留可重试。
+  //    2026-11-23-001 收口后改走 api.js 通道（组件不再自己 fetch，架构边界棘轮不涨），
+  //    因此断言认两种等价形态：`error.status === 404` 或旧的 `res.status === 404`。
+  const approvalBlock = chat.slice(chat.indexOf("function ApprovalBlock"), chat.indexOf("function ApprovalBlock") + 3000);
+  assert.match(approvalBlock, /=== 404/, "审批提交必须区分 404（已失效）");
+  assert.match(approvalBlock, /resolveAgentApproval/, "审批结算必须走 api.js 通道");
+  assert.match(approvalBlock, /onExpire\?\.\(block/, "审批结算后必须回调收起");
+});
+
+test("服务端结算契约：超时发事件；无法确认送达时不得假装成功（2026-11-23-002 v2）", () => {
+  const policy = read("server/审批策略.mjs");
+  // 超时分支仍须发结算事件
+  const timeoutIdx = policy.indexOf("const timer = setTimeout(");
+  const timeoutBlock = policy.slice(timeoutIdx, timeoutIdx + 900);
+  assert.match(timeoutBlock, /tool_approval_resolved[\s\S]*?decision: "expired"/, "超时分支必须发 decision=expired 的结算事件");
+
+  // v2：磁盘有 pending 但本进程不持有 Promise 时，绝不能改状态、绝不能返回 ok:true。
+  // 旧实现会写 approved + 发结算事件 + return {ok:true,recovered:true}，
+  // 而 agent 端的 Promise 从未被唤醒 —— 用户看到「已批准」却无任何执行。
+  assert.match(policy, /APPROVAL_LOST/, "必须显式报告「无法确认送达」");
+  const lostIdx = policy.indexOf('code: "APPROVAL_LOST"');
+  assert.ok(lostIdx > 0, "必须返回 APPROVAL_LOST");
+  // 只截取该 return 语句本身（到分号为止），避免把相邻幂等分支的赋值算进来
+  const lostReturn = policy.slice(lostIdx, policy.indexOf(";", lostIdx) + 1);
+  assert.doesNotMatch(lostReturn, /item\.status\s*=/, "APPROVAL_LOST 返回前不得改写持久化状态");
+  assert.doesNotMatch(policy, /recovered:\s*true/, "不得再返回 recovered:true（假成功）");
+
+  // 幂等：已终态记录不得被重复提交覆盖（PRD「重复提交只生效一次」）
+  assert.match(policy, /via: "idempotent"/, "重复提交必须走幂等分支");
+  assert.match(policy, /via: "local"/, "本地持有必须可区分");
+
+  // resolveToolApproval 没有 emit 作用域，需模块级发射器
+  assert.match(policy, /approvalEmitter/, "必须有兜底发射器供 resolveToolApproval 使用");
+  assert.match(policy, /registerApprovalEmitter\(emit\)/, "requireToolApproval 必须登记发射器");
+});
+
+test("旧窄条 PendingActionBar 不再挂载（避免与弹窗重复提交同一审批）", () => {
+  const chat = read(chatPath);
+  const mounts = chat.match(/<PendingActionBar\b/g) || [];
+  assert.equal(mounts.length, 0, "PendingActionBar 不得再挂载（会与弹窗各发一次 fetch）");
+  assert.match(chat, /<PendingActionModal\b/, "必须挂载弹窗");
+});
+
+test("弹窗按钮不得被外部 busy 禁用（实测「允许一次」是灰的、点不动）", () => {
+  const src = read(modalPath);
+  // 事故：ChatPanel 在收到 tool_approval_request 时 setBusy(true) 并保持整轮，
+  // 弹窗用 busy 禁用三个按钮 → 等待审批的整段时间里按钮永久灰掉。
+  // 禁止重复点击必须靠弹窗自己的 sending 态。
+  assert.doesNotMatch(src, /disabled=\{busy/, "弹窗按钮不得绑定外部 busy");
+  assert.match(src, /const \[sending, setSending\] = useState\(false\)/, "弹窗必须自带提交态");
+  assert.match(src, /disabled=\{sending/, "按钮禁用必须走弹窗自己的 sending");
+  // 只允许在注释里提到 busy（解释事故原因），不允许出现在 props 解构里
+  const decl = src.slice(src.indexOf("export default function PendingActionModal"), src.indexOf("const [answer, setAnswer]"));
+  assert.doesNotMatch(decl, /busy\s*=\s*false/, "弹窗不再接收 busy prop");
+  // ChatPanel 也不得再传
+  const chat = read(chatPath);
+  const mount = chat.slice(chat.indexOf("<PendingActionModal"), chat.indexOf("<PendingActionModal") + 900);
+  assert.doesNotMatch(mount, /busy=\{busy\}/, "ChatPanel 不得向弹窗传 busy");
+});
+
+test("弹窗不得重复声明提交态（曾导致 esbuild 构建失败）", () => {
+  const src = read(modalPath);
+  const decls = src.match(/const \[sending, setSending\] = useState\(false\)/g) || [];
+  assert.equal(decls.length, 1, `sending 只能声明一次（实际 ${decls.length} 次）`);
 });
 
 console.log(failed ? "\n交互前端契约测试：存在失败项" : "\n交互前端契约测试：全部通过");

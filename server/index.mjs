@@ -7,32 +7,39 @@ import { fileURLToPath } from "node:url";
 import { listWorkspace, searchWorkspace, filePath, safeName, WORKSPACE_DIR, CLIENT_DIST, OFFICECLI, AGENT_DIR, getWorkspace, setWorkspace, normalizeWorkspace, resolvePath, PROJECT_DIR, listFileRoots, addFileRoot, removeFileRoot, resolveExternalPath, getHiddenWorkspaces, hideWorkspace, isInside } from "./workspace.mjs";
 import { computeChatWindowStart } from "./会话窗口.mjs";
 import { listSkillCatalog } from "./技能目录.mjs";
-import { parseRequires, probeSkillDeps } from "./技能依赖.mjs";
+import { parseRequires, probeSkillDeps, probePythonPath } from "./技能依赖.mjs";
 import { startSkillDepsInstall, cancelSkillDepsInstall, skillInstallJob, uninstallSkillDeps } from "./技能安装.mjs";
-import { listActiveInteractions, getInteraction, settleInteraction, assumeInteraction, expireStaleInteractions, migrateLegacyAsks } from "./交互中枢.mjs";
+import { listActiveInteractions, getInteraction, settleInteraction, assumeInteraction, expireInteraction, expireStaleInteractions, migrateLegacyAsks } from "./交互中枢.mjs";
+// 2026-11-24-005：批量追问答案长度预算（执行句柄.mjs:626 对答案硬截断 2000 字，需主动截断并注明）。
+import { fitAnswerBudget } from "./问答批次.mjs";
 import { teamMetricsSnapshot } from "./团队指标.mjs";
 import { ACTIVE_SESSION_STATUSES, archiveHeaderPatch, shouldIncludeArchived, sortArchivedSessions } from "./会话归档.mjs";
 import { initializeWorkspace } from "./工作区初始化.mjs";
 import { RUNTIME_CONSTITUTION_VERSION } from "./智能体运行宪法.mjs";
-import { runOfficecli, checkOfficecli, view, get, set, batch, renderHtml, queryComments, startWatch, stopWatch, stopAllWatches } from "./office.mjs";
+import { runOfficecli, checkOfficecli, peekOfficecliProbe, view, get, set, batch, renderHtml, queryComments, startWatch, stopWatch, stopAllWatches } from "./office.mjs";
+import { officecliRuntime } from "./平台/外部二进制.mjs";
 import { previewCache } from "./预览缓存.mjs";
+import { injectPreviewIdentityMessage } from "./预览身份注入.mjs";
 import { getApprovalMode, listPendingApprovals, listPermissionRules, removeUserRule, resolveToolApproval, setApprovalMode } from "./审批策略.mjs";
 import { agentManager, classifyAgentError, getCredentialErrors, isAbortLikeError, listAuth, setApiKey, removeApiKey } from "./agent.mjs";
+import { memoryHealth, verifyMemoryEntry, revokeMemoryEntry, migrateMemoryLayout } from "./记忆管理.mjs";
+import { EXTRACTION_PROMPT_SIGNATURE } from "./记忆抽取调度.mjs";
 import { bashEnvironmentInfo } from "./环境能力.mjs";
 import * as kb from "./kb.mjs";
 import * as tpl from "./tpl.mjs";
+import { registerKbRoutes } from "./路由/知识库路由.mjs";
+import { registerTplRoutes } from "./路由/模板库路由.mjs";
 import * as map from "./map.mjs";
-import * as cambodiaOD from "./柬埔寨OD.mjs";
 import { createDemoAnalysis } from "./地图演示.mjs";
 import * as mapAnalysis from "./map-analysis.mjs";
 import { parseReferences, resolveReferences, readReference, contextSummary } from "./context.mjs";
-import { beginRun, recordRunEvent, updateRunStep, finishRun, getRun, listRuns, listRunSummaries, runSummaryView, materializeSkippedOf, rollbackRun, recoverActiveRuns, requestRunCancellation, filterRunChanges, listRunArtifacts, listPendingCancellations, clearPendingCancellation, awaitBeforeBlobs, flushPendingRunSaves, startOwnerHeartbeat, stopOwnerHeartbeat, setRunLifecycleInvalidator } from "./runs.mjs";
-import { markInterruptedJobs } from "./后台任务.mjs";
+import { beginRun, recordRunEvent, updateRunStep, finishRun, getRun, listRuns, listRunStallCandidates, listRunSummaries, runSummaryView, materializeSkippedOf, rollbackRun, recoverActiveRuns, requestRunCancellation, filterRunChanges, listRunArtifacts, validatableRunArtifacts, listPendingCancellations, clearPendingCancellation, awaitBeforeBlobs, flushPendingRunSaves, startOwnerHeartbeat, stopOwnerHeartbeat, setRunLifecycleInvalidator } from "./runs.mjs";
+import { markInterruptedJobsAsync } from "./后台任务.mjs";
 import { attachRunTimingMeta, finishRunTiming, mergeClientTiming, latencySummary, recentLatencySamples, STAGE_KEYS } from "./首字延迟.mjs";
 import { appendEvent, eventStoreInfo, getReadCursor, listEvents, markReadCursor, subscribeEvents } from "./事件存储.mjs";
 import { createTaskEnvelope, normalizeTaskMode, planTaskCapabilities, stripAutoContextPrefix } from "./task.mjs";
 import { workspaceTrustSummary, setWorkspaceTrust } from "./项目信任.mjs";
-import { runtimeFlagsSnapshot, RUNTIME_FLAGS, flagSource, RUNTIME_FLAGS_FILE } from "./运行开关.mjs";
+import { runtimeFlagsSnapshot, RUNTIME_FLAGS, flagSource, RUNTIME_FLAGS_FILE, USER_EDITABLE_FLAGS, reloadRuntimeFlags, runtimeFlagSourcesSnapshot } from "./运行开关.mjs";
 import { readCadDocument, CAD_ENTITY_LIMIT } from "./CAD解析.mjs";
 import { summarizeRunUsage, exportObservabilityJson } from "./观测导出.mjs";
 import { listPlans, writePlan } from "./计划文件.mjs";
@@ -46,7 +53,7 @@ import { buildMapContextPatch } from "./会话地图上下文.mjs";
 import { listConnectors, getConnector, beginConnectorAuth, setConnectorStatus } from "./connectors.mjs";
 import * as projectManager from "./项目管理.mjs";
 import { listAgents, createAgent, updateAgent, deleteAgent } from "./智能体管理.mjs";
-import { writeWorkspaceFile, withWriteLockAsync } from "./写入协调.mjs";
+import { writeWorkspaceFile, withWriteLockAsync, acquireWriteLock, releaseWriteLock } from "./写入协调.mjs";
 import { evaluateWorkspaceWrite, runRuntimeEvaluation } from "./运行评测.mjs";
 import { normalizeOfficeFailure, normalizeWorkspaceWriteError, workspaceWriteHttpStatus } from "./文件权限错误.mjs";
 import { PREVIEW_PREVIEW_MAX_BYTES, codeLanguageFor, isCodeExt, isTextExt, readTextPreview } from "./预览类型.mjs";
@@ -60,7 +67,8 @@ import { PI_PACKAGE_VERSION, piRuntimeManager } from "./Pi运行时管理.mjs";
 import { fetchModelCatalog } from "./模型目录拉取.mjs";
 import { listMcpServers, saveMcpServer, updateMcpServer, deleteMcpServer, testMcpServer, closeMcpConnections } from "./mcp管理.mjs";
 import { listPiExtensions, addPiExtension, updatePiExtension, checkPiExtension, deletePiExtension } from "./pi扩展管理.mjs";
-import { readGoal, setGoal as setSessionGoalRecord, actOnGoal, clearGoal, goalPromptContext } from "./goal.mjs";
+import { readGoal, setGoal as setSessionGoalRecord, actOnGoal, clearGoal, goalPromptContext, listGoals, markGoalStatus } from "./goal.mjs";
+import { decideGoalRound, goalRoundPrompt, noteRoundAttempt, noteRoundProgress, noteRoundFailure, effectiveMaxTurns } from "./目标续轮.mjs";
 import { searchPiPackageCatalog, resolveInstalledPiPackage } from "./pi包目录.mjs";
 import { registerServerStream, releaseServerStream, noteStreamWrite, listServerStreams, serverStreamStats, closeServerStreams, sweepServerStreams, streamQuotaOf, rejectStreamQuota } from "./流连接.mjs";
 // P1-1 统一执行句柄：执行 / 中断 / 响应交互 / 释放 / 订阅 / 可用性 / 能力
@@ -83,17 +91,23 @@ import {
   writeModelsConfig,
   readNetworkSettings,
   readRuntimeSettings,
+  readSkillDepsSettings,
   saveNetworkSettings,
+  saveSkillDepsSettings,
   writeDefaultModel,
 } from "./Pi配置管理.mjs";
 import * as planCatalog from "./套餐目录.mjs";
 import { normalizeModelId } from "./模型标识.mjs";
+import { mergeModelParamsList, publicModelParams } from "./模型参数.mjs";
+import { requestUiAction, settleUiAction, takePendingUiAction } from "./界面操作.mjs";
+import { diagnoseModelProvider } from "./模型诊断.mjs";
 import { builtinProviderDetail, builtinProviderList, buildBuiltinImport, findBuiltinModel, invalidateMergedCatalog } from "./供应商目录.mjs";
 import { fetchModelsDevCatalog, readModelsDevCache, writeModelsDevCache } from "./模型目录dev.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 // 容错读取 package.json：历史文件可能带 UTF-8 BOM，JSON.parse 会直接抛错（导致服务无法启动）。
 const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "package.json"), "utf8").replace(/^\uFEFF/, ""));
+
 const app = express();
 // P1-1 统一执行句柄：把事件广播、诊断落盘与会话键注入句柄，
 // 句柄因此不必反向依赖 index.mjs（避免模块环）。
@@ -368,11 +382,29 @@ app.use((req, res, next) => {
   });
   next();
 });
+// 事件循环延迟采样（2026-11-16-008 C）：每 2s 一次，用「本次 tick 比预期晚了多久」近似
+// 事件循环被同步工作挤占的时长。监督器健康检查超时时，先看 /api/status 的这个值。
+let eventLoopLagMs = 0;
+let eventLoopLagLastTick = Date.now();
+const eventLoopLagTimer = setInterval(() => {
+  const now = Date.now();
+  const late = now - eventLoopLagLastTick - 2000;
+  eventLoopLagLastTick = now;
+  // 保留最近一次的严重程度（短窗口抖动不覆盖持续阻塞的高值）。
+  eventLoopLagMs = Math.max(0, Math.max(late, eventLoopLagMs * 0.5));
+}, 2000);
+eventLoopLagTimer.unref?.();
 app.get("/api/status", (req, res) => {
   if (API_TOKEN && tokenMatches(req.query?.token)) setAuthCookie(res);
   res.json({
     ok: true,
-    officecli: path.basename(OFFICECLI),
+    // 2026-11-16-008 C：事件循环延迟（毫秒，2s 采样）。健康检查超时到底是「进程卡死」
+    // 还是「事件循环被同步工作占满」，看这个值就能定位，不必再靠“疑似卡住”猜。
+    eventLoopLagMs: Math.round(eventLoopLagMs),
+    // officecli 保持字符串（SettingsPanel 直接渲染）；环境状态另放对象，避免 [object Object]。
+    officecli: (() => { try { return path.basename(officecliRuntime().executable); } catch { return path.basename(OFFICECLI); } })(),
+    officecliSource: (() => { try { return officecliRuntime().source; } catch { return null; } })(),
+    officecliEnvironment: peekOfficecliProbe()?.environment ?? null,
     version: pkg.version,
     // L0 运行宪法版本：设置里只做只读展示，不提供编辑入口。
     constitutionVersion: RUNTIME_CONSTITUTION_VERSION,
@@ -398,6 +430,74 @@ app.get("/api/status", (req, res) => {
       sandboxIdentity: IS_SANDBOX_IDENTITY,
     },
   });
+});
+
+// ---------- 运行开关设置页（2026-11-19-002 阶段2） ----------
+// GET：生效值快照 + 来源 + 可编辑白名单（含元数据）。
+// POST：白名单校验 → env 接管键跳过（env 优先语义不变）→ 原子写盘 → 热更 → 广播全量快照。
+function runtimeFlagsPayload() {
+  return {
+    flags: runtimeFlagsSnapshot(),
+    sources: runtimeFlagSourcesSnapshot(),
+    editable: USER_EDITABLE_FLAGS,
+  };
+}
+
+app.get("/api/runtime-flags", (_req, res) => {
+  res.json(runtimeFlagsPayload());
+});
+
+app.post("/api/runtime-flags", (req, res) => {
+  const updates = req.body?.flags;
+  if (!updates || typeof updates !== "object" || Array.isArray(updates)) {
+    return res.status(400).json({ error: "flags 必须是对象" });
+  }
+  const editableByKey = new Map(USER_EDITABLE_FLAGS.map((f) => [f.key, f]));
+  for (const [key, value] of Object.entries(updates)) {
+    if (!editableByKey.has(key)) return res.status(400).json({ error: `非法开关项：${key}（不在可编辑白名单）` });
+    if (typeof value !== "boolean") return res.status(400).json({ error: `开关值必须是布尔：${key}` });
+  }
+  // env 接管的键跳过写盘（环境变量优先级最高，写了也不生效；返回给前端做锁定提示）。
+  const envLocked = [];
+  const toFile = {};
+  for (const [key, value] of Object.entries(updates)) {
+    if (flagSource(editableByKey.get(key).env) === "env") envLocked.push(key);
+    else toFile[key] = value;
+  }
+  if (Object.keys(toFile).length) {
+    try {
+      // 守卫：配置路径若存在且不是文件（如被误配成目录），立即失败，防止 rename 误替换。
+      try {
+        const st = fs.statSync(RUNTIME_FLAGS_FILE);
+        if (!st.isFile()) throw new Error(`配置路径不是文件：${RUNTIME_FLAGS_FILE}`);
+      } catch (error) {
+        if (error.code !== "ENOENT") throw error;
+      }
+      fs.mkdirSync(path.dirname(RUNTIME_FLAGS_FILE), { recursive: true });
+      // merge 保留文件中未知键（未来扩展兼容）；临时文件 + rename 原子替换。
+      let current = {};
+      try {
+        const raw = JSON.parse(fs.readFileSync(RUNTIME_FLAGS_FILE, "utf8"));
+        if (raw && typeof raw === "object" && !Array.isArray(raw)) current = raw;
+      } catch { /* 缺失/损坏 = 空白起写 */ }
+      Object.assign(current, toFile);
+      const tmp = `${RUNTIME_FLAGS_FILE}.${process.pid}.${Date.now()}.tmp`;
+      fs.writeFileSync(tmp, JSON.stringify(current, null, 2));
+      fs.renameSync(tmp, RUNTIME_FLAGS_FILE);
+    } catch (error) {
+      // 写盘失败：不 reload、不广播，配置文件保持原状。
+      console.warn("[runtime-flags] 写盘失败：", error?.message || error);
+      return res.status(500).json({ error: "开关配置写盘失败，已保持原状" });
+    }
+    reloadRuntimeFlags();
+    // 全量生效快照（非 POST 子集）随事件广播；clientId 指向发起页，同 client 其他标签页实时收到。
+    appendEvent({
+      clientId: String(req.body?.client || "") || null,
+      type: "runtime_flags_changed",
+      data: { flags: runtimeFlagsSnapshot() },
+    });
+  }
+  res.json({ ...runtimeFlagsPayload(), envLocked });
 });
 
 // ---------- Harness 诊断（ZCode 对标，只读） ----------
@@ -481,116 +581,11 @@ app.post("/api/diagnostics/streams/close", (req, res) => {
   res.json({ closed: closeServerStreams({ id, path, client }), stats: serverStreamStats() });
 });
 
-// ---------- 知识库（本地索引 + IMA 云端） ----------
-app.get("/api/kb/status", async (_req, res) => {
-  await kb.scan();
-  res.json(kb.status());
-});
+// ---------- 知识库（本地索引 + IMA 云端；含文档联动，路由分组见 server/路由/知识库路由.mjs） ----------
+registerKbRoutes(app, { kb });
 
-app.post("/api/kb/roots", async (req, res) => {
-  const r = kb.addRoot(req.body?.path);
-  if (!r.ok) return res.status(400).json(r);
-  await kb.scan(true);
-  res.json({ ok: true, roots: r.roots, fileCount: kb.status().fileCount });
-});
-
-app.delete("/api/kb/roots", async (req, res) => {
-  const r = kb.removeRoot(req.body?.path);
-  await kb.scan(true);
-  res.json(r);
-});
-
-app.get("/api/kb/tree", async (req, res) => {
-  await kb.scan();
-  const rootIdx = parseInt(req.query.root, 10);
-  const dir = req.query.dir || "";
-  res.json(kb.getTreeLevel(isNaN(rootIdx) ? 0 : rootIdx, dir));
-});
-
-app.get("/api/kb/search", async (req, res) => {
-  await kb.scan();
-  const rootIdx = parseInt(req.query.root, 10);
-  res.json({
-    results: kb.search(req.query.q || "", isNaN(rootIdx) ? null : rootIdx, parseInt(req.query.limit, 10) || 30),
-  });
-});
-
-app.get("/api/kb/graph", async (req, res) => {
-  await kb.scan();
-  const rootIdx = parseInt(req.query.root, 10);
-  const include = (req.query.include || "links").split(",").filter(Boolean);
-  res.json(kb.getGraph({ rootIdx: isNaN(rootIdx) ? null : rootIdx, include, maxNodes: parseInt(req.query.max, 10) || 800 }));
-});
-
-app.get("/api/kb/doc", async (req, res) => {
-  await kb.scan();
-  const rootIdx = parseInt(req.query.root, 10);
-  const doc = kb.getDoc(req.query.path || "", isNaN(rootIdx) ? null : rootIdx);
-  if (!doc) return res.status(404).json({ error: "not found" });
-  res.json(doc);
-});
-
-// IMA 云端知识库（凭证未配置时返回 configured:false）
-app.get("/api/kb/ima/status", async (_req, res) => res.json(await kb.imaStatus()));
-app.get("/api/kb/ima/bases", async (_req, res) => res.json(await kb.imaListBases()));
-app.get("/api/kb/ima/search", async (req, res) => res.json(await kb.imaSearch(req.query.q || "", req.query.kb || "")));
-app.get("/api/kb/ima/doc", async (req, res) => res.json(await kb.imaDoc(req.query.media_id || "")));
-
-// ---------- 模版库 ----------
-app.get("/api/templates", (req, res) => {
-  const cat = req.query.category;
-  const cats = tpl.getCategories();
-  const items = tpl.getTemplatesByCategory(cat);
-  res.json({ categories: cats, items, total: items.length });
-});
-
-app.get("/api/templates/content", (req, res) => {
-  const relPath = req.query.path || "";
-  if (!relPath) return res.status(400).json({ error: "path required" });
-  const c = tpl.getTemplateContent(relPath);
-  if (!c) return res.status(404).json({ error: "not found" });
-  res.json(c);
-});
-
-app.post("/api/templates/refresh", (_req, res) => {
-  tpl.refresh();
-  res.json({ ok: true, total: tpl.getTemplates().length });
-});
-
-// 红头会议通知生成（docx 库生成 → 写工作区）
-app.post("/api/templates/generate-notice", async (req, res) => {
-  try {
-    const { generateNotice } = await import("./notice.mjs");
-    const r = await generateNotice(req.body || {});
-    res.json({ ok: true, name: r.name });
-  } catch (e) {
-    res.status(500).json({ error: String(e?.message || e) });
-  }
-});
-
-// ---------- 文档 ↔ 知识库联动 ----------
-// docx → md 入知识库（工作区注册为 kb 根）
-app.post("/api/kb/ingest", async (req, res) => {
-  try {
-    const r = await kb.ingestDocx(req.body?.name);
-    if (!r.ok) return res.status(400).json(r);
-    res.json(r);
-  } catch (e) {
-    res.status(500).json({ ok: false, error: String(e?.message || e) });
-  }
-});
-
-// kb 文档 → docx 写工作区
-app.post("/api/kb/export-docx", async (req, res) => {
-  try {
-    const rootIdx = parseInt(req.body?.rootIdx, 10);
-    const r = await kb.exportDocx(req.body?.relPath, isNaN(rootIdx) ? null : rootIdx);
-    if (!r.ok) return res.status(400).json(r);
-    res.json(r);
-  } catch (e) {
-    res.status(500).json({ ok: false, error: String(e?.message || e) });
-  }
-});
+// ---------- 模版库（路由分组见 server/路由/模板库路由.mjs） ----------
+registerTplRoutes(app, { tpl });
 
 // ---------- 预览文件身份（D01） ----------
 // 预览相关路由统一用「工作区根 + 相对路径 + 文件版本」表达文件身份，
@@ -628,17 +623,7 @@ function setPreviewIdentityHeader(res, identity) {
   try { res.setHeader("X-OA-File-Identity", encodeURIComponent(JSON.stringify(identity))); } catch {}
 }
 
-// 在预览 HTML 中注入一条受控消息：只在同源父窗口可用，携带文件身份。
-// iframe 的 onload 只代表「页面已加载」，宿主仍需收到这条 ready/unsupported/error
-// 消息、且身份一致时才认为内容成功。
-function injectPreviewIdentityMessage(html, identity, type = "ready", detail = "") {
-  const payload = JSON.stringify({ __oawPreview: true, type, identity, message: detail ? String(detail).slice(0, 300) : "" });
-  const script = `<script>(function(){try{var d=${payload};if(window.parent&&window.parent!==window){window.parent.postMessage(d,"*");}}catch(e){}})();<\/script>`;
-  const src = String(html || "");
-  const idx = src.toLowerCase().lastIndexOf("</body>");
-  if (idx >= 0) return src.slice(0, idx) + script + src.slice(idx);
-  return src + script;
-}
+// 预览身份注入见 ./预览身份注入.mjs（纯函数；OfficeCLI 1.0.163 起需携带 CSP nonce）。
 
 // ---------- HTML 标注持久化（跟随当前工作区，支持显式 cwd） ----------
 function annotationsPath(fileName, workspace) {
@@ -856,11 +841,28 @@ app.patch("/api/map/project/:name/drafts/:id", (req, res) => {
 app.delete("/api/map/project/:name/drafts/:id", (req, res) => {
   const result = map.deleteDraft(req.params.name, req.params.id, { actor: "user", reason: "user" });
   if (!result.ok) return res.status(404).json(result);
+  // 审计事件：用户丢弃草稿（注册表既有 map_draft_discarded，此前无发射点）。
+  // 2026-11-18 补齐接线：与 agent 侧丢弃同源；schema 要求 project/draftId 均为 string。
+  appendEvent({
+    clientId: String(req.query?.client || "") || null,
+    threadId: String(req.query?.thread || "") || null,
+    type: "map_draft_discarded",
+    data: { project: String(req.params.name), draftId: String(result.id || req.params.id), reason: "user" },
+  });
   res.json(result);
 });
 
 app.post("/api/map/project/:name/drafts/cleanup", (req, res) => {
   const result = map.cleanupDrafts(req.params.name, { maxAgeMs: Number(req.body?.maxAgeMs) || undefined });
+  // TTL 清理同样逐个登记丢弃审计。
+  for (const draftId of result.removed || []) {
+    appendEvent({
+      clientId: String(req.query?.client || "") || null,
+      threadId: String(req.query?.thread || "") || null,
+      type: "map_draft_discarded",
+      data: { project: String(req.params.name), draftId: String(draftId), reason: "ttl" },
+    });
+  }
   res.json({ ok: true, ...result });
 });
 
@@ -1289,7 +1291,7 @@ function requireWorkspaceWriteForTask(capabilityPlan, workspace) {
   capabilityPlan.workspaceWrite = writeAccess;
   if (writeAccess.status === "passed") return writeAccess;
   const failure = normalizeWorkspaceWriteError(Object.assign(new Error(writeAccess.message), { code: writeAccess.details?.code || undefined }));
-  if (!["WORKSPACE_PERMISSION_DENIED", "OFFICE_DOCUMENT_LOCKED"].includes(failure.code)) failure.code = "WORKSPACE_WRITE_UNAVAILABLE";
+  if (!["WORKSPACE_PERMISSION_DENIED", "OFFICE_DOCUMENT_LOCKED", "OFFICE_TEMP_DENIED", "OFFICE_EXTERNAL_PATH_DENIED"].includes(failure.code)) failure.code = "WORKSPACE_WRITE_UNAVAILABLE";
   failure.writeAccess = writeAccess;
   throw failure;
 }
@@ -1367,6 +1369,10 @@ app.get(/^\/api\/doc\/(.+)\/raw$/, (req, res) => {
     avif: "image/avif",
     ico: "image/x-icon",
     svg: "image/svg+xml",
+    // 视频按真实类型返回（<video> 播放与 Range seek 依赖正确 MIME）
+    mp4: "video/mp4",
+    webm: "video/webm",
+    ogv: "video/ogg",
   };
   try {
     // D2：允许条件请求。此前写死 no-store 导致每次打开都全量重下
@@ -1454,6 +1460,9 @@ app.get(/^\/api\/doc\/(.+)$/, async (req, res, next) => {
     } else if (IMAGE_EXTENSIONS.has(ext)) {
       // D04：独立图片格式走专用查看器（raw 已按扩展名给正确 MIME）
       res.json({ kind: "image", name: fileName, ext, identity, url: `/api/doc/${encodeURIComponent(fileName)}/raw${cwdQuery}` });
+    } else if (VIDEO_EXTENSIONS.has(ext)) {
+      // 视频预览（2026-11-15-006）：原生 <video> 播放；/raw 的 sendFile 自带 Range（进度条分段加载）
+      res.json({ kind: "video", name: fileName, ext, identity, url: `/api/doc/${encodeURIComponent(fileName)}/raw${cwdQuery}` });
     } else if (RUNTIME_FLAGS.cadPreview && (ext === "dxf" || ext === "dwg")) {
       // CAD 预览（开关 cadPreview，默认关=DXF/DWG 落入下方 html 兜底与基线一致）：
       // 解析结果随 open 响应一次返回（实体数受 CAD_ENTITY_LIMIT 截断，truncated 标记提示）。
@@ -1643,7 +1652,7 @@ app.post(/^\/api\/doc\/(.+)\/cells$/, async (req, res) => {
   try {
     const r = await withWriteLockAsync({ workspace: getWorkspace(), targetPath: p, runId: `ui_${crypto.randomUUID()}`, kind: "office_ui" }, () => batch(p, commands));
     if (r.json?.error || (r.code != null && Number(r.code) !== 0) || r.json?.data?.results?.some((item) => item.error)) {
-      return respondWorkspaceFileError(req, res, normalizeOfficeFailure(new Error(r.stderr || r.text || r.json?.error || "Excel 单元格保存失败"), commands, r));
+      return respondWorkspaceFileError(req, res, normalizeOfficeFailure(new Error(r.stderr || r.text || r.json?.error || "Excel 单元格保存失败"), commands, r, { workspace: getWorkspace() }));
     }
     res.json({ ok: !r.json?.error, result: r.json || r.text });
   } catch (e) {
@@ -1678,7 +1687,7 @@ app.post("/api/office", async (req, res) => {
     if (Number(r.code) !== 0) {
       const officeError = new Error(r.stderr || r.text || `Office CLI 退出码 ${r.code}`);
       officeError.exitCode = r.code;
-      return respondWorkspaceFileError(req, res, normalizeOfficeFailure(officeError, normalizedArgs, r));
+      return respondWorkspaceFileError(req, res, normalizeOfficeFailure(officeError, normalizedArgs, r, { workspace }));
     }
     res.json({ ok: true, code: r.code, stdout: r.stdout, stderr: r.stderr, json: r.json, requestId: req.requestId });
   } catch (e) {
@@ -1712,7 +1721,7 @@ app.post("/api/doc/edit", async (req, res) => {
     });
     const r = await withWriteLockAsync({ workspace: getWorkspace(), targetPath: p, runId: `ui_${crypto.randomUUID()}`, kind: "office_ui" }, () => batch(p, normalized));
     if (r.json?.error || (r.code != null && Number(r.code) !== 0) || r.json?.data?.results?.some((x) => x.error)) {
-      return respondWorkspaceFileError(req, res, normalizeOfficeFailure(new Error(r.stderr || r.text || r.json?.error || "编辑失败"), normalized, r));
+      return respondWorkspaceFileError(req, res, normalizeOfficeFailure(new Error(r.stderr || r.text || r.json?.error || "编辑失败"), normalized, r, { workspace: getWorkspace() }));
     }
     res.json({ ok: true, result: r.json || r.text });
   } catch (e) {
@@ -1777,7 +1786,11 @@ app.get(/^\/api\/doc\/([^\/]+)\/outline$/, async (req, res) => {
 function agentKey(client, thread) {
   const c = String(client || "").trim();
   const t = String(thread || "").trim();
-  return t ? `${c}::${t}` : c;
+  // 2026-11-24：Agent 工具上下文里的 clientId 可能已经是复合 agentKey（client::thread）。
+  // 交互结算/模型切换再传 thread 时不能重复拼接，否则 pendingAsks/sessions 全部 miss
+  // （表现为 ask 选项点了没反应、模型切换落到另一个 runtime）。
+  if (!t || c.endsWith(`::${t}`)) return c;
+  return `${c}::${t}`;
 }
 
 const MODEL_CONFIG_APIS = new Set([
@@ -1800,21 +1813,9 @@ function validateModelConfigInput(input = {}) {
   if (!MODEL_CONFIG_APIS.has(api)) throw new Error("不支持的供应商协议");
   const models = Array.isArray(input.models) ? input.models : [];
   if (!models.length) throw new Error("至少配置一个模型");
-  const normalizedModels = models.slice(0, 100).map((item) => {
-    // 2026-11-11-003：允许斜线（Command Code 的 deepseek/...、Qwen/...），
-    // 只拒绝空白、反斜线与路径穿越；运行时会按第一个斜线切分 provider。
-    const id = normalizeModelId(item?.id);
-    if (!id) throw new Error("模型 ID 不能为空，且不能包含空格、反斜线或路径穿越");
-    const contextWindow = Number(item?.contextWindow);
-    return {
-      id,
-      name: String(item?.name || id).trim().slice(0, 160) || id,
-      ...(contextWindow > 0 ? { contextWindow: Math.floor(contextWindow) } : {}),
-      reasoning: item?.reasoning !== false,
-      input: item?.vision === true ? ["text", "image"] : ["text"],
-      enabled: item?.enabled !== false,
-    };
-  });
+  // 2026-11-29 P0：9 个常用参数统一走模型参数归一化；未编辑字段在保存时以旧条目
+  // 为基底合并（POST /api/agent/model-configs），这里只做输入校验。
+  const normalizedModels = mergeModelParamsList([], models.slice(0, 100));
   return {
     provider,
     name: String(input.name || provider).trim().slice(0, 160) || provider,
@@ -1844,8 +1845,9 @@ function publicModelConfigs() {
       name: model.name || model.id,
       contextWindow: Number(model.contextWindow || model.contextLength || 0) || null,
       reasoning: model.reasoning !== false,
-      vision: Array.isArray(model.input) && model.input.includes("image"),
       enabled: model.enabled !== false,
+      // 2026-11-29 P0：常用参数抽屉需要的字段；input 为事实源，vision 为派生兼容字段。
+      ...publicModelParams(model),
     })),
   }));
 }
@@ -1900,6 +1902,14 @@ app.post("/api/agent/model-configs", async (req, res) => {
     const config = readModelsConfig() || {};
     const providers = config.providers && typeof config.providers === "object" ? config.providers : {};
     const previous = providers[input.provider] && typeof providers[input.provider] === "object" ? providers[input.provider] : {};
+    // 2026-11-29 P0：以旧条目为基底合并，保留 cost / headers / compat / inputLimits /
+    // promptCache / samplingParamsByThinkingLevel 等未编辑字段；模型级 api/baseUrl 已存在时
+    // 不被 provider 级值覆盖（套餐模型需要逐模型协议）。
+    const mergedModels = mergeModelParamsList(previous.models, input.models).map((model) => ({
+      ...model,
+      api: model.api || input.api,
+      baseUrl: model.baseUrl || input.baseUrl,
+    }));
     writeModelsConfig({
       ...config,
       providers: {
@@ -1910,7 +1920,7 @@ app.post("/api/agent/model-configs", async (req, res) => {
           api: input.api,
           baseUrl: input.baseUrl,
           enabled: input.enabled,
-          models: input.models.map(({ id, name, contextWindow, reasoning, input: modelInput, enabled }) => ({ id, name, api: input.api, baseUrl: input.baseUrl, ...(contextWindow ? { contextWindow } : {}), reasoning, input: modelInput, enabled })),
+          models: mergedModels,
         },
       },
     });
@@ -2430,7 +2440,9 @@ app.post("/api/agent/auth/remove", async (req, res) => {
 
 // ---------- sessions ----------
 // 新会话和显式导入的旧会话都只存放在项目目录；常态运行不扫描本地 Pi 会话。
-const SESSIONS_DIR = path.join(PROJECT_DIR, ".规聚会话");
+const SESSIONS_DIR = process.env.OAW_SESSIONS_DIR
+  ? path.resolve(process.env.OAW_SESSIONS_DIR)
+  : path.join(PROJECT_DIR, ".规聚会话");
 const SESSION_READ_DIRS = [SESSIONS_DIR];
 fs.mkdirSync(SESSIONS_DIR, { recursive: true });
 const SESSION_TEXT_CACHE_LIMIT = 400;
@@ -2442,7 +2454,9 @@ const sessionIdIndex = new Map();
 const SESSION_HEADER_BYTES = 65536;
 const SESSION_HEAD_SCAN_BYTES = 512 * 1024;
 const SESSION_CACHE_LIMIT = 800;
-const SESSION_META_STORE = path.join(PROJECT_DIR, ".oaw", "sessions-meta.json");
+const SESSION_META_STORE = process.env.OAW_SESSION_META_STORE
+  ? path.resolve(process.env.OAW_SESSION_META_STORE)
+  : path.join(PROJECT_DIR, ".oaw", "sessions-meta.json");
 // 会话列表热缓存：多标签/多窗口会同时轮询 /api/sessions，单次构建要扫描全部
 // 会话头与 Run 索引（实测 0.2–3.5s）。统一缓存 5s，避免 N 个窗口把同一份
 // 列表重复计算 N 次、把事件循环拖到健康检查超时。新建/改名/删除/置顶/冻结/
@@ -2877,6 +2891,38 @@ app.patch("/api/agent/network-settings", (req, res) => {
   }
 });
 
+// 2026-12-01 设置页线框图：连接诊断（DNS → 代理 → Base URL → 首个模型）。
+app.post("/api/agent/model-diagnostics", async (req, res) => {
+  const provider = String(req.body?.provider || "").trim();
+  const config = readModelsConfig()?.providers?.[provider];
+  if (!provider || !config) return res.status(404).json({ ok: false, error: "供应商不存在", code: "MODEL_PROVIDER_NOT_FOUND" });
+  const models = Array.isArray(config.models) ? config.models : [];
+  const requested = String(req.body?.modelId || "").trim();
+  const modelId = requested || models.find((model) => model.enabled !== false)?.id || models[0]?.id || "";
+  const override = req.body?.network && typeof req.body.network === "object" ? req.body.network : null;
+  const saved = loadNetworkSettings();
+  const network = override
+    ? {
+      mode: ["direct", "system", "manual"].includes(String(override.mode || "")) ? String(override.mode) : saved.mode,
+      proxyUrl: String(override.proxyUrl || ""),
+      noProxy: String(override.noProxy || ""),
+    }
+    : saved;
+  try {
+    const result = await diagnoseModelProvider({
+      provider,
+      baseUrl: config.baseUrl || "",
+      model: modelId ? `${provider}/${modelId}` : "",
+      network,
+      probe: (model, options) => agentManager.probeModel(model, options),
+      timeoutMs: Math.max(3000, Math.min(15000, Number(req.body?.timeoutMs) || 8000)),
+    });
+    res.json(result);
+  } catch (error) {
+    res.status(500).json({ ok: false, error: error?.message || "诊断失败", code: "MODEL_DIAGNOSTICS_FAILED" });
+  }
+});
+
 // ---------- skills ----------
 // 交通规划工程师工作台：按技能用途分类
 const SKILL_CATEGORIES = [
@@ -2978,13 +3024,42 @@ app.get("/api/skills", (_req, res) => {
 // ---- 技能依赖（D1，计划 2026-11-08-001 §9）----
 // 只读预检：ready / degraded / blocked + 原因；安装只能由用户显式确认触发。
 function resolveSkillRequestContext(req) {
-  const workspace = String(req.body?.workspace || req.query?.workspace || getWorkspace());
+  // 2026-11-24-003：显式 workspace 先做 realpath/目录校验；非法值回落到当前工作区，
+  // 不让 deps 探测读到任意路径。
+  const requested = String(req.body?.workspace || req.query?.workspace || "").trim();
+  const workspace = (requested ? normalizeWorkspace(requested) : null) || getWorkspace() || "";
   const list = scanSkills(workspace);
   const key = String(req.params?.name || "").trim().toLowerCase();
   const skill = list.find((item) => item.name.toLowerCase() === key
     || (Array.isArray(item.aliases) && item.aliases.some((alias) => String(alias).toLowerCase() === key))) || null;
   return { workspace, skill };
 }
+
+// 2026-11-24-003：技能运行环境设置（Python 路径 / 镜像 / 默认隔离）。
+// 独立 skill-deps-settings.json；PATCH 保存后返回 detected，供设置页“保存并检测”。
+function detectSkillDepsPython(settings) {
+  const pythonPath = String(settings?.pythonPath || "").trim();
+  if (!pythonPath) return null;
+  try {
+    return probePythonPath(pythonPath);
+  } catch (error) {
+    return { usable: false, path: pythonPath, version: "", error: String(error?.message || error) };
+  }
+}
+
+app.get("/api/skills/deps/settings", (_req, res) => {
+  const settings = readSkillDepsSettings();
+  return res.json({ settings, detected: detectSkillDepsPython(settings) });
+});
+
+app.patch("/api/skills/deps/settings", (req, res) => {
+  try {
+    const settings = saveSkillDepsSettings(req.body || {});
+    return res.json({ ok: true, settings, detected: detectSkillDepsPython(settings) });
+  } catch (error) {
+    return res.status(400).json({ ok: false, error: String(error?.message || error), code: error?.code || "SKILL_DEPS_SETTINGS_INVALID" });
+  }
+});
 
 app.get("/api/skills/:name/deps", (req, res) => {
   const { workspace, skill } = resolveSkillRequestContext(req);
@@ -3469,10 +3544,12 @@ function sessionMetaFor(f) {
   }
   const fingerprint = `${stat.mtimeMs}:${stat.size}`;
   const cached = sessionMetaCache.get(f.fullPath);
-  if (cached?.fingerprint === fingerprint) return cached.meta;
+  // 旧版缓存对象没有 isSystemTaskSession：指纹一致也重建一次，让列表获得
+  // 系统任务会话判定（泄漏的抽取子会话从此可见并可被过滤）。
+  if (cached?.fingerprint === fingerprint && cached.meta?.isSystemTaskSession !== undefined) return cached.meta;
   // 服务重启后优先使用磁盘缓存：指纹一致则完全跳过文件解析
   const persisted = persistedSessionMeta.get(f.fullPath);
-  if (persisted?.fingerprint === fingerprint) {
+  if (persisted?.fingerprint === fingerprint && persisted.meta?.isSystemTaskSession !== undefined) {
     sessionMetaCache.set(f.fullPath, persisted);
     return persisted.meta;
   }
@@ -3506,6 +3583,10 @@ function buildSessionMeta(f, h, text, { truncated = false } = {}) {
   const isOpenPlan = isProjectSession || cwdLower.includes("open plan") || cwdLower.includes("open-plan") || cwd.includes(PROJECT_DIR) || cwd === path.dirname(PROJECT_DIR);
   let title = "";
   let hasUserMessage = false;
+  // 记忆抽取等系统任务子会话的 JSONL 也会落在 SESSIONS_DIR（Pi 决定落盘位置），
+  // 其首条 user 消息是系统任务 prompt。识别出来供列表构建跳过，避免
+  // “你是记忆抽取器…”劫持用户会话列表（2026-11-27 实测复现）。
+  let systemTaskSession = false;
   if (isOpenPlan && text) {
     let from = text.indexOf("\n");
     from = from >= 0 ? from + 1 : text.length;
@@ -3519,6 +3600,10 @@ function buildSessionMeta(f, h, text, { truncated = false } = {}) {
         const entry = JSON.parse(line);
         if (entry.type === "message" && entry.message?.role === "user") {
           const raw = messageText(entry);
+          if (String(raw || "").startsWith(EXTRACTION_PROMPT_SIGNATURE)) {
+            systemTaskSession = true;
+            continue;
+          }
           if (isSystemHintMessage(raw)) continue;
           hasUserMessage = true;
           const cleaned = cleanSessionTitle(raw);
@@ -3558,6 +3643,7 @@ function buildSessionMeta(f, h, text, { truncated = false } = {}) {
     title,
     hasUserMessage,
     foundUserMessage,
+    isSystemTaskSession: systemTaskSession,
   };
 }
 
@@ -3865,6 +3951,8 @@ app.get("/api/runs/:id/acceptance", async (req, res) => {
 // ---------- 本轮文件改动的内容差异（W3/C02，只读） ----------
 // 安全：changeId 必须能在服务端 Run 记录里解析到合法文件；不接受任意路径参数。
 const IMAGE_EXTENSIONS = new Set(["png", "jpg", "jpeg", "gif", "webp", "bmp", "svg", "avif", "ico"]);
+// 预览分派用视频扩展名（与画布素材口径一致：mp4/webm/ogv，2026-11-15-005/006 计划）
+const VIDEO_EXTENSIONS = new Set(["mp4", "webm", "ogv"]);
 
 const RUN_CHANGES_DIR = process.env.OAW_RUNS_DIR || path.join(PROJECT_DIR, ".oaw", "runs");
 
@@ -3956,8 +4044,13 @@ app.get("/api/projects", (req, res) => {
     const proposals = agentManager.memoryProposals();
     const sessions = listSessionFiles().map((file) => {
       const header = readSessionHeader(file);
-      return { cwd: header.cwd || "", projectId: header.projectId || "", id: header.id || header.sessionId || "" };
-    }).filter((item) => item.id);
+      return {
+        cwd: header.cwd || "",
+        projectId: header.projectId || "",
+        id: header.id || header.sessionId || "",
+        archived: Boolean(header.archived),
+      };
+    }).filter((item) => item.id && !item.archived);
     const projectFilters = {
       type: String(req.query.type || ""),
       status: String(req.query.status || ""),
@@ -4006,6 +4099,28 @@ app.patch("/api/projects/:id/settings", (req, res) => {
 
 app.post("/api/projects/:id/archive", (req, res) => {
   const result = projectManager.archiveProject(req.params.id, req.body?.archived !== false);
+  if (!result.ok) return res.status(404).json(result);
+  res.json(result);
+});
+
+// 删除项目只移除记录；当前/默认工作区项目禁止删除（否则 GET /api/projects 会立刻重建）。
+app.delete("/api/projects/:id", (req, res) => {
+  if (req.body?.confirm !== true) {
+    return res.status(400).json({ ok: false, error: "删除项目需要 confirm=true", code: "PROJECT_DELETE_CONFIRM_REQUIRED" });
+  }
+  const project = projectManager.getProject(req.params.id);
+  if (!project) return res.status(404).json({ ok: false, error: "项目不存在" });
+  const root = normalizeWorkspace(project.rootPath);
+  const current = normalizeWorkspace(getWorkspace());
+  const fallback = normalizeWorkspace(WORKSPACE_DIR);
+  if (root && (root === current || root === fallback)) {
+    return res.status(409).json({
+      ok: false,
+      error: "当前/默认工作区项目不能删除；请先切换工作区，或使用「归档项目」",
+      code: "PROJECT_DELETE_PROTECTED",
+    });
+  }
+  const result = projectManager.deleteProject(req.params.id);
   if (!result.ok) return res.status(404).json(result);
   res.json(result);
 });
@@ -4362,6 +4477,9 @@ app.get("/api/sessions", (req, res) => {
         // 项目内会话即使尚未发送首条消息也保留，前端才能显示“准备中/运行中”的会话，
         // 也不会因为切换页面而把用户刚创建的对话丢掉。
         if (!meta.hasUserMessage && !meta.label && !meta.isProjectSession) continue;
+        // 系统任务子会话（记忆抽取等）不进用户会话列表：它们的 JSONL 会随每次
+        // Run 结束泄漏一份到 SESSIONS_DIR，但不是用户可打开的会话。
+        if (meta.isSystemTaskSession) continue;
         if (isBootstrapSessionTitle(title)) continue;
         const id = meta.id;
         const latestRun = latestRunBySession.get(id);
@@ -4730,7 +4848,12 @@ app.get("/api/sessions/:id/goal", (req, res) => {
   const session = goalSessionForRequest(req);
   if (!session) return res.status(404).json({ ok: false, code: "SESSION_NOT_FOUND", error: "not found" });
   try {
-    res.json({ ok: true, goal: readGoal(session.key) });
+    // 2026-11-19-010 P2：把自动推进开关与轮次上限随目标一起下发（只增字段，不改语义）。
+    const current = readGoal(session.key);
+    res.json({
+      ok: true,
+      goal: current ? { ...current, autoAdvance: Boolean(RUNTIME_FLAGS.goalAutoContinue), maxRounds: RUNTIME_FLAGS.goalMaxRounds } : null,
+    });
   } catch (e) {
     res.status(500).json({ ok: false, code: "GOAL_WRITE_FAILED", error: e.message });
   }
@@ -5026,6 +5149,24 @@ app.get("/api/agent/pending", (req, res) => {
   res.json({ questions, pendingMessages });
 });
 
+// ---------- UI 自操作（2026-11-29 P0，ADR 0049） ----------
+// 不新增 SSE 事件：动作按 client + tab + thread 定向挂起，只有目标标签轮询取到。
+app.get("/api/agent/ui-actions/pending", (req, res) => {
+  res.json(takePendingUiAction({
+    client: String(req.query.client || ""),
+    tab: String(req.query.tab || ""),
+    thread: String(req.query.thread || ""),
+  }));
+});
+
+app.post("/api/agent/ui-actions/result", (req, res) => {
+  const { requestId, client, tab, ok, result, error } = req.body || {};
+  if (!requestId) return res.status(400).json({ ok: false, code: "UI_ACTION_INVALID", message: "requestId required" });
+  const settled = settleUiAction({ requestId, client, tab, ok, result, error });
+  if (!settled.ok) return res.status(settled.status || 409).json(settled);
+  res.json(settled);
+});
+
 // 回答 agent 的提问（ask_user 工具：用户回答后 agent 继续）
 app.post("/api/agent/answer", (req, res) => {
   const { client, thread, answer, values, skip } = req.body || {};
@@ -5044,7 +5185,11 @@ app.post("/api/agent/answer", (req, res) => {
   ).trim();
   if (!answerText) return res.status(400).json({ error: "client and answer required" });
   // P1-1：响应交互下沉到执行句柄（路由只做参数校验与响应封装）。
-  const result = 执行句柄.响应交互(client, answerText, { thread });
+  const result = 执行句柄.响应交互(client, answerText, {
+    thread,
+    // 2026-11-24-005：批量追问的 values 一并交给等待方（单问路径无 values，行为不变）。
+    ...(values && typeof values === "object" ? { values } : {}),
+  });
   if (!result.ok) return res.status(404).json({ error: "no pending question" });
   res.json(result);
 });
@@ -5144,23 +5289,61 @@ app.post("/api/interactions/:id/settle", (req, res) => {
   if (skip === true) {
     result = 执行句柄.跳过问答(client, { thread: record.threadId });
   } else {
-    if (!answerText && values && typeof values === "object") {
+    // 批次答案只走 values（question id 作键）→ 既有序列化；answer 优先的旧语义保持不变。
+    const fromValues = !answerText && values && typeof values === "object";
+    if (fromValues) {
       answerText = Object.entries(values)
         .map(([key, value]) => `${key}: ${Array.isArray(value) ? value.join("、") : value ?? ""}`)
         .join("\n")
         .trim();
     }
     if (!answerText) return res.status(400).json({ error: "answer or values required" });
-    result = 执行句柄.响应交互(client, answerText, { thread: record.threadId });
+    // 2026-11-24-005：执行句柄会对答案做 2000 字硬截断且静默；批量答案先按题均分主动截断并注明。
+    // 只对 values 路径生效——answer 旧路径保持原样，避免重建文本改变既有行为。
+    const batchQuestions = Array.isArray(record.payload?.questions) ? record.payload.questions : [];
+    if (fromValues && batchQuestions.length > 1) {
+      answerText = fitAnswerBudget(answerText, values, batchQuestions).text;
+    }
+    // 2026-11-24-005：批量追问的结构化答案随答案一起交给等待方——ask_user 的结算回调
+    // 会把 values 写入交互记录，回执才能算出「2/3 题已答」。单问路径不传、行为不变。
+    result = 执行句柄.响应交互(client, answerText, {
+      thread: record.threadId,
+      ...(fromValues ? { values } : {}),
+    });
   }
-  if (!result?.ok) return res.status(409).json({ error: "交互已失效或 Agent 不再等待", detail: result });
+  if (!result?.ok) {
+    // 409 = Agent 不再等待：90s 按假设超时 / 已在别处结算 / sidecar 重启丢内存态。
+    // 记录必须就地收敛（与超时定时器同语义：有假设 settled/assumed，confirm 无假设 expired），
+    // 否则 GET /api/interactions 对账会反复把死卡推回前端，用户重复提交只会反复撞 409
+    // （2026-11-23 桌面端反馈：「补充信息没提交，还继续污染显示」）。
+    const outcome = expireInteraction(record.interactionId, { assumption: String(record.assumption || "") });
+    try {
+      const assumed = outcome?.interaction?.settledReason === "assumed";
+      appendEvent({
+        clientId: record.clientId,
+        threadId: record.threadId,
+        runId: record.runId || null,
+        type: assumed ? "interaction_settled" : "interaction_expired",
+        data: {
+          interactionId: record.interactionId,
+          reason: assumed ? "assumed" : "expired",
+          assumption: assumed ? String(outcome?.interaction?.assumption || "") : "",
+        },
+      });
+    } catch {}
+    return res.status(409).json({ error: "交互已失效或 Agent 不再等待", detail: result, interaction: outcome?.interaction || null });
+  }
+  // 2026-11-24-005：批量追问的 values 已在活链路首次结算点（resolvePendingAsk → done）
+  // 落库；此处 settleInteraction 会命中幂等并返回旧快照，因此改用回读的最新记录，
+  // 让前端与审计拿到含 values 的最终状态。单问路径无 values，行为不变。
   const settled = settleInteraction(record.interactionId, {
     reason: skip === true ? "skipped" : "answered",
     answer: answerText || null,
     values: values && typeof values === "object" ? values : null,
     assumption: String(assumption || ""),
   });
-  res.json({ ok: true, interaction: settled.interaction });
+  const latest = getInteraction(record.interactionId) || settled.interaction;
+  res.json({ ok: true, interaction: latest });
 });
 app.post("/api/interactions/:id/assume", (req, res) => {
   const outcome = assumeInteraction(req.params.id, req.body?.assumption || "");
@@ -5209,13 +5392,21 @@ app.patch("/api/agent/approval-mode", (req, res) => {
 });
 
 // 提交工具审批决定：allow（允许一次）/ always（总是允许）/ deny（拒绝）
+// 2026-11-23-002 v2：结算返回三态，失效与重复提交必须让前端可区分——
+//   409 APPROVAL_LOST    磁盘有 pending 但本进程不持有 Promise（无法确认送达）
+//   404 APPROVAL_NOT_FOUND 该审批不存在
+//   200 + via=local       真正唤醒了 agent
+//   200 + via=idempotent  早已结算，终态未被改写
 app.post("/api/agent/approval", (req, res) => {
   const { id, decision } = req.body || {};
   if (!id || !["allow", "always", "deny"].includes(String(decision || ""))) {
     return res.status(400).json({ error: "id and decision (allow/always/deny) required" });
   }
   const result = resolveToolApproval(id, decision);
-  if (!result.ok) return res.status(404).json(result);
+  if (!result.ok) {
+    const status = result.code === "APPROVAL_LOST" ? 409 : 404;
+    return res.status(status).json(result);
+  }
   res.json(result);
 });
 
@@ -5224,7 +5415,7 @@ app.post("/api/agent/prompt", async (req, res) => {
   // 首字延迟分项（方案 §3.5）：服务端收到请求的时刻。runId 要到 beginRun 才有，
   // 因此先在请求作用域内取时间戳，admission 就绪后再连同 runId 一起登记。
   const serverReceivedAt = Date.now();
-  const { client, thread, text, intentText, images, attachments, references, effort, model: requestedModel, task: taskInput, latency: clientLatency } = req.body || {};
+  const { client, thread, text, intentText, images, attachments, references, effort, model: requestedModel, task: taskInput, latency: clientLatency, tab: clientTab } = req.body || {};
   const hasImages = Array.isArray(images) && images.some((img) => img?.data);
   const hasAttachments = Array.isArray(attachments) && attachments.some((att) => att?.data);
   if (!client || (!String(text || "").trim() && !hasImages && !hasAttachments)) {
@@ -5266,6 +5457,9 @@ app.post("/api/agent/prompt", async (req, res) => {
       const diagnostic = recordAgentDiagnostic(req, { client, thread, error: e });
       return res.status(500).json({ error: diagnostic.message, requestId: req.requestId, retryable: diagnostic.retryable });
     }
+  // 2026-11-29 P0：记录本轮来源标签页；UI 自操作的 pending 队列按 client+tab+thread
+  // 定向投递，旧客户端不带 tab 时工具返回 UI_TARGET_TAB_MISSING，不广播到其他标签。
+  if (entry) entry.tabId = String(clientTab || "").trim() || null;
   emitChannel(entry, "run_admitting", { requestId: req.requestId, startedAt: admissionStartedAt });
   const runWorkspace = entry.workspace || requestedWorkspace;
   const project = projectManager.getProjectForWorkspace(runWorkspace) || initialProject;
@@ -5418,7 +5612,7 @@ app.post("/api/agent/prompt", async (req, res) => {
       res.status(409).json({ error: e.message, code: e.code, preflight, capabilityPlan, requestId: req.requestId });
       return;
     }
-    if (["WORKSPACE_PERMISSION_DENIED", "WORKSPACE_WRITE_UNAVAILABLE", "OFFICE_DOCUMENT_LOCKED"].includes(e?.code)) {
+    if (["WORKSPACE_PERMISSION_DENIED", "WORKSPACE_WRITE_UNAVAILABLE", "OFFICE_DOCUMENT_LOCKED", "OFFICE_TEMP_DENIED", "OFFICE_EXTERNAL_PATH_DENIED"].includes(e?.code)) {
       emitChannel(entry, "agent_error", { message: e.message, code: e.code, writeAccess: e.writeAccess || null });
       res.status(workspaceWriteHttpStatus(e)).json({ error: e.message, code: e.code, writeAccess: e.writeAccess || null, requestId: req.requestId });
       return;
@@ -5450,8 +5644,9 @@ app.post("/api/agent/prompt", async (req, res) => {
     // 出错也检测产物（agent 可能已部分写入文件）；清单走内容哈希口径，
     // 只碰了 mtime、内容没变的文件不算变更。
     if (run) await waitForFlush(run?.before || [], runWorkspace);
+    // 2026-11-11-010：validatableRunArtifacts 跳过 deleted 与画布内部文件（误报修复）。
     const changed = run
-      ? listRunArtifacts(run, runWorkspace).map((item) => item.path)
+      ? validatableRunArtifacts(run, runWorkspace)
       : await waitForFlush(run?.before || [], runWorkspace);
     const validations = validateArtifacts(changed, runWorkspace);
     const stagedValidations = run ? validateStagedArtifacts(run.id) : [];
@@ -5516,15 +5711,16 @@ async function ensureContinuationAgent(run) {
   return { key, entry: await agentManager.getOrCreate(key, { threadId: run.threadId, cwd: run.cwd || getWorkspace() }) };
 }
 
-async function executeContinuation({ key, entry, run, task, references, workflow }) {
+async function executeContinuation({ key, entry, run, task, references, workflow, promptText = "" }) {
   const before = snapshotWorkspace(entry.workspace || run.cwd || getWorkspace());
   try {
-    await agentManager.promptWithContext(key, continuationPrompt(task, task.recoveryAction), [], undefined, references, { runId: run.id, task, workflow });
+    // 2026-11-19-010 P2：目标推进轮用 goalRoundPrompt 预置提示词；恢复路径仍用 continuationPrompt。
+    await agentManager.promptWithContext(key, promptText || continuationPrompt(task, task.recoveryAction), [], undefined, references, { runId: run.id, task, workflow });
     if (entry?.lastFinalText) recordRunEvent(run.id, "assistant_final", { text: entry.lastFinalText });
     const continuationWorkspace = entry.workspace || run.cwd || getWorkspace();
     await waitForFlush(before, continuationWorkspace);
-    // 内容哈希口径：只碰了 mtime 的文件不算变更
-    const changed = listRunArtifacts(run, continuationWorkspace).map((item) => item.path);
+    // 内容哈希口径：只碰了 mtime 的文件不算变更；validatableRunArtifacts 再跳过 deleted 与画布内部文件
+    const changed = validatableRunArtifacts(run, continuationWorkspace);
     const validations = validateArtifacts(changed, continuationWorkspace);
     const stagedValidations = validateStagedArtifacts(run.id);
     const allValidations = [...validations, ...stagedValidations];
@@ -5654,6 +5850,210 @@ async function handleContinuation(req, res, action) {
 app.post("/api/runs/:id/resume", (req, res) => handleContinuation(req, res, "resume"));
 app.post("/api/runs/:id/retry", (req, res) => handleContinuation(req, res, "retry"));
 
+/**
+ * 目标推进轮（2026-11-19-010 P2 路径 B）。
+ *
+ * 上一轮 completed 但目标未达成 → **新开 Run**，不复用恢复通道：
+ * completed 不在 CONTINUABLE_RUN_STATUSES 内（见 startContinuation 首行断言），
+ * 强行复用会抛错或写成"继续自 Run X"的错误语义（对抗审查 M1/R2）。
+ */
+async function startGoalRound(goal, lastRun) {
+  if (!goal || !lastRun) throw new Error("目标推进缺少目标或上一轮 Run");
+  const goalText = String(goal.text || "").trim();
+  if (!goalText) throw new Error("目标文本为空，无法自动推进");
+  const { key, entry } = await ensureContinuationAgent(lastRun);
+  const workspace = entry.workspace || lastRun.cwd || getWorkspace();
+  const oldTask = lastRun.task || {};
+  const references = resolveReferences(oldTask.references || lastRun.references || [], goalText, workspace);
+  const workflowId = oldTask.workflowId || null;
+  const skills = scanSkills(workspace);
+  const workflow = workflowId ? getWorkflow(workflowId, skills) : null;
+  const capabilityPlan = planTaskCapabilities({ text: goalText, task: { ...oldTask, mode: oldTask.mode, workflowId }, references });
+  requireWorkspaceWriteForTask(capabilityPlan, workspace);
+  if (capabilityPlan.routing.officecli === "preferred") {
+    capabilityPlan.officecli = await checkOfficecli();
+    if (!capabilityPlan.officecli.available) {
+      const error = new Error(`Office CLI 预检失败：${capabilityPlan.officecli.message}`);
+      error.code = "OFFICE_PREFLIGHT_FAILED";
+      throw error;
+    }
+  } else if (capabilityPlan.routing.officecli === "lazy") {
+    capabilityPlan.officecli = { available: null, deferred: true, message: "生成类任务：原生直写优先，Office CLI 预检延后" };
+    void checkOfficecli().then((info) => { capabilityPlan.officecli = info; }).catch(() => {});
+  }
+  const round = Number(goal.turns) || 0;
+  const maxTurns = effectiveMaxTurns(goal, RUNTIME_FLAGS.goalMaxRounds);
+  const task = createTaskEnvelope({
+    ...oldTask,
+    id: undefined,
+    goal: goalText,
+    text: goalText,
+    threadId: lastRun.threadId,
+    references,
+    workflowId,
+    capabilityPlan,
+    recoveryOf: null,
+    recoveryAction: null,
+    constraints: [...(oldTask.constraints || []), `目标自动推进第 ${round + 1} 轮`, `goal:${goal.goalId}`],
+  });
+  const project = projectManager.getProjectForWorkspace(workspace);
+  const run = beginRun({
+    clientId: lastRun.clientId,
+    threadId: lastRun.threadId,
+    sessionId: entry.session?.sessionId || lastRun.sessionId,
+    cwd: workspace,
+    task,
+    references,
+    workflow,
+    projectId: project?.id || lastRun.projectId || null,
+    capabilityPlan,
+    runtimeSnapshot: agentManager.runtimeSnapshot(key, {
+      profile: task.agentProfile,
+      taskMode: task.mode,
+      capabilityPlanVersion: capabilityPlan?.version || null,
+    }),
+  });
+  recordRunEvent(run.id, "goal_round_started", {
+    goalId: goal.goalId,
+    sessionId: goal.sessionId,
+    round: round + 1,
+    maxTurns,
+    sourceRunId: lastRun.id,
+  });
+  noteRoundAttempt(goal.goalId);
+  // 记录"上一轮"的进展签名，供下一 tick 判断新的一轮有没有推进目标。
+  noteRoundProgress(goal.goalId, lastRun);
+  void executeContinuation({
+    key,
+    entry,
+    run,
+    task,
+    references,
+    workflow,
+    promptText: goalRoundPrompt(goal, lastRun, { round, maxTurns }),
+  });
+  return run;
+}
+
+const GOAL_ROUND_TICK_MS = 15_000;
+const GOAL_ROUND_NOTICE_THROTTLE_MS = 5 * 60_000;
+const PROCESS_STARTED_AT = Date.now();
+const goalRoundNoticeAt = new Map();
+let goalRoundRunning = false;
+
+function goalRoundNoticeAllowed(goalId, reason) {
+  const key = `${goalId}:${reason}`;
+  const now = Date.now();
+  const last = goalRoundNoticeAt.get(key) || 0;
+  if (now - last < GOAL_ROUND_NOTICE_THROTTLE_MS) return false;
+  goalRoundNoticeAt.set(key, now);
+  return true;
+}
+
+function emitGoalRoundEvent(type, goal, payload = {}) {
+  try {
+    appendEvent({
+      type,
+      data: {
+        goalId: goal?.goalId || null,
+        sessionId: goal?.sessionId || null,
+        status: goal?.status || null,
+        turns: Number(goal?.turns) || 0,
+        ...payload,
+      },
+    });
+  } catch { /* 事件失败不影响推进 */ }
+}
+
+/**
+ * 空闲推进 tick（2026-11-19-010 P2）。
+ *
+ * 全部输入都来自既有轻量接口：goal 文件（goal.mjs）、run 索引（listRunSummaries 带 sessionId）、
+ * 会话忙闲（agentManager.listSessionStates）、待审批/待答（listPendingApprovals / pendingAsk）。
+ * **不构造完整 Run 列表**——index.mjs 曾因 50 条完整视图同步 1976ms 拖垮健康检查（审查 M2）。
+ */
+async function tickGoalRounds() {
+  if (goalRoundRunning) return;
+  if (!RUNTIME_FLAGS.goalAutoContinue) return;
+  goalRoundRunning = true;
+  try {
+    const goals = listGoals().filter((goal) => goal && goal.status === "active");
+    if (!goals.length) return;
+    const states = agentManager.listSessionStates();
+    const stateByKey = new Map(states.map((item) => [String(item.key || ""), item]));
+    const approvals = listPendingApprovals();
+    for (const goal of goals) {
+      const sessionId = String(goal.sessionId || "");
+      const lastSummary = listRunSummaries({ limit: 1, sessionId })[0] || null;
+      const lastRun = lastSummary ? getRun(lastSummary.id) : null;
+      const agentKeyOfRun = lastRun ? agentKey(lastRun.clientId, lastRun.threadId) : "";
+      const live = agentKeyOfRun ? stateByKey.get(agentKeyOfRun) : null;
+      const sessionBusy = Boolean(
+        live && (live.busy || live.compacting || (live.queuedCount || 0) > 0 || (live.chainDepth || 0) > 0),
+      );
+      const approvalsForSession = approvals.filter((item) => (
+        String(item.sessionId || "") === sessionId
+        || (lastRun && String(item.threadId || "") === String(lastRun.threadId || ""))
+      )).length;
+      const pendingAsks = lastRun && agentManager.pendingAsk(lastRun.clientId) ? 1 : 0;
+      const decision = decideGoalRound({
+        goal,
+        lastRun,
+        sessionBusy,
+        pendingApprovals: approvalsForSession,
+        pendingAsks,
+        enabled: Boolean(RUNTIME_FLAGS.goalAutoContinue),
+        globalMaxTurns: RUNTIME_FLAGS.goalMaxRounds,
+        processStartedAt: PROCESS_STARTED_AT,
+      });
+      if (decision.action === "none") {
+        // 只在"卡在等人/等审批"这类需要用户知情的跳过上发一次，冷却类不刷事件。
+        if (["awaiting_approval", "awaiting_user"].includes(decision.reason) && goalRoundNoticeAllowed(goal.goalId, decision.reason)) {
+          emitGoalRoundEvent("goal_round_skipped", goal, { reason: decision.reason, round: decision.round });
+        }
+        continue;
+      }
+      if (decision.action === "block") {
+        const status = decision.reason === "max_turns" ? "max_turns"
+          : decision.reason === "budget_limited" ? "budget_limited" : "blocked";
+        markGoalStatus(goal.sessionId, status, {}, { threadId: lastRun?.threadId || goal.sessionId });
+        emitGoalRoundEvent("goal_auto_blocked", goal, { reason: decision.reason, round: decision.round });
+        console.log(`[goal] 目标自动推进已停止（${decision.reason}）：${goal.goalId}`);
+        continue;
+      }
+      try {
+        const run = decision.action === "resume"
+          ? await startContinuation(lastRun, "resume")
+          : await startGoalRound(goal, lastRun);
+        if (decision.action === "resume") {
+          recordRunEvent(run.id, "goal_round_started", {
+            goalId: goal.goalId,
+            sessionId: goal.sessionId,
+            round: decision.round + 1,
+            action: "resume",
+            sourceRunId: lastRun.id,
+          });
+          noteRoundAttempt(goal.goalId);
+          noteRoundProgress(goal.goalId, lastRun);
+        }
+        console.log(`[goal] 目标自动推进已启动（${decision.action}，第 ${decision.round + 1} 轮）：${goal.goalId}`);
+      } catch (error) {
+        const failures = noteRoundFailure(goal.goalId);
+        const message = String(error?.message || error).slice(0, 200);
+        emitGoalRoundEvent("goal_round_skipped", goal, { reason: "start_failed", round: decision.round, failures, error: message });
+        console.warn(`[goal] 目标自动推进启动失败（第 ${failures} 次）：${message}`);
+      }
+    }
+  } catch (error) {
+    console.warn(`[goal] 自动推进巡检失败：${String(error?.message || error).slice(0, 160)}`);
+  } finally {
+    goalRoundRunning = false;
+  }
+}
+
+const goalRoundTimer = setInterval(() => { void tickGoalRounds(); }, GOAL_ROUND_TICK_MS);
+goalRoundTimer.unref?.();
+
 app.post("/api/agent/new", async (req, res) => {
   const { client, thread, cwd, projectId, label, agentId } = req.body || {};
   if (!client || !thread) return res.status(400).json({ error: "client and thread required" });
@@ -5724,6 +6124,12 @@ app.post("/api/agent/stream/close", (req, res) => {
 });
 
 // SSE stream per client
+// 首连回放窗口（2026-11-30 P3 参数化）：默认值与基线完全一致（300/4000），
+// 仅在需要更长回放窗口时通过环境变量调整；前端 resync 快照 hydrate 依赖
+// stream_resync.snapshotHint 兜底，窗口大小不再是"丢内容"的决定因素。
+const REPLAY_WINDOW = Math.max(50, Number.parseInt(process.env.OAW_REPLAY_WINDOW || "300", 10) || 300);
+const REPLAY_RUN_WINDOW = Math.max(500, Number.parseInt(process.env.OAW_REPLAY_RUN_WINDOW || "4000", 10) || 4000);
+
 app.get("/api/agent/stream", async (req, res) => {
   const client = String(req.query.client || "");
   const thread = String(req.query.thread || "");
@@ -5946,20 +6352,25 @@ try {
   if (historyTruncated) {
     // 明确告知：游标与当前历史窗口已不连续。前端据此触发 Run 对账，
     // 用服务端 Run 终态和最终文本重建，而不是依赖已被淘汰的事件。
+    // snapshotHint（2026-11-30 P3）：附带会话定位信息，前端可从持久 JSONL
+    // 重建消息基线（普通问答不再只依赖 Run 对账）。
     write(`data: ${JSON.stringify({
       type: "stream_resync",
       at: new Date().toISOString(),
-      data: { client, thread, streamId: channelStreamId, cursor: lastId, earliest: earliestId, latest: latestId },
+      data: {
+        client, thread, streamId: channelStreamId, cursor: lastId, earliest: earliestId, latest: latestId,
+        snapshotHint: { client, thread, sessionId: entry.session?.sessionId || null },
+      },
     })}\n\n`);
   }
-  // 首次连接（无游标）只回放最近 300 条：聊天正文由会话 JSONL 恢复，
+  // 首次连接（无游标）只回放最近 REPLAY_WINDOW 条：聊天正文由会话 JSONL 恢复，
   // 全量回放（可达数千条 token/thinking 事件）会明显拖慢刷新。
   let replayHistory;
-  if (lastId === 0 && entry.channel.history.length > 300) {
-    replayHistory = entry.channel.history.slice(-300);
+  if (lastId === 0 && entry.channel.history.length > REPLAY_WINDOW) {
+    replayHistory = entry.channel.history.slice(-REPLAY_WINDOW);
     // OAW_REPLAY_RECOVER：首连时若通道里存在尚未终结的 Run（最近的建档事件之后
     // 没有 run_finished），从该 Run 建档起整段回放，让刷新后的客户端能重建当前
-    // Run 的完整流式内容；无活跃 Run 维持 300 条现状（flag 关 = 基线不变）。
+    // Run 的完整流式内容；无活跃 Run 维持窗口现状（flag 关 = 基线不变）。
     if (RUNTIME_FLAGS.replayRecover) {
       const history = entry.channel.history;
       let runStartIdx = -1;
@@ -5969,8 +6380,8 @@ try {
         if (historyType === "run_admitted" || historyType === "run_admitting") { runStartIdx = i; break; }
       }
       if (runStartIdx >= 0) {
-        // 硬上限 4000 条：极端超长 Run 只回放最近 4000 条，防止拖慢首屏。
-        replayHistory = history.slice(Math.max(runStartIdx, history.length - 4000));
+        // 硬上限 REPLAY_RUN_WINDOW 条：极端超长 Run 只回放最近该条数，防止拖慢首屏。
+        replayHistory = history.slice(Math.max(runStartIdx, history.length - REPLAY_RUN_WINDOW));
       }
     }
   } else {
@@ -5992,6 +6403,7 @@ try {
         earliest: firstReplayId,
         latest: latestId,
         skipped: entry.channel.history.length - replayHistory.length,
+        snapshotHint: { client, thread, sessionId: entry.session?.sessionId || null },
       },
     })}\n\n`);
   }
@@ -6040,10 +6452,20 @@ function loadSettingsDefault() {
 // ---------- 记忆系统 API（Proma WorkspaceMemory 风格） ----------
 import { EventEmitter } from "node:events";
 const memoryEmitter = new EventEmitter();
-let memoryWatcher = null;
+const memoryWatchers = new Map(); // dir -> fs.FSWatcher（按工作区隔离，避免两窗口互相抢监听）
 
-function getMemoryDir() { return path.join(getWorkspace(), "memory"); }
-function getAgentsMd() { return path.join(getWorkspace(), "AGENTS.md"); }
+/**
+ * 解析记忆 API 的 workspace 参数。
+ * 显式传了 workspace 但目录不存在/不可访问 → 返回 null，调用方必须 400；
+ * 不允许静默回退到当前工作区（否则面板可能把 A 项目的记忆写进 B 项目）。
+ */
+function memoryRoot(workspace) {
+  const raw = String(workspace || "").trim();
+  if (!raw) return getWorkspace();
+  return normalizeWorkspace(raw);
+}
+function getMemoryDir(root = getWorkspace()) { return path.join(root, "memory"); }
+function getAgentsMd(root = getWorkspace()) { return path.join(root, "AGENTS.md"); }
 
 function ensureMemoryDir() {
   const dir = getMemoryDir();
@@ -6051,9 +6473,9 @@ function ensureMemoryDir() {
   return dir;
 }
 
-function listMemoryFiles() {
-  const dir = getMemoryDir();
-  const agentsMd = getAgentsMd();
+function listMemoryFiles(root = getWorkspace()) {
+  const dir = getMemoryDir(root);
+  const agentsMd = getAgentsMd(root);
   const files = [];
   if (fs.existsSync(agentsMd)) {
     const st = fs.statSync(agentsMd);
@@ -6083,49 +6505,111 @@ function listMemoryFiles() {
   });
 }
 
-function resolveMemoryPath(rel) {
-  const raw = String(rel || "").replace(/\\/g, "/").trim();
-  if (!raw || path.isAbsolute(raw) || raw.split("/").includes("..")) return null;
-  if (raw === "AGENTS.md") return getAgentsMd();
-  const base = path.resolve(getMemoryDir());
-  const target = path.resolve(base, raw);
-  return target === base || !target.startsWith(base + path.sep) ? null : target;
+function realPathLoose(target) {
+  try { return fs.realpathSync(target); }
+  catch {
+    try { return path.join(fs.realpathSync(path.dirname(target)), path.basename(target)); }
+    catch { return path.resolve(target); }
+  }
 }
 
-function startMemoryWatcher() {
-  if (memoryWatcher) return;
-  const dir = getMemoryDir();
+function resolveMemoryPath(rel, root = getWorkspace()) {
+  const raw = String(rel || "").replace(/\\/g, "/").trim();
+  if (!raw || path.isAbsolute(raw) || raw.split("/").includes("..")) return null;
+  const realRoot = realPathLoose(root);
+  if (raw === "AGENTS.md") {
+    const agents = getAgentsMd(root);
+    return isInside(realRoot, realPathLoose(agents)) ? agents : null;
+  }
+  const base = path.resolve(getMemoryDir(root));
+  const target = path.resolve(base, raw);
+  if (target === base || !target.startsWith(base + path.sep)) return null;
+  // 解析符号链接后再确认仍在 memory/ 内，避免 memory/link.md → 工作区外被读写。
+  const realBase = realPathLoose(base);
+  const realTarget = realPathLoose(target);
+  return isInside(realBase, realTarget) ? target : null;
+}
+
+function startMemoryWatcher(root = getWorkspace()) {
+  const dir = getMemoryDir(root);
+  if (memoryWatchers.has(dir)) return;
   if (!fs.existsSync(dir)) return;
   try {
-    memoryWatcher = fs.watch(dir, { recursive: false }, (eventType, filename) => {
+    const watcher = fs.watch(dir, { recursive: false }, (eventType, filename) => {
       if (!filename) return;
       const filePath = path.join(dir, filename);
       let content = null;
       try { content = fs.readFileSync(filePath, "utf8").slice(0, 2000); } catch {}
-      memoryEmitter.emit("change", { file: filename, event: eventType, preview: content, time: Date.now() });
+      memoryEmitter.emit("change", { file: filename, event: eventType, preview: content, time: Date.now(), workspace: root });
     });
-    memoryWatcher.on("error", (err) => {
+    watcher.on("error", (err) => {
       if (err.code === "EMFILE") {
-        try { memoryWatcher.close(); } catch {}
-        memoryWatcher = null;
+        try { watcher.close(); } catch {}
+        memoryWatchers.delete(dir);
       }
     });
-  } catch (err) {
-    memoryWatcher = null;
-  }
+    memoryWatchers.set(dir, watcher);
+  } catch {}
 }
 
-app.get("/api/memory", (_req, res) => {
+app.get("/api/memory", (req, res) => {
   try {
-    const files = listMemoryFiles();
-    res.json({ files, memoryDir: getMemoryDir() });
+    const root = memoryRoot(req.query?.workspace);
+    if (!root) return res.status(400).json({ error: "workspace invalid", code: "MEMORY_WORKSPACE_INVALID" });
+    const files = listMemoryFiles(root);
+    res.json({ files, memoryDir: getMemoryDir(root), workspace: root });
+  } catch (e) { res.status(500).json({ error: e.message, code: e.code || null, detail: e.detail || null }); }
+});
+
+app.get("/api/memory/health", (req, res) => {
+  try {
+    const root = memoryRoot(req.query?.workspace);
+    if (!root) return res.status(400).json({ error: "workspace invalid", code: "MEMORY_WORKSPACE_INVALID" });
+    res.json(memoryHealth(root));
+  } catch (e) { res.status(500).json({ error: e.message, code: e.code || null, detail: e.detail || null }); }
+});
+
+app.post("/api/memory/entries/verify", (req, res) => {
+  try {
+    const root = memoryRoot(req.body?.workspace);
+    if (!root) return res.status(400).json({ error: "workspace invalid", code: "MEMORY_WORKSPACE_INVALID" });
+    sendMemoryResult(res, verifyMemoryEntry({
+      workspace: root,
+      id: req.body?.id,
+      content: req.body?.content,
+      file: req.body?.file,
+    }));
+  } catch (e) { res.status(500).json({ error: e.message, code: e.code || null, detail: e.detail || null }); }
+});
+
+app.post("/api/memory/entries/revoke", (req, res) => {
+  try {
+    const root = memoryRoot(req.body?.workspace);
+    if (!root) return res.status(400).json({ error: "workspace invalid", code: "MEMORY_WORKSPACE_INVALID" });
+    sendMemoryResult(res, revokeMemoryEntry({
+      workspace: root,
+      id: req.body?.id,
+      content: req.body?.content,
+      file: req.body?.file,
+      reason: req.body?.reason,
+    }));
+  } catch (e) { res.status(500).json({ error: e.message, code: e.code || null, detail: e.detail || null }); }
+});
+
+app.post("/api/memory/migrate-layout", (req, res) => {
+  try {
+    const root = memoryRoot(req.body?.workspace);
+    if (!root) return res.status(400).json({ error: "workspace invalid", code: "MEMORY_WORKSPACE_INVALID" });
+    sendMemoryResult(res, migrateMemoryLayout(root));
   } catch (e) { res.status(500).json({ error: e.message, code: e.code || null, detail: e.detail || null }); }
 });
 
 app.get("/api/memory/stream", (req, res) => {
   if (enforceStreamQuota(res, "/api/memory/stream")) return;
+  const root = memoryRoot(req.query?.workspace);
+  if (!root) return res.status(400).json({ error: "workspace invalid", code: "MEMORY_WORKSPACE_INVALID" });
   res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache", Connection: "keep-alive" });
-  startMemoryWatcher();
+  startMemoryWatcher(root);
   let closed = false;
   let streamId = null;
   const cleanup = () => {
@@ -6155,13 +6639,15 @@ app.get("/api/memory/stream", (req, res) => {
   res.on("error", cleanup);
 });
 
-function workspaceInitHandler(_req, res) {
+function workspaceInitHandler(req, res) {
   try {
-    const result = initializeWorkspace(getWorkspace(), { create: false });
+    const root = memoryRoot(req.body?.workspace);
+    if (!root) return res.status(400).json({ error: "workspace invalid", code: "MEMORY_WORKSPACE_INVALID" });
+    const result = initializeWorkspace(root, { create: false });
     if (!result.ok) return res.status(400).json(result);
     appendEvent({ type: "workspace_initialized", data: { workspace: result.workspace, version: result.version, created: result.created, upgraded: result.upgraded || [], skipped: result.skipped } });
-    startMemoryWatcher();
-    res.json({ ...result, files: listMemoryFiles() });
+    startMemoryWatcher(result.workspace);
+    res.json({ ...result, files: listMemoryFiles(result.workspace) });
   } catch (e) { res.status(500).json({ error: e.message, code: e.code || null, detail: e.detail || null }); }
 }
 
@@ -6216,21 +6702,41 @@ app.post("/api/memory/proposals/:id/merge", (req, res) => {
 });
 
 app.get(/^\/api\/memory\/([^/]+)$/, (req, res) => {
-  const fp = resolveMemoryPath(req.params[0]);
+  const root = memoryRoot(req.query?.workspace);
+  if (!root) return res.status(400).json({ error: "workspace invalid", code: "MEMORY_WORKSPACE_INVALID" });
+  const fp = resolveMemoryPath(req.params[0], root);
   if (!fp || !fs.existsSync(fp)) return res.status(404).json({ error: "not found" });
-  try { res.json({ content: fs.readFileSync(fp, "utf8"), path: req.params[0] }); }
+  try { res.json({ content: fs.readFileSync(fp, "utf8"), path: req.params[0], workspace: root }); }
   catch (e) { res.status(500).json({ error: e.message }); }
 });
 
 app.post(/^\/api\/memory\/([^/]+)$/, (req, res) => {
-  const fp = resolveMemoryPath(req.params[0]);
+  const root = memoryRoot(req.body?.workspace);
+  if (!root) return res.status(400).json({ error: "workspace invalid", code: "MEMORY_WORKSPACE_INVALID" });
+  const fp = resolveMemoryPath(req.params[0], root);
   if (!fp) return res.status(400).json({ error: "invalid path" });
+  let lock = null;
   try {
     ensureDirectory(path.dirname(fp));
+    // 2026-11-23：面板保存也走写锁，避免与批准/复核并发时互相覆盖。
+    lock = acquireWriteLock({
+      workspace: root,
+      targetPath: fp,
+      runId: `memory_panel_${crypto.randomUUID()}`,
+      threadId: String(req.body?.thread || "") || null,
+      kind: "memory_approval",
+    });
     atomicWriteFile(fp, req.body?.content || "", "utf8");
-    appendEvent({ clientId: String(req.body?.client || "") || null, threadId: String(req.body?.thread || "") || null, type: "memory_file_edited", data: { workspace: getWorkspace(), path: req.params[0], source: "memory-panel" } });
-    res.json({ ok: true });
-  } catch (e) { res.status(500).json({ error: e.message, code: e.code || null, detail: e.detail || null }); }
+    appendEvent({ clientId: String(req.body?.client || "") || null, threadId: String(req.body?.thread || "") || null, type: "memory_file_edited", data: { workspace: root, path: req.params[0], source: "memory-panel" } });
+    res.json({ ok: true, workspace: root });
+  } catch (e) {
+    if (e?.code === "WRITE_CONFLICT" || e?.name === "WriteConflictError") {
+      return res.status(409).json({ ok: false, code: "MEMORY_WRITE_CONFLICT", retryable: true, error: "文件正在被其他任务写入，请稍后重试" });
+    }
+    res.status(500).json({ error: e.message, code: e.code || null, detail: e.detail || null });
+  } finally {
+    if (lock) { try { releaseWriteLock(lock); } catch {} }
+  }
 });
 
 // ---------- 地图项目（MapLibre 可视化） ----------
@@ -6450,6 +6956,240 @@ function canvasEvent(type, data) {
   }
 }
 
+// ---------- 图表工作台（计划 2026-11-19-001，flag OAW_CHART_WORKBENCH，ADR 0041） ----------
+// 数据以工作区 charts/<slug>/ 为事实来源；本段只做路由、校验与错误映射，
+// 文件读写/校验/限额/SSR 导出全部在 server/图表工作台.mjs。事件与画布同款广播。
+function chartFeature(res) {
+  return res.status(404).json({ ok: false, error: "not found" });
+}
+
+function chartError(res, error) {
+  const code = String(error?.code || "");
+  const message = String(error?.message || error || "图表工作台操作失败");
+  if (code === "CHART_NOT_FOUND") return res.status(404).json({ ok: false, error: message, code });
+  if (code === "CHART_CONFLICT_DATA_FORM") return res.status(409).json({ ok: false, error: message, code });
+  if (["CHART_PATH_OUT", "CHART_INVALID", "CHART_LIMIT", "CHART_EXPORT_UNSUPPORTED"].includes(code)) {
+    return res.status(400).json({ ok: false, error: message, code });
+  }
+  if (code === "DATA_INTEGRITY_FAILED") return res.status(422).json({ ok: false, error: message, code });
+  return res.status(500).json({ ok: false, error: message, code });
+}
+
+function chartWorkspaceFrom(req) {
+  return normalizeWorkspace(String(req.body?.workspace || req.query?.workspace || "")) || getWorkspace();
+}
+
+function chartEvent(type, data) {
+  try {
+    appendEvent({ type, data });
+  } catch {
+    // 事件失败不影响已成功的文件写入；页面可手动刷新兜底。
+  }
+}
+
+async function chartsModule() {
+  return import("./图表工作台.mjs");
+}
+
+app.get("/api/charts/workbenches", async (req, res) => {
+  if (!RUNTIME_FLAGS.chartWorkbench) return chartFeature(res);
+  try {
+    const charts = await chartsModule();
+    res.json({ ok: true, ...charts.listWorkbenches(chartWorkspaceFrom(req)) });
+  } catch (e) { chartError(res, e); }
+});
+
+app.post("/api/charts/workbenches", async (req, res) => {
+  if (!RUNTIME_FLAGS.chartWorkbench) return chartFeature(res);
+  try {
+    const charts = await chartsModule();
+    const ws = chartWorkspaceFrom(req);
+    const created = await charts.createWorkbench(ws, { slug: req.body?.slug, title: req.body?.title, actor: "ui" });
+    if (created.created) chartEvent("chart_created", { slug: created.slug, title: created.title, workspace: ws, actor: "ui", runId: "" });
+    res.json({ ok: true, ...created });
+  } catch (e) { chartError(res, e); }
+});
+
+// 字面量路由必须注册在 /api/charts/:slug 之前
+app.get("/api/charts/:slug/summary", async (req, res) => {
+  if (!RUNTIME_FLAGS.chartWorkbench) return chartFeature(res);
+  try {
+    const charts = await chartsModule();
+    const ws = chartWorkspaceFrom(req);
+    const chartList = charts.readChart(ws, req.params.slug);
+    const datasets = charts.readDataset(ws, req.params.slug);
+    const boards = charts.readBoardFile(ws, req.params.slug);
+    res.json({ ok: true, slug: req.params.slug, charts: chartList.charts, datasets: datasets.datasets, boards: boards.boards });
+  } catch (e) { chartError(res, e); }
+});
+
+app.post("/api/charts/:slug/chart", async (req, res) => {
+  if (!RUNTIME_FLAGS.chartWorkbench) return chartFeature(res);
+  try {
+    const charts = await chartsModule();
+    const ws = chartWorkspaceFrom(req);
+    const created = await charts.createWorkbench(ws, { slug: req.params.slug, title: req.params.slug, actor: "ui" });
+    const result = await charts.writeChart(ws, req.params.slug, {
+      id: req.body?.id, title: req.body?.title, option: req.body?.option, data: req.body?.data, note: req.body?.note, actor: "ui",
+    });
+    if (created.created) chartEvent("chart_created", { slug: req.params.slug, title: req.params.slug, workspace: ws, actor: "ui", runId: "" });
+    chartEvent("chart_changed", { slug: req.params.slug, chartId: result.chart.id, action: result.created ? "create" : "update", revision: result.revision, actor: "ui", workspace: ws, runId: "" });
+    res.json({ ok: true, ...result });
+  } catch (e) { chartError(res, e); }
+});
+
+app.put("/api/charts/:slug/chart/:chartId", async (req, res) => {
+  if (!RUNTIME_FLAGS.chartWorkbench) return chartFeature(res);
+  try {
+    const charts = await chartsModule();
+    const ws = chartWorkspaceFrom(req);
+    const patch = {};
+    if (req.body?.title !== undefined) patch.title = req.body.title;
+    if (req.body?.option !== undefined) patch.option = req.body.option;
+    if (req.body?.data !== undefined) patch.data = req.body.data;
+    if (req.body?.note !== undefined) patch.note = req.body.note;
+    let result;
+    if (patch.option !== undefined) {
+      result = await charts.writeChart(ws, req.params.slug, { id: req.params.chartId, ...patch, actor: "ui" });
+    } else if (patch.data !== undefined) {
+      result = await charts.setChartData(ws, req.params.slug, req.params.chartId, { data: patch.data, actor: "ui" });
+    } else {
+      return res.status(400).json({ ok: false, error: "需要 option 或 data 之一", code: "CHART_INVALID" });
+    }
+    chartEvent("chart_changed", { slug: req.params.slug, chartId: result.id || result.chart?.id, action: patch.option !== undefined ? "update" : "set_data", revision: result.revision, actor: "ui", workspace: ws, runId: "" });
+    res.json({ ok: true, ...result });
+  } catch (e) { chartError(res, e); }
+});
+
+app.get("/api/charts/:slug/chart/:chartId", async (req, res) => {
+  if (!RUNTIME_FLAGS.chartWorkbench) return chartFeature(res);
+  try {
+    const charts = await chartsModule();
+    res.json({ ok: true, ...charts.readChart(chartWorkspaceFrom(req), req.params.slug, req.params.chartId) });
+  } catch (e) { chartError(res, e); }
+});
+
+app.delete("/api/charts/:slug/chart/:chartId", async (req, res) => {
+  if (!RUNTIME_FLAGS.chartWorkbench) return chartFeature(res);
+  if (req.body?.confirmed !== true && req.query?.confirmed !== "true") {
+    return res.status(409).json({ ok: false, error: "删除图表需要 confirmed:true", code: "CHART_CONFIRM_REQUIRED" });
+  }
+  try {
+    const charts = await chartsModule();
+    const ws = chartWorkspaceFrom(req);
+    const result = await charts.deleteChart(ws, req.params.slug, req.params.chartId, { actor: "ui" });
+    chartEvent("chart_changed", { slug: req.params.slug, chartId: result.id, action: "delete", revision: result.revision, actor: "ui", workspace: ws, runId: "" });
+    res.json({ ok: true, ...result });
+  } catch (e) { chartError(res, e); }
+});
+
+app.post("/api/charts/:slug/chart/:chartId/export", async (req, res) => {
+  if (!RUNTIME_FLAGS.chartWorkbench) return chartFeature(res);
+  try {
+    const charts = await chartsModule();
+    const ws = chartWorkspaceFrom(req);
+    const result = await charts.exportChart(ws, req.params.slug, req.params.chartId, {
+      format: req.body?.format || "svg", outputName: req.body?.outputName,
+      width: req.body?.width, height: req.body?.height, actor: "ui",
+    });
+    chartEvent("chart_exported", { slug: req.params.slug, format: result.format, files: result.files, workspace: ws, actor: "ui", runId: "" });
+    res.json({ ok: true, ...result });
+  } catch (e) { chartError(res, e); }
+});
+
+app.get("/api/charts/:slug/dataset/:datasetId", async (req, res) => {
+  if (!RUNTIME_FLAGS.chartWorkbench) return chartFeature(res);
+  try {
+    const charts = await chartsModule();
+    res.json({ ok: true, ...charts.readDataset(chartWorkspaceFrom(req), req.params.slug, req.params.datasetId) });
+  } catch (e) { chartError(res, e); }
+});
+
+app.post("/api/charts/:slug/dataset", async (req, res) => {
+  if (!RUNTIME_FLAGS.chartWorkbench) return chartFeature(res);
+  try {
+    const charts = await chartsModule();
+    const ws = chartWorkspaceFrom(req);
+    const created = await charts.createWorkbench(ws, { slug: req.params.slug, title: req.params.slug, actor: "ui" });
+    let result;
+    if (req.body?.csvPath) {
+      result = await charts.importCsvAsDataset(ws, req.params.slug, {
+        csvPath: req.body.csvPath, title: req.body?.title, id: req.body?.id,
+        expectRows: req.body?.expectRows, note: req.body?.note, actor: "ui",
+      });
+    } else {
+      result = await charts.writeDataset(ws, req.params.slug, {
+        id: req.body?.id, title: req.body?.title, fields: req.body?.fields, rows: req.body?.rows, note: req.body?.note, actor: "ui",
+      });
+    }
+    if (created.created) chartEvent("chart_created", { slug: req.params.slug, title: req.params.slug, workspace: ws, actor: "ui", runId: "" });
+    chartEvent("chart_changed", { slug: req.params.slug, datasetId: result.dataset.id, action: "dataset_write", revision: result.revision, actor: "ui", workspace: ws, runId: "" });
+    res.json({ ok: true, ...result });
+  } catch (e) { chartError(res, e); }
+});
+
+app.delete("/api/charts/:slug/dataset/:datasetId", async (req, res) => {
+  if (!RUNTIME_FLAGS.chartWorkbench) return chartFeature(res);
+  if (req.body?.confirmed !== true && req.query?.confirmed !== "true") {
+    return res.status(409).json({ ok: false, error: "删除数据表需要 confirmed:true", code: "CHART_CONFIRM_REQUIRED" });
+  }
+  try {
+    const charts = await chartsModule();
+    const ws = chartWorkspaceFrom(req);
+    const result = await charts.deleteDataset(ws, req.params.slug, req.params.datasetId, { actor: "ui" });
+    chartEvent("chart_changed", { slug: req.params.slug, datasetId: result.id, action: "dataset_delete", revision: result.revision, actor: "ui", workspace: ws, runId: "" });
+    res.json({ ok: true, ...result });
+  } catch (e) { chartError(res, e); }
+});
+
+app.get("/api/charts/:slug/board/:boardId", async (req, res) => {
+  if (!RUNTIME_FLAGS.chartWorkbench) return chartFeature(res);
+  try {
+    const charts = await chartsModule();
+    res.json({ ok: true, ...charts.boardView(chartWorkspaceFrom(req), req.params.slug, req.params.boardId) });
+  } catch (e) { chartError(res, e); }
+});
+
+app.post("/api/charts/:slug/board", async (req, res) => {
+  if (!RUNTIME_FLAGS.chartWorkbench) return chartFeature(res);
+  try {
+    const charts = await chartsModule();
+    const ws = chartWorkspaceFrom(req);
+    const result = await charts.writeBoard(ws, req.params.slug, {
+      id: req.body?.id, title: req.body?.title, layout: req.body?.layout, theme: req.body?.theme, actor: "ui",
+    });
+    chartEvent("chart_changed", { slug: req.params.slug, boardId: result.board.id, action: "board_write", revision: result.revision, actor: "ui", workspace: ws, runId: "" });
+    res.json({ ok: true, ...result });
+  } catch (e) { chartError(res, e); }
+});
+
+app.delete("/api/charts/:slug/board/:boardId", async (req, res) => {
+  if (!RUNTIME_FLAGS.chartWorkbench) return chartFeature(res);
+  if (req.body?.confirmed !== true && req.query?.confirmed !== "true") {
+    return res.status(409).json({ ok: false, error: "删除展板需要 confirmed:true", code: "CHART_CONFIRM_REQUIRED" });
+  }
+  try {
+    const charts = await chartsModule();
+    const ws = chartWorkspaceFrom(req);
+    const result = await charts.deleteBoard(ws, req.params.slug, req.params.boardId, { actor: "ui" });
+    chartEvent("chart_changed", { slug: req.params.slug, boardId: result.id, action: "board_delete", revision: result.revision, actor: "ui", workspace: ws, runId: "" });
+    res.json({ ok: true, ...result });
+  } catch (e) { chartError(res, e); }
+});
+
+app.post("/api/charts/:slug/board/:boardId/export", async (req, res) => {
+  if (!RUNTIME_FLAGS.chartWorkbench) return chartFeature(res);
+  try {
+    const charts = await chartsModule();
+    const ws = chartWorkspaceFrom(req);
+    const result = await charts.exportBoard(ws, req.params.slug, req.params.boardId, {
+      format: req.body?.format || "html", outputName: req.body?.outputName, actor: "ui",
+    });
+    chartEvent("chart_exported", { slug: req.params.slug, format: result.format, files: result.files, workspace: ws, actor: "ui", runId: "" });
+    res.json({ ok: true, ...result });
+  } catch (e) { chartError(res, e); }
+});
+
 app.get("/api/canvas/list", async (req, res) => {
   if (!RUNTIME_FLAGS.creativeCanvas) return canvasFeature(res);
   try {
@@ -6508,11 +7248,36 @@ app.post("/api/canvas/:slug/save-as-template", async (req, res) => {
   } catch (e) { canvasError(res, e); }
 });
 
-app.get("/api/canvas/exports/:jobId", (req, res) => {
+app.get("/api/canvas/exports/:jobId", async (req, res) => {
   if (!RUNTIME_FLAGS.creativeCanvas) return canvasFeature(res);
-  const job = canvasExportJobs.get(String(req.params.jobId || ""));
-  if (!job) return res.status(404).json({ ok: false, error: "导出任务不存在或服务已重启" });
-  res.json({ ok: true, ...job });
+  const jobId = String(req.params.jobId || "");
+  const live = canvasExportJobs.get(jobId);
+  if (live) return res.json({ ok: true, ...live });
+  // 2026-11-16：任务号只在内存里，服务重启（含健康检查误重启）后前端轮询必然 404，
+  // 界面把「其实已经导出成功」显示成「导不出来」。这里回落到画布目录下的 .jobs.json
+  // ——落盘任务是权威记录，能跨重启把已完成/失败的真实结果交回前端。
+  try {
+    const cvs = await import("./创作画布.mjs");
+    const persisted = cvs.listExportJobs(canvasWorkspaceFrom(req), null, { jobId })
+      .find((item) => String(item.jobId || "") === jobId);
+    if (persisted) {
+      return res.json({
+        ok: true,
+        id: persisted.jobId,
+        jobId: persisted.jobId,
+        slug: persisted.slug,
+        format: persisted.format,
+        status: persisted.status,
+        files: Array.isArray(persisted.files) ? persisted.files : [],
+        error: (persisted.errors || []).join("；"),
+        warnings: persisted.warnings || [],
+        createdAt: persisted.createdAt,
+        finishedAt: persisted.finishedAt,
+        recoveredAfterRestart: true,
+      });
+    }
+  } catch { /* 回落失败按未找到处理，不改变原有语义 */ }
+  res.status(404).json({ ok: false, error: "导出任务不存在（服务已重启且未在画布记录中找到该任务）" });
 });
 
 app.post("/api/canvas", async (req, res) => {
@@ -6556,8 +7321,11 @@ const CANVAS_ASSET_MIME = new Map(Object.entries({
   avif: "image/avif", svg: "image/svg+xml", ico: "image/x-icon",
   woff2: "font/woff2", woff: "font/woff", ttf: "font/ttf", otf: "font/otf",
   css: "text/css; charset=utf-8", js: "text/javascript; charset=utf-8",
-  json: "application/json; charset=utf-8", mp4: "video/mp4", webm: "video/webm",
+  json: "application/json; charset=utf-8", mp4: "video/mp4", webm: "video/webm", ogv: "video/ogg",
 }));
+
+/** 视频素材走 Range 分段响应（`<video>` seek 依赖），其余扩展名保持 200 流式。 */
+const CANVAS_VIDEO_MIME = new Set(["video/mp4", "video/webm", "video/ogg"]);
 
 app.get("/api/canvas/:slug/asset", async (req, res) => {
   if (!RUNTIME_FLAGS.creativeCanvas) return canvasFeature(res);
@@ -6581,11 +7349,33 @@ app.get("/api/canvas/:slug/asset", async (req, res) => {
     if (!fs.existsSync(target) || !fs.statSync(target).isFile()) {
       return res.status(404).json({ ok: false, error: "素材不存在", code: "CANVAS_NOT_FOUND" });
     }
+    const { resolveCanvasAssetRange } = await import("./创作画布.mjs");
     res.setHeader("Content-Type", mime);
     res.setHeader("Cache-Control", "no-store");
     res.setHeader("X-Content-Type-Options", "nosniff");
-    // SVG/字体等按受控资源返回：禁止外链与脚本，避免素材成为 XSS 入口。
-    res.setHeader("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:");
+    // SVG/字体等按受控资源返回：禁止外链与脚本，避免素材成为 XSS 入口；视频素材放行 media-src。
+    const csp = CANVAS_VIDEO_MIME.has(mime)
+      ? "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; media-src 'self'"
+      : "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:";
+    res.setHeader("Content-Security-Policy", csp);
+    const stat = fs.statSync(target);
+    // `<video>` 的 seek/拖进度条依赖 Range：视频 MIME 按区间响应（206/416），其余扩展名保持 200 流式。
+    const range = CANVAS_VIDEO_MIME.has(mime) ? resolveCanvasAssetRange(req.headers.range, stat.size) : { status: 200 };
+    if (range.status === 206) {
+      res.status(206);
+      res.setHeader("Accept-Ranges", "bytes");
+      res.setHeader("Content-Range", `bytes ${range.start}-${range.end}/${stat.size}`);
+      res.setHeader("Content-Length", String(range.end - range.start + 1));
+      fs.createReadStream(target, { start: range.start, end: range.end }).pipe(res);
+      return;
+    }
+    if (range.status === 416) {
+      res.status(416);
+      res.setHeader("Content-Range", `bytes */${stat.size}`);
+      return res.end();
+    }
+    res.setHeader("Accept-Ranges", CANVAS_VIDEO_MIME.has(mime) ? "bytes" : "none");
+    res.setHeader("Content-Length", String(stat.size));
     fs.createReadStream(target).pipe(res);
   } catch (e) { canvasError(res, e); }
 });
@@ -7153,38 +7943,9 @@ app.get("/api/map/road-structure", (req, res) => {
 });
 
 // 柬埔寨暹粒 OD 演示数据（来源路径可通过 CAMBODIA_OD_FILE 覆盖）
-app.get("/api/demo/cambodia-od", (req, res) => {
-  const payload = cambodiaOD.getCambodiaOD({ minFlow: req.query.minFlow });
-  if (payload.error) return res.status(404).json(payload);
-  res.json(payload);
-});
-
-// 不依赖 Agent 的地图演示入口，供工具栏按钮和验收流程直接调用。
-app.get("/api/map/demo-analysis", (req, res) => {
-  const analysis = ["heatmap", "od", "isochrone"].includes(req.query.analysis) ? req.query.analysis : "heatmap";
-  const payload = createDemoAnalysis({ analysis, region: String(req.query.region || "义乌市"), project: String(req.query.project || "zhejiang-map"), count: Number(req.query.count || 36) });
-  res.json(payload);
-});
-
-// ---------- M3 新昌公交分析 ----------
-import * as m3 from "./m3-xinchang.mjs";
-
-app.get("/api/m3/bus-routes", (_req, res) => {
-  try { res.json(m3.getBusRoutes()); } catch (e) { res.status(500).json({ error: e.message }); }
-});
-
-app.get("/api/m3/station-heatmap", (_req, res) => {
-  try { res.json(m3.getStationHeatmap()); } catch (e) { res.status(500).json({ error: e.message }); }
-});
-
-app.get("/api/m3/od-lines", (_req, res) => {
-  try { res.json(m3.getBusODLines()); } catch (e) { res.status(500).json({ error: e.message }); }
-});
-
-app.get("/api/m3/network-stats", (_req, res) => {
-  try { res.json(m3.getBusNetworkStats()); } catch (e) { res.status(500).json({ error: e.message }); }
-});
-
+// 注意：/api/demo/cambodia-od、/api/map/demo-analysis、/api/m3/* 的统一入口在文件前部
+// （map-analysis 适配层），此处不再重复注册；重复注册会被 Express 首个处理器遮蔽，
+// 形成死代码，由 scripts/路由唯一性与注册顺序测试.mjs 守护。
 // ---------- static ----------
 const dist = CLIENT_DIST;
 // 未知 API 必须返回 JSON 404，避免前端把 index.html 当作接口响应解析。
@@ -7314,30 +8075,6 @@ app.post("/api/system/pick-files", async (req, res) => {
 
 app.use("/api", (_req, res) => res.status(404).json({ error: "api endpoint not found" }));
 if (fs.existsSync(path.join(dist, "index.html"))) {
-
-// ---------- M3 公交数据分析 API ----------
-
-// 公交线路数据
-app.get("/api/bus/routes", (req, res) => {
-  res.json(map.getBusRoutes());
-});
-
-// 公交站点数据
-app.get("/api/bus/stops", (req, res) => {
-  res.json(map.getBusStops());
-});
-
-// 公交 OD 数据
-app.get("/api/bus/od", (req, res) => {
-  const period = req.query.period || "all";
-  res.json(map.getBusOD(period));
-});
-
-// 公交线网统计
-app.get("/api/bus/stats", (req, res) => {
-  res.json(map.getBusStats());
-});
-
   app.use(express.static(dist, {
     setHeaders: (res, filePath) => {
       // index.html 负责引用当前构建的资源；不缓存它，避免前端继续运行旧的
@@ -7443,29 +8180,6 @@ function emitChannel(entry, type, data) {
 
 
 
-// ---------- M3 公交数据分析 API ----------
-
-// 公交线路数据
-app.get("/api/bus/routes", (req, res) => {
-  res.json(map.getBusRoutes());
-});
-
-// 公交站点数据
-app.get("/api/bus/stops", (req, res) => {
-  res.json(map.getBusStops());
-});
-
-// 公交 OD 数据
-app.get("/api/bus/od", (req, res) => {
-  const period = req.query.period || "all";
-  res.json(map.getBusOD(period));
-});
-
-// 公交线网统计
-app.get("/api/bus/stats", (req, res) => {
-  res.json(map.getBusStats());
-});
-
 if (!API_TOKEN && !["127.0.0.1", "localhost", "::1"].includes(String(HOST))) {
   console.warn("[security] HOST is not loopback and OAW_API_TOKEN is not set; API requests are unauthenticated.");
 }
@@ -7569,34 +8283,48 @@ httpServer = app.listen(PORT, HOST, () => {
   console.log(`Open Plan（规聚）running at http://${HOST}:${PORT}`);
   console.log(`workspace: ${WORKSPACE_DIR}`);
   if (API_TOKEN) console.log("API authentication enabled (use /?token=<OAW_API_TOKEN> for the browser UI).");
-  // 预热共享 ModelRuntime（模型目录/凭据/供应商缓存为全局单例）：
-  // 让第一个会话的冷启动成本在服务启动时先行承担，用户首条消息不再等待目录加载。
-  void agentManager.modelRuntime().catch((error) => {
-    console.warn(`[prewarm] ModelRuntime 预热失败（将在会话创建时重试）：${String(error?.message || error).slice(0, 300)}`);
-  });
-  // R1：恢复必须在监听成功之后执行。端口被占的重复实例会在 listen 失败后退出，
-  // 不能让它改写磁盘上的活跃 Run；同时把这段 IO 从启动关键路径移到可用之后。
-  // OAW_DISABLE_RECOVERY=1：仅测试/验证实例使用——测试实例不应改写任何 Run 的恢复状态。
-  if (process.env.OAW_DISABLE_RECOVERY === "1") {
-    console.warn("[runs] 已按 OAW_DISABLE_RECOVERY=1 跳过中断 Run 恢复。");
-  } else {
-    try {
-      const recoveredRunIds = recoverActiveRuns();
-      if (recoveredRunIds.length) console.warn(`[runs] 已将 ${recoveredRunIds.length} 个中断前活动 Run 标记为 recovering，等待用户继续。`);
-    } catch (error) {
-      console.warn(`[runs] 恢复中断 Run 失败：${String(error?.message || error).slice(0, 200)}`);
-    }
-  }
   // 本实例开始提供服务后才写心跳：只有真正在跑的实例才应被视为 Run 的存活 owner，
   // 一次性脚本/测试进程即使创建过 Run 也不应阻止后续恢复。
   startOwnerHeartbeat();
-  // 后台任务不自动重跑：把上个进程遗留的 running 标为 interrupted，任务中心如实展示。
-  try {
-    const interrupted = markInterruptedJobs();
-    if (interrupted) console.warn(`[jobs] 已将 ${interrupted} 个遗留后台任务标记为 interrupted（不会自动重跑）。`);
-  } catch (error) {
-    console.warn(`[jobs] 恢复后台任务状态失败：${String(error?.message || error).slice(0, 200)}`);
-  }
+
+  // 启动关键路径（2026-12-04 启动性能）：listen 回调只做「能立刻响应 /api/status」的事。
+  // 桌面壳/服务入口用 /api/status 判断就绪后才创建主窗口，而 Run 恢复要读数十 MB JSON、
+  // jobs 扫描要读上千个元数据文件，同步执行会把窗口、启动页和首屏静态资源一起拖慢。
+  // 因此延迟到首屏之后再做：恢复语义不变（仍在 listen 成功之后），只是晚 1.5s 生效。
+  const deferredLaunch = setTimeout(() => {
+    // R1：恢复必须在监听成功之后执行。端口被占的重复实例会在 listen 失败后退出，
+    // 不能让它改写磁盘上的活跃 Run。
+    // OAW_DISABLE_RECOVERY=1：仅测试/验证实例使用——测试实例不应改写任何 Run 的恢复状态。
+    if (process.env.OAW_DISABLE_RECOVERY === "1") {
+      console.warn("[runs] 已按 OAW_DISABLE_RECOVERY=1 跳过中断 Run 恢复。");
+    } else {
+      try {
+        const recoveredRunIds = recoverActiveRuns();
+        if (recoveredRunIds.length) console.warn(`[runs] 已将 ${recoveredRunIds.length} 个中断前活动 Run 标记为 recovering，等待用户继续。`);
+      } catch (error) {
+        console.warn(`[runs] 恢复中断 Run 失败：${String(error?.message || error).slice(0, 200)}`);
+      }
+    }
+    // 后台任务不自动重跑：异步扫描，让出事件循环，避免首屏请求被长时间阻塞。
+    void markInterruptedJobsAsync()
+      .then((interrupted) => {
+        if (interrupted) console.warn(`[jobs] 已将 ${interrupted} 个遗留后台任务标记为 interrupted（不会自动重跑）。`);
+      })
+      .catch((error) => {
+        console.warn(`[jobs] 恢复后台任务状态失败：${String(error?.message || error).slice(0, 200)}`);
+      });
+  }, 1500);
+  deferredLaunch.unref?.();
+
+  // 预热共享 ModelRuntime（模型目录/凭据/供应商缓存为全局单例）：
+  // 让第一个会话的冷启动成本在服务启动时先行承担。放到首屏之后，避免与 SPA 抢 CPU/IO；
+  // 用户若在此之前发消息，ensureRuntime 会 await 同一个 memoized Promise，不会重复创建。
+  const prewarmTimer = setTimeout(() => {
+    void agentManager.modelRuntime().catch((error) => {
+      console.warn(`[prewarm] ModelRuntime 预热失败（将在会话创建时重试）：${String(error?.message || error).slice(0, 300)}`);
+    });
+  }, 2500);
+  prewarmTimer.unref?.();
 });
 // SSE 连接由 15 秒 heartbeat 保活；关闭 Node 默认的请求/Socket 空闲超时，
 // 避免长文档任务超过默认时限后断流，而 Agent 实际仍在继续执行。
@@ -7688,21 +8416,36 @@ httpServer.on("error", (error) => {
 // 运行时被替换、插话接管等）。不回收的话会话列表会永远显示「执行中」，
 // 在会话之间切换时看起来就是"状态对不上"（用户反馈的会话间混乱）。
 const RUN_STALL_MS = Math.max(60000, Number.parseInt(process.env.OAW_RUN_STALL_MS || "180000", 10) || 180000);
-function reapStalledRuns() {
+let reaperRunning = false;
+async function reapStalledRuns() {
+  // 防重入：上一轮还没扫完就跳过本次，避免多轮叠加把事件循环越压越满。
+  if (reaperRunning) return;
+  reaperRunning = true;
+  try {
+    await reapStalledRunsOnce();
+  } finally {
+    reaperRunning = false;
+  }
+}
+
+async function reapStalledRunsOnce() {
   let candidates = [];
   try {
-    candidates = listRuns({ limit: 50, includeEvents: "latest" }).filter((item) => ["running", "queued", "recovering"].includes(item.status));
+    // 2026-11-16-008 B：只读运行索引（状态 + 最后事件时间），不再为 50 条 Run 构造
+    // 完整视图（实测同步 1976ms / 30 秒一次，会把 /api/status 拖到超时被误重启）。
+    // olderThanMs 让「刚写过」的文件在 stat 阶段就被筛掉；扫描本身按批让出事件循环。
+    candidates = await listRunStallCandidates({ limit: 200, olderThanMs: RUN_STALL_MS });
   } catch (error) {
-    console.warn(`[runs] 静默 Run 回收：读取 Run 列表失败 ${String(error?.message || error).slice(0, 160)}`);
+    console.warn(`[runs] 静默 Run 回收：读取运行索引失败 ${String(error?.message || error).slice(0, 160)}`);
     return;
   }
-  for (const item of candidates) {
+  for (const candidate of candidates) {
     try {
-      const run = getRun(item.id);
-      if (!run) continue;
-      const events = Array.isArray(run.events) ? run.events : [];
-      const lastAt = Date.parse(events[events.length - 1]?.at || run.startedAt || "") || 0;
+      const lastAt = Date.parse(candidate.lastEventAt || candidate.updatedAt || candidate.startedAt || "") || 0;
       if (!lastAt || Date.now() - lastAt < RUN_STALL_MS) continue;
+      // 只有确实停滞的候选才加载完整 Run（通常 0~2 条）。
+      const run = getRun(candidate.id);
+      if (!run) continue;
       const entry = agentManager.resolveLiveEntry(agentKey(run.clientId, run.threadId), { runId: run.id });
       const runtime = entry ? agentManager.runtimeSnapshot(agentKey(run.clientId, run.threadId)) : null;
       const runtimeBusy = Boolean(entry?.busy) || ["running", "queued", "compacting"].includes(String(runtime?.status || ""));
@@ -7741,34 +8484,11 @@ function reapStalledRuns() {
     }
   }
 }
-const runReaperTimer = setInterval(reapStalledRuns, 30000);
+const runReaperTimer = setInterval(() => { void reapStalledRuns(); }, 30000);
 runReaperTimer.unref?.();
 // 启动后先跑一次：进程重启留下的 recovering/running 会在几分钟内被收尾，
 // 不必等满一个周期，用户打开界面时看到的会话状态就是准的。
-setTimeout(reapStalledRuns, 5000).unref?.();
+setTimeout(() => { void reapStalledRuns(); }, 5000).unref?.();
 
 process.on("SIGINT", () => { void shutdownService("SIGINT", 0); });
 process.on("SIGTERM", () => { void shutdownService("SIGTERM", 0); });
-
-// ---------- M3 公交数据分析 API ----------
-
-// 公交线路数据
-app.get("/api/bus/routes", (req, res) => {
-  res.json(map.getBusRoutes());
-});
-
-// 公交站点数据
-app.get("/api/bus/stops", (req, res) => {
-  res.json(map.getBusStops());
-});
-
-// 公交 OD 数据
-app.get("/api/bus/od", (req, res) => {
-  const period = req.query.period || "all";
-  res.json(map.getBusOD(period));
-});
-
-// 公交线网统计
-app.get("/api/bus/stats", (req, res) => {
-  res.json(map.getBusStats());
-});

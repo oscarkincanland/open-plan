@@ -29,10 +29,12 @@ import crypto from "node:crypto";
 import { isInside } from "./workspace.mjs";
 import { appendJsonLine, atomicWriteFile, atomicWriteJson, ensureDirectory, readJsonFile } from "./持久化工具.mjs";
 import { acquireWriteLockWithRetry, releaseWriteLock, withWriteLock } from "./写入协调.mjs";
+import { appendApiToken } from "./导出鉴权.mjs";
 import {
   CANVAS_CAPTURE_LIMIT,
   CANVAS_EXPORT_FORMATS,
   buildCanvasExportUrl,
+  buildCanvasHtml,
   buildCanvasPptx,
   buildExportFileName,
   normalizeColor,
@@ -56,6 +58,9 @@ export const CANVAS_LIMITS = Object.freeze({
   exportMaxBoards: 50, // 单次导出板数（§5.8）
   titleChars: 200,
 });
+
+/** 新板自动落位的纵向间距（与原 maxBottom + 120 口径一致）。 */
+const BOARD_GAP_Y = 120;
 
 /** 导出格式白名单（与服务端导出模块同源）。 */
 export const CANVAS_FORMATS = CANVAS_EXPORT_FORMATS;
@@ -87,7 +92,7 @@ const VERSION_MERGE_UI_MS = 2 * 1000;
 const SLUG_PATTERN = /^[\p{L}\p{N}][\p{L}\p{N}_-]{0,63}$/u;
 const ELEMENT_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
 const BOARD_FILE_PATTERN = /^[A-Za-z0-9_-]{1,64}\.board\.json$/;
-const ELEMENT_TYPES = new Set(["text", "rect", "line", "image", "svg"]);
+const ELEMENT_TYPES = new Set(["text", "rect", "line", "image", "svg", "video"]);
 const TEXT_ALIGNS = new Set(["left", "center", "right"]);
 const VALIGNS = new Set(["top", "middle", "bottom"]);
 const IMAGE_FITS = new Set(["cover", "contain", "fill"]);
@@ -162,8 +167,13 @@ function assertSlug(slug) {
   return value;
 }
 
-/** 由标题推导 slug（无法推导时返回空串，由调用方报错）。 */
-function slugifyTitle(title) {
+/**
+ * 由标题推导 slug（无法推导时返回空串，由调用方报错）。
+ *
+ * 这是画布 slug 的**唯一**推导规则：`canvas_write`/`chart_write` 等 agent 工具必须
+ * 复用本函数，不得另写一份（否则同一标题会推出两个不同 slug，生成两张幽灵画布）。
+ */
+export function slugifyTitle(title) {
   const cleaned = String(title || "")
     // 全角/半角括号、书名号与常见标点都不能进入 slug，统一折叠成连字符。
     .replace(/[\s.\\/:*?"<>|()（）【】\[\]{}｛｝、，,。;；!！?？'“”‘’]+/g, "-")
@@ -318,6 +328,60 @@ function normalizeBoardEntry(raw, boardPath) {
   return entry;
 }
 
+/** 两块板的矩形是否相交（贴边不算重叠）。 */
+function rectsOverlap(a, b) {
+  return a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+}
+
+/**
+ * 新板落位：尊重调用方给的坐标，但只要与已有板重叠就下移到最下方板底 + BOARD_GAP_Y。
+ *
+ * 这是「多板叠加」的唯一兜底点。历史上 agent 的 add_board 用 `{x:0,y:0}` 当缺省 layout，
+ * 导致每块新板都压在首板上（真实产物见 office-workspace/designs/od-linkage-test）。
+ * 兜底放在服务端而不是各入口：UI/agent/模板导入都写同一份 canvas.json，规则必须一份。
+ *
+ * 2026-11-21-001（对抗审查 M5）：下移后会**复检**。因为落位结果还要过
+ * `normalizeBoardEntry` 的 `clampNumber(y, -100000, 100000)`，已有板 `y=100000`（合法上限）
+ * 时 `bottom + 120` 会被钳回 100000 而重新重叠。复检不通过就继续下推，推到上限仍冲突则报错，
+ * 不静默产出一块叠上去的板。
+ *
+ * @param {{x:number,y:number,w:number,h:number}[]} existing 已有板条目
+ * @returns {{x:number,y:number,moved:boolean}}
+ */
+function placeWithoutOverlap(existing, wanted) {
+  const limit = 100000; // 必须与 normalizeBoardEntry 的钳制上限一致
+  const list = (Array.isArray(existing) ? existing : [])
+    .map((item) => (item && Number.isFinite(Number(item.x))
+      ? { x: Number(item.x), y: Number(item.y), w: Number(item.w) || 0, h: Number(item.h) || 0 }
+      : null))
+    .filter(Boolean);
+  const bottomOf = (fallback) => list.reduce((acc, item) => Math.max(acc, item.y + item.h), fallback);
+  // 调用方没给 y（NaN）＝「放在最下方」，这是 UI 新建画板与 add_board 缺省路径的统一口径。
+  const givenY = Number(wanted?.y);
+  const rect = {
+    x: Math.round(clampNumber(wanted?.x, -limit, limit, 0)),
+    y: Math.round(clampNumber(Number.isFinite(givenY) ? givenY : bottomOf(0) + BOARD_GAP_Y, -limit, limit, 0)),
+    w: Math.round(clampNumber(wanted?.w, CANVAS_LIMITS.boardMin, CANVAS_LIMITS.boardMax, 1280)),
+    h: Math.round(clampNumber(wanted?.h, CANVAS_LIMITS.boardMin, CANVAS_LIMITS.boardMax, 720)),
+  };
+  const hits = (candidate) => list.some((item) => rectsOverlap(candidate, item));
+  // 「没给 y」是正常路径（UI 新建画板 / add_board 缺省），不算 moved；
+  // 只有调用方给了 y 却因冲突被挪开，才回报 moved=true 让上层提示。
+  if (!Number.isFinite(givenY)) return { ...rect, moved: false };
+  if (!hits(rect)) return { ...rect, moved: false };
+
+  // 每次从「当前候选的下方」继续推，直到不重叠或抵达坐标上限。
+  let y = rect.y;
+  for (let guard = 0; guard < 64; guard += 1) {
+    const next = Math.round(clampNumber(bottomOf(y) + BOARD_GAP_Y, -limit, limit, y));
+    if (next <= y) break; // 已到上限，推不动了
+    y = next;
+    const candidate = { ...rect, y };
+    if (!hits(candidate)) return { ...candidate, moved: true };
+  }
+  fail("CANVAS_LIMIT", "新板无法避让已有板：画布纵向空间已到坐标上限，请先整理画板（工具条「整理画板」）或缩小板尺寸");
+}
+
 /** 严格校验 boards 坐标补丁（写路径用；w/h 越界 → CANVAS_INVALID）。 */
 function validateBoardEntryPatch(raw, boardPath, existing = null) {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
@@ -446,7 +510,7 @@ function validateElement(raw, index, { projectDir, boardDir, ids }) {
   ids.add(id);
   const type = String(raw.type ?? "");
   if (!ELEMENT_TYPES.has(type)) {
-    fail("CANVAS_INVALID", `${where}(${id}) 的 type 非法：${type || "(空)"}（可用：text/rect/line/image/svg）`);
+    fail("CANVAS_INVALID", `${where}(${id}) 的 type 非法：${type || "(空)"}（可用：text/rect/line/image/svg/video）`);
   }
   const element = { id, type };
   if (type === "line") {
@@ -492,6 +556,23 @@ function validateElement(raw, index, { projectDir, boardDir, ids }) {
       const fit = String(raw.fit || "").toLowerCase();
       if (!IMAGE_FITS.has(fit)) fail("CANVAS_INVALID", `${where}(${id}) 的 fit 只能是 cover/contain/fill`);
       element.fit = fit;
+    }
+  }
+  if (type === "video") {
+    element.src = validateAssetSrc(raw.src, { projectDir, boardDir, where: `${where}(${id})` });
+    if (raw.poster !== undefined && raw.poster !== null && String(raw.poster).trim() !== "") {
+      element.poster = validateAssetSrc(raw.poster, { projectDir, boardDir, where: `${where}(${id})` });
+    }
+    if (raw.fit !== undefined) {
+      const fit = String(raw.fit || "").toLowerCase();
+      if (!IMAGE_FITS.has(fit)) fail("CANVAS_INVALID", `${where}(${id}) 的 fit 只能是 cover/contain/fill`);
+      element.fit = fit;
+    }
+    for (const flag of ["loop", "muted", "autoplay"]) {
+      if (raw[flag] !== undefined) {
+        if (typeof raw[flag] !== "boolean") fail("CANVAS_INVALID", `${where}(${id}) 的 ${flag} 必须是布尔值`);
+        element[flag] = raw[flag];
+      }
     }
   }
   element.style = validateStyle(raw.style, `${where}(${id})`);
@@ -1643,7 +1724,11 @@ export function createCanvas(workspace, options = {}) {
     if (!slug) fail("CANVAS_INVALID", `无法从标题生成 slug（${title}），请显式提供 slug`);
   }
   const dir = canvasDirOf(root, slug);
-  if (fs.existsSync(dir)) fail("CANVAS_EXISTS", `画布已存在：${slug}`);
+  if (fs.existsSync(dir)) {
+    // 2026-11-21-001：同标题已存在时把「已有画布」一并说清，别再让调用方以为是新建成功。
+    // 事故背景：slug 曾有两套推导规则，agent 推出 server 不认的 slug 时会静默建出第二张画布。
+    fail("CANVAS_EXISTS", `画布已存在：${slug}（复用请直接传该 slug；要新建请换标题）`);
+  }
 
   // 模板解析：templateSlug（用户模板）优先于 template（内置 id）；用户模板的 kind 以模板为准。
   const templateSlug = String(options?.templateSlug ?? "").trim();
@@ -1730,7 +1815,7 @@ export function createCanvas(workspace, options = {}) {
   });
 }
 
-/** 素材 MIME 白名单（图片 / SVG / 字体，禁止可执行类型）。 */
+/** 素材 MIME 白名单（图片 / SVG / 字体 / 视频，禁止可执行类型）。 */
 const ASSET_MIME_BY_EXT = Object.freeze({
   ".png": "image/png",
   ".jpg": "image/jpeg",
@@ -1744,7 +1829,39 @@ const ASSET_MIME_BY_EXT = Object.freeze({
   ".woff2": "font/woff2",
   ".ttf": "font/ttf",
   ".otf": "font/otf",
+  ".mp4": "video/mp4",
+  ".webm": "video/webm",
+  ".ogv": "video/ogg",
 });
+
+/**
+ * 解析素材请求的 Range 头（RFC 7233 单区间/后缀区间，`<video>` seek 依赖）。
+ * 非 Range 请求 / 空 size / 多区间或非法语法 → 200 全量；可满足区间 → 206；
+ * 起点越界 → 416。
+ *
+ * @returns {{ status: 200 } | { status: 206, start: number, end: number } | { status: 416, size: number }}
+ */
+export function resolveCanvasAssetRange(rangeHeader, size) {
+  if (!rangeHeader || !Number.isFinite(size) || size <= 0) return { status: 200 };
+  const match = /^bytes=(\d*)-(\d*)$/.exec(String(rangeHeader).trim());
+  if (!match || (match[1] === "" && match[2] === "")) return { status: 200 };
+  let start;
+  let end;
+  if (match[1] === "") {
+    // 后缀区间：bytes=-N 表示最后 N 字节。
+    const suffix = Number(match[2]);
+    start = Math.max(0, size - suffix);
+    end = size - 1;
+  } else {
+    start = Number(match[1]);
+    end = match[2] === "" ? size - 1 : Number(match[2]);
+    if (Number.isFinite(end)) end = Math.min(end, size - 1);
+  }
+  if (!Number.isFinite(start) || start < 0 || start > end || start >= size) {
+    return { status: 416, size };
+  }
+  return { status: 206, start, end };
+}
 
 /**
  * 读取 project 内素材字节（供 `GET /api/canvas/:slug/asset?path=` 路由使用）。
@@ -1766,7 +1883,7 @@ export function readCanvasAsset(workspace, slug, assetPath) {
   if (!isInside(index.projectDir, real)) fail("CANVAS_PATH_DENIED", `素材路径越界：${rel}`);
   const ext = path.extname(real).toLowerCase();
   const mime = ASSET_MIME_BY_EXT[ext];
-  if (!mime) fail("CANVAS_INVALID", `不支持的素材类型：${ext || "(无扩展名)"}（只允许图片/SVG/字体）`);
+  if (!mime) fail("CANVAS_INVALID", `不支持的素材类型：${ext || "(无扩展名)"}（只允许图片/SVG/字体/视频）`);
   let buffer;
   try { buffer = fs.readFileSync(real); } catch { fail("CANVAS_NOT_FOUND", `素材不可读：${rel}`); }
   return { file: real, relative: rel, mime, bytes: buffer.length, buffer };
@@ -1966,6 +2083,7 @@ export function writeBoard(workspace, slug, boardPath, board, options = {}) {
     let canvasRev = Number(raw.rev) || 0;
     let nextCanvas = null;
     let boardPage = "";
+    let layoutMoved = false; // 新板因与已有板重叠被下移（只对新板有意义）
     if (!existed) {
       const pages = Array.isArray(raw.pages) ? raw.pages : [];
       if (requestedPage) {
@@ -1979,14 +2097,24 @@ export function writeBoard(workspace, slug, boardPath, board, options = {}) {
       const layout = options?.layout && typeof options.layout === "object" ? options.layout : {};
       const boardsRaw = raw.boards && typeof raw.boards === "object" && !Array.isArray(raw.boards) ? { ...raw.boards } : {};
       const entries = Object.entries(boardsRaw).map(([key, value]) => normalizeBoardEntry(value, key));
-      const maxBottom = entries.reduce((acc, item) => Math.max(acc, item.y + item.h), 0);
-      const nextX = Number.isFinite(Number(layout.x)) ? Number(layout.x) : 0;
-      const nextY = Number.isFinite(Number(layout.y)) ? Number(layout.y) : (entries.length ? maxBottom + 120 : 0);
+      // 新板落位（2026-11-21-001）：layout 只当「意图坐标」，一旦与会话已有板重叠就下移到最下方板底 + 间距。
+      // 事故背景：agent 的 canvas_write add_board 曾用 {x:0,y:0} 当缺省值，每块新板都压在封面板上
+      // （office-workspace/designs/od-linkage-test 真实产物两块板同为 0,0,1280,720）。
+      // 坐标兜底必须由服务端一人负责：「最下方板底 + 间距」只在 placeWithoutOverlap 内部算一次
+      // （对抗审查 M5：这里曾另有一份 maxBottom，两处公式重复，改一处必漏一处）。
+      const wantedW = Number(layout.w) || validated.w;
+      const wantedH = Number(layout.h) || validated.h;
+      const wantX = Number.isFinite(Number(layout.x)) ? Number(layout.x) : 0;
+      // 没给 y 时用 NaN 之外的哨兵：交给 placeWithoutOverlap 按「最下方 + 间距」处理。
+      const wantY = Number.isFinite(Number(layout.y)) ? Number(layout.y) : Number.NaN;
+      const placed = placeWithoutOverlap(entries, { x: wantX, y: wantY, w: wantedW, h: wantedH });
+      const { x: nextX, y: nextY } = placed;
+      layoutMoved = placed.moved;
       boardsRaw[rel] = normalizeBoardEntry({
         // 坐标按板自身尺寸登记，导出计划/截图尺寸才与画板一致（否则会被当成 1280×720）。
         x: nextX, y: nextY,
-        w: Number(layout.w) || validated.w,
-        h: Number(layout.h) || validated.h,
+        w: wantedW,
+        h: wantedH,
         title: requestedTitle || path.basename(rel).replace(/\.board\.json$/i, ""),
         role: options?.role === "slide" ? "slide" : (raw.kind === "deck" ? "slide" : "board"),
         ...(boardPage ? { page: boardPage } : {}),
@@ -2007,7 +2135,7 @@ export function writeBoard(workspace, slug, boardPath, board, options = {}) {
       boardPath: rel,
       rev: validated.rev,
       summary: String(options?.summary || `${existed ? "保存" : "新增"}画板 ${rel}`).slice(0, 300),
-      detail: { scope: "board", elements: validated.elements.length, bytes, created: !existed },
+      detail: { scope: "board", elements: validated.elements.length, bytes, created: !existed, layoutMoved },
     });
     if (previousBoard) {
       appendHistorySnapshot(dir, {
@@ -2034,6 +2162,7 @@ export function writeBoard(workspace, slug, boardPath, board, options = {}) {
       created: !existed,
       canvasRev,
       path: rel,
+      layoutMoved,
       page: boardPage || String(raw.boards?.[rel]?.page || ""),
     };
   });
@@ -2210,7 +2339,16 @@ export function createBoard(workspace, slug, options = {}) {
     runId: options?.runId,
     summary: `新增画板「${title}」`,
   });
-  return { slug: cleanSlug, boardPath: rel, title, page: saved.page, rev: saved.rev, canvasRev: saved.canvasRev, board };
+  return {
+    slug: cleanSlug,
+    boardPath: rel,
+    title,
+    page: saved.page,
+    rev: saved.rev,
+    canvasRev: saved.canvasRev,
+    layoutMoved: Boolean(saved.layoutMoved),
+    board,
+  };
 }
 
 /** 复制一块画板（元素 id 重新生成；插入到源板之后）。 */
@@ -2649,6 +2787,21 @@ export function planExport(workspace, slug, options = {}) {
       scaled: capture.scaled,
       viewUrl: buildCanvasExportUrl({ workspace: root, slug: cleanSlug, boards: selected.map((entry) => entry.path), format: "pdf" }),
     });
+  } else if (format === "html") {
+    // HTML：整本一个自包含文件（图片/SVG/视频 base64 内嵌）。不要求所有板同尺寸，
+    // 也不需要浏览器——视频走真 <video controls>，这是与 SVG/PPTX 静态降级的关键差别。
+    const missing = selected.filter((entry) => !entry.exists);
+    if (missing.length) {
+      errors.push(`画板文件不存在：${missing.map((item) => item.path).join(", ")}`);
+      return { jobs: [], errors, warnings, format, boards: selected.map((item) => item.path) };
+    }
+    jobs.push({
+      id: "job-1",
+      format: "html",
+      boards: selected.map((entry) => entry.path),
+      width: selected[0].w,
+      height: selected[0].h,
+    });
   } else {
     const missing = selected.filter((entry) => !entry.exists);
     if (missing.length) {
@@ -2742,7 +2895,8 @@ async function prepareExportView(browser, key, url, width, height) {
   if (!browser || typeof browser.browserOpen !== "function") {
     fail("CANVAS_BROWSER_UNAVAILABLE", "内置浏览器不可用：缺少 browserOpen");
   }
-  await browser.browserOpen(key, url);
+  // 2026-11-24：导出浏览器是独立 profile，不带主界面 Cookie；只在真正打开导出视图时注入 token。
+  await browser.browserOpen(key, appendApiToken(url));
   if (typeof browser.browserResize === "function") await browser.browserResize(key, width, height);
   if (typeof browser.browserWaitForExpression === "function") {
     await browser.browserWaitForExpression(key, "window.__OAW_EXPORT_READY === true", { timeoutMs: 45000 });
@@ -2889,6 +3043,28 @@ export async function runExport(workspace, slug, options = {}, deps = {}) {
           files.push(writeExportFile(root, exportsDir, buildExportFileName({
             title: canvasTitle, boardTitle: "", format: "pdf", outputName: options?.outputName, at,
           }), buffer));
+        } else if (plan.format === "html") {
+          // 单文件 HTML：媒体全部 base64 内嵌；视频用真 <video controls>（可播放）。
+          const htmlBoards = [];
+          for (const boardPath of item.boards) {
+            const entry = boardEntries.get(boardPath);
+            if (!entry) fail("CANVAS_NOT_FOUND", `画板不存在：${boardPath}`);
+            const boardAbs = path.join(projectDir, boardPath);
+            const baseDir = path.dirname(boardAbs);
+            if (entry.kind === "html" || entry.kind === "svg") {
+              let raw = "";
+              try { raw = fs.readFileSync(boardAbs, "utf8"); } catch { raw = ""; }
+              htmlBoards.push({ path: boardPath, kind: entry.kind, w: entry.w, h: entry.h, title: entry.title || "", raw, baseDir });
+            } else {
+              const { board } = readBoard(root, cleanSlug, boardPath);
+              htmlBoards.push({ path: boardPath, kind: "object", w: entry.w, h: entry.h, title: entry.title || "", board, baseDir });
+            }
+          }
+          const built = buildCanvasHtml({ title: canvasTitle, boards: htmlBoards, projectDir, at });
+          warnings.push(...built.warnings);
+          files.push(writeExportFile(root, exportsDir, buildExportFileName({
+            title: canvasTitle, boardTitle: "", format: "html", outputName: options?.outputName, at,
+          }), Buffer.from(built.html, "utf8"), { slides: built.pageCount }));
         } else {
           // PPTX：对象板映射为可编辑对象；兼容板先截图成整页图片。
           const slides = [];

@@ -68,13 +68,20 @@ test("node -e 只读检查 → 放行", () => {
   assert.equal(call("bash", { command: "node -e \"const fs=require('fs');console.log(fs.readFileSync('a.docx'))\"" }).blocked, false);
 });
 
-console.log("\n▶ officecli 拦截（9 例）");
+console.log("\n▶ officecli 拦截（12 例）");
 test("view → 放行", () => assert.equal(call("officecli", { args: "view a.docx text" }).blocked, false));
 test("get → 放行", () => assert.equal(call("officecli", { args: "get a.docx /body --depth 2 --json" }).blocked, false));
 test("create 在管线前 → 拦截", () => assert.equal(call("officecli", { args: "create a.docx --type docx" }).blocked, true));
 test("set 在管线前 → 拦截", () => assert.equal(call("officecli", { args: "set a.docx /body/p[1] --prop bold=true" }).blocked, true));
 test("add markdown → 始终拦截", () => assert.equal(call("officecli", { args: "add a.docx / --type markdown --prop src=a.md" }, { pipelineProduced: true }).blocked, true));
 test("管线产出后 set → 放行", () => assert.equal(call("officecli", { args: "set a.docx /body/p[1] --prop bold=true" }, { pipelineProduced: true }).blocked, false));
+test("管线产出后 create → 放行（既有行为，未被本方案放宽）", () => assert.equal(call("officecli", { args: "create b.docx --type docx" }, { pipelineProduced: true }).blocked, false));
+test("结构性失败（pipelineProduced=false）后 create → 仍拦截", () => assert.equal(call("officecli", { args: "create b.docx --type docx" }, { pipelineProduced: false }).blocked, true));
+test("read 路由 create → 拒绝 OFFICE_READONLY_ONLY", () => {
+  const r = call("officecli", { args: "create b.docx --type docx" }, { route: "read" });
+  assert.equal(r.blocked, true);
+  assert.equal(r.code, "OFFICE_READONLY_ONLY");
+});
 test("save/close 按写处理，管线前拦截", () => {
   assert.equal(call("officecli", { args: "save a.docx" }).blocked, true);
   assert.equal(call("officecli", { args: "close a.docx" }).blocked, true);
