@@ -68,6 +68,8 @@ function cleanLine(line) {
 export function stripStreamingMarkdown(value) {
   const source = String(value || "").replace(/\r\n?/g, "\n");
   if (!source) return "";
+  // 快速路径：没有 Markdown 标记的普通正文直接返回，避免长文本每帧全量正则。
+  if (!/[#*_`>\[\]|~]/.test(source)) return source;
   const lines = source.split("\n");
   const out = [];
   let fence = "";
