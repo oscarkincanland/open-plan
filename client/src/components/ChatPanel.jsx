@@ -1257,6 +1257,8 @@ export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "
   const currentRunBubbleIdRef = useRef("");
   // 页面挂载时刻：用于区分“本轮新建气泡”与“水合历史气泡”（历史 createdAt 早于挂载）。
   const pageMountedAtRef = useRef(Date.now());
+  // Phase B：agent_end(settledFinal) 后短暂等待，确认没有 agent_retry 续跑，再落定终稿答案槽。
+  const finalSettleTimerRef = useRef(null);
   const queueRef = useRef(readQueueCache(threadId));
   // 组件挂载状态追踪，防止卸载后更新状态
   const mountedRef = useRef(true);
@@ -2223,6 +2225,7 @@ export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "
     agentErrorRef.current = false;
     authoritativeFinalTextRef.current = "";
     currentRunBubbleIdRef.current = "";
+    if (finalSettleTimerRef.current) { window.clearTimeout(finalSettleTimerRef.current); finalSettleTimerRef.current = null; }
     systemEventKeysRef.current.clear();
     // 记录目标会话的阅读位置：等 messages 水合完成后由下面的 layout effect 恢复。
     // 运行中的会话不恢复（应继续跟随底部）。
@@ -3827,6 +3830,9 @@ case "runtime_connecting":
         // 已经发出 agent_end 并清空了 assistant 引用，这里重新建立一个
         // 流式气泡，避免恢复后的 token 被丢弃。
         if (connectionTimerRef.current) { window.clearTimeout(connectionTimerRef.current); connectionTimerRef.current = null; }
+        // Phase B：续跑发生 → 撤销提前落定的答案槽，避免把第一段终稿当成最终答案。
+        if (finalSettleTimerRef.current) { window.clearTimeout(finalSettleTimerRef.current); finalSettleTimerRef.current = null; }
+        if (currentRunBubbleIdRef.current) patch(currentRunBubbleIdRef.current, (m) => ({ ...m, finalSettled: false }));
           setConnectionNotice({ state: "retrying" });
           agentErrorRef.current = false;
           cancelTextReveal();
@@ -4057,6 +4063,17 @@ case "runtime_connecting":
         // 终态围栏：Run 已经 run_finished 后，Pi 的迟到 agent_end 不得把界面重新拉回
         // “收尾中/运行中”。只有本客户端确实认为还有在途运行时才处理。
         if (!runInProgressRef.current && !busy && !LIVE_RUN_STATUSES.has(String(runState.status || ""))) break;
+        // 在 agent_end 处理前的第一刻捕获跟尾意图：随后 flush/finishTextReveal 会改变高度，
+        // 再看几何会把“原本在跟底”误判成“不跟底”。
+        const followAtEnd = (() => {
+          const body = bodyRef.current;
+          const bodyFollow = body
+            ? body.scrollHeight - body.scrollTop - body.clientHeight <= 80
+            : true;
+          // followLatestRef 是 onScroll 记录的“最后一次跟尾状态”：流式内容继续增高
+          // 不会伪造 scroll 事件，比 agent_end 当刻的几何更可靠。
+          return Boolean(followLatestRef.current) || bodyFollow || Boolean(scrollIntentRef.current?.isFollowing?.());
+        })();
         // 2026-12-07-004 A2：已有权威终稿时，收尾阶段的 agent_error 不再把本轮置 failed；
         // 终稿正文照常显示，真实失败由 run_finished 的结果卡说明。
         const endedWithError = shouldEndRunWithError({ agentError: agentErrorRef.current, hasFinalText: Boolean(authoritativeFinalTextRef.current) });
@@ -4066,6 +4083,17 @@ case "runtime_connecting":
           ? currentRunBubbleIdRef.current
           : null;
         if (finalizeId) finishTextReveal(finalizeId);
+        // Phase B：服务端已给出“终稿已交付”的 settle 信号。等 200ms 确认没有
+        // agent_retry 续跑后，把 finalSettled 落到消息上，答案槽立即出现在结论区；
+        // 200ms 远小于 run_finished 的 2.7–9s 收尾等待，且给旧版多 settle 留了防线。
+        if (data.settledFinal && !endedWithError && !roundStoppedRef.current && finalizeId) {
+          if (finalSettleTimerRef.current) window.clearTimeout(finalSettleTimerRef.current);
+          // followAtEnd 在 agent_end 处理前捕获（flush/揭示之前）。
+          finalSettleTimerRef.current = window.setTimeout(() => {
+            finalSettleTimerRef.current = null;
+            patch(finalizeId, (m) => ({ ...m, finalSettled: true, finalSettleFollow: followAtEnd }));
+          }, 200);
+        }
         assistantIdRef.current = null;
         streamBufRef.current = null;
         streamingMsgIdRef.current = null;
@@ -4191,6 +4219,7 @@ case "runtime_connecting":
       case "aborted":
         if (connectionTimerRef.current) window.clearTimeout(connectionTimerRef.current);
         connectionTimerRef.current = null;
+        if (finalSettleTimerRef.current) { window.clearTimeout(finalSettleTimerRef.current); finalSettleTimerRef.current = null; }
         setConnectionNotice(null);
         flushToolOutput();
         expireOpenAsks();
@@ -4276,6 +4305,7 @@ case "runtime_connecting":
         break;
       case "run_finished":
         flushToolOutput();
+        if (finalSettleTimerRef.current) { window.clearTimeout(finalSettleTimerRef.current); finalSettleTimerRef.current = null; }
         // 一轮结束：交互应已结算或随 Run 取消，补一次对账清理残留（关闭时是 no-op）。
         if (interactionHubRef.current) refreshInteractionsRef.current?.();
         // 2026-11-09：系统建议了专家团队但本轮未建队 → 收尾处给一句可操作提示（不在过程流里打扰）。
@@ -7586,6 +7616,53 @@ function LiveRunSummaryBar({ m }) {
 }
 
 // ========== 消息组件（Proma 风格：头部 + 无气泡长文 AI / 淡色气泡用户） ==========
+
+/**
+ * Phase B 固定答案槽（2026-12-07-007）：
+ * agent_end(settledFinal) 后立即把终稿渲染在结论区；run_finished 只改过程区形态，
+ * 答案槽保持同一父级/同一节点。首次挂载时若用户正在跟底，补一次贴底滚动；
+ * 向上阅读时不做滚动，交给浏览器滚动锚定保持阅读位置。
+ */
+function SettledAnswerSlot({ text, onOpenFile, artifacts, cwd, follow = true }) {
+  const ref = useRef(null);
+  useLayoutEffect(() => {
+    if (!follow) return undefined;
+    const el = ref.current;
+    if (!el) return undefined;
+    const scroller = el.closest(".chat-body");
+    if (!scroller) return undefined;
+    const toBottom = () => { scroller.scrollTop = scroller.scrollHeight; };
+    // 同步贴底一次；Markdown/KaTeX/字体继续撑高时用 rAF 保持约 1s，再停。
+    toBottom();
+    let raf = 0;
+    let frames = 0;
+    const hold = () => {
+      toBottom();
+      frames += 1;
+      if (frames < 60) raf = requestAnimationFrame(hold);
+    };
+    raf = requestAnimationFrame(hold);
+    let observer = null;
+    try {
+      observer = new ResizeObserver(toBottom);
+      observer.observe(el);
+    } catch {}
+    const timer = window.setTimeout(() => { toBottom(); observer?.disconnect(); }, 1000);
+    return () => {
+      cancelAnimationFrame(raf);
+      window.clearTimeout(timer);
+      observer?.disconnect();
+    };
+  }, [follow]);
+  return (
+    <div className="tl-list tl-list-replies" data-final-answer-slot="true" data-final-settle-follow={String(follow)} ref={ref}>
+      <div className="textblock flow-markdown assistant-final-answer">
+        <SafeMarkdown text={text} onOpenFile={onOpenFile} artifacts={artifacts} numberSections cwd={cwd} />
+      </div>
+    </div>
+  );
+}
+
 function Message({ m, model, onToggleTool, expandedToolIds = EMPTY_TOOL_IDS, onOpenFile, onMemoryApprove, onMemoryReject, onRollbackRun, onOpenRunChanges, onOpenRunArtifacts, onOpenSubagent, onAskAnswered, onAskExpired, onApprovalResolved, onResend, onEditMessage, onForkMessage, onRegenerate, onSwitchVersion, isLastAssistant = false, versionSwitching = false, index, prevRole, clientId, threadId, sessionId = "", workspace = "", runSummary = null, executionFlow = null, onOpenSettings, unifiedComposer = false }) {
   // 会话流 v3 开关（计划 2026-11-14-001）。Message 与 ChatPanel 是两个同级组件，
   // 开关必须在各自作用域内读取；此前只在 ChatPanel 里声明，导致打开会话即
@@ -7711,6 +7788,8 @@ function Message({ m, model, onToggleTool, expandedToolIds = EMPTY_TOOL_IDS, onO
   // 本轮是否被中断：本地标记只管当下，刷新/切回会话后靠 Run 终态
   const runInterrupted = /^(cancelled|aborted)$/.test(String(runSummary?.runStatus || m.runStatus || ""));
   const isTaskLive = streaming || Boolean(executionFlow?.running) || LIVE_RUN_STATUSES.has(String(runSummary?.runStatus || ""));
+  // Phase B：agent_end(settledFinal) 后，终稿立即放进固定答案槽；run_finished 只改过程区形态。
+  const showSettledAnswer = Boolean(transcriptV3 && m.finalSettled && String(authoritativeFinalText || "").trim());
   // 模型已结束但 Run 还在验收/发布产物：过程区仍展开，但标签必须是“收尾中”，
   // 不能再显示“实时”，否则用户会以为任务还在生成。
   const isTaskFinishing = Boolean(executionFlow?.finishing);
@@ -8340,7 +8419,31 @@ function Message({ m, model, onToggleTool, expandedToolIds = EMPTY_TOOL_IDS, onO
             {/* 会话流（规范 v2.0 §2 + ADR 0014）：运行中直铺时间流；结束后把过程收进一行折叠头。
                 折叠的只有过程——未决 ask/审批、结论正文、产物卡、需行动提示一律留在折叠体外，
                 失败/取消同样默认折叠，可执行动作靠「需行动提示」在折叠外表达。 */}
-            {isTaskLive ? (
+            {showSettledAnswer ? (
+              <>
+                {/* Phase B：收尾中过程区保持直铺，不挂 RunFoldBar；终稿已在固定答案槽。
+                    run_finished 到达后这里才切成折叠头，答案槽节点不迁移。 */}
+                {executionFlow?.hidden ? renderFlowRestore() : (
+                  isTaskLive ? (
+                    <>
+                      <div className="tl-list is-live">
+                        {(v3SegmentSplit?.inside || []).map(renderTimelineSegment)}
+                      </div>
+                      <div className="tl-elapsed tl-finishing-hint" role="status">正在收尾（验收/发布产物）</div>
+                    </>
+                  ) : (
+                    <RunFoldBar state={runFold.state} label={runFold.label} steps={runTimeline.length} pendingLabel={runFoldPending} defaultOpen={Boolean(executionFlow?.defaultExpanded)} v3>
+                      <div className="tl-list">{(v3SegmentSplit?.inside || []).map(renderTimelineSegment)}</div>
+                      {renderFlowExtras()}
+                    </RunFoldBar>
+                  )
+                )}
+                {v3SegmentSplit?.liftedOutside?.length > 0 && (
+                  <div className="tl-lifted-sections">{v3SegmentSplit.liftedOutside.map(renderTimelineItem)}</div>
+                )}
+                <SettledAnswerSlot text={authoritativeFinalText} onOpenFile={onOpenFile} artifacts={answerArtifacts} cwd={workspace} follow={Boolean(m.finalSettleFollow)} />
+              </>
+            ) : isTaskLive ? (
               <>
                 {/* 2026-11-07：运行中的「已运行 xx」并入消息头（固定高度），
                     不再单独占一行——否则结算瞬间这一行消失会让整段内容上跳。

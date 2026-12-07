@@ -241,6 +241,7 @@
     "test:run-payload": "node scripts/运行终态载荷测试.mjs",
     "test:run-attribution": "node scripts/产物归属与终态测试.mjs",
     "test:terminal-error": "node scripts/终稿错误态测试.mjs",
+    "test:answer-slot": "node scripts/终稿提前呈现测试.mjs",
     "test:preview-identity": "node scripts/预览身份测试.mjs",
     "test:preview-context": "node scripts/预览上下文测试.mjs",
     "test:preview-read": "node scripts/预览读取测试.mjs",

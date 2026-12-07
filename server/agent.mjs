@@ -7391,6 +7391,9 @@ execute: async (_toolCallId, params, signal) => {
             turns: Number(entry?.turnCount || 0),
             tools: Number(entry?.runToolCount || 0),
             durationMs: entry?.runStartedAt ? Math.max(0, Date.now() - entry.runStartedAt) : 0,
+            // 2026-12-07-007 Phase B：终稿已交付的 settle 信号。
+            // 客户端据此在 run_finished 之前把终稿放进固定答案槽，不再等 2.7–9s 收尾。
+            settledFinal: Boolean(String(entry?.lastFinalText || "").trim()),
           });
           entry.lastAgentError = null;
           entry.lastAssistantText = "";

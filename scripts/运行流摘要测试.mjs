@@ -142,6 +142,7 @@ test("接线：agent.mjs 用续跑判定且保留 final-delivered 收尾；runs.
   const agent = read("server/agent.mjs");
   assert.match(agent, /shouldContinueAfterError\(\{/, "agent.mjs 必须走统一续跑判定");
   assert.match(agent, /source: "final-delivered"/, "终稿后的连接错误必须按已交付收尾");
+  assert.match(agent, /settledFinal: Boolean\(String\(entry\?\.lastFinalText/, "agent_end 必须带终稿 settle 信号（Phase B）");
   const runs = read("server/runs.mjs");
   assert.match(runs, /shouldDowngradeCompletionForTodos\(\{/, "runs.mjs 必须走统一降级判定");
 });
