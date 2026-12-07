@@ -78,7 +78,7 @@ try {
    * steps：二维数组，逐段注入并等待，让 React 先提交上一段。
    * finishEvent：agent_end 之后注入的 run_finished。
    */
-  async function runScenario({ name, steps, finishEvent, marker, during, after }) {
+  async function runScenario({ name, preSteps, preFinish, steps, finishEvent, marker, during, after }) {
     const sessionId = await createSession(name);
     if (!sessionId) throw new Error(`${name}: 无法创建测试会话`);
     const context = await browser.newContext({ viewport: { width: 1500, height: 950 } });
@@ -106,6 +106,18 @@ try {
       await page.goto(BASE, { waitUntil: "domcontentloaded", timeout: 30000 });
       await page.waitForTimeout(7000);
       await page.waitForFunction(() => Boolean(window.__oawChatEvents?.handle), { timeout: 15000 });
+      if (preSteps?.length) {
+        for (const events of preSteps) {
+          await page.evaluate((list) => {
+            for (const event of list) window.__oawChatEvents.handle(event);
+          }, events);
+          await page.waitForTimeout(300);
+        }
+        if (preFinish) {
+          await page.evaluate((event) => window.__oawChatEvents.handle(event), preFinish);
+          await page.waitForTimeout(500);
+        }
+      }
       for (const events of steps) {
         await page.evaluate((list) => {
           for (const event of list) window.__oawChatEvents.handle(event);
@@ -146,7 +158,7 @@ try {
       ],
       finishEvent: { type: "run_finished", data: { runId: id, status: "completed", finalText: "A2_ERROR_FIRST_FINAL" } },
       marker: "A2_ERROR_FIRST_FINAL",
-      during: { label: "复用有正文错误气泡，终稿一次且无红字", ok: noError },
+      during: { label: "复用有正文错误气泡，终稿一次且旧片段仍在", ok: (s) => noError(s) && s.text.join(" ").includes("A2_ERROR_FIRST_PARTIAL") },
       after: { label: "终态仍无红字/error 类", ok: noError },
     });
   }
@@ -252,6 +264,34 @@ try {
       marker: "A2_RUN_FINISHED_FINAL",
       during: { label: "收尾窗口尚无终稿（允许 0）", ok: (s) => s.count === 1 },
       after: { label: "run_finished 兜底注入终稿一次", ok: (s) => s.count === 1 && s.finalCount === 1 && !s.errorClass },
+    });
+  }
+
+  // 7. 历史消息 + 当前 Run 无本地气泡：run_finished finalText 不得落到历史消息。
+  {
+    const oldId = runId("history_old");
+    const currentId = runId("history_new");
+    await runScenario({
+      name: "history-no-local-bubble",
+      preSteps: [
+        [{ type: "run_admitted", data: { runId: oldId } }],
+        [
+          { type: "agent_retry", data: { attempt: 1, maxAttempts: 1, category: "network" } },
+          { type: "token", data: { text: "A2_HISTORY_OLD_PARTIAL" } },
+        ],
+        [{ type: "assistant_final", data: { text: "A2_HISTORY_OLD_FINAL" } }],
+        [{ type: "agent_end", data: {} }],
+      ],
+      preFinish: { type: "run_finished", data: { runId: oldId, status: "completed", finalText: "A2_HISTORY_OLD_FINAL" } },
+      steps: [
+        [{ type: "run_admitted", data: { runId: currentId } }],
+        [{ type: "agent_error", data: { message: "Connection error: other side closed", category: "network", retryable: true } }],
+        [{ type: "agent_end", data: {} }],
+      ],
+      finishEvent: { type: "run_finished", data: { runId: currentId, status: "completed", finalText: "A2_HISTORY_NEW_FINAL" } },
+      marker: "A2_HISTORY_NEW_FINAL",
+      during: { label: "历史消息不被当前 Run 改写", ok: (s) => s.count === 1 && s.finalCount === 0 && s.text.join(" ").includes("A2_HISTORY_OLD_FINAL") && !s.errorClass },
+      after: { label: "终稿落到新气泡，历史仍在", ok: (s) => s.count === 2 && s.finalCount === 1 && s.text[0].includes("A2_HISTORY_OLD_FINAL") && s.text[1].includes("A2_HISTORY_NEW_FINAL") && !s.errorClass },
     });
   }
 } catch (error) {

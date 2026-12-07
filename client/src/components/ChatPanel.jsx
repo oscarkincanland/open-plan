@@ -4050,7 +4050,7 @@ case "runtime_connecting":
         const endedWithError = shouldEndRunWithError({ agentError: agentErrorRef.current, hasFinalText: Boolean(authoritativeFinalTextRef.current) });
         flushToolOutput();
         if (streamBufRef.current) flushNow(aid);
-        const finalizeId = aid || lastAssistantIdRef.current;
+        const finalizeId = aid || currentRunBubbleIdRef.current;
         if (finalizeId) finishTextReveal(finalizeId);
         assistantIdRef.current = null;
         streamBufRef.current = null;
@@ -4303,8 +4303,11 @@ case "runtime_connecting":
           ? data.runId === knownRunId
           : (!data.runId && !runInProgressRef.current && !busy);
         if (data.finalText && finalTextAllowed) {
-          if (!aid) aid = assistantIdRef.current || lastAssistantIdRef.current || ensureAssistant(true);
+          // 只允许当前 Run 的同步气泡；不能用 lastAssistantIdRef（可能是历史水合的最后一条），
+          // 否则会把本轮终稿 patch 到上一轮历史消息上。
+          if (!aid) aid = assistantIdRef.current || currentRunBubbleIdRef.current || ensureAssistant(true);
           if (aid) {
+            currentRunBubbleIdRef.current = currentRunBubbleIdRef.current || aid;
             authoritativeFinalTextRef.current = String(data.finalText);
             patch(aid, (m) => ({ ...m, authoritativeFinalText: String(data.finalText) }));
             enqueueTextReveal(aid, data.finalText, { authoritative: true });
@@ -4353,7 +4356,7 @@ case "runtime_connecting":
             // failed 只有在没有终稿时才保留红字（真实失败仍由结果卡说明）。
             // 只用当前 Run 的同步气泡 id（currentRunBubbleIdRef）定位，绝不扫描历史终稿；
             // messagesRef 可能晚一帧，但 id 与 authoritativeFinalTextRef 是同步的。
-            const finalizeHint = currentRunBubbleIdRef.current || lastAssistantIdRef.current || aid || null;
+            const finalizeHint = currentRunBubbleIdRef.current || aid || null;
             const finalMessage = finalizeHint ? (messagesRef.current || []).find((m) => m.id === finalizeHint) : null;
             const hasFinalText = Boolean(finalMessage?.authoritativeFinalText || authoritativeFinalTextRef.current);
             const terminalError = resolveRunFinishedErrorState({ finalStatus, hasFinalText });
