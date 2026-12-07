@@ -323,6 +323,11 @@ function buildRuntimeFlags() {
       按 ADR 0043 约定默认开；OAW_CHART_WORKBENCH=0 可整体回退基线。 */
   chartWorkbench: readFlagDefault("OAW_CHART_WORKBENCH", true),
 
+  /* ===== UI 自操作（2026-11-29 P0，ADR 0050）===== */
+  /** UI 自操作 L0/L1：开启后 Work 持有 ui_state / ui_action（默认关闭）。
+      关闭时工具仍可见但执行直接拒绝，不产生任何客户端动作。 */
+  uiSelfOperation: readFlag("OAW_UI_SELF_OPERATION"),
+
   /* ===== ZCode Harness 对标开关族（默认全关）===== */
   /** 总开关：一键打开 H 线整族（仅测试/预览；关闭即整体回滚） */
   harnessAlign: HARNESS_ALIGN,
@@ -429,6 +434,7 @@ export const USER_EDITABLE_FLAGS = Object.freeze([
   { key: "qoderAlign", env: "OAW_QODER_ALIGN", group: "高级", label: "Qoder 对标整族", description: "族总开关：SSE 背压/排空/配额/对象栏等", confirmOnDisable: true },
   { key: "harnessAlign", env: "OAW_HARNESS_ALIGN", group: "高级", label: "ZCode Harness 整族", description: "族总开关：记忆召回/Hook 事件/工作流 journal 等", confirmOnDisable: true },
   { key: "browserAtomic", env: "OAW_BROWSER_ATOMIC", group: "高级", label: "浏览器原子操作整族", description: "族总开关：等待/点击并等待/容器滚动/区域抽取/原生下拉", confirmOnDisable: true },
+  { key: "uiSelfOperation", env: "OAW_UI_SELF_OPERATION", group: "高级", label: "UI 自操作（L0/L1）", description: "允许 Agent 观察界面并打开模块/标签、收起侧栏、高亮控件（默认关闭）", confirmOnDisable: true },
   { key: "writingLeanContext", env: "OAW_WRITING_LEAN_CONTEXT", group: "高级", label: "写作精简上下文", description: "写作路由只注入写作类技能，目录预算 4KB" },
   { key: "writingBudget", env: "OAW_WRITING_BUDGET", group: "高级", label: "写作回合预算", description: "软 30 / 硬 60 回合，关闭每 6 轮进度播报" },
   { key: "askAssumption", env: "OAW_ASK_ASSUMPTION", group: "高级", label: "ask 默认假设", description: "澄清类提问超时后按模型假设继续（高风险 confirm 不受影响）" },
@@ -535,6 +541,8 @@ export function runtimeFlagsSnapshot() {
     cadAgent: RUNTIME_FLAGS.cadAgent,
     creativeCanvas: RUNTIME_FLAGS.creativeCanvas,
     chartWorkbench: RUNTIME_FLAGS.chartWorkbench,
+    // 2026-11-29 P0：UI 自操作开关（默认 false；前端据此启停 pending 轮询）。
+    uiSelfOperation: RUNTIME_FLAGS.uiSelfOperation,
     // ZCode Harness 对标开关族
     harnessAlign: RUNTIME_FLAGS.harnessAlign,
     toolMetadata: RUNTIME_FLAGS.toolMetadata,

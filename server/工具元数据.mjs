@@ -673,6 +673,32 @@ add([
   meta("browser_extract", { readOnly: true, sideEffectScope: "none", riskLevel: "low", resultBudget: budget(16 * KB, "head", "truncate") }),
   // browser_select_option：操作原生 select，与 browser_click 同语义。
   meta("browser_select_option", { readOnly: false, destructive: false, sideEffectScope: "network", riskLevel: "medium" }),
+
+  // ---- 聚焦预览 / UI 自操作（2026-11-29 P0，ADR 0049 / ADR 0050）----
+  // preview_read：只读当前聚焦预览的 HTML/Markdown/文本正文；路径双重校验，不写文件。
+  meta("preview_read", {
+    ...READ,
+    resultBudget: budget(16 * KB, "head", "truncate"),
+    presentation: { verb: "读取预览", icon: "file" },
+    notes: "读取 entry.task.focusedPreview.path 指向的 HTML/MD/TXT；拒绝运行时目录与工作区外路径；不写事件正文。",
+  }),
+  // ui_state：L0 只读观察当前模块/标签/侧栏状态。
+  meta("ui_state", {
+    ...READ,
+    resultBudget: budget(8 * KB, "head", "truncate"),
+    presentation: { verb: "观察界面", icon: "layers" },
+    notes: "返回当前 UI 状态；需 uiSelfOperation 开启，否则 UI_SELF_OPERATION_DISABLED。",
+  }),
+  // ui_action：L1 白名单视图动作；审计 + 限流，默认关闭。
+  meta("ui_action", {
+    readOnly: false,
+    destructive: false,
+    sideEffectScope: "userInteraction",
+    riskLevel: "low",
+    resultBudget: budget(8 * KB, "head", "truncate"),
+    presentation: { verb: "操作界面", icon: "cursor" },
+    notes: "动作白名单（module/settings/canvas/sidebar/highlight/toast）；默认关闭；审计 .oaw/ui-actions.jsonl；3s 超时。",
+  }),
 ]);
 
 const UNKNOWN = Object.freeze({

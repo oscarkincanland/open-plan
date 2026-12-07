@@ -21,6 +21,8 @@ import {
 import { SessionManager, SettingsManager } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { RUNTIME_FLAGS, officeGateActiveFor } from "./运行开关.mjs";
+// 2026-12-01：断线续跑与完成度降级的纯判定（可单测，见 运行收尾判定.mjs）
+import { shouldContinueAfterError } from "./运行收尾判定.mjs";
 // Qoder P0-2：单帧体积护栏（纯函数；开关关闭时不参与任何逻辑）
 import { 工具输出分片, 工具输出帧上限 } from "./流连接.mjs";
 import { canonicalFromEnvelope } from "./事件规范化.mjs";
@@ -86,7 +88,14 @@ export function buildOutputPolicyLines() {
     "- **最终答复（重要）**: 先用 1-2 句人话像同事汇报那样说清「做了什么、结论是什么」（不要标题、不要客套），再展开正文。",
     "  正文必须覆盖这些**必答项**（内容要齐，形式你自己定）：结果结论 / 关键数据或依据 / 产物位置 / 怎么验证的 / 没做完或风险。",
     "  **结构自由**：小标题、表格、编号列表、纯叙述都可以；小标题用内容词（例如「这次动了三处」「为什么不用模板法」「还差什么」），**不要**用「关键结果 / 产物 / 验证 / 风险与未完成」这类空模板词；加粗只做行内强调，不得当标题；没内容的节直接省略，不要留空标题。",
-    "  **Markdown 硬约束**：标题必须写成 `## 标题`（井号后有空格）——`##结论` 这类写法不会渲染成标题，会原样显示成正文；超过三节时用 `## 一、…` / `## 二、…` 这类编号分节（或统一用有序列表），同一轮只用一个编号体系；每个标题必须概括它下面那段内容，标题与内容对不上比没有标题更糟。",
+    // 2026-12-01（方案 2026-12-01-004 第 1 层）：可读性三条硬约束。
+    // 实测 336 轮终稿：86% 有 ≥80 字长句、48% 有单段 >250 字巨段、30 轮长文无小标题；
+    // 根因是「结构自由」只约束了标题措辞，没有约束句长、编号体系与分节阈值。
+    "  **可读性硬约束（三条，优先于上面的结构自由）**：",
+    "  ① **单句不超过 40 字**。超过就拆成两句；多个步骤不要用「，再到…，最后…」塞进一句，改用有序列表逐条写。拆句是保留完整语义的分句，不是截断内容。",
+    "  ② **聊天终稿只用二级编号**：`## 一、…` / `## 二、…`，或有序列表 `1. 2. 3.`。**禁止**使用 `（一）` `（1）` `1）` `①` 这类正式文档层级编号——那是写 docx 正文时用的层级，不是聊天结论；出现在聊天结论里会变成没有下文的孤立标记。",
+    "  ③ **正文超过 300 字时至少给 1 个 `## 小标题`**。小标题用内容词概括它下面那段（如「调研覆盖了哪三类数据」），不得用加粗行冒充标题，也不得为了凑节硬分。",
+    "**Markdown 硬约束**：标题必须写成 `## 标题`（井号后有空格）——`##结论` 这类写法不会渲染成标题，会原样显示成正文；超过三节时用 `## 一、…` / `## 二、…` 这类编号分节（或统一用有序列表），同一轮只用一个编号体系；每个标题必须概括它下面那段内容，标题与内容对不上比没有标题更糟。",
     "  **图片引用**：涉及截图、示意图、图表、生成物预览时，用 `![说明](工作区相对路径)` 直接内嵌图片（如 `![运行截图](回报/截图/2026-11-19-run.png)`），不要只给一行路径文本；路径写相对当前工作区的路径，前端会改写为可访问地址并支持点击放大。",
     "  结尾给一句下一步建议或征询（例如「标注样式还没迁移，要不要下一轮补上」）。",
     "  **纪律**：不要复述工具调用流水；不得把「进度小结 / 本轮无剩余动作 / 接下来我将」等过程口吻写进终稿；终稿语言与用户一致，不得混入英文内部推理。",
@@ -130,6 +139,8 @@ import { normalizeOfficeFailure } from "./文件权限错误.mjs";
 import { matchToolAction, requireToolApproval } from "./审批策略.mjs";
 import { webSearch } from "./联网搜索.mjs";
 import { webFetch } from "./网页读取.mjs";
+import { readPreviewText } from "./预览读取.mjs";
+import { requestUiAction } from "./界面操作.mjs";
 import {
   browserAct,
   browserBack,
@@ -1659,7 +1670,11 @@ class AgentManager extends EventEmitter {
                 "- **工具使用纪律**: 读取/编辑文件前先用 ls 或列目录确认真实文件名，不要凭记忆拼路径；搜索、遍历、批量命令必须限定在当前工作区内，禁止从系统盘根目录全盘扫描；bash 默认 120 秒超时，长任务请显式传 timeout（最多 600 秒）或拆成小步执行。",
                 "- **失败处理**: 同一个操作连续失败两次就停止重试，先看错误里的 code 与建议；必要时用 ask_user 询问，而不是重复提交同一条命令。",
                 "- **常见失败按错误码处理**: " + renderErrorCodeTable({ scope: "bash" }) + renderErrorCodeTable({ scope: "fs" }) + "officecli 相关错误码见该工具说明。",
-                "- **进度与收尾**: 面向用户的进度与收尾总结先直说阶段/最终结论，默认 1-3 句自然语言；不要按 Markdown 的“读取来源/修改文件/产物/假设/下一步”模板列项。只在影响用户判断时简要提及关键产物、未完成项或阻塞。",
+                // 2026-12-01（方案 2026-12-01-004）：原句「进度与收尾…默认 1-3 句」会把**进度小结**的
+                // 极简口径误用到**最终答复**，与 buildOutputPolicyLines 的可读性三条硬约束互相抵消
+                // （本行位置更靠后、更具体，实际影响更强）。这里把 1-3 句明确限定到进度小结，
+                // 最终答复的篇幅与分节交给上面的「可读性硬约束」，两条指令不再重叠。
+                "- **进度与收尾**: 运行过程中的**进度小结**先直说阶段结论，默认 1-3 句自然语言；不要按 Markdown 的“读取来源/修改文件/产物/假设/下一步”模板列项。**最终答复不适用 1-3 句**——篇幅与分节按输出策略里的「可读性硬约束」执行（单句 ≤40 字、超 300 字给小标题），只在影响用户判断时简要提及关键产物、未完成项或阻塞。",
                 "- **复杂任务待办**: 预计超过两步的任务，先调用 `todo` 创建 2-6 项结构化待办；每完成一项或状态变化后立即用完整快照更新 todo。",
                 "- **环境探测（动手前先问环境）**: 需要判断“能不能跑命令/能不能写文件/Office 能不能用/现在几点”时，先调用 `env_probe`（只读、不联网），按返回事实决定方案；不要靠调用失败去撞能力边界。",
                 "- **计划闸门（风险优先）**: 满足任一即先建计划：① 不可逆写或覆盖既有文件；② 外部提交或联网写入；③ 跨 2+ 模块或预计改动 ≥3 个文件；④ 用户明确要求整理、审查、生成或批量处理。**纯只读检索不建计划**；单文件文案/样式微改直接做，并在交付说明里写清「改哪里 / 改成什么 / 影响谁」。",
@@ -3471,6 +3486,102 @@ execute: async (_toolCallId, params, signal) => {
           return { content: [{ type: "text", text: `引用 ${ref.id} 读取失败：${message}。请检查文件是否完整、格式是否受支持，必要时换用可读取的文本版本。` }], details: { reference: failed } };
         }
       },
+    });
+
+    // ---- 聚焦预览（P0，ADR 0050）：只读当前预览正文 ----
+    const previewReadTool = defineTool({
+      name: "preview_read",
+      label: "读取当前预览",
+      description:
+        "读取用户当前聚焦预览的正文（P0 仅支持 HTML / Markdown / 文本）。任务信封的 focusedPreview 提供路径与标题；有选区时优先返回选区。只读，不写文件、不刷新预览。",
+      parameters: Type.Object({
+        mode: Type.Optional(Type.String({ description: "text（默认）或 outline（只返回标题/段落摘要）" })),
+        maxChars: Type.Optional(Type.Number({ description: "最大字符数，默认 12000，上限 30000" })),
+      }),
+      execute: async (_toolCallId, params) => {
+        const preview = entry?.task?.focusedPreview;
+        const failure = (message, code = "PREVIEW_READ_FAILED") => ({
+          content: [{ type: "text", text: message }],
+          details: { error: code },
+          isError: true,
+        });
+        if (!preview) return failure("当前没有聚焦预览：请让用户先在右侧打开 HTML / Markdown / 文本预览。", "PREVIEW_NONE");
+        if (!preview.path) return failure("当前聚焦预览不是工作区文件（例如浏览器或画布），P0 只能读取 HTML / Markdown / 文本文件。", "PREVIEW_NO_PATH");
+        const workspace = entry?.workspace || getWorkspace();
+        try {
+          const result = await readPreviewText({
+            workspace,
+            relativePath: preview.path,
+            maxChars: params.maxChars,
+            mode: params.mode,
+            runId: entry?.activeRunId,
+          });
+          const selection = String(preview.selection?.text || "").trim();
+          const header = [
+            `预览：${preview.title || result.path}`,
+            `类型：${result.type}`,
+            `路径：${result.path}`,
+            ...(preview.page ? [`页码：${preview.page}`] : []),
+          ].join("\n");
+          const selectionBlock = selection ? `\n选区（优先）：\n${selection.slice(0, 2000)}\n` : "";
+          return {
+            content: [{ type: "text", text: `${header}${selectionBlock}\n正文：\n${result.content}` }],
+            details: { preview: { kind: preview.kind, title: preview.title || "", path: result.path, type: result.type, chars: result.content.length, truncated: result.truncated } },
+          };
+        } catch (error) {
+          return failure(String(error?.message || error).slice(0, 400), error?.code || "PREVIEW_READ_FAILED");
+        }
+      },
+    });
+
+    // ---- UI 自操作 L0/L1（P0，ADR 0049；默认关闭，执行期拒绝） ----
+    const uiRawClientId = () => {
+      const raw = String(entry?.clientId || "");
+      const threadId = String(entry?.threadId || "");
+      return threadId && raw.endsWith(`::${threadId}`) ? raw.slice(0, -(threadId.length + 2)) : raw;
+    };
+    const uiToolFailure = (result = {}) => ({
+      content: [{ type: "text", text: `UI 自操作失败 [${result.code || "UI_ACTION_FAILED"}]：${result.message || "客户端未返回原因"}` }],
+      details: { error: result.code || "UI_ACTION_FAILED", message: result.message || "" },
+      isError: true,
+    });
+    const runUiRequest = async (action, params = {}) => {
+      try {
+        const result = await requestUiAction({
+          clientId: uiRawClientId(),
+          threadId: entry?.threadId || "",
+          tabId: entry?.tabId || "",
+          action,
+          params,
+          runId: entry?.activeRunId || null,
+        });
+        if (!result.ok) return uiToolFailure(result);
+        return {
+          content: [{ type: "text", text: `UI 动作已执行：${action}\n${JSON.stringify(result.result || {}, null, 2)}` }],
+          details: { uiAction: action, uiResult: result.result || {} },
+        };
+      } catch (error) {
+        return uiToolFailure({ code: error?.code || "UI_ACTION_FAILED", message: String(error?.message || error) });
+      }
+    };
+    const uiStateTool = defineTool({
+      name: "ui_state",
+      label: "观察界面",
+      description:
+        "读取当前工作台界面状态（模块、激活标签、侧栏/画布开合、主题、动效档位）。需要用户开启「UI 自操作（L0/L1）」开关；关闭时返回 UI_SELF_OPERATION_DISABLED。只读，不改界面。",
+      parameters: Type.Object({}),
+      execute: async () => runUiRequest("state.read"),
+    });
+    const uiActionTool = defineTool({
+      name: "ui_action",
+      label: "操作界面",
+      description:
+        "执行白名单 UI 视图动作（L1）。action 仅限：state.read / module.open(module) / settings.open(section) / canvas.tab.open(kind,payload) / canvas.tab.focus(tabId) / sidebar.toggle(open) / canvas.collapse(collapsed) / canvas.maximize(maximized) / ui.highlight(targetId) / ui.toast(message,tone)。禁止关闭标签、修改主题/外观、任意 DOM/CSS/JS、文件操作与打开地图。默认关闭；目标标签不可见时可能超时。",
+      parameters: Type.Object({
+        action: Type.String({ description: "动作名，例如 settings.open / canvas.tab.open / ui.highlight" }),
+        params: Type.Optional(Type.Any({ description: "动作参数对象；按 action 白名单校验" })),
+      }),
+      execute: async (_toolCallId, params) => runUiRequest(params.action, params.params || {}),
     });
 
     // ---- 地图（GIS）工具 ----
@@ -6793,8 +6904,7 @@ execute: async (_toolCallId, params, signal) => {
     const writableSessionPath = materializeSessionPath(options.sessionPath);
     // 会话可激活工具全集：模式白名单的唯一来源是 server/task.mjs，这里只动态追加
     // run_subagent（按会话注入）与 MCP / Pi 扩展工具。禁止再在本文件维护第二份工具名清单。
-    const sessionToolNames = [...allModeToolNames(), "run_subagent", ...mcpToolDefinitions.map((tool) => tool.name), ...piExtensionToolNames];
-    let session;
+    const sessionToolNames = [...allModeToolNames(), "run_subagent", ...mcpToolDefinitions.map((tool) => tool.name), ...piExtensionToolNames];    let session;
     let sessionManager;
     try {
       ({ session, sessionManager } = await piRuntimeManager.createSession({
@@ -6805,7 +6915,7 @@ execute: async (_toolCallId, params, signal) => {
         sessionPath: writableSessionPath,
         sessionStore: SESSION_STORE,
         model: initialModel || undefined,
-        customTools: [managedReadTool, managedGrepTool, managedFindTool, managedLsTool, managedBashTool, managedEditTool, managedWriteTool, reviewCopyTool, askUserTool, officeTool, todoTool, envProbeTool, jobStatusTool, jobCancelTool, kbSearchTool, kbReadTool, reviewSourceApplyTool, skillsSearchTool, skillsReadTool, skillDraftTool, contextReadTool, mapReadTool, mapDatasetsTool, mapLayerInfoTool, mapReadStateTool, mapResetTool, mapProjectCreateTool, mapExportTool, mapDraftLayerTool, mapFixateLayerTool, mapEditTool, mapImportTool, mapAnalyzeTool, mapTemplateTool, mapSaveAnalysisTool, mapClearAnalysisTool, cadReadTool, cadEditTool, canvasReadTool, canvasWriteTool, canvasDeleteTool, canvasImportTool, canvasExportTool, chartReadTool, chartWriteTool, chartSetDataTool, chartDeleteTool, chartExportTool, boardReadTool, boardWriteTool, boardDeleteTool, boardExportTool, dataReadTool, dataWriteTool, dataDeleteTool, memoryUpdateTool, webSearchTool, webFetchTool, wrapBrowserStepTool("open", browserOpenTool), wrapBrowserStepTool("snapshot", browserSnapshotTool), wrapBrowserStepTool("click", browserClickTool), wrapBrowserStepTool("type", browserTypeTool), wrapBrowserStepTool("press", browserPressTool), wrapBrowserStepTool("scroll", browserScrollTool), wrapBrowserStepTool("screenshot", browserScreenshotTool), wrapBrowserStepTool("tabs", browserTabsTool), wrapBrowserStepTool("back", browserBackTool), wrapBrowserStepTool("close", browserCloseTool), wrapBrowserStepTool("wait", browserWaitForTool), wrapBrowserStepTool("act", browserActTool), wrapBrowserStepTool("extract", browserExtractTool), wrapBrowserStepTool("select", browserSelectOptionTool), subagentTool, ...teamTools, editorialPipelineTool, ...mcpToolDefinitions].map((tool) => wrapCustomTool(tool, { getEntry: () => entry, emit: writeEvent })),
+        customTools: [managedReadTool, managedGrepTool, managedFindTool, managedLsTool, managedBashTool, managedEditTool, managedWriteTool, reviewCopyTool, askUserTool, officeTool, todoTool, envProbeTool, previewReadTool, uiStateTool, uiActionTool, jobStatusTool, jobCancelTool, kbSearchTool, kbReadTool, reviewSourceApplyTool, skillsSearchTool, skillsReadTool, skillDraftTool, contextReadTool, mapReadTool, mapDatasetsTool, mapLayerInfoTool, mapReadStateTool, mapResetTool, mapProjectCreateTool, mapExportTool, mapDraftLayerTool, mapFixateLayerTool, mapEditTool, mapImportTool, mapAnalyzeTool, mapTemplateTool, mapSaveAnalysisTool, mapClearAnalysisTool, cadReadTool, cadEditTool, canvasReadTool, canvasWriteTool, canvasDeleteTool, canvasImportTool, canvasExportTool, chartReadTool, chartWriteTool, chartSetDataTool, chartDeleteTool, chartExportTool, boardReadTool, boardWriteTool, boardDeleteTool, boardExportTool, dataReadTool, dataWriteTool, dataDeleteTool, memoryUpdateTool, webSearchTool, webFetchTool, wrapBrowserStepTool("open", browserOpenTool), wrapBrowserStepTool("snapshot", browserSnapshotTool), wrapBrowserStepTool("click", browserClickTool), wrapBrowserStepTool("type", browserTypeTool), wrapBrowserStepTool("press", browserPressTool), wrapBrowserStepTool("scroll", browserScrollTool), wrapBrowserStepTool("screenshot", browserScreenshotTool), wrapBrowserStepTool("tabs", browserTabsTool), wrapBrowserStepTool("back", browserBackTool), wrapBrowserStepTool("close", browserCloseTool), wrapBrowserStepTool("wait", browserWaitForTool), wrapBrowserStepTool("act", browserActTool), wrapBrowserStepTool("extract", browserExtractTool), wrapBrowserStepTool("select", browserSelectOptionTool), subagentTool, ...teamTools, editorialPipelineTool, ...mcpToolDefinitions].map((tool) => wrapCustomTool(tool, { getEntry: () => entry, emit: writeEvent })),
         tools: sessionToolNames,
       }));
     } catch (error) {
@@ -8135,10 +8245,29 @@ promptWithContext(clientId, text, images = [], effort, references = [], runConte
             }
 
             const info = classifyAgentError(e);
-            const canContinueFromPartialRun = !continuationAttempted
-              && info.retryable
-              && !entry.activeToolCount
-              && (entry.toolStarted || entry.turnStarted || Boolean(entry.lastAssistantText));
+            // 2026-12-01：终稿已交付时不再续跑，也不把收尾阶段的连接错误判成任务失败。
+            // 实测 run_a318a782：assistant_final 之后仍触发 workbench-continuation，多跑 20 轮、
+            // 产出第二段结论（用户："本来都结束了，还在生成一轮"）。
+            if (String(entry.lastFinalText || "").trim() && info.retryable) {
+              emitChannelSafe(entry, "agent_retry_end", {
+                success: true,
+                attempt: 0,
+                message: "终稿已交付，忽略收尾阶段的连接错误",
+                source: "final-delivered",
+              });
+              entry.lastSettledError = null;
+              entry.lastAgentError = null;
+              break;
+            }
+            const canContinueFromPartialRun = shouldContinueAfterError({
+              retryable: info.retryable,
+              continuationAttempted,
+              activeToolCount: entry.activeToolCount,
+              toolStarted: entry.toolStarted,
+              turnStarted: entry.turnStarted,
+              lastAssistantText: entry.lastAssistantText,
+              lastFinalText: entry.lastFinalText,
+            });
             if (canContinueFromPartialRun) {
               continuationAttempted = true;
               emitChannelSafe(entry, "agent_retry", {
@@ -8546,10 +8675,16 @@ promptWithContext(clientId, text, images = [], effort, references = [], runConte
       const mode = normalizeTaskMode(entry?.mode || "agent");
       const ctxStem = contextFileStem(entry?.threadId);
       const ctxFile = ctxStem ? `.agent-context.${ctxStem}.md` : ".agent-context.md";
+      // ADR 0050：只注入聚焦预览摘要（kind/标题/路径/页码/选区字符数），正文按需 preview_read。
+      const focusedPreview = entry?.task?.focusedPreview;
+      const focusedPreviewLine = focusedPreview
+        ? `- 当前聚焦预览: ${focusedPreview.kind || "preview"} · ${focusedPreview.title || focusedPreview.path || "（无路径）"}${focusedPreview.page ? ` · 第 ${focusedPreview.page} 页` : ""}${focusedPreview.selection?.text ? ` · 已选 ${focusedPreview.selection.text.length} 字` : ""}${focusedPreview.path ? ` · 路径 ${focusedPreview.path}` : ""}（正文按需用 preview_read 读取，不要臆测）`
+        : "";
       const lines = [
         "[动态上下文]",
         `- 当前工作区（绝对路径）: ${ws}`,
         `- 当前工作文件: ${file || "（无）"}`,
+        ...(focusedPreviewLine ? [focusedPreviewLine] : []),
         `- 工作区上下文文件: ${ctxFile}（权威版本；旧版 .agent-context.md 可能被其他会话覆盖，仅作兼容）`,
       ];
       if (mode === "chat") {
@@ -8947,12 +9082,16 @@ async listModelCatalog({ maxAgeMs = MODEL_CATALOG_CACHE_MS } = {}) {
     const available = [...await mr.getAvailable()].filter((m) => providers.has(m.provider) && m.enabled !== false);
     const availableKeys = new Set(available.map((m) => `${m.provider}/${m.id}`));
     const authErrors = getCredentialErrors();
+    const gatewayByProvider = new Map(Object.entries(readModelsConfig()?.providers || {}).map(([id, config]) => {
+      try { return [id, new URL(String(config?.baseUrl || "")).host.toLowerCase()]; } catch { return [id, ""]; }
+    }));
     const normalize = (raw) => {
       const m = applyModelCompatibility(raw);
       const authError = authErrors[m.provider] || null;
       return {
         id: m.provider + "/" + m.id,
         provider: m.provider,
+        gateway: gatewayByProvider.get(m.provider) || "",
         name: m.name || m.id,
         vision: !!m.vision,
         available: availableKeys.has(`${m.provider}/${m.id}`) && !authError,

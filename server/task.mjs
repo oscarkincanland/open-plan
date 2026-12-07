@@ -60,6 +60,9 @@ const AGENT_TOOLS = Object.freeze([
   "map_template",
   "browser_open", "browser_snapshot", "browser_click", "browser_type", "browser_press", "browser_scroll", "browser_screenshot", "browser_tabs", "browser_back", "browser_close",
   "browser_wait_for", "browser_act", "browser_extract", "browser_select_option",
+  // 2026-11-29 P0（ADR 0049 / 0050）：聚焦预览只读 + UI 自操作 L0/L1。
+  // ui_* 默认关闭：工具可见但执行直接拒绝，避免动态白名单分叉。
+  "preview_read", "ui_state", "ui_action",
 ]);
 
 /** Office/写作意图词（O-01）：覆盖中文最自然的说法，避免"写个文档"完全空转。 */
@@ -564,13 +567,34 @@ export function planTaskCapabilities({ text = "", task = {}, references = [], at
       reason: "数据表 + ECharts 交互图表 + 展板：agent 可读写数据/建图/改图，导出与上画布分阶段交付",
     });
   }
-  // CAD 能力（cadAgent 开关，默认关）：关闭时不声明，编排/遥测与基线一致。
-  // cad 恒 preferred（解析内置于工作台，无外部二进制）；cad_dwg 的实际可用性取决于
+  // CAD 能力（cadAgent 开关，默认关）：关闭时不声明，编排/遥测与基线一致。  // cad 恒 preferred（解析内置于工作台，无外部二进制）；cad_dwg 的实际可用性取决于
   // 外部转换工具（ODA/LibreDWG），计划期不做同步探测，以 cad_read/cad_edit 返回为准。
   if (RUNTIME_FLAGS.cadAgent && cad && (mode === "chat" || mode === "agent")) {
     capabilities.push({ id: "cad", label: "CAD 读取", status: "ready", required: false, provider: "native", reason: "DXF/DWG 结构化读取（cad_read/context_read），解析内置于工作台" });
     capabilities.push({ id: "cad_edit", label: "CAD 白名单修改", status: mode === "agent" ? "ready" : "not_available", required: false, provider: "native", reason: mode === "agent" ? "DXF 实体级白名单修改（cad_edit，写入走审批）；DWG 经 DXF 往返" : "Chat 只读，不声明修改能力" });
     capabilities.push({ id: "cad_dwg", label: "CAD DWG 转换", status: "planned", required: false, provider: "external", reason: "DWG 依赖外部转换工具（ODA/LibreDWG），未装时自动降级 DXF 另存" });
+  }
+  // 聚焦预览只读（ADR 0050）：仅 Work 且任务信封带 focusedPreview.path 时声明。
+  if (mode === "agent" && task.focusedPreview?.path) {
+    capabilities.push({
+      id: "preview",
+      label: "聚焦预览",
+      status: "available",
+      required: false,
+      provider: "native",
+      reason: `当前聚焦预览：${task.focusedPreview.kind || "preview"} · ${task.focusedPreview.title || task.focusedPreview.path}（preview_read 只读正文）`,
+    });
+  }
+  // UI 自操作（ADR 0049）：仅 Work 且开关开启时声明；关闭时工具可见但执行拒绝。
+  if (mode === "agent" && RUNTIME_FLAGS.uiSelfOperation) {
+    capabilities.push({
+      id: "uiSelfOperation",
+      label: "UI 自操作",
+      status: "available",
+      required: false,
+      provider: "native",
+      reason: "可观察界面并执行 L1 视图动作（打开模块/设置、切画布标签、收起侧栏、高亮、toast）",
+    });
   }
   if (workflow) capabilities.push({ id: "skills", label: "Skills / 工作流", status: "planned", required: Boolean(task.workflowId), provider: "native", reason: task.workflowId ? `工作流 ${task.workflowId} 声明了技能依赖` : "本轮出现工作流或技能意图" });
   else if (skillsRouting === "preflight" || skillsRouting === "catalog") capabilities.push({ id: "skills", label: "Skills 目录", status: "available", required: false, provider: "native", reason: "每轮注入技能目录，模型按任务匹配读取" });
@@ -635,6 +659,8 @@ export function createTaskEnvelope(input = {}) {
     workspaceId: input.workspaceId || null,
     threadId: input.threadId || null,
     currentFile: input.currentFile || null,
+    // 2026-11-29 P0（ADR 0050）：当前聚焦预览元数据；信封是白名单，必须显式放行。
+    focusedPreview: input.focusedPreview || null,
     references: references.map((r) => ({ id: r.id, kind: r.kind, target: r.target, status: r.status })),
     capabilityPlan: input.capabilityPlan || null,
     // 2026-11-09：/team 显式入口；缺省 auto（模型判断）。
@@ -660,6 +686,7 @@ export function taskSummary(task) {
     `模式：${task.modeLabel || modeLabel(task.mode)}`,
     task.workflowId ? `工作流：${task.workflowId}` : "",
     task.currentFile ? `当前文件：${task.currentFile}` : "",
+    task.focusedPreview?.path ? `当前聚焦预览：${task.focusedPreview.title || task.focusedPreview.path}（${task.focusedPreview.kind || "preview"}；需要正文时用 preview_read）` : "",
     task.mapProject ? `当前地图项目：${task.mapProject}` : "",
     task.creativeCanvas ? `当前创作画布：${task.creativeCanvas}（canvas_* 工具的缺省 slug；用户已显式指定时以其为准）` : "",
     mapCapabilityHint(task),

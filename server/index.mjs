@@ -19,9 +19,11 @@ import { RUNTIME_CONSTITUTION_VERSION } from "./智能体运行宪法.mjs";
 import { runOfficecli, checkOfficecli, peekOfficecliProbe, view, get, set, batch, renderHtml, queryComments, startWatch, stopWatch, stopAllWatches } from "./office.mjs";
 import { officecliRuntime } from "./平台/外部二进制.mjs";
 import { previewCache } from "./预览缓存.mjs";
+import { injectPreviewIdentityMessage } from "./预览身份注入.mjs";
 import { getApprovalMode, listPendingApprovals, listPermissionRules, removeUserRule, resolveToolApproval, setApprovalMode } from "./审批策略.mjs";
 import { agentManager, classifyAgentError, getCredentialErrors, isAbortLikeError, listAuth, setApiKey, removeApiKey } from "./agent.mjs";
 import { memoryHealth, verifyMemoryEntry, revokeMemoryEntry, migrateMemoryLayout } from "./记忆管理.mjs";
+import { EXTRACTION_PROMPT_SIGNATURE } from "./记忆抽取调度.mjs";
 import { bashEnvironmentInfo } from "./环境能力.mjs";
 import * as kb from "./kb.mjs";
 import * as tpl from "./tpl.mjs";
@@ -32,7 +34,7 @@ import { createDemoAnalysis } from "./地图演示.mjs";
 import * as mapAnalysis from "./map-analysis.mjs";
 import { parseReferences, resolveReferences, readReference, contextSummary } from "./context.mjs";
 import { beginRun, recordRunEvent, updateRunStep, finishRun, getRun, listRuns, listRunStallCandidates, listRunSummaries, runSummaryView, materializeSkippedOf, rollbackRun, recoverActiveRuns, requestRunCancellation, filterRunChanges, listRunArtifacts, validatableRunArtifacts, listPendingCancellations, clearPendingCancellation, awaitBeforeBlobs, flushPendingRunSaves, startOwnerHeartbeat, stopOwnerHeartbeat, setRunLifecycleInvalidator } from "./runs.mjs";
-import { markInterruptedJobs } from "./后台任务.mjs";
+import { markInterruptedJobsAsync } from "./后台任务.mjs";
 import { attachRunTimingMeta, finishRunTiming, mergeClientTiming, latencySummary, recentLatencySamples, STAGE_KEYS } from "./首字延迟.mjs";
 import { appendEvent, eventStoreInfo, getReadCursor, listEvents, markReadCursor, subscribeEvents } from "./事件存储.mjs";
 import { createTaskEnvelope, normalizeTaskMode, planTaskCapabilities, stripAutoContextPrefix } from "./task.mjs";
@@ -96,6 +98,9 @@ import {
 } from "./Pi配置管理.mjs";
 import * as planCatalog from "./套餐目录.mjs";
 import { normalizeModelId } from "./模型标识.mjs";
+import { mergeModelParamsList, publicModelParams } from "./模型参数.mjs";
+import { requestUiAction, settleUiAction, takePendingUiAction } from "./界面操作.mjs";
+import { diagnoseModelProvider } from "./模型诊断.mjs";
 import { builtinProviderDetail, builtinProviderList, buildBuiltinImport, findBuiltinModel, invalidateMergedCatalog } from "./供应商目录.mjs";
 import { fetchModelsDevCatalog, readModelsDevCache, writeModelsDevCache } from "./模型目录dev.mjs";
 
@@ -618,17 +623,7 @@ function setPreviewIdentityHeader(res, identity) {
   try { res.setHeader("X-OA-File-Identity", encodeURIComponent(JSON.stringify(identity))); } catch {}
 }
 
-// 在预览 HTML 中注入一条受控消息：只在同源父窗口可用，携带文件身份。
-// iframe 的 onload 只代表「页面已加载」，宿主仍需收到这条 ready/unsupported/error
-// 消息、且身份一致时才认为内容成功。
-function injectPreviewIdentityMessage(html, identity, type = "ready", detail = "") {
-  const payload = JSON.stringify({ __oawPreview: true, type, identity, message: detail ? String(detail).slice(0, 300) : "" });
-  const script = `<script>(function(){try{var d=${payload};if(window.parent&&window.parent!==window){window.parent.postMessage(d,"*");}}catch(e){}})();<\/script>`;
-  const src = String(html || "");
-  const idx = src.toLowerCase().lastIndexOf("</body>");
-  if (idx >= 0) return src.slice(0, idx) + script + src.slice(idx);
-  return src + script;
-}
+// 预览身份注入见 ./预览身份注入.mjs（纯函数；OfficeCLI 1.0.163 起需携带 CSP nonce）。
 
 // ---------- HTML 标注持久化（跟随当前工作区，支持显式 cwd） ----------
 function annotationsPath(fileName, workspace) {
@@ -1818,21 +1813,9 @@ function validateModelConfigInput(input = {}) {
   if (!MODEL_CONFIG_APIS.has(api)) throw new Error("不支持的供应商协议");
   const models = Array.isArray(input.models) ? input.models : [];
   if (!models.length) throw new Error("至少配置一个模型");
-  const normalizedModels = models.slice(0, 100).map((item) => {
-    // 2026-11-11-003：允许斜线（Command Code 的 deepseek/...、Qwen/...），
-    // 只拒绝空白、反斜线与路径穿越；运行时会按第一个斜线切分 provider。
-    const id = normalizeModelId(item?.id);
-    if (!id) throw new Error("模型 ID 不能为空，且不能包含空格、反斜线或路径穿越");
-    const contextWindow = Number(item?.contextWindow);
-    return {
-      id,
-      name: String(item?.name || id).trim().slice(0, 160) || id,
-      ...(contextWindow > 0 ? { contextWindow: Math.floor(contextWindow) } : {}),
-      reasoning: item?.reasoning !== false,
-      input: item?.vision === true ? ["text", "image"] : ["text"],
-      enabled: item?.enabled !== false,
-    };
-  });
+  // 2026-11-29 P0：9 个常用参数统一走模型参数归一化；未编辑字段在保存时以旧条目
+  // 为基底合并（POST /api/agent/model-configs），这里只做输入校验。
+  const normalizedModels = mergeModelParamsList([], models.slice(0, 100));
   return {
     provider,
     name: String(input.name || provider).trim().slice(0, 160) || provider,
@@ -1862,8 +1845,9 @@ function publicModelConfigs() {
       name: model.name || model.id,
       contextWindow: Number(model.contextWindow || model.contextLength || 0) || null,
       reasoning: model.reasoning !== false,
-      vision: Array.isArray(model.input) && model.input.includes("image"),
       enabled: model.enabled !== false,
+      // 2026-11-29 P0：常用参数抽屉需要的字段；input 为事实源，vision 为派生兼容字段。
+      ...publicModelParams(model),
     })),
   }));
 }
@@ -1918,6 +1902,14 @@ app.post("/api/agent/model-configs", async (req, res) => {
     const config = readModelsConfig() || {};
     const providers = config.providers && typeof config.providers === "object" ? config.providers : {};
     const previous = providers[input.provider] && typeof providers[input.provider] === "object" ? providers[input.provider] : {};
+    // 2026-11-29 P0：以旧条目为基底合并，保留 cost / headers / compat / inputLimits /
+    // promptCache / samplingParamsByThinkingLevel 等未编辑字段；模型级 api/baseUrl 已存在时
+    // 不被 provider 级值覆盖（套餐模型需要逐模型协议）。
+    const mergedModels = mergeModelParamsList(previous.models, input.models).map((model) => ({
+      ...model,
+      api: model.api || input.api,
+      baseUrl: model.baseUrl || input.baseUrl,
+    }));
     writeModelsConfig({
       ...config,
       providers: {
@@ -1928,7 +1920,7 @@ app.post("/api/agent/model-configs", async (req, res) => {
           api: input.api,
           baseUrl: input.baseUrl,
           enabled: input.enabled,
-          models: input.models.map(({ id, name, contextWindow, reasoning, input: modelInput, enabled }) => ({ id, name, api: input.api, baseUrl: input.baseUrl, ...(contextWindow ? { contextWindow } : {}), reasoning, input: modelInput, enabled })),
+          models: mergedModels,
         },
       },
     });
@@ -2900,6 +2892,38 @@ app.patch("/api/agent/network-settings", (req, res) => {
     res.json({ ...saved, runtime });
   } catch (error) {
     res.status(500).json({ error: error.message, code: "NETWORK_SETTINGS_SAVE_FAILED" });
+  }
+});
+
+// 2026-12-01 设置页线框图：连接诊断（DNS → 代理 → Base URL → 首个模型）。
+app.post("/api/agent/model-diagnostics", async (req, res) => {
+  const provider = String(req.body?.provider || "").trim();
+  const config = readModelsConfig()?.providers?.[provider];
+  if (!provider || !config) return res.status(404).json({ ok: false, error: "供应商不存在", code: "MODEL_PROVIDER_NOT_FOUND" });
+  const models = Array.isArray(config.models) ? config.models : [];
+  const requested = String(req.body?.modelId || "").trim();
+  const modelId = requested || models.find((model) => model.enabled !== false)?.id || models[0]?.id || "";
+  const override = req.body?.network && typeof req.body.network === "object" ? req.body.network : null;
+  const saved = loadNetworkSettings();
+  const network = override
+    ? {
+      mode: ["direct", "system", "manual"].includes(String(override.mode || "")) ? String(override.mode) : saved.mode,
+      proxyUrl: String(override.proxyUrl || ""),
+      noProxy: String(override.noProxy || ""),
+    }
+    : saved;
+  try {
+    const result = await diagnoseModelProvider({
+      provider,
+      baseUrl: config.baseUrl || "",
+      model: modelId ? `${provider}/${modelId}` : "",
+      network,
+      probe: (model, options) => agentManager.probeModel(model, options),
+      timeoutMs: Math.max(3000, Math.min(15000, Number(req.body?.timeoutMs) || 8000)),
+    });
+    res.json(result);
+  } catch (error) {
+    res.status(500).json({ ok: false, error: error?.message || "诊断失败", code: "MODEL_DIAGNOSTICS_FAILED" });
   }
 });
 
@@ -4024,8 +4048,13 @@ app.get("/api/projects", (req, res) => {
     const proposals = agentManager.memoryProposals();
     const sessions = listSessionFiles().map((file) => {
       const header = readSessionHeader(file);
-      return { cwd: header.cwd || "", projectId: header.projectId || "", id: header.id || header.sessionId || "" };
-    }).filter((item) => item.id);
+      return {
+        cwd: header.cwd || "",
+        projectId: header.projectId || "",
+        id: header.id || header.sessionId || "",
+        archived: Boolean(header.archived),
+      };
+    }).filter((item) => item.id && !item.archived);
     const projectFilters = {
       type: String(req.query.type || ""),
       status: String(req.query.status || ""),
@@ -5124,6 +5153,24 @@ app.get("/api/agent/pending", (req, res) => {
   res.json({ questions, pendingMessages });
 });
 
+// ---------- UI 自操作（2026-11-29 P0，ADR 0049） ----------
+// 不新增 SSE 事件：动作按 client + tab + thread 定向挂起，只有目标标签轮询取到。
+app.get("/api/agent/ui-actions/pending", (req, res) => {
+  res.json(takePendingUiAction({
+    client: String(req.query.client || ""),
+    tab: String(req.query.tab || ""),
+    thread: String(req.query.thread || ""),
+  }));
+});
+
+app.post("/api/agent/ui-actions/result", (req, res) => {
+  const { requestId, client, tab, ok, result, error } = req.body || {};
+  if (!requestId) return res.status(400).json({ ok: false, code: "UI_ACTION_INVALID", message: "requestId required" });
+  const settled = settleUiAction({ requestId, client, tab, ok, result, error });
+  if (!settled.ok) return res.status(settled.status || 409).json(settled);
+  res.json(settled);
+});
+
 // 回答 agent 的提问（ask_user 工具：用户回答后 agent 继续）
 app.post("/api/agent/answer", (req, res) => {
   const { client, thread, answer, values, skip } = req.body || {};
@@ -5372,7 +5419,7 @@ app.post("/api/agent/prompt", async (req, res) => {
   // 首字延迟分项（方案 §3.5）：服务端收到请求的时刻。runId 要到 beginRun 才有，
   // 因此先在请求作用域内取时间戳，admission 就绪后再连同 runId 一起登记。
   const serverReceivedAt = Date.now();
-  const { client, thread, text, intentText, images, attachments, references, effort, model: requestedModel, task: taskInput, latency: clientLatency } = req.body || {};
+  const { client, thread, text, intentText, images, attachments, references, effort, model: requestedModel, task: taskInput, latency: clientLatency, tab: clientTab } = req.body || {};
   const hasImages = Array.isArray(images) && images.some((img) => img?.data);
   const hasAttachments = Array.isArray(attachments) && attachments.some((att) => att?.data);
   if (!client || (!String(text || "").trim() && !hasImages && !hasAttachments)) {
@@ -5414,6 +5461,9 @@ app.post("/api/agent/prompt", async (req, res) => {
       const diagnostic = recordAgentDiagnostic(req, { client, thread, error: e });
       return res.status(500).json({ error: diagnostic.message, requestId: req.requestId, retryable: diagnostic.retryable });
     }
+  // 2026-11-29 P0：记录本轮来源标签页；UI 自操作的 pending 队列按 client+tab+thread
+  // 定向投递，旧客户端不带 tab 时工具返回 UI_TARGET_TAB_MISSING，不广播到其他标签。
+  if (entry) entry.tabId = String(clientTab || "").trim() || null;
   emitChannel(entry, "run_admitting", { requestId: req.requestId, startedAt: admissionStartedAt });
   const runWorkspace = entry.workspace || requestedWorkspace;
   const project = projectManager.getProjectForWorkspace(runWorkspace) || initialProject;
@@ -8237,34 +8287,48 @@ httpServer = app.listen(PORT, HOST, () => {
   console.log(`Open Plan（规聚）running at http://${HOST}:${PORT}`);
   console.log(`workspace: ${WORKSPACE_DIR}`);
   if (API_TOKEN) console.log("API authentication enabled (use /?token=<OAW_API_TOKEN> for the browser UI).");
-  // 预热共享 ModelRuntime（模型目录/凭据/供应商缓存为全局单例）：
-  // 让第一个会话的冷启动成本在服务启动时先行承担，用户首条消息不再等待目录加载。
-  void agentManager.modelRuntime().catch((error) => {
-    console.warn(`[prewarm] ModelRuntime 预热失败（将在会话创建时重试）：${String(error?.message || error).slice(0, 300)}`);
-  });
-  // R1：恢复必须在监听成功之后执行。端口被占的重复实例会在 listen 失败后退出，
-  // 不能让它改写磁盘上的活跃 Run；同时把这段 IO 从启动关键路径移到可用之后。
-  // OAW_DISABLE_RECOVERY=1：仅测试/验证实例使用——测试实例不应改写任何 Run 的恢复状态。
-  if (process.env.OAW_DISABLE_RECOVERY === "1") {
-    console.warn("[runs] 已按 OAW_DISABLE_RECOVERY=1 跳过中断 Run 恢复。");
-  } else {
-    try {
-      const recoveredRunIds = recoverActiveRuns();
-      if (recoveredRunIds.length) console.warn(`[runs] 已将 ${recoveredRunIds.length} 个中断前活动 Run 标记为 recovering，等待用户继续。`);
-    } catch (error) {
-      console.warn(`[runs] 恢复中断 Run 失败：${String(error?.message || error).slice(0, 200)}`);
-    }
-  }
   // 本实例开始提供服务后才写心跳：只有真正在跑的实例才应被视为 Run 的存活 owner，
   // 一次性脚本/测试进程即使创建过 Run 也不应阻止后续恢复。
   startOwnerHeartbeat();
-  // 后台任务不自动重跑：把上个进程遗留的 running 标为 interrupted，任务中心如实展示。
-  try {
-    const interrupted = markInterruptedJobs();
-    if (interrupted) console.warn(`[jobs] 已将 ${interrupted} 个遗留后台任务标记为 interrupted（不会自动重跑）。`);
-  } catch (error) {
-    console.warn(`[jobs] 恢复后台任务状态失败：${String(error?.message || error).slice(0, 200)}`);
-  }
+
+  // 启动关键路径（2026-12-04 启动性能）：listen 回调只做「能立刻响应 /api/status」的事。
+  // 桌面壳/服务入口用 /api/status 判断就绪后才创建主窗口，而 Run 恢复要读数十 MB JSON、
+  // jobs 扫描要读上千个元数据文件，同步执行会把窗口、启动页和首屏静态资源一起拖慢。
+  // 因此延迟到首屏之后再做：恢复语义不变（仍在 listen 成功之后），只是晚 1.5s 生效。
+  const deferredLaunch = setTimeout(() => {
+    // R1：恢复必须在监听成功之后执行。端口被占的重复实例会在 listen 失败后退出，
+    // 不能让它改写磁盘上的活跃 Run。
+    // OAW_DISABLE_RECOVERY=1：仅测试/验证实例使用——测试实例不应改写任何 Run 的恢复状态。
+    if (process.env.OAW_DISABLE_RECOVERY === "1") {
+      console.warn("[runs] 已按 OAW_DISABLE_RECOVERY=1 跳过中断 Run 恢复。");
+    } else {
+      try {
+        const recoveredRunIds = recoverActiveRuns();
+        if (recoveredRunIds.length) console.warn(`[runs] 已将 ${recoveredRunIds.length} 个中断前活动 Run 标记为 recovering，等待用户继续。`);
+      } catch (error) {
+        console.warn(`[runs] 恢复中断 Run 失败：${String(error?.message || error).slice(0, 200)}`);
+      }
+    }
+    // 后台任务不自动重跑：异步扫描，让出事件循环，避免首屏请求被长时间阻塞。
+    void markInterruptedJobsAsync()
+      .then((interrupted) => {
+        if (interrupted) console.warn(`[jobs] 已将 ${interrupted} 个遗留后台任务标记为 interrupted（不会自动重跑）。`);
+      })
+      .catch((error) => {
+        console.warn(`[jobs] 恢复后台任务状态失败：${String(error?.message || error).slice(0, 200)}`);
+      });
+  }, 1500);
+  deferredLaunch.unref?.();
+
+  // 预热共享 ModelRuntime（模型目录/凭据/供应商缓存为全局单例）：
+  // 让第一个会话的冷启动成本在服务启动时先行承担。放到首屏之后，避免与 SPA 抢 CPU/IO；
+  // 用户若在此之前发消息，ensureRuntime 会 await 同一个 memoized Promise，不会重复创建。
+  const prewarmTimer = setTimeout(() => {
+    void agentManager.modelRuntime().catch((error) => {
+      console.warn(`[prewarm] ModelRuntime 预热失败（将在会话创建时重试）：${String(error?.message || error).slice(0, 300)}`);
+    });
+  }, 2500);
+  prewarmTimer.unref?.();
 });
 // SSE 连接由 15 秒 heartbeat 保活；关闭 Node 默认的请求/Socket 空闲超时，
 // 避免长文档任务超过默认时限后断流，而 Agent 实际仍在继续执行。

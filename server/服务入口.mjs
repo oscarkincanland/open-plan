@@ -46,7 +46,9 @@ async function waitForReady(url, timeoutMs = 30000) {
     } catch (error) {
       lastError = String((error && error.message) || error);
     }
-    await new Promise((resolve) => setTimeout(resolve, 200));
+    // 就绪轮询 50ms（2026-12-04 启动性能）：本机回环请求，密度高一点才能把
+    // 「服务已监听 → 桌面壳建窗口」之间的空等压到最小；失败重试仍受 timeoutMs 约束。
+    await new Promise((resolve) => setTimeout(resolve, 50));
   }
   throw new Error(`服务在 ${timeoutMs}ms 内未就绪：${lastError}`);
 }

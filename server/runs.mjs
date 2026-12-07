@@ -9,6 +9,8 @@ import { recordRunFinished as recordGoalRunFinished } from "./goal.mjs";
 import { atomicWriteFile, atomicWriteJson, ensureDirectory } from "./持久化工具.mjs";
 import { attachRunTimingSpans } from "./首字延迟.mjs";
 import { RUNTIME_FLAGS } from "./运行开关.mjs";
+// 2026-12-01：未勾待办是否降级 completion（终稿已交付且校验通过时不降级，只记提示）
+import { shouldDowngradeCompletionForTodos } from "./运行收尾判定.mjs";
 import {
   discardStagedRun,
   ensureRunStaging,
@@ -22,6 +24,8 @@ import {
 import { validateArtifactFile } from "./产物验证.mjs";
 import { applyObjectiveDowngrade } from "./运行轨迹.mjs";
 import { appendJournal } from "./工作流日志.mjs";
+// 2026-12-01（方案 2026-12-01-004）：终稿落盘前剥离思考块，与客户端共用同一实现。
+import { cleanThinkBlocks } from "../shared/文本清理.mjs";
 
 const PROJECT_DIR = path.resolve(fileURLToPath(new URL("..", import.meta.url)));
 const RUNS_DIR = process.env.OAW_RUNS_DIR || path.join(PROJECT_DIR, ".oaw", "runs");
@@ -1065,7 +1069,11 @@ export function recordRunFinalText(id, text, { source = "agent", messageId = nul
     }
     return { changed: false, event: null, run };
   }
-  const value = String(text || "").trim();
+  // 2026-12-01（方案 2026-12-01-004 第 3 层 3a）：落盘前剥离 <think> 思考块。
+  // 与服务端无关的排版纠偏（编号、分节、句长）一律不做——那是提示词与渲染层的职责；
+  // 这里只清「思考块混进答复」这种内容错误，清完历史会话重开也干净。
+  // 与客户端共用 shared/文本清理.mjs 的同一条规则，避免两端各写一份正则。
+  const value = cleanThinkBlocks(text);
   run.events = Array.isArray(run.events) ? run.events : [];
   const stableMessageId = messageId || run.finalMessageId || `final_${run.id}`;
   if (!value) return { changed: false, event: null, run: getRun(id) };
@@ -1589,6 +1597,10 @@ export function finishRun(id, { status = "completed", error = null, summary = ""
     if (run.completion?.summary) run.summary = String(run.completion.summary).slice(0, 4000);
     // 计划漂移收口：收尾时仍有未完成待办时，写进 completion.incomplete 并如实降级，
     // 避免"计划没做完"却报告 success。
+    // 2026-12-01：待办由模型自己维护，常在交付后忘记回写状态。终稿已交付且没有校验失败的产物时，
+    // 未勾待办只记提示（todoNote + incomplete），不再把整轮判成 partial——
+    // 实测 run_a318a782 两份 docx 均已交付并 validate 通过，却因 3 项 todo 停在 in_progress/planned
+    // 而显示"未完成"。无终稿或存在校验失败时仍按原口径降级。
     const unfinishedTodos = (Array.isArray(run.todos) ? run.todos : [])
       .filter((todo) => !["completed", "skipped"].includes(String(todo?.status || "")));
     if (unfinishedTodos.length && run.completion && typeof run.completion === "object") {
@@ -1596,11 +1608,18 @@ export function finishRun(id, { status = "completed", error = null, summary = ""
         .map((todo) => String(todo?.title || todo?.id || "").trim())
         .filter(Boolean)
         .slice(0, 10);
+      const downgrade = shouldDowngradeCompletionForTodos({
+        finalText: run.finalText || run.completion.summary || "",
+        validations: Array.isArray(run.validations) ? run.validations : [],
+        unfinished: unfinishedTodos.length,
+      });
       run.completion = {
         ...run.completion,
-        status: run.completion.status === "success" ? "partial" : run.completion.status,
+        ...(downgrade ? { status: run.completion.status === "success" ? "partial" : run.completion.status } : {}),
         incomplete: [...new Set([...(Array.isArray(run.completion.incomplete) ? run.completion.incomplete : []), ...titles])].slice(0, 12),
-        todoNote: `收尾时仍有 ${unfinishedTodos.length} 项待办未完成`,
+        todoNote: downgrade
+          ? `收尾时仍有 ${unfinishedTodos.length} 项待办未完成`
+          : `收尾时仍有 ${unfinishedTodos.length} 项待办未勾选；终稿已交付且产物校验通过，按完成处理`,
       };
     }
     // 客观结果降级：取消/运行失败/验收失败可下调声明结论；模型 success 不可上调客观失败。
