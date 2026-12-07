@@ -150,6 +150,17 @@ test("selectedEditMode 在 /team 分支之前初始化（TDZ 回归）", () => {
   assert.ok(teamBranch > declaration, "/team 分支读取 selectedEditMode 时仍在 TDZ，按 Enter 会抛 ReferenceError");
 });
 
+test("带参数的 /team 命令只插入不执行，保留用户输入", () => {
+  const chat = read("client/src/components/ChatPanel.jsx");
+  const pickStart = chat.indexOf("const pickUnifiedComposerItem");
+  const pickEnd = chat.indexOf("// chip 删除", pickStart);
+  assert.ok(pickStart > 0 && pickEnd > pickStart, "找不到统一面板选中处理");
+  const block = chat.slice(pickStart, pickEnd);
+  assert.match(block, /\/\\s\$\/\.test\(String\(item\.insert/, "缺少尾随空格命令判定");
+  assert.match(block, /applyComposerPick\(value, menu, command\)/, "带参数命令未保留输入");
+  assert.match(block, /void send\(command\)/, "无参数命令仍应执行");
+});
+
 test("团队面板：来源徽标（用户指定/系统建议/模型自选）", () => {
   const panel = read("client/src/components/TeamPanel.jsx");
   assert.match(panel, /team-trigger-badge/);

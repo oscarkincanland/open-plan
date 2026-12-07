@@ -1727,13 +1727,15 @@ export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "
     if (item.execute === "command") {
       const command = String(item.command || item.insert || "").trim();
       if (!command) return;
-      // /goal 仍需参数：插入文本，发送时走既有 goal 命令分支（参数浮层按计划简化为插入）。
-      if (/^\/goal$/i.test(command)) {
-        updateInput((value) => applyComposerPick(value, menu, "/goal"));
+      // 2026-12-07：带尾随空格的命令需要参数（/goal <目标>、/team <任务>、/plan <任务>）。
+      // 只把命令插入输入框并保留用户已键入的后缀，由用户 Enter 发送；
+      // 直接 send(command) 会丢掉参数，导致 /team <任务> 只剩 /team。
+      if (/\s$/.test(String(item.insert || ""))) {
+        updateInput((value) => applyComposerPick(value, menu, command));
         requestAnimationFrame(() => textareaRef.current?.focus());
         return;
       }
-      // 命令分支在 send() 内执行并 clearInput()，不会新增用户消息。
+      // 无参数命令在 send() 内执行并 clearInput()，不会新增用户消息。
       void send(command);
       return;
     }
