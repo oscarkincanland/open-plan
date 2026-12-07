@@ -8,11 +8,7 @@
  * 这里把四个判定抽成纯函数，ChatPanel 与单测共用，避免分支条件散落在事件处理器里。
  */
 
-/** assistant_final 到达时，最后一条 assistant 气泡是否可复用（error/streaming）。 */
-export function canReuseFailedAssistantBubble(message) {
-  if (!message || message.role !== "assistant") return false;
-  return message.status === "error" || message.status === "streaming";
-}
+/** assistant_final 到达时复用当前 Run 的同步气泡 id（见 ChatPanel.currentRunBubbleIdRef）。 */
 
 /** 消息级红字（头部徽记 / 正文 err-badge）：有展示终稿时不显示。
  *  展示终稿可能来自 m.authoritativeFinalText，也可能来自 runSummary/事件兜底，

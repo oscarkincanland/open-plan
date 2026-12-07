@@ -46,7 +46,7 @@ import SummaryBlock from "./会话流/SummaryBlock.jsx";
 import ArtifactCard from "./会话流/ArtifactCard.jsx";import RunChangesCard from "./会话流/RunChangesCard.jsx";
 import { TypewriterText } from "./会话流/useTypewriter.jsx";
 import { stripStreamingMarkdown } from "../会话流/流式显示文本.js";
-import { canReuseFailedAssistantBubble, shouldShowGenerationError, shouldEndRunWithError, resolveRunFinishedErrorState } from "../会话流/终稿错误态.js";
+import { shouldShowGenerationError, shouldEndRunWithError, resolveRunFinishedErrorState } from "../会话流/终稿错误态.js";
 import 跑马灯文本 from "./跑马灯文本.jsx";
 import { assignTimelineTurns, buildRunTimeline, describeRunFold, isNarrationText, splitCompletionSummary, splitRunTimelineSections, summarizeTimeline } from "../会话流投影.js";
 import { BROWSER_STEP_VERBS, browserStepHost } from "../浏览器动作.js";
@@ -1252,6 +1252,9 @@ export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "
   // 2026-12-07-004 A2：本轮是否已收到权威终稿。事件处理器里的 messagesRef 可能晚一帧，
   // 用 ref 判断“终稿已交付”，避免 agent_error/agent_end 把完整答案误标成失败。
   const authoritativeFinalTextRef = useRef("");
+  // 2026-12-07-004 A2：本轮初始/复用气泡的同步 id。messagesRef 只在 effect 同步，
+  // 冷启动回放/同 batch 注入时 assistant_final 看不到刚创建的 error 气泡；用这个 ref 复用。
+  const currentRunBubbleIdRef = useRef("");
   const queueRef = useRef(readQueueCache(threadId));
   // 组件挂载状态追踪，防止卸载后更新状态
   const mountedRef = useRef(true);
@@ -2217,6 +2220,7 @@ export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "
     agentEventAtRef.current = 0;
     agentErrorRef.current = false;
     authoritativeFinalTextRef.current = "";
+    currentRunBubbleIdRef.current = "";
     systemEventKeysRef.current.clear();
     // 记录目标会话的阅读位置：等 messages 水合完成后由下面的 layout effect 恢复。
     // 运行中的会话不恢复（应继续跟随底部）。
@@ -2485,12 +2489,10 @@ export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "
         // 权威全文以已入队文本为前缀：只排队缺失后缀。
         // 用赋值而非累加——缺口已是相对 fullText 的完整缺失段，累加会重复缓冲里的字符。
         state.pending = gap.missing;
-      } else if (gap.mode === "replay" || gap.mode === "conflict") {
-        // replay：气泡还没有任何已显示文本，允许从权威全文清空重播。
-        // conflict：权威终稿与已入队片段不构成前缀关系（例如 agent_error 保留下来的
-        // 进度片段与终稿不同）。终稿是权威，必须替换最后一段文本并立即重播，
-        // 不能保留旧片段到 run_finished 才显示；否则 2.7–9s 收尾窗口里用户看不到终稿。
-        state.pending = gap.mode === "conflict" ? text : gap.missing;
+      } else if (gap.mode === "replay") {
+        // 气泡还没有任何已显示文本：允许从权威全文清空重播。
+        // 断线重连或缺失 token 时宁可从最终文本重放，也不能保留截断回复。
+        state.pending = gap.missing;
         rememberDisplayedText(id, "");
         patch(id, (m) => {
           const blocks = [...(m.blocks || [])];
@@ -2499,6 +2501,13 @@ export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "
           else blocks.push({ type: "text", text: "" });
           return { ...m, blocks };
         });
+      } else if (gap.mode === "conflict") {
+        // 权威终稿与已入队片段不构成前缀关系（例如 agent_error 保留下来的进度片段与终稿不同）。
+        // 不去清空已有 text 块（多回合/丢 token 时最后一段可能是上一回合内容），
+        // 而是追加一个新的 text 块承载终稿，立即重播；旧片段留在过程流里，不丢内容。
+        state.pending = text;
+        rememberDisplayedText(id, "");
+        patch(id, (m) => ({ ...m, blocks: [...(m.blocks || []), { type: "text", text: "" }] }));
       }
       // mode=none：已入队内容就是权威全文，不追加。
       state.fullText = text;
@@ -3156,6 +3165,7 @@ export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "
       assistantIdRef.current = recoveredId;
       lastAssistantIdRef.current = recoveredId;
       streamingMsgIdRef.current = recoveredId;
+      currentRunBubbleIdRef.current = recoveredId;
       streamBufRef.current = { text: "", thinking: "" };
       // 恢复出来的气泡必须带上当前 Run 锚点：否则 timelinePath=false，实时尾部会落到
       // 旧的 `.message-process-fold` 路径（"执行过程/实时" + 滚动容器），与正常运行形态不一致。
@@ -3828,6 +3838,7 @@ case "runtime_connecting":
             assistantIdRef.current = reuseId;
             lastAssistantIdRef.current = reuseId;
             streamingMsgIdRef.current = reuseId;
+            currentRunBubbleIdRef.current = reuseId;
             streamBufRef.current = { text: "", thinking: "" };
             patch(reuseId, (m) => ({ ...m, status: "streaming", errorText: "", stopped: false }));
           } else {
@@ -3835,6 +3846,7 @@ case "runtime_connecting":
             assistantIdRef.current = retryAid;
             lastAssistantIdRef.current = retryAid;
             streamingMsgIdRef.current = retryAid;
+            currentRunBubbleIdRef.current = retryAid;
             streamBufRef.current = { text: "", thinking: "" };
             setMessages((ms) => [...ms, {
               id: retryAid, role: "assistant", blocks: [],
@@ -3843,6 +3855,7 @@ case "runtime_connecting":
             }]);
           }
         } else {
+          currentRunBubbleIdRef.current = assistantIdRef.current;
           patch(assistantIdRef.current, (m) => ({ ...m, status: "streaming", errorText: "" }));
         }
         setAgentPhase(`模型连接重试${data.attempt && data.maxAttempts ? `（${data.attempt}/${data.maxAttempts}）` : ""}`);
@@ -3960,10 +3973,10 @@ case "runtime_connecting":
         // 2026-12-07-004 A2：服务端标准错误收尾是 agent_error → assistant_final。
         // agent_error 会把当前气泡置 error 并清空 assistantIdRef；若这里直接 ensureAssistant()
         // 会新建第二个气泡，旧错误气泡没有终稿，头部“生成失败”会一直留着。
-        // 因此优先复用最后一条 error/streaming 气泡（即使它有部分正文），让终稿回到同一气泡。
+        // 因此优先复用当前 Run 的同步气泡 id（currentRunBubbleIdRef），让终稿回到同一气泡。
+        // 不用 messagesRef：冷启动回放/同 batch 注入时它还没同步到刚创建的 error 气泡。
         if (!aid) {
-          const last = [...(messagesRef.current || [])].reverse().find((m) => m?.role === "assistant");
-          const reusableId = last?.id && canReuseFailedAssistantBubble(last) ? last.id : null;
+          const reusableId = currentRunBubbleIdRef.current || "";
           if (reusableId) {
             aid = reusableId;
             assistantIdRef.current = reusableId;
@@ -3972,6 +3985,7 @@ case "runtime_connecting":
             streamBufRef.current = { text: "", thinking: "" };
           } else {
             aid = ensureAssistant(true);
+            if (aid) currentRunBubbleIdRef.current = aid;
           }
         }
         if (aid && data.text) {
@@ -4337,14 +4351,10 @@ case "runtime_connecting":
             setAgentPhase("");
             // 2026-12-07-004 A2：有权威终稿时不再把气泡置 error；completed 一律清错误，
             // failed 只有在没有终稿时才保留红字（真实失败仍由结果卡说明）。
-            // 优先用本轮气泡 ref 定位，避免在历史消息里扫到上一轮的 authoritativeFinalText；
-            // 无 runId 的初始气泡（sendMessage 创建）允许按“无 runId”参与本轮。
-            const finalizeHint = lastAssistantIdRef.current || aid || null;
-            const scopedMessages = (messagesRef.current || []).filter((m) => m?.role === "assistant" && (!data.runId || !m.runId || m.runId === data.runId));
-            const hintedFinal = finalizeHint ? scopedMessages.find((m) => m.id === finalizeHint) : null;
-            const finalMessage = (hintedFinal?.authoritativeFinalText ? hintedFinal : null)
-              || [...scopedMessages].reverse().find((m) => m.authoritativeFinalText)
-              || null;
+            // 只用当前 Run 的同步气泡 id（currentRunBubbleIdRef）定位，绝不扫描历史终稿；
+            // messagesRef 可能晚一帧，但 id 与 authoritativeFinalTextRef 是同步的。
+            const finalizeHint = currentRunBubbleIdRef.current || lastAssistantIdRef.current || aid || null;
+            const finalMessage = finalizeHint ? (messagesRef.current || []).find((m) => m.id === finalizeHint) : null;
             const hasFinalText = Boolean(finalMessage?.authoritativeFinalText || authoritativeFinalTextRef.current);
             const terminalError = resolveRunFinishedErrorState({ finalStatus, hasFinalText });
             if (terminalError.keepError) agentErrorRef.current = true;
@@ -4359,6 +4369,7 @@ case "runtime_connecting":
             assistantIdRef.current = null;
             streamingMsgIdRef.current = null;
             authoritativeFinalTextRef.current = "";
+            currentRunBubbleIdRef.current = "";
           }
         }
         rememberFinishedRun(data?.runId);
@@ -4952,6 +4963,7 @@ case "runtime_connecting":
     assistantIdRef.current = aid;
     lastAssistantIdRef.current = aid;
     streamingMsgIdRef.current = aid;
+    currentRunBubbleIdRef.current = aid;
     streamBufRef.current = { text: "", thinking: "" };
     setMessages((ms) => [...ms, {
       id: aid, role: "assistant", blocks: [],

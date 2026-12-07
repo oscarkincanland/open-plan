@@ -8,7 +8,7 @@ import { beginRun, finishRun, getRun, runsDir } from "../server/runs.mjs";
 import { stageWrite } from "../server/写入协调.mjs";
 import { 提取消息展示文本, 计算展示字符数 } from "../client/src/components/流式文本队列.js";
 import { stripStreamingMarkdown } from "../client/src/会话流/流式显示文本.js";
-import { canReuseFailedAssistantBubble, shouldShowGenerationError, shouldEndRunWithError, resolveRunFinishedErrorState } from "../client/src/会话流/终稿错误态.js";
+import { shouldShowGenerationError, shouldEndRunWithError, resolveRunFinishedErrorState } from "../client/src/会话流/终稿错误态.js";
 import { bashTimeoutPolicy, isGlobalSearchCommand, normalizeBashOptions } from "../server/命令安全策略.mjs";
 
 const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "规聚对话流-"));
@@ -346,9 +346,6 @@ try {
   assert.equal(stripStreamingMarkdown("~~~\ncode | x\n~~~\n后文"), "code | x\n后文", "~~~ 围栏同样生效");
 
   // A2-lite（2026-12-07-004）：有终稿时不得把 completed 轮标成生成失败。
-  assert.equal(canReuseFailedAssistantBubble({ role: "assistant", status: "error" }), true, "错误空气泡可复用");
-  assert.equal(canReuseFailedAssistantBubble({ role: "assistant", status: "streaming" }), true, "流式气泡可复用");
-  assert.equal(canReuseFailedAssistantBubble({ role: "assistant", status: "done" }), false, "已完成气泡不复用");
   assert.equal(shouldShowGenerationError({ status: "error", authoritativeFinalText: "终稿" }), false, "有终稿不显示红字");
   assert.equal(shouldShowGenerationError({ status: "error" }, "runSummary 兜底终稿"), false, "展示层兜底终稿同样不显示红字");
   assert.equal(shouldShowGenerationError({ status: "error" }), true, "无终稿仍显示红字");

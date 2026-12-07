@@ -1,12 +1,15 @@
 #!/usr/bin/env node
 /**
  * 终稿错误态（A2-lite）真实浏览器回归：
- *   1. `agent_error → assistant_final`：复用错误气泡，不出现第二个终稿气泡，不显示生成失败；
- *   2. `assistant_final → agent_error`：终稿已交付，收尾错误不回红；
- *   3. 无终稿的 `agent_error → run_finished failed`：仍显示失败（真实失败不隐藏）。
+ *   1. 真实顺序 `agent_error → assistant_final`：复用当前 Run 气泡，不出现第二个气泡；
+ *   2. 反向顺序 `assistant_final → agent_error`：收尾错误不回红；
+ *   3. 无终稿 `agent_error → run_finished failed`：仍显示失败（真实失败不隐藏）；
+ *   4. 同 batch 回放（冷启动/重连同步 flush）：复用仍生效；
+ *   5. conflict：终稿与已入队片段不构成前缀时，终稿仍出现且不删旧内容；
+ *   6. 仅 run_finished 带 finalText（assistant_final 丢失）：终稿兜底出现。
  *
- * 每个场景使用全新空会话 + 全新页面，避免场景间 runId/ref 串扰；通过
- * `window.__oawChatEvents.handle` 在真实 ChatPanel 事件路径上注入。
+ * 每个场景用全新空会话 + 新页面；事件分步注入，确保 `agent_retry + token`
+ * 的气泡先提交（messagesRef 同步）后再注入 error/final，覆盖真实收尾窗口。
  *
  * 用法: node scripts/终稿错误态测试.mjs
  * 依赖：服务已启动（http://127.0.0.1:3002）+ playwright（与 test:ui-smoke 同源）。
@@ -72,9 +75,10 @@ const check = (name, ok, detail = "") => {
 let exitCode = 0;
 try {
   /**
-   * 每个场景：新建会话 → 新页面（localStorage 指向该会话）→ 注入事件 → 读 DOM → 清理。
+   * steps：二维数组，逐段注入并等待，让 React 先提交上一段。
+   * finishEvent：agent_end 之后注入的 run_finished。
    */
-  async function runScenario({ name, events, finishEvent, marker, during, after }) {
+  async function runScenario({ name, steps, finishEvent, marker, during, after }) {
     const sessionId = await createSession(name);
     if (!sessionId) throw new Error(`${name}: 无法创建测试会话`);
     const context = await browser.newContext({ viewport: { width: 1500, height: 950 } });
@@ -86,9 +90,12 @@ try {
     const pageErrors = [];
     page.on("pageerror", (error) => pageErrors.push(String(error?.message || error)));
     const readState = () => page.evaluate((text) => {
-      const messages = [...document.querySelectorAll(".msg.assistant")].filter((node) => (node.textContent || "").includes(text));
+      const messages = [...document.querySelectorAll(".msg.assistant")];
+      const joined = messages.map((node) => (node.textContent || "")).join("\n");
+      const escaped = text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
       return {
         count: messages.length,
+        finalCount: (joined.match(new RegExp(escaped, "g")) || []).length,
         errorBadge: messages.some((node) => node.querySelector(".msg-error-badge")),
         errBadge: messages.some((node) => node.querySelector(".err-badge")),
         errorClass: messages.some((node) => node.classList.contains("error")),
@@ -99,14 +106,14 @@ try {
       await page.goto(BASE, { waitUntil: "domcontentloaded", timeout: 30000 });
       await page.waitForTimeout(7000);
       await page.waitForFunction(() => Boolean(window.__oawChatEvents?.handle), { timeout: 15000 });
-      // 先注入到 agent_end（不含 run_finished），覆盖 2.7–9s 收尾窗口。
-      await page.evaluate((list) => {
-        for (const event of list) window.__oawChatEvents.handle(event);
-      }, events);
-      await page.waitForTimeout(700);
+      for (const events of steps) {
+        await page.evaluate((list) => {
+          for (const event of list) window.__oawChatEvents.handle(event);
+        }, events);
+        await page.waitForTimeout(300);
+      }
       const duringState = await readState();
       check(`${name}（收尾窗口）：${during.label}`, during.ok(duringState), JSON.stringify(duringState));
-      // 再注入 run_finished，断言终态不把错误态带回来。
       await page.evaluate((event) => window.__oawChatEvents.handle(event), finishEvent);
       await page.waitForTimeout(700);
       const afterState = await readState();
@@ -119,55 +126,134 @@ try {
   }
 
   const runId = (name) => `run_a2_test_${name}_${Date.now()}_${Math.random().toString(16).slice(2, 8)}`;
-  const noError = (s) => s.count === 1 && !s.errorBadge && !s.errBadge && !s.errorClass;
-
-  await runScenario({
-    name: "error→final",
-    events: [
-      { type: "run_admitted", data: { runId: runId("error_first") } },
-      { type: "agent_retry", data: { attempt: 1, maxAttempts: 1, category: "network" } },
-      { type: "token", data: { text: "A2_ERROR_FIRST_PARTIAL" } },
-      { type: "agent_error", data: { message: "Connection error: other side closed", category: "network", retryable: true } },
-      { type: "assistant_final", data: { text: "A2_ERROR_FIRST_FINAL" } },
-      { type: "agent_end", data: {} },
-    ],
-    finishEvent: { type: "run_finished", data: { status: "completed", finalText: "A2_ERROR_FIRST_FINAL" } },
-    marker: "A2_ERROR_FIRST_FINAL",
-    during: { label: "旧错误气泡已被终稿复用，无红字/error 类", ok: noError },
-    after: { label: "终态仍无红字/error 类", ok: noError },
-  });
-
-  await runScenario({
-    name: "final→error",
-    events: [
-      { type: "run_admitted", data: { runId: runId("final_first") } },
-      { type: "agent_retry", data: { attempt: 1, maxAttempts: 1, category: "network" } },
-      { type: "token", data: { text: "A2_FINAL_FIRST_PARTIAL" } },
-      { type: "assistant_final", data: { text: "A2_FINAL_FIRST_ANSWER" } },
-      { type: "agent_error", data: { message: "Connection error: other side closed", category: "network", retryable: true } },
-      { type: "agent_end", data: {} },
-    ],
-    finishEvent: { type: "run_finished", data: { status: "completed", finalText: "A2_FINAL_FIRST_ANSWER" } },
-    marker: "A2_FINAL_FIRST_ANSWER",
-    during: { label: "终稿先到，收尾错误不回红", ok: noError },
-    after: { label: "终态仍无红字/error 类", ok: noError },
-  });
-
+  const noError = (s) => s.count === 1 && s.finalCount === 1 && !s.errorBadge && !s.errBadge && !s.errorClass;
   const hasError = (s) => s.count === 1 && (s.errorBadge || s.errBadge || s.errorClass);
-  await runScenario({
-    name: "failed-no-final",
-    events: [
-      { type: "run_admitted", data: { runId: runId("failed") } },
-      { type: "agent_retry", data: { attempt: 1, maxAttempts: 1, category: "network" } },
-      { type: "token", data: { text: "A2_FAILED_PARTIAL" } },
-      { type: "agent_error", data: { message: "Connection error: other side closed", category: "network", retryable: true } },
-      { type: "agent_end", data: {} },
-    ],
-    finishEvent: { type: "run_finished", data: { status: "failed" } },
-    marker: "A2_FAILED_PARTIAL",
-    during: { label: "无终稿失败仍显示失败徽记", ok: hasError },
-    after: { label: "终态仍显示失败徽记", ok: hasError },
-  });
+
+  // 1. 真实顺序：agent_error 先到，assistant_final 复用当前 Run 气泡（含正文）。
+  {
+    const id = runId("error_first");
+    await runScenario({
+      name: "error→final",
+      steps: [
+        [{ type: "run_admitted", data: { runId: id } }],
+        [
+          { type: "agent_retry", data: { attempt: 1, maxAttempts: 1, category: "network" } },
+          { type: "token", data: { text: "A2_ERROR_FIRST_PARTIAL" } },
+        ],
+        [{ type: "agent_error", data: { message: "Connection error: other side closed", category: "network", retryable: true } }],
+        [{ type: "assistant_final", data: { text: "A2_ERROR_FIRST_FINAL" } }],
+        [{ type: "agent_end", data: {} }],
+      ],
+      finishEvent: { type: "run_finished", data: { runId: id, status: "completed", finalText: "A2_ERROR_FIRST_FINAL" } },
+      marker: "A2_ERROR_FIRST_FINAL",
+      during: { label: "复用有正文错误气泡，终稿一次且无红字", ok: noError },
+      after: { label: "终态仍无红字/error 类", ok: noError },
+    });
+  }
+
+  // 2. 反向顺序：终稿先到，收尾错误不回红。
+  {
+    const id = runId("final_first");
+    await runScenario({
+      name: "final→error",
+      steps: [
+        [{ type: "run_admitted", data: { runId: id } }],
+        [
+          { type: "agent_retry", data: { attempt: 1, maxAttempts: 1, category: "network" } },
+          { type: "token", data: { text: "A2_FINAL_FIRST_PARTIAL" } },
+        ],
+        [{ type: "assistant_final", data: { text: "A2_FINAL_FIRST_ANSWER" } }],
+        [{ type: "agent_error", data: { message: "Connection error: other side closed", category: "network", retryable: true } }],
+        [{ type: "agent_end", data: {} }],
+      ],
+      finishEvent: { type: "run_finished", data: { runId: id, status: "completed", finalText: "A2_FINAL_FIRST_ANSWER" } },
+      marker: "A2_FINAL_FIRST_ANSWER",
+      during: { label: "收尾错误不回红", ok: noError },
+      after: { label: "终态仍无红字/error 类", ok: noError },
+    });
+  }
+
+  // 3. 无终稿真实失败：仍显示失败。
+  {
+    const id = runId("failed");
+    await runScenario({
+      name: "failed-no-final",
+      steps: [
+        [{ type: "run_admitted", data: { runId: id } }],
+        [
+          { type: "agent_retry", data: { attempt: 1, maxAttempts: 1, category: "network" } },
+          { type: "token", data: { text: "A2_FAILED_PARTIAL" } },
+        ],
+        [{ type: "agent_error", data: { message: "Connection error: other side closed", category: "network", retryable: true } }],
+        [{ type: "agent_end", data: {} }],
+      ],
+      finishEvent: { type: "run_finished", data: { runId: id, status: "failed" } },
+      marker: "A2_FAILED_PARTIAL",
+      during: { label: "无终稿失败仍显示失败徽记", ok: hasError },
+      after: { label: "终态仍显示失败徽记", ok: hasError },
+    });
+  }
+
+  // 4. 同 batch 回放：所有事件一次注入，验证同步 ref 复用（不依赖 messagesRef）。
+  {
+    const id = runId("same_batch");
+    await runScenario({
+      name: "same-batch-replay",
+      steps: [[
+        { type: "run_admitted", data: { runId: id } },
+        { type: "agent_retry", data: { attempt: 1, maxAttempts: 1, category: "network" } },
+        { type: "token", data: { text: "A2_SAME_BATCH_PARTIAL" } },
+        { type: "agent_error", data: { message: "Connection error: other side closed", category: "network", retryable: true } },
+        { type: "assistant_final", data: { text: "A2_SAME_BATCH_FINAL" } },
+        { type: "agent_end", data: {} },
+      ]],
+      finishEvent: { type: "run_finished", data: { runId: id, status: "completed", finalText: "A2_SAME_BATCH_FINAL" } },
+      marker: "A2_SAME_BATCH_FINAL",
+      during: { label: "同 batch 仍复用同一气泡", ok: noError },
+      after: { label: "终态仍无红字/error 类", ok: noError },
+    });
+  }
+
+  // 5. conflict：终稿不是已入队片段的前缀，终稿必须出现且不删旧内容。
+  {
+    const id = runId("conflict");
+    await runScenario({
+      name: "conflict",
+      steps: [
+        [{ type: "run_admitted", data: { runId: id } }],
+        [
+          { type: "agent_retry", data: { attempt: 1, maxAttempts: 1, category: "network" } },
+          { type: "token", data: { text: "A2_CONFLICT_PARTIAL" } },
+        ],
+        [{ type: "assistant_final", data: { text: "A2_CONFLICT_FINAL" } }],
+        [{ type: "agent_end", data: {} }],
+      ],
+      finishEvent: { type: "run_finished", data: { runId: id, status: "completed", finalText: "A2_CONFLICT_FINAL" } },
+      marker: "A2_CONFLICT_FINAL",
+      during: { label: "conflict 终稿出现一次且不删旧片段", ok: (s) => s.count === 1 && s.finalCount === 1 && !s.errorClass && s.text.join(" ").includes("A2_CONFLICT_PARTIAL") },
+      after: { label: "终态终稿仍一次", ok: (s) => s.count === 1 && s.finalCount === 1 && !s.errorClass },
+    });
+  }
+
+  // 6. 仅 run_finished 带 finalText（assistant_final 丢失）：终稿兜底出现。
+  {
+    const id = runId("run_finished_only");
+    await runScenario({
+      name: "run-finished-final-only",
+      steps: [
+        [{ type: "run_admitted", data: { runId: id } }],
+        [
+          { type: "agent_retry", data: { attempt: 1, maxAttempts: 1, category: "network" } },
+          { type: "token", data: { text: "A2_RUN_FINISHED_PARTIAL" } },
+        ],
+        [{ type: "agent_end", data: {} }],
+      ],
+      finishEvent: { type: "run_finished", data: { runId: id, status: "completed", finalText: "A2_RUN_FINISHED_FINAL" } },
+      marker: "A2_RUN_FINISHED_FINAL",
+      during: { label: "收尾窗口尚无终稿（允许 0）", ok: (s) => s.count === 1 },
+      after: { label: "run_finished 兜底注入终稿一次", ok: (s) => s.count === 1 && s.finalCount === 1 && !s.errorClass },
+    });
+  }
 } catch (error) {
   console.error(`\n[native] ${error?.stack || error}`);
   exitCode = 1;
