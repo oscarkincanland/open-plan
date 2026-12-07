@@ -79,7 +79,8 @@ test("前端：新建会话透传 agentId（顶栏继承 + /new 沿用）", () =
   // 同时守住 a3522cd1 顶栏重做后的继承链：App 下发 sessionAgentId prop → ChatPanel /new 沿用。
   assert.match(app, /sessionAgentId=\{currentSession\?\.agentId \|\| ""\}/);
   assert.match(app, /onNewSession=\{\(ws, opts\) => handleNewSession\(ws, opts\)\}/);
-  assert.match(chatPanel, /onNewSession\(undefined, \{ agentId: sessionAgentId \}\)/);
+  // 2026-12-04-001：输入栏「新建会话」按钮移除后，其内部 onNewSession(undefined, …) 调用已删除；
+  // /new 斜杠命令仍沿用当前会话 agentId（下面一条断言守护）。
   assert.match(app, /inheritedAgentId \? \{ agentId: inheritedAgentId \} : \{\}/);
   assert.match(chatPanel, /onNewSession\?\.\(workspace, \{ agentId: sessionAgentId \}\)/);
   assert.match(api, /createAgentThread = \(client, thread, cwd, options = \{\}\)/);

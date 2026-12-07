@@ -116,7 +116,8 @@ test("空闲且无输入时发送按钮禁用", () => {
 });
 
 test("运行中无输入时保留停止按钮，有输入时提供待发送按钮", () => {
-  const inputSend = sliceBetween(chatPanel, '<div className="input-send">', "</div>\n          </div>");
+  // 2026-12-04-001：发送/停止三态移到输入栏工具条最右，切片终点随之改为模型提示之前。
+  const inputSend = sliceBetween(chatPanel, '<div className="input-send">', "</div>\n            {modelMsg");
   assert.match(inputSend, /\{busy \? \(/, "输入区应按 busy 分流");
   assert.match(inputSend, /\{hasDraft && <button className="btn primary pending-send-btn"/, "运行中有输入时应提供待发送按钮");
   assert.match(inputSend, /className="btn danger stop-btn"/, "运行中应提供停止按钮");

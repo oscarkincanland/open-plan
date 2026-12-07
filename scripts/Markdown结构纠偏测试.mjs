@@ -63,8 +63,11 @@ test("无井号文本原样返回（不引入改动）", () => {
 console.log("▶ 渲染接线");
 
 test("MarkdownBody 在解析前调用规范化（不是只在某条分支）", () => {
-  assert.match(md, /import \{ normalizeAtxHeadings, numberTopLevelSections \} from "\.\.\/markdown规范化\.js";/);
-  assert.match(md, /const normalized = normalizeAtxHeadings\(children\);/, "渲染前必须先纠偏标题");
+  // 2026-12-01（方案 2026-12-01-004）：import 增加了 stripDanglingOrdinals，
+  // 断言改为「三个函数都在同一 import 里」，不再写死旧的两个函数列表。
+  assert.match(md, /import \{[^}]*normalizeAtxHeadings[^}]*\} from "\.\.\/markdown规范化\.js";/);
+  assert.match(md, /import \{[^}]*numberTopLevelSections[^}]*\} from "\.\.\/markdown规范化\.js";/);
+  assert.match(md, /const normalized = normalizeAtxHeadings\(/, "渲染前必须先纠偏标题");
   assert.match(md, /const source = numberSections \? numberTopLevelSections\(normalized\) : normalized;/, "结论区在纠偏之后编号");
 });
 
@@ -173,6 +176,106 @@ test("要求标题带空格、编号分节、标题对内容", () => {
   assert.match(agent, /不会渲染成标题/);
   assert.match(agent, /编号分节/);
   assert.match(agent, /标题与内容对不上比没有标题更糟/);
+});
+
+// 2026-12-01（方案 2026-12-01-004 第 2 层）：行尾悬空编号剥离。
+// 反例全部取自真实 336 轮终稿；实现若放宽到「句中/任意位置」会误删这些合法内容。
+console.log("▶ 行尾悬空编号剥离");
+
+const { stripDanglingOrdinals } = await import("../client/src/markdown规范化.js");
+
+test("行尾孤立的（1）（2）（3）被剥离", () => {
+  assert.equal(stripDanglingOrdinals("第一段内容。（1）"), "第一段内容。");
+  assert.equal(
+    stripDanglingOrdinals("A 结论。（1）\n\nB 依据。（2）\n\nC 风险。（3）"),
+    "A 结论。\n\nB 依据。\n\nC 风险。",
+  );
+  assert.equal(stripDanglingOrdinals("正文 (1)"), "正文");
+});
+
+test("真实反例：表格行 / 文件名 / 编号体系 / 描述重号 / 引用，一律不动", () => {
+  // 实测 run_7eee3bc6：表格单元格内的列表标号
+  assert.equal(stripDanglingOrdinals("| （1）agent 进展 |"), "| （1）agent 进展 |");
+  // 实测 run_6761c24a / run_e08135e8：文件名里的版本号
+  assert.equal(stripDanglingOrdinals("修改完善稿 (1).docx 上直接操作"), "修改完善稿 (1).docx 上直接操作");
+  assert.equal(stripDanglingOrdinals("汇报250415汇总(1).pptx"), "汇报250415汇总(1).pptx");
+  // 实测 run_6da6fe3f：在讲解编号体系
+  const numbering = "编号最多四层（第一章/一、→ 1.1/（一）→ 1.1.1/1、→（1））";
+  assert.equal(stripDanglingOrdinals(numbering), numbering);
+  // 实测 run_0697b168：在描述编号重复问题
+  const dupes = "缺图2-15、表3-4=表3-1、（二）（二）重复、（3）（3）重复";
+  assert.equal(stripDanglingOrdinals(dupes), dupes);
+  // 引用型：详见第（2）条
+  assert.equal(stripDanglingOrdinals("详见第（2）条"), "详见第（2）条");
+});
+
+test("句中编号、围栏代码块、剥完为空的独立编号行都不动", () => {
+  assert.equal(stripDanglingOrdinals("这是（1）的情况说明"), "这是（1）的情况说明");
+  assert.equal(stripDanglingOrdinals("```\ncode（1）\n```"), "```\ncode（1）\n```");
+  assert.equal(stripDanglingOrdinals("（1）"), "（1）");
+});
+
+test("全文存在引用列表时整篇不剥", () => {
+  const withFootnotes = "正文。（1）\n\n[1]: https://example.com";
+  assert.equal(stripDanglingOrdinals(withFootnotes), withFootnotes);
+});
+
+test("渲染接线：MarkdownBody 必须在标题纠偏之前调用剥离", () => {
+  const body = fs.readFileSync(path.join(ROOT, "client/src/components/MarkdownBody.jsx"), "utf8");
+  assert.match(body, /stripDanglingOrdinals/, "MarkdownBody 应接入行尾编号剥离");
+  const idxStrip = body.indexOf("stripDanglingOrdinals(children)");
+  const idxNorm = body.indexOf("normalizeAtxHeadings(");
+  assert.ok(idxStrip >= 0 && idxNorm > idxStrip, "剥离必须排在标题纠偏之前");
+});
+
+// 2026-12-01（方案 2026-12-01-004 第 2 层）：think 块清理。重点验证「未闭合不删」。
+console.log("▶ 思考块清理");
+
+const thinkCleaner = await import("../shared/文本清理.mjs");
+
+test("成对 think 块被剔除（含跨行与 thinking 写法）", () => {
+  assert.equal(thinkCleaner.stripThinkBlocks("正文A<think>思考</think>正文B").text, "正文A正文B");
+  assert.equal(thinkCleaner.stripThinkBlocks("正文A\n<think>\n思考\n</think>\n正文B").text, "正文A\n正文B");
+  assert.equal(thinkCleaner.stripThinkBlocks("A<thinking>x</thinking>B").text, "AB");
+});
+
+test("未闭合 think 块一律不删，只计数（防不可逆内容丢失）", () => {
+  const src = "正文A\n<think>思考没结束\n正文B";
+  const result = thinkCleaner.stripThinkBlocks(src);
+  assert.equal(result.text, src, "未闭合时正文必须原样保留");
+  assert.equal(result.unterminated, 1, "应报告未闭合数量");
+  assert.equal(result.removed, 0, "不得计为已剔除");
+});
+
+test("围栏代码块内的 think 标签原样保留", () => {
+  const src = "说明：\n```\n<think>示例标签</think>\n```\n正文";
+  const result = thinkCleaner.stripThinkBlocks(src);
+  assert.equal(result.text, src, "代码块内不得清理");
+  assert.equal(result.removed, 0);
+});
+
+test("stripToolMarkup 接入 think 清理，但 hasToolMarkup 不得包含 think", () => {
+  const cleaner = fs.readFileSync(path.join(ROOT, "client/src/工具标签清洗.js"), "utf8");
+  assert.match(cleaner, /from "\.\.\/\.\.\/shared\/文本清理\.mjs"/, "应引用共享模块");
+  assert.match(cleaner, /stripThinkBlocks\(source\)/, "stripToolMarkup 应调用共享清理");
+  // hasToolMarkup 只用于「工具标签格式不正确」提示，混入 think 会造成误报。
+  const start = cleaner.indexOf("export function hasToolMarkup");
+  const hasBody = cleaner.slice(start, cleaner.indexOf("}", start));
+  assert.doesNotMatch(hasBody, /think/i, "hasToolMarkup 不得包含 think 判定（会污染 UI 文案语义）");
+});
+
+test("think 正则全仓库只有一处定义（防双事实源）", () => {
+  const files = [
+    path.join(ROOT, "shared/文本清理.mjs"),
+    path.join(ROOT, "client/src/工具标签清洗.js"),
+    path.join(ROOT, "server/runs.mjs"),
+  ];
+  const defining = files.filter((file) => {
+    const content = fs.readFileSync(file, "utf8");
+    // 定义 = 出现字面量 `<think(?:ing)?` 正则体；引用方只写函数名。
+    return /<think\(\?:ing\)\?/.test(content) || /THINK_BLOCK\s*=/.test(content);
+  });
+  assert.deepEqual(defining, [path.join(ROOT, "shared/文本清理.mjs")], "think 正则只允许在 shared/文本清理.mjs 定义");
 });
 
 if (failed) {

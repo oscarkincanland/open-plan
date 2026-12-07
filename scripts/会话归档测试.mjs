@@ -138,6 +138,32 @@ test("App 接线：归档不清空当前会话，并把回调传给侧栏/对话
   assert.match(app, /onSessionsChanged=\{refreshSessions\}/);
 });
 
+test("归档后从目录/计数隐藏：activeSessions + 本地标记 + 项目计数", () => {
+  assert.match(app, /const activeSessions = useMemo\(/, "缺少 activeSessions");
+  assert.match(app, /sessions\.filter\(\(session\) => !session\.archived\)/, "activeSessions 未过滤归档");
+  assert.match(app, /sessions=\{activeSessions\}/, "侧栏仍收原始 sessions");
+  assert.match(app, /setSessions\(\(previous\) => previous\.map\(\(session\) => \(session\.id === id/, "单条归档未本地标记");
+  assert.match(app, /result\.archivedIds/, "批量归档未使用 archivedIds");
+  assert.match(app, /result\.restoredIds/, "批量恢复未使用 restoredIds");
+  assert.match(app, /refreshProjects/, "归档后未刷新项目计数");
+  assert.match(sidebar, /会话 \{projectSessions\(project\)\.length\}/, "项目卡会话数未改为本地未归档计数");
+  assert.doesNotMatch(sidebar, /project\.sessionCount \?\? projectSessions\(project\)\.length/, "项目卡仍优先服务端总数");
+  assert.match(server, /archived: Boolean\(header\.archived\)/, "项目计数未读取 archived");
+  assert.match(server, /filter\(\(item\) => item\.id && !item\.archived\)/, "项目计数未排除归档");
+});
+
+test("归档项目不出现在左侧项目列表；目录缺失禁用新建会话", () => {
+  assert.match(app, /const activeProjects = useMemo\(/, "缺少 activeProjects");
+  assert.match(app, /projects\.filter\(\(project\) => project\.status !== "已归档"\)/, "activeProjects 未过滤已归档项目");
+  const sidebarStart = app.indexOf("<SessionSidebar");
+  assert.ok(sidebarStart > 0, "未找到 SessionSidebar");
+  const sidebarBlock = app.slice(sidebarStart, app.indexOf("onAtMention={handleAtMention}", sidebarStart));
+  assert.match(sidebarBlock, /projects=\{activeProjects\}/, "侧栏项目列表未使用 activeProjects");
+  assert.doesNotMatch(sidebarBlock, /projects=\{projects\}/, "侧栏项目列表仍传全部项目");
+  assert.match(sidebar, /disabled=\{projectActionBusy === project\.id \|\| project\.rootMissing\}/, "目录缺失项目仍可点新建会话");
+  assert.match(sidebar, /项目目录不存在，无法新建会话/, "目录缺失项目缺少新建会话原因");
+});
+
 test("对话栏历史抽屉也接到归档回调", () => {
   assert.match(chat, /onArchiveSession, onBatchArchiveSession/);
   assert.match(chat, /onArchive=\{onArchiveSession/);

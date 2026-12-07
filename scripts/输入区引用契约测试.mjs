@@ -7,7 +7,7 @@
  *   2) 单一候选面板：`/ @ # &` 统一到 composerMenu/useComposerState，mentionState 独立弹层被短路；
  *   3) `#` 组技能来源改为 `/api/skills`（不再只读 project.settings.skills），首次打开带加载态；
  *   4) `/` 命令选中即执行（复用 send() 的命令分支），不再插入命令文本进消息流；
- *   5) 引用 chip 三态（已解析/待解析/缺失）+ 输入栏 chip 删除同步删除 textarea 标记 + 气泡 chip 替代原文；
+ *   5) 引用只在输入卡 token 行呈现一次；提及 chip 三态 + 删除同步；气泡 chip 替代原文；
  *   6) 键盘/IME：composition 期间不拦截、面板打开时 ↑↓/Tab/Enter/Esc 只作用于面板、Esc 只关一层；
  *   7) 失败兜底：未识别标记发送前提示（lintReferenceMarkers）；
  *   8) flag("composerUnified") 默认关，关闭时旧四触发器路径原样保留（基线行为）。
@@ -39,7 +39,7 @@ const parser = read(PARSER);
 const styles = read(STYLES);
 
 const composerState = await importLocal(STATE);
-const { COMPOSER_GROUPS, detectComposerTrigger, applyComposerPick, resolveComposerKey, buildComposerItems } = composerState;
+const { COMPOSER_GROUPS, detectComposerTrigger, applyComposerPick, removeComposerTrigger, resolveComposerKey, buildComposerItems } = composerState;
 
 let failed = 0;
 const test = (name, fn) => {
@@ -146,14 +146,43 @@ test("命令不会插入消息流：选中不调用 applyComposerPick 插文本"
   assert.ok(!commandBranch.includes("applyComposerPick(value, menu, item.insert)"), "命令分支不得插入命令文本");
 });
 
-console.log("\n▶ 引用 chip 三态与双向同步");
+test("文件类引用选中只登记 token，不把 @文件[…] 写进正文；技能/插件/智能体仍插文本", () => {
+  const pickStart = chat.indexOf("const pickUnifiedComposerItem = (item) => {");
+  const pickEnd = chat.indexOf("// chip 删除", pickStart);
+  const block = chat.slice(pickStart, pickEnd);
+  const refStart = block.indexOf("const referencePickKinds");
+  const fallback = "updateInput((value) => applyComposerPick(value, menu, item.insert));";
+  const refEnd = block.indexOf(fallback, refStart);
+  assert.ok(refStart > 0 && refEnd > refStart, "找不到引用项分支");
+  const refBranch = block.slice(refStart, refEnd);
+  assert.match(refBranch, /removeComposerTrigger/, "引用项未清触发词");
+  assert.match(refBranch, /setReferences/, "引用项未登记 references");
+  assert.match(refBranch, /parseUnifiedReferenceMarkers\(item\.insert\)/, "引用项未解析标记");
+  assert.doesNotMatch(refBranch, /applyComposerPick\(value, menu, item\.insert\)/, "引用项不得把标记写进正文");
+  assert.ok(block.slice(refEnd).includes(fallback), "技能/插件/智能体应保留插文本回退");
+});
 
-test("输入栏 chip 三态 + 删除 chip 同步删除 textarea 标记", () => {
+console.log("\n▶ 引用单一呈现与 chip 三态");
+
+test("引用只在输入卡 token 行呈现一次，Composer 条只留 @智能体 提及", () => {
+  assert.match(chat, /const composerTokens = useMemo\(/, "缺少 composerTokens 归一");
+  assert.match(chat, /key: `reference:\$\{ref\.id\}`/, "引用未进入 token 行");
+  assert.match(composer, /const chips = agentMentions;/, "Composer 条仍在渲染 references");
+  assert.doesNotMatch(chat, /<Composer[\s\S]{0,500}references=\{references\}/, "Composer 仍接收 references");
+});
+
+test("提及 chip 三态 + 删除 chip 同步删除 textarea 标记", () => {
   assert.match(chat, /import \{[\s\S]{0,400}removeReferenceMarker[\s\S]{0,400}\} from "\.\.\/引用标记\.js"/, "未引入 removeReferenceMarker");
   assert.match(chat, /const removeUnifiedReference = \(ref\) => \{[\s\S]{0,300}setReferences\(\(previous\) => previous\.filter\(\(item\) => item\.id !== ref\.id\)\);[\s\S]{0,120}updateInput\(\(value\) => removeReferenceMarker\(value, ref\)\)/, "chip 删除未同步删文本");
   assert.match(chat, /onRemoveReference=\{removeUnifiedReference\}/, "Composer 未接删除回调");
   assert.match(composer, /onRemoveReference/, "chip 条缺少删除入口");
   assert.match(parser, /export function removeReferenceMarker/, "解析器缺少 removeReferenceMarker");
+});
+
+test("removeComposerTrigger 只删触发区间，保留 suffix", () => {
+  assert.equal(removeComposerTrigger("请对比 @文", { start: 4, query: "文" }), "请对比");
+  assert.equal(removeComposerTrigger("A @x B", { start: 2, query: "x" }), "A B");
+  assert.equal(removeComposerTrigger("无触发", null), "无触发");
 });
 
 test("chip 三态映射：已解析 / 待解析 / 缺失，状态不只靠颜色（附图标）", () => {

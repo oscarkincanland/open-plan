@@ -339,6 +339,7 @@ console.log("\n▶ 最小点击目标与窄屏");
   assert.match(样式, /@media \(max-width: 720px\), \(max-height: 560px\) \{\s*\.cmd-overlay \{ padding-top: 4vh; \}/, "小窗口应调整命令面板留白");
   // 顶栏已收敛为控制按钮；极窄屏隐藏冗余文字，避免内容挤出视口。
   assert.match(样式, /@container \(max-width: 520px\) \{[\s\S]{0,260}\.context-ring-label \{ display: none; \}/, "极窄窗口隐藏上下文环标签");
+  assert.match(样式, /@container \(max-width: 520px\) \{[\s\S]{0,400}\.composer-status-bar \.csb-cache,[\s\S]{0,120}\.composer-status-bar \.csb-turn \{ display: none; \}/, "较窄输入栏先收起状态栏次要指标");
   assert.match(样式, /@container \(max-width: 600px\) \{[\s\S]{0,320}\.approval-mode-control span \{ display: none; \}/, "窄输入栏隐藏审批按钮文字");
 });
 

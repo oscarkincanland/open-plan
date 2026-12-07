@@ -137,6 +137,8 @@ const 期望持续动画 = [
   "activity-marquee-sweep", "blink", "brain-pulse", "dot-breathe-soft",
   "marquee-neon", "marquee-scroll", "marquee-shine",
   "mp-spin", "oaw-agent-glow", "oaw-agent-pulse", "oaw-agent-tab-glow", "oaw-strip-shimmer",
+  "oaw-boot-flow", "oaw-boot-glow", "oaw-boot-orbit",
+  "oaw-browser-breathe", "oaw-browser-dot",
   "pulse", "pulse-status", "pulse-status-soft", "session-pulse", "spin", "streaming-label-breathe", "thinking-caret-blink", "task-orb-spin", "tl-shimmer-flow",
 ];
 assert.deepEqual(
@@ -166,6 +168,11 @@ const 持续动画宿主 = {
   "oaw-agent-glow": [".oaw-canvas-board.agent-editing .oaw-canvas-board-scale", ".oaw-canvas-status.agent-live"],
   "oaw-agent-tab-glow": [".canvas-tab.agent-editing"],
   "oaw-strip-shimmer": [".oaw-canvas-strip-skeleton"],
+  "oaw-boot-orbit": [".oaw-boot-ring"],
+  "oaw-browser-breathe": [".browser-panel.agent-active"],
+  "oaw-browser-dot": [".browser-agent-pill i"],
+  "oaw-boot-glow": [".oaw-boot-glow"],
+  "oaw-boot-flow": [".oaw-boot-bar-flow"],
   "task-orb-spin": [".task-orb.running .task-orb-ring"],
   "tl-shimmer-flow": [".tl-shimmer"],
 };
@@ -259,5 +266,24 @@ for (const 列 of ["触发条件", "持续时间", "可中断", "静态回退", 
 for (const 场景 of ["跑马灯", "首屏加载", "发送消息", "阶段变化", "工具审批", "文件改动", "运行结束", "面板", "模型 / 模式切换"]) {
   assert.ok(清单.includes(场景), `动效清单应覆盖「${场景}」场景`);
 }
+
+// ============================ 6. 启动页（计划 2026-11-30-002） ============================
+// 启动层必须是 #root 的兄弟且在其后；脚本 A/B 有稳定标记；不设 webdriver 旁路。
+const rootIdx = 入口页.indexOf('<div id="root"');
+const bootIdx = 入口页.indexOf('id="oaw-boot"');
+const moduleIdx = 入口页.indexOf('<script type="module"');
+assert.ok(rootIdx >= 0 && bootIdx > rootIdx, "启动层 #oaw-boot 必须位于 #root 之后（兄弟节点）");
+assert.ok(moduleIdx > bootIdx, "启动层必须位于入口模块之前，确保首帧可见");
+assert.match(入口页, /OAW_BOOT_HEAD_START[\s\S]*OAW_BOOT_HEAD_END/, "index.html 应有首帧脚本 A 标记");
+assert.match(入口页, /OAW_BOOT_CONTROLLER_START[\s\S]*OAW_BOOT_CONTROLLER_END/, "index.html 应有控制器 B 标记");
+assert.doesNotMatch(入口页, /navigator\.webdriver/, "启动层不得设 webdriver 旁路（否则 Playwright 测不到）");
+assert.match(入口页, /data-boot-desktop/, "启动层应支持桌面标题栏条判定");
+assert.match(入口页, /role="status"/, "启动层应可被读屏播报");
+assert.match(入口页, /role="progressbar"/, "活动条应有 progressbar 语义");
+assert.match(样式, /@keyframes oaw-boot-orbit/, "启动层轨道关键帧应落在 styles.css");
+assert.match(样式, /@keyframes oaw-boot-glow/, "启动层光晕关键帧应落在 styles.css");
+assert.match(样式, /@keyframes oaw-boot-flow/, "启动层流光关键帧应落在 styles.css");
+assert.match(样式, /\[data-motion-level="calm"\][\s\S]{0,240}\.oaw-boot-ring/, "克制档应关闭启动层轨道动画");
+assert.match(样式, /:root\[data-visual-effects="off"\][\s\S]{0,240}\.oaw-boot-ring/, "视觉特效降级应只关启动层，不改全局规则");
 
 console.log("动效治理回归：通过");

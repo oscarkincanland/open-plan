@@ -237,5 +237,16 @@ test("View Transition 接线：theme.jsx 以 isMotionReduced() 旁路 startViewT
   assert.ok(jsx.includes("visibilityState"), "文档隐藏时应跳过过渡直接写入（无渲染机会，回调会被推迟）");
 });
 
+test("启动页 motionLevel 预置：index.html 与界面外观.js 的 key/白名单同步", () => {
+  const html = read("client/index.html");
+  const js = read("client/src/界面外观.js");
+  assert.ok(html.includes("oaw_settings"), "index.html 首帧脚本应读取 oaw_settings");
+  assert.ok(html.includes('level === "full" || level === "calm" || level === "off"'), "启动页只接受 full/calm/off");
+  assert.ok(js.includes('SETTINGS_KEY = "oaw_settings"'), "界面外观.js 的 key 应保持 oaw_settings");
+  for (const id of ["full", "calm", "off"]) {
+    assert.ok(js.includes(`id: "${id}"`), `MOTION_LEVELS 应包含 ${id}`);
+  }
+});
+
 console.log(failed ? "\n结果：存在失败" : "\n结果：全部通过");
 process.exitCode = failed ? 1 : 0;

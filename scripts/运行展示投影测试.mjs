@@ -433,6 +433,30 @@ test("记忆建议不插主消息流，改挂结果卡入口", () => {
       assert.match(text, /不要\*\*用「关键结果/, `${name} 应禁止空模板词充当小标题`);
       assert.match(text, /下一步建议/, `${name} 应要求结尾给下一步建议`);
       assert.match(text, /进度结论（重要）/, `${name} 模式应共享同一条进度策略`);
+      // 2026-12-01（方案 2026-12-01-004 第 1 层）：可读性三条硬约束。
+      assert.match(text, /可读性硬约束/, `${name} 应声明可读性硬约束`);
+      assert.match(text, /单句不超过 40 字/, `${name} 应限制单句长度`);
+      assert.match(text, /禁止\*\*使用 `（一）`/, `${name} 应禁止正式文档层级编号（（一）/（1）/1）/①）`);
+      assert.match(text, /正文超过 300 字时至少给 1 个/, `${name} 应要求长文给小标题`);
+    }
+    // 位置断言（对抗审查 Q4）：三条约束必须落在 finalLine（返回数组第 2 项）内，
+    // 不能被后续 ~30 条领域指令挤到块尾，否则会被稀释。
+    {
+      const lines = buildOutputPolicyLines({ mode: "work" });
+      assert.ok(Array.isArray(lines) && lines.length >= 2, "输出策略应为多词条数组");
+      const finalLine = String(lines[1] || "");
+      assert.match(finalLine, /可读性硬约束/, "可读性约束必须在 finalLine（数组第 2 项）内，不得散落到块尾");
+      assert.match(finalLine, /单句不超过 40 字/, "句长约束必须在 finalLine 内");
+      assert.match(finalLine, /正文超过 300 字时至少给 1 个/, "分节阈值必须在 finalLine 内");
+    }
+    // 负向断言（对抗审查 Q4）：不允许再把「1-3 句」用到最终答复上。
+    // 只看提示词拼接结果的 finalLine 段，避免误伤进度小结里合法的 1-3 句口径。
+    {
+      const lines = buildOutputPolicyLines({ mode: "work" });
+      const finalLine = String(lines[1] || "");
+      assert.doesNotMatch(finalLine, /1-3 句/, "finalLine 不得再出现「1-3 句」（会与可读性约束互相抵消）");
+      // 进度小结那条仍保留 1-3 句，且必须显式排除最终答复。
+      assert.match(String(lines[0] || ""), /1-3 句|1-3 句自然中文/, "进度小结应保留 1-3 句口径");
     }
     // 研究型轮次才写结论文档
     for (const text of [chat, work, review]) {

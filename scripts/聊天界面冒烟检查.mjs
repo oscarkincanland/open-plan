@@ -137,9 +137,23 @@ async function measureFoldDrift(page) {
     const head = fold.querySelector(".run-fold-head");
     if (!head) return { skipped: true, reason: "折叠头缺失" };
     const read = () => head.getBoundingClientRect().top;
+    // 2026-12-07：折叠可能位于视口外。此时展开/收起会触发浏览器滚动锚定，
+    // 把「展开高度」误算成折叠头位移（实测 637px）。先滚到视口中央再测，
+    // 才能测到真正的布局漂移；产品侧的滚动跟随不在本断言范围。
+    const center = async () => {
+      // .chat-body 带 scroll-behavior: smooth；测量前必须瞬时定位，
+      // 否则 300ms 后仍可能处在平滑滚动尾段，把残余滚动误判成折叠头位移。
+      const scroller = head.closest(".chat-body");
+      const previous = scroller?.style.scrollBehavior || "";
+      if (scroller) scroller.style.scrollBehavior = "auto";
+      head.scrollIntoView({ block: "center", inline: "nearest" });
+      if (scroller) scroller.style.scrollBehavior = previous;
+      await wait(300);
+    };
     // 先确保是收起态
     const openNow = fold.classList.contains("open");
     if (openNow) { head.click(); await wait(700); }
+    await center();
     const before = read();
     head.click();
     await wait(700);
@@ -219,12 +233,25 @@ try {
   });
 
   await page.goto(BASE, { waitUntil: "domcontentloaded", timeout: 30000 });
+  // 启动页（计划 2026-11-30-002）：5s 内必须消失；它若卡住会遮住工作台，
+  // 单靠“消息节点存在”抓不到，必须在读状态前单独等一次。
+  await page.waitForFunction(
+    () => {
+      const boot = document.querySelector("#oaw-boot");
+      return !boot || getComputedStyle(boot).display === "none";
+    },
+    { timeout: 5000 },
+  ).catch(() => {});
   await page.waitForTimeout(7000);
 
   const loaded = await openSession(page, target);
   const state = await page.evaluate(() => ({
     boundary: (document.querySelector(".chat-error-boundary")?.innerText || "").replace(/\s+/g, " ").trim(),
     appError: (document.querySelector(".app-error")?.innerText || "").replace(/\s+/g, " ").trim(),
+    bootVisible: (() => {
+      const boot = document.querySelector("#oaw-boot");
+      return Boolean(boot && getComputedStyle(boot).display !== "none");
+    })(),
     messages: document.querySelectorAll(".msg").length,
     transcriptV3: document.querySelector(".chat-body")?.getAttribute("data-transcript-v3") || null,
     folds: document.querySelectorAll(".run-fold").length,
@@ -271,13 +298,13 @@ try {
     if (!btn) return { skipped: true, reason: "未找到设置入口" };
     btn.click();
     await wait(1200);
-    const nav = [...document.querySelectorAll(".module-view .settings-nav-item")].find((el) => (el.textContent || "").includes("功能开关"));
-    if (!nav) { document.querySelector(".module-view .module-back")?.click(); return { skipped: true, reason: "设置导航无功能开关项" }; }
+    const nav = document.querySelector('.module-view [data-ui-id="settings-nav-flags"]');
+    if (!nav) { document.querySelector('.settings-titlebar-back[aria-label="返回"]')?.click(); return { skipped: true, reason: "设置导航无功能开关项" }; }
     nav.click();
     await wait(1200);
     const row = document.querySelector("#settings-flags [data-flag-key='creativeCanvas']");
     const boundary = (document.querySelector(".chat-error-boundary")?.innerText || "").trim();
-    document.querySelector(".module-view .module-back")?.click();
+    document.querySelector('.settings-titlebar-back[aria-label="返回"]')?.click();
     await wait(600);
     return { skipped: false, row: Boolean(row), boundary };
   });
@@ -289,6 +316,7 @@ try {
   lines.push(`会话加载: ${loaded ? "✓ 已打开有消息的会话" : "✗ 未能打开任何有消息的会话（冒烟无效）"}`);
   lines.push(`错误边界: ${state.boundary ? `✗ ${state.boundary}` : "✓ 无"}`);
   lines.push(`应用错误页: ${state.appError ? `✗ ${state.appError}` : "✓ 无"}`);
+  lines.push(`启动页残留: ${state.bootVisible ? "✗ 仍可见" : "✓ 已消失"}`);
   lines.push(`pageerror: ${pageErrors.length ? `✗ ${pageErrors.join(" | ")}` : "✓ 无"}`);
   lines.push(`console.error: ${consoleErrors.length ? `✗ ${consoleErrors.slice(0, 2).join(" | ")}` : "✓ 无"}`);
   lines.push(`消息条数: ${state.messages}`);
@@ -321,6 +349,7 @@ try {
   if (!loaded || state.messages === 0) hardFailures.push("未能加载有消息的会话");
   if (state.boundary) hardFailures.push("出现错误边界");
   if (state.appError) hardFailures.push("出现应用错误页");
+  if (state.bootVisible) hardFailures.push("启动页未消失");
   if (pageErrors.length) hardFailures.push(`pageerror ×${pageErrors.length}`);
   if (consoleErrors.length) hardFailures.push(`console.error ×${consoleErrors.length}`);
   if (!fold.skipped && (fold.expandDrift > 2 || fold.collapseDrift > 2)) hardFailures.push("折叠开合位置漂移 > 2px");

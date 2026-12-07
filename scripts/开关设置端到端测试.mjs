@@ -145,7 +145,14 @@ async function openFlagsSection(page) {
   // 设置是模块视图（activeModule === "settings" → .module-view），按钮为 toggle 语义。
   // force 点击：个别状态下主界面浮层会遮挡命中测试，UI 锚点本身固定可靠。
   if (!(await page.locator(`.module-view`).isVisible().catch(() => false))) {
-    await page.click(`button[title="设置（含记忆）"]`, { force: true });
+    // 用稳定 data-ui-id；domcontentloaded 下首次点击可能早于 React 绑定，轮询到打开为止。
+    const settingsButton = page.locator('[data-ui-id="nav-settings"]').first();
+    await settingsButton.waitFor({ state: "visible", timeout: 15000 });
+    for (let i = 0; i < 8; i += 1) {
+      if (await page.locator(`.module-view`).isVisible().catch(() => false)) break;
+      await settingsButton.click({ force: true });
+      await page.waitForTimeout(500);
+    }
   }
   await page.locator(`.module-view`).waitFor({ state: "visible", timeout: 8000 });
   await page.locator(`.module-view .settings-nav-item`, { hasText: "功能开关" }).click();
@@ -153,9 +160,9 @@ async function openFlagsSection(page) {
 }
 async function closeSettings(page) {
   if (!(await page.locator(`.module-view`).isVisible().catch(() => false))) return;
-  // 返回对话按钮关闭模块视图；若一次没关掉（toggle 语义）再补一次。
+  // 2026-12-01-003：设置改为全窗口 + 标题栏「完成」，不再有 module-back。
   for (let i = 0; i < 2; i += 1) {
-    await page.locator(`.module-view .module-back`).click({ force: true });
+    await page.locator(`.settings-titlebar button`, { hasText: "完成" }).click({ force: true });
     if (await page.locator(`.module-view`).waitFor({ state: "hidden", timeout: 2500 }).then(() => true).catch(() => false)) return;
   }
 }
@@ -172,8 +179,19 @@ async function toggleFlagViaSettings(page, key, next, { confirm = null } = {}) {
   if (confirm !== null) await confirmDialog(page, confirm);
   await closeSettings(page);
 }
+/** 确保右侧工作区画布处于展开状态（全新浏览器上下文默认可能收起）。 */
+async function ensureCanvasOpen(page) {
+  const toggle = page.locator('[aria-label="工作区"]').first();
+  for (let i = 0; i < 8; i += 1) {
+    if (await page.locator('[aria-label="打开新视图"]').isVisible().catch(() => false)) return;
+    if (!(await toggle.count())) { await page.waitForTimeout(400); continue; }
+    await toggle.click({ force: true }).catch(() => {});
+    await page.waitForTimeout(500);
+  }
+}
 /** 「+ → 打开新视图」菜单里「创作画布」菜单项是否渲染（creativeCanvas 门控的确定性锚点）。 */
 async function canvasMenuItemVisible(page) {
+  await ensureCanvasOpen(page);
   await page.click(`[aria-label="打开新视图"]`, { force: true });
   await page.locator(`.canvas-plus-menu`).waitFor({ state: "visible", timeout: 4000 });
   const count = await page.locator(`.canvas-plus-menu [role="menuitem"]`, { hasText: "创作画布" }).count();
@@ -251,6 +269,7 @@ try {
 
   await test("②+③ 切换即生效 + 跨标签页同步（B 页不刷新）", async () => {
     await page2.goto(server.baseUrl, { waitUntil: "domcontentloaded", timeout: 30000 });
+    await ensureCanvasOpen(page2);
     await page2.locator(`[aria-label="打开新视图"]`).waitFor({ state: "visible", timeout: 20000 });
     assert.ok(await canvasMenuItemVisible(page1), "切换前 page1 菜单含创作画布");
     assert.ok(await canvasMenuItemVisible(page2), "切换前 page2 菜单含创作画布");

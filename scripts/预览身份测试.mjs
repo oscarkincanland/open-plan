@@ -28,6 +28,7 @@ import {
   withRevision,
   previewStateFromError,
 } from "../client/src/文件地址.js";
+import { extractPreviewNonce, injectPreviewIdentityMessage } from "../server/预览身份注入.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, "..");
@@ -215,7 +216,7 @@ await test("服务端有文件身份与版本派生工具", () => {
   assert.match(Server, /crypto\.createHash\("sha1"\)\.update\(`\$\{st\.size\}:\$\{Math\.floor\(st\.mtimeMs\)\}`\)/, "版本应为 size+mtime 的 sha1");
   assert.match(Server, /function previewFileIdentity\(/, "应有身份构造函数");
   assert.match(Server, /function setPreviewIdentityHeader\(/, "raw 应能回传身份头");
-  assert.match(Server, /function injectPreviewIdentityMessage\(/, "HTML 预览应注入身份消息");
+  assert.ok(Server.includes('import { injectPreviewIdentityMessage } from "./预览身份注入.mjs"'), "HTML 预览应复用身份注入模块");
 });
 
 await test("comments/annotations/outline/watch 均按 cwd 解析并返回身份", () => {
@@ -248,6 +249,30 @@ await test("raw 响应带身份头，html 注入 ready/unsupported/error 消息"
   assert.match(Server, /injectPreviewIdentityMessage\(html, identity, "ready"\)/, "渲染成功应注入 ready");
   assert.match(Server, /previewUnsupportedPage\(fileName, path\.extname\(p\)\.slice\(1\)\.toLowerCase\(\), "", identity\)/, "不支持格式应注入 unsupported");
   assert.match(Server, /, identity, "error"\)/, "渲染异常应注入 error");
+});
+
+await test("CSP：身份注入脚本携带预览页 nonce", () => {
+  const csp = '<html><head><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'nonce-0123456789abcdef0123456789abcdef\' \'strict-dynamic\'"></head><body>x</body></html>';
+  const out = injectPreviewIdentityMessage(csp, { path: "a.docx" }, "ready");
+  assert.match(out, /<script nonce="0123456789abcdef0123456789abcdef">/, "注入脚本应带 CSP nonce");
+  const parsed = extractPreviewNonce(csp);
+  assert.equal(parsed.nonce, "0123456789abcdef0123456789abcdef");
+  assert.equal(parsed.warning, "");
+
+  const noCsp = injectPreviewIdentityMessage("<html><body>x</body></html>", { path: "a.docx" });
+  assert.match(noCsp, /<script>\(function/, "无 CSP 时保持旧行为");
+  assert.doesNotMatch(noCsp, /nonce=/, "无 CSP 时不加 nonce");
+
+  const appended = injectPreviewIdentityMessage("<p>x</p>", { path: "a.docx" });
+  assert.ok(appended.endsWith("</script>"), "无 body 时追加到末尾");
+
+  const bad = extractPreviewNonce('<meta http-equiv="Content-Security-Policy" content="script-src \'self\'">');
+  assert.equal(bad.nonce, "");
+  assert.match(bad.warning, /未找到/, "CSP 无 nonce 应给出告警");
+
+  const multi = extractPreviewNonce('<meta http-equiv="Content-Security-Policy" content="script-src \'nonce-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\'"><meta http-equiv="Content-Security-Policy" content="script-src \'nonce-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\'">');
+  assert.equal(multi.nonce, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+  assert.match(multi.warning, /不一致/, "多条 CSP 不同 nonce 应告警");
 });
 
 await test("边界：预览解析仍拒绝越界绝对路径（未放开任意路径）", () => {

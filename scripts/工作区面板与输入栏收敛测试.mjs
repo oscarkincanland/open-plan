@@ -33,17 +33,19 @@ const styles = read("client/src/styles.css");
 
 console.log("\n▶ 输入栏收敛");
 
-test("消息流上方不再有独立横带（上下文/审批并入输入栏）", () => {
+test("消息流上方不再有独立横带（审批与上下文在工具条、用量在状态栏）", () => {
   assert.doesNotMatch(chatPanel, /className="chat-topbar"/, "不应再有 .chat-topbar");
   assert.doesNotMatch(chatPanel, /chat-top-controls/, "不应再有 .chat-top-controls");
   assert.doesNotMatch(styles, /^\.chat-topbar \{/m, "不应再有 .chat-topbar 样式");
-  // 上下文用量与审批模式都出现在输入框下方的工具条里
+  // 2026-12-04-001：审批与上下文仍在工具条，发送/停止移到工具条最右，用量单独一行状态栏。
   const toolbarStart = chatPanel.indexOf('<div className="chat-toolbar">');
-  const toolbarEnd = chatPanel.indexOf("</div>", chatPanel.indexOf("toolbar-session-group"));
+  const toolbarEnd = chatPanel.indexOf("<ComposerStatusBar", toolbarStart);
   assert.ok(toolbarStart > 0, "应存在输入栏工具条");
-  const toolbar = chatPanel.slice(toolbarStart, toolbarEnd > 0 ? toolbarEnd : toolbarStart + 4000);
-  assert.match(toolbar, /<ContextUsageRing/, "上下文用量应移入输入栏工具条");
-  assert.match(toolbar, /<ApprovalModeControl/, "审批模式应移入输入栏工具条");
+  const toolbar = chatPanel.slice(toolbarStart, toolbarEnd > 0 ? toolbarEnd : toolbarStart + 6000);
+  assert.match(toolbar, /<ContextUsageRing/, "上下文用量应保留在输入栏工具条");
+  assert.match(toolbar, /<ApprovalModeControl/, "审批模式仍在输入栏工具条");
+  assert.match(toolbar, /className="input-send"/, "发送/停止三态应在工具条内");
+  assert.match(chatPanel, /<ComposerStatusBar/, "输入卡下方应有用量状态栏");
 });
 
 test("「+」聚合菜单：图片、文件、地图视图合并为一个入口", () => {
