@@ -287,6 +287,7 @@ Office 文档、AI Agent 协作、对话流、知识库、地图/GIS、模板库
 - **图层注册表与属性对话框**：元数据可追溯（来源/格式/要素数/bbox/导入/更新时间/基线归属），支持改名、分组、透明度、锁定、单层导出、替换数据（旧数据进回收站）。
 - **三级重置**：重置图层树（恢复基线配置，保留新增层）/ 清空临时层 / 恢复基线并清理（新增正式层进回收站，需输入项目名确认）。
 - **草稿层与用户确认固化（v0.13.x 增量）**：Agent 生成点/线/面草稿层，只写 `agent/drafts/`，不进入 `layers/`、`style.json`、`tiles/` 与 `map.config.json`；用户预览后确认固化才转正式图层（名称/分组/来源/演示标记保留）。草稿可定位、显隐、单条丢弃、全部丢弃，刷新/重启后可恢复。
+- **Agent 草稿可见与跟随定位（2026-12-07-009）**：`maps/<project>/agent/**`、`operations.jsonl`、`map.baseline.json` 的 `file_changed` 不得触发整图 `reloadStyle` 清掉运行时草稿层；`map_draft_changed` 带 bbox 时，草稿列表刷新后自动 `focusBounds` 到本次修改区域（同批取并集、只 fit 一次；地图未就绪保留到 `onReady`）；跨项目 create/update 自动切换项目，remove/隐藏不切；命令面板选择地图项目必须打开所选项目并写回会话 `mapProject`；地图模块关闭时提供浮动入口提示，点击打开项目（不自动弹出）。
 - **AI 画布**：可创建只含底图的空白工程，绑定当前会话并注入可编辑起步提示；单活动画布，切换项目即切换画布。**创建即绑定交付（2026-11-11-004 增量）**：Agent 经 `map_project_create` 新建项目成功后，服务端发 `map_action{action:"project_created"}`，前端自动把当前会话绑定到新项目（写会话 header `mapProject`）并被动打开/同步“地图预览”标签（不抢焦点）；绑定失败不阻断 Run，可手动切换。
 - **地图会话绑定**：会话 header 持久化 `mapProject` 与视口（center/zoom/bounds）；新建画布/切换项目后，对话提交的 `task.mapProject` 与 Agent 工具使用同一项目；重启后切回历史会话可恢复地图上下文。
 - **项目文件树**：地图面板提供文件树入口，分“项目文件 / 工作区文件”两页签；项目文件按文件夹分组、可搜索、可把 `maps/{project}/...` 路径 `@` 到对话；工作区文件复用既有目录导航与搜索。
@@ -312,6 +313,7 @@ Office 文档、AI Agent 协作、对话流、知识库、地图/GIS、模板库
 - 新项目内存在 `agent/manifest.jsonl`；地图报告落在 `agent/reports/`；分析数据仍在 `layers/` 可被地图引擎读取。
 - 点选带地图绑定的会话即打开并激活只读“地图预览”标签；画布已有其他标签时追加而不替换；重启后 `mapProject/mapView` 仍可恢复且视口与上次一致；正式文件/草稿变更后由事件驱动刷新（不承诺秒数），手动刷新可恢复；草稿层以只读形式回放（不进入正式层，不提供固化）；预览内任何操作不得产生写入。
 - **草稿层**：Agent 生成点/线/面草稿后，正式库（`layers/`/`style.json`/`tiles/`/`map.config.json`）零变化；用户确认固化后正式层、瓦片、注册表、操作日志与 manifest 一致；丢弃草稿不影响正式层。
+- **草稿可见与定位**：草稿创建后即使伴随 `file_changed` 仍留在地图上；地图按草稿 bbox 自动定位；跨项目草稿自动切到对应项目；命令面板选“金东区建制村热力图”打开金东项目而不是当前旧项目。
 - **审批边界**：`map_fixate_layer`/`map_import`/`map_save_analysis`/`map_template`/`map_reset`/`map_project_create` 必须走审批；`auto` 模式不得自动批准；破坏性 REST 缺 `confirmed:true` 返回 409；共享数据集写入被拒绝。
 - **创建即绑定交付（2026-11-11-004）**：Work 会话中 agent 新建地图项目（审批通过）后，无需手动切换——当前会话 header `mapProject` 自动指向新项目，“地图预览”标签被动打开且回放草稿；对话提交的 `task.mapProject` 随之指向新项目；多会话并行时只绑定事件归属的会话。
 - **地图截图导出（2026-11-11-004；010 修订）**：`map_export` 仅 Work 可调、需审批；`OAW_MAP_EXPORT=0` 时返回明确错误不改行为；PNG/PDF 产物落 `maps/{project}/agent/exports/`，manifest 追加 `action:"export"` 记录，产物面板可见；G7 批量导出行为与产物位置不变；agent 导出与用户导出并发时后者等待并得到明确提示；产物越界校验以"产物落在调用方 outDir 内"为准，工作区基准差异不产生误报。
