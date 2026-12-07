@@ -7,6 +7,8 @@ import { planTaskCapabilities } from "../server/task.mjs";
 import { beginRun, finishRun, getRun, runsDir } from "../server/runs.mjs";
 import { stageWrite } from "../server/写入协调.mjs";
 import { 提取消息展示文本, 计算展示字符数 } from "../client/src/components/流式文本队列.js";
+import { stripStreamingMarkdown } from "../client/src/会话流/流式显示文本.js";
+import { canReuseFailedAssistantBubble, shouldShowGenerationError, shouldEndRunWithError, resolveRunFinishedErrorState } from "../client/src/会话流/终稿错误态.js";
 import { bashTimeoutPolicy, isGlobalSearchCommand, normalizeBashOptions } from "../server/命令安全策略.mjs";
 
 const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "规聚对话流-"));
@@ -333,6 +335,28 @@ try {
   assert.ok(计算展示字符数({ remaining: 30, elapsedMs: 20 }) >= 1);
   assert.equal(计算展示字符数({ remaining: 10, elapsedMs: 16 }), 2, "常规回复应比旧版 52 字符/秒更快显示");
   assert.ok(计算展示字符数({ remaining: 800, elapsedMs: 16 }) >= 20);
+
+  // A3（2026-12-07-004）：流式清理不能破坏代码块/行内代码/表格。
+  assert.equal(stripStreamingMarkdown("## 标题\n**重点**\n- 列表"), "标题\n重点\n列表");
+  assert.equal(stripStreamingMarkdown("这是 `**x**` 和 `a|b`").includes("**x**"), true, "行内代码内容必须保留");
+  assert.equal(stripStreamingMarkdown("这是 `a|b`").includes("a|b"), true, "行内代码里的 | 不得替换");
+  assert.equal(stripStreamingMarkdown("```js\nconst a = 1 | 2; // **x** `y`\n```\n结尾"), "const a = 1 | 2; // **x** `y`\n结尾", "围栏代码内容必须逐字保留");
+  assert.equal(stripStreamingMarkdown("| A | B |\n| --- | --- |\n| 1 | 2 |\n后文"), "A · B\n1 · 2\n后文", "表格只转换数据行");
+  assert.equal(stripStreamingMarkdown("这段正文有 A | B 但不是表格"), "这段正文有 A | B 但不是表格", "普通正文不得当表格");
+  assert.equal(stripStreamingMarkdown("~~~\ncode | x\n~~~\n后文"), "code | x\n后文", "~~~ 围栏同样生效");
+
+  // A2-lite（2026-12-07-004）：有终稿时不得把 completed 轮标成生成失败。
+  assert.equal(canReuseFailedAssistantBubble({ role: "assistant", status: "error" }), true, "错误空气泡可复用");
+  assert.equal(canReuseFailedAssistantBubble({ role: "assistant", status: "streaming" }), true, "流式气泡可复用");
+  assert.equal(canReuseFailedAssistantBubble({ role: "assistant", status: "done" }), false, "已完成气泡不复用");
+  assert.equal(shouldShowGenerationError({ status: "error", authoritativeFinalText: "终稿" }), false, "有终稿不显示红字");
+  assert.equal(shouldShowGenerationError({ status: "error" }), true, "无终稿仍显示红字");
+  assert.equal(shouldEndRunWithError({ agentError: true, hasFinalText: true }), false, "有终稿时 agent_end 不置失败");
+  assert.equal(shouldEndRunWithError({ agentError: true, hasFinalText: false }), true, "无终稿仍按失败收尾");
+  assert.deepEqual(resolveRunFinishedErrorState({ finalStatus: "completed", hasFinalText: true }), { keepError: false, clearError: true });
+  assert.deepEqual(resolveRunFinishedErrorState({ finalStatus: "failed", hasFinalText: true }), { keepError: false, clearError: true }, "failed 但有终稿：清红字，结果卡说明失败");
+  assert.deepEqual(resolveRunFinishedErrorState({ finalStatus: "failed", hasFinalText: false }), { keepError: true, clearError: false });
+  assert.deepEqual(resolveRunFinishedErrorState({ finalStatus: "unknown", hasFinalText: true }), { keepError: false, clearError: false }, "unknown 保持 R04");
   assert.equal(提取消息展示文本({ text: "旧字段结论" }), "旧字段结论");
   assert.equal(提取消息展示文本({ text: "不可重复", blocks: [{ type: "text", text: "权威" }, { type: "tool", output: "忽略" }, { type: "text", text: "结论" }] }), "权威结论");
 

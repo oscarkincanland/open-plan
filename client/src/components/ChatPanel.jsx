@@ -45,6 +45,8 @@ import RunFoldBar from "./会话流/RunFoldBar.jsx";
 import SummaryBlock from "./会话流/SummaryBlock.jsx";
 import ArtifactCard from "./会话流/ArtifactCard.jsx";import RunChangesCard from "./会话流/RunChangesCard.jsx";
 import { TypewriterText } from "./会话流/useTypewriter.jsx";
+import { stripStreamingMarkdown } from "../会话流/流式显示文本.js";
+import { canReuseFailedAssistantBubble, shouldShowGenerationError, shouldEndRunWithError, resolveRunFinishedErrorState } from "../会话流/终稿错误态.js";
 import 跑马灯文本 from "./跑马灯文本.jsx";
 import { assignTimelineTurns, buildRunTimeline, describeRunFold, isNarrationText, splitCompletionSummary, splitRunTimelineSections, summarizeTimeline } from "../会话流投影.js";
 import { BROWSER_STEP_VERBS, browserStepHost } from "../浏览器动作.js";
@@ -1247,6 +1249,9 @@ export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "
   const roundStoppedRef = useRef(false);
   const stopConfirmTimerRef = useRef(null);
   const agentErrorRef = useRef(false);
+  // 2026-12-07-004 A2：本轮是否已收到权威终稿。事件处理器里的 messagesRef 可能晚一帧，
+  // 用 ref 判断“终稿已交付”，避免 agent_error/agent_end 把完整答案误标成失败。
+  const authoritativeFinalTextRef = useRef("");
   const queueRef = useRef(readQueueCache(threadId));
   // 组件挂载状态追踪，防止卸载后更新状态
   const mountedRef = useRef(true);
@@ -2211,6 +2216,7 @@ export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "
     setAgentPhase("");
     agentEventAtRef.current = 0;
     agentErrorRef.current = false;
+    authoritativeFinalTextRef.current = "";
     systemEventKeysRef.current.clear();
     // 记录目标会话的阅读位置：等 messages 水合完成后由下面的 layout effect 恢复。
     // 运行中的会话不恢复（应继续跟随底部）。
@@ -3852,10 +3858,11 @@ case "runtime_connecting":
         break;
       case "agent_retry_end":
         if (data.success) {
-          setAgentPhase("模型连接已恢复");
+          agentErrorRef.current = false;
+          setAgentPhase(data.message || "模型连接已恢复");
           // A+B：恢复不再作为系统消息堆在对话里；改为输入框旁状态点，3.5s 后自动消失
           if (connectionTimerRef.current) window.clearTimeout(connectionTimerRef.current);
-          setConnectionNotice({ state: "recovered" });
+          setConnectionNotice({ state: "recovered", message: String(data.message || "") });
           connectionTimerRef.current = window.setTimeout(() => setConnectionNotice(null), 3500);
         } else {
           if (connectionTimerRef.current) window.clearTimeout(connectionTimerRef.current);
@@ -3948,13 +3955,37 @@ case "runtime_connecting":
           setRunState((s) => ({ ...s, mode, modePolicy: data }));
         }
         break;
-      case "assistant_final":
-        if (!aid) aid = ensureAssistant();
+      case "assistant_final": {
+        // 2026-12-07-004 A2：服务端标准错误收尾是 agent_error → assistant_final。
+        // agent_error 会把当前气泡置 error 并清空 assistantIdRef；若这里直接 ensureAssistant()
+        // 会新建第二个气泡，旧错误气泡没有终稿，头部“生成失败”会一直留着。
+        // 因此优先复用最后一条 error/streaming 气泡（即使它有部分正文），让终稿回到同一气泡。
+        if (!aid) {
+          const last = [...(messagesRef.current || [])].reverse().find((m) => m?.role === "assistant");
+          const reusableId = last?.id && canReuseFailedAssistantBubble(last) ? last.id : null;
+          if (reusableId) {
+            aid = reusableId;
+            assistantIdRef.current = reusableId;
+            lastAssistantIdRef.current = reusableId;
+            streamingMsgIdRef.current = reusableId;
+            streamBufRef.current = { text: "", thinking: "" };
+          } else {
+            aid = ensureAssistant(true);
+          }
+        }
         if (aid && data.text) {
-          patch(aid, (m) => ({ ...m, authoritativeFinalText: String(data.text) }));
+          authoritativeFinalTextRef.current = String(data.text);
+          agentErrorRef.current = false;
+          patch(aid, (m) => ({
+            ...m,
+            authoritativeFinalText: String(data.text),
+            errorText: "",
+            status: m.status === "error" ? "streaming" : m.status,
+          }));
           enqueueTextReveal(aid, data.text, { authoritative: true });
         }
         break;
+      }
       case "context_compacted":
         setRunState((s) => {
           const estimated = Number(data.estimatedTokensAfter || 0);
@@ -3995,7 +4026,9 @@ case "runtime_connecting":
         // 终态围栏：Run 已经 run_finished 后，Pi 的迟到 agent_end 不得把界面重新拉回
         // “收尾中/运行中”。只有本客户端确实认为还有在途运行时才处理。
         if (!runInProgressRef.current && !busy && !LIVE_RUN_STATUSES.has(String(runState.status || ""))) break;
-        const endedWithError = agentErrorRef.current;
+        // 2026-12-07-004 A2：已有权威终稿时，收尾阶段的 agent_error 不再把本轮置 failed；
+        // 终稿正文照常显示，真实失败由 run_finished 的结果卡说明。
+        const endedWithError = shouldEndRunWithError({ agentError: agentErrorRef.current, hasFinalText: Boolean(authoritativeFinalTextRef.current) });
         flushToolOutput();
         if (streamBufRef.current) flushNow(aid);
         const finalizeId = aid || lastAssistantIdRef.current;
@@ -4052,8 +4085,6 @@ case "runtime_connecting":
         connectionTimerRef.current = null;
         setConnectionNotice(null);
         flushToolOutput();
-        agentErrorRef.current = true;
-        cancelTextReveal({ preserveText: true });
         const errorMessage = eventMessageText(data.message, data.category === "quota" ? "当前模型额度不足" : "模型调用失败");
         const errorLabels = {
           quota: "模型额度不足",
@@ -4077,6 +4108,16 @@ case "runtime_connecting":
         const errorLabel = errorLabels[errorCategory] || "模型调用失败";
         const errorAction = errorActions[errorCategory] || (data.retryable === false ? "" : "请检查模型配置与网络后重试");
         const errorText = `${errorLabel}：${errorMessage}${errorAction ? `。${errorAction}` : ""}`;
+        // 2026-12-07-004 A2：权威终稿已交付时，收尾阶段错误不把气泡/本轮置失败；
+        // 保留终稿正文，真实失败交给 run_finished 结果卡。鉴权/额度等仍显示为连接提示。
+        if (String(authoritativeFinalTextRef.current || "").trim()) {
+          agentErrorRef.current = false;
+          setConnectionNotice({ state: "recovered", message: errorText });
+          setAgentPhase("正在收尾（验收/发布产物）");
+          break;
+        }
+        agentErrorRef.current = true;
+        cancelTextReveal({ preserveText: true });
         if (aid) patch(aid, (m) => ({ ...m, status: "error", errorText }));
         assistantIdRef.current = null;
         streamBufRef.current = null;
@@ -4245,6 +4286,7 @@ case "runtime_connecting":
         if (data.finalText && finalTextAllowed) {
           if (!aid) aid = assistantIdRef.current || lastAssistantIdRef.current || ensureAssistant(true);
           if (aid) {
+            authoritativeFinalTextRef.current = String(data.finalText);
             patch(aid, (m) => ({ ...m, authoritativeFinalText: String(data.finalText) }));
             enqueueTextReveal(aid, data.finalText, { authoritative: true });
           }
@@ -4288,16 +4330,23 @@ case "runtime_connecting":
             runInProgressRef.current = false;
             setStopping(false);
             setAgentPhase("");
-            if (finalStatus === "failed") agentErrorRef.current = true;
+            // 2026-12-07-004 A2：有权威终稿时不再把气泡置 error；completed 一律清错误，
+            // failed 只有在没有终稿时才保留红字（真实失败仍由结果卡说明）。
+            const finalMessage = [...(messagesRef.current || [])].reverse().find((m) => m?.role === "assistant" && m.authoritativeFinalText);
+            const hasFinalText = Boolean(finalMessage?.authoritativeFinalText || authoritativeFinalTextRef.current);
+            const terminalError = resolveRunFinishedErrorState({ finalStatus, hasFinalText });
+            if (terminalError.keepError) agentErrorRef.current = true;
+            else if (terminalError.clearError) agentErrorRef.current = false;
             // 即使没有权威终稿（failed/cancelled/无 finalText），也要把最后一个流式气泡
             // 从 streaming 收尾；否则它会永远停在四瓣/正在思考状态。
-            const finalizeId = aid || lastAssistantIdRef.current;
+            const finalizeId = finalMessage?.id || aid || lastAssistantIdRef.current;
             if (finalizeId) finishTextReveal(finalizeId);
             // 终态只保留有内容的助手气泡；重试/回退留下的空气泡不再占据对话流，
             // 失败原因由本轮结果卡统一说明（刷新后历史也会做同样的过滤）。
             setMessages((ms) => ms.filter((m) => m.role !== "assistant" || assistantMessageHasContent(m)));
             assistantIdRef.current = null;
             streamingMsgIdRef.current = null;
+            authoritativeFinalTextRef.current = "";
           }
         }
         rememberFinishedRun(data?.runId);
@@ -4911,6 +4960,7 @@ case "runtime_connecting":
       setBusy(true);
       runInProgressRef.current = true;
       agentErrorRef.current = false;
+      authoritativeFinalTextRef.current = "";
       roundStoppedRef.current = false;
       activeRunIdRef.current = null;
     agentEventAtRef.current = 0;
@@ -6963,23 +7013,16 @@ const MAX_MARKDOWN_CHARS = 100000;
 
 // 流式输出尚未闭合的 Markdown 可能暂时暴露 `##`、`**` 等标记；
 // 进行中先用轻量清理显示可读文本，结束后仍由 SafeMarkdown 完整排版。
+// 2026-12-07-004 A3：实现移到 会话流/流式显示文本.js（围栏/行内代码/表格感知），
+// 旧路径与时间流共用同一实现，避免第二事实源。
 function readableProgressText(value) {
-  return String(value || "")
-    .split(/\r?\n/)
-    .map((line) => line
-      .replace(/^\s{0,3}#{1,6}\s+/, "")
-      .replace(/^\s*>+\s?/, "")
-      .replace(/^\s*(?:[-+*]|\d+[.)])\s+/, "")
-      .replace(/!\[([^\]]*)\]\([^)]+\)/g, "$1")
-      .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
-      .replace(/\*\*|__|~~/g, "")
-      .replace(/(^|[\s\p{P}])\*(?=\S)|(?<=\S)\*(?=$|[\s\p{P}])/gu, "$1")
-      .replace(/(^|[\s\p{P}])_(?=\S)|(?<=\S)_(?=$|[\s\p{P}])/gu, "$1")
-      .replace(/`{1,3}/g, "")
-      .replace(/^\s*\|(?:\s*:?-+:?\s*\|)+\s*$/, "")
-      .replace(/\s*\|\s*/g, " · ")
-      .trimEnd())
-    .join("\n");
+  return stripStreamingMarkdown(value);
+}
+
+/** 时间流流式正文：按 text 变化清理一次，再交给打字机逐字揭示。 */
+function StreamingText({ text, className = "" }) {
+  const display = useMemo(() => stripStreamingMarkdown(text), [text]);
+  return <TypewriterText text={display} enabled className={className} />;
 }
 
 /**
@@ -7879,7 +7922,7 @@ function Message({ m, model, onToggleTool, expandedToolIds = EMPTY_TOOL_IDS, onO
           <div className="textblock flow-markdown" key={item.id}>
             {showCap && <div className="tb-cap">{item.cap}</div>}
             {isStreamingText
-              ? <TypewriterText text={item.text} enabled className="flow-stream-text" />
+              ? <StreamingText text={item.text} className="flow-stream-text" />
               : <SafeMarkdown text={item.text} onOpenFile={onOpenFile} artifacts={answerArtifacts} cwd={workspace} />}
           </div>
         );
@@ -8194,7 +8237,7 @@ function Message({ m, model, onToggleTool, expandedToolIds = EMPTY_TOOL_IDS, onO
         <div className="msg-header">
           <span className="msg-author">{model || "Agent"}</span>
           <span className="msg-time">{formatMsgTime(m.createdAt || Date.now())}</span>
-          {m.status === "error" && <span className="msg-error-badge">生成失败</span>}
+          {shouldShowGenerationError(m) && <span className="msg-error-badge">生成失败</span>}
           {/* 中断既要认本地标记，也要认 Run 的终态：刷新/切回会话后本地标记会丢，只有 runStatus 还在 */}
           {(m.stopped || runInterrupted) && <span className="msg-stopped-badge">{m.stopped ? "已停止生成" : "本轮已中断"}</span>}
           {/* 运行中的用时/当前动作：放在固定高度的消息头里，结算时消失不会造成内容上跳。 */}
@@ -8337,7 +8380,7 @@ function Message({ m, model, onToggleTool, expandedToolIds = EMPTY_TOOL_IDS, onO
                 {!hasContent && waitSec > 0 && <span className="msg-streaming-elapsed">{waitSec}s</span>}
               </div>
             )}
-            {m.status === "error" && <div className="err-badge" title={m.errorText}>{m.errorText || "处理失败，请重试"}</div>}
+            {shouldShowGenerationError(m) && <div className="err-badge" title={m.errorText}>{m.errorText || "处理失败，请重试"}</div>}
           </>
         ) : (
           <>
@@ -8398,7 +8441,7 @@ function Message({ m, model, onToggleTool, expandedToolIds = EMPTY_TOOL_IDS, onO
               </div>
             )}
             {/* 已停止 / 错误标记 */}
-            {m.status === "error" && <div className="err-badge" title={m.errorText}>{m.errorText || "处理失败，请重试"}</div>}
+            {shouldShowGenerationError(m) && <div className="err-badge" title={m.errorText}>{m.errorText || "处理失败，请重试"}</div>}
           </>
         )}
         {/* 操作条：常显微透明，hover 加深（Proma MessageActions 风格） */}
