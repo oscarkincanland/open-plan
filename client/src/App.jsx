@@ -575,6 +575,12 @@ export default function App() {
     const tab = canvasTabs.find((item) => item.kind === "design" && item.payload?.slug === slug);
     return { kind: "design", slug, title: tab?.title || slug };
   })();
+  // 地图模块关闭时也要让用户知道 Agent 在改图；只给入口，不自动弹出/抢模块。
+  const globalMapAgentTarget = (() => {
+    if (activeModule === "map") return null;
+    const entry = Object.entries(mapActivity).find(([, info]) => info?.active && (!info.threadId || info.threadId === threadId));
+    return entry ? { project: String(entry[0] || ""), tool: String(entry[1]?.tool || "") } : null;
+  })();
   const canvasRefreshPendingRef = useRef(new Map()); // 150ms 合并窗口：slug -> 刷新信息
   const canvasRefreshTimerRef = useRef(null);
   // 文件树抽屉只服务文档/产物/改动；切到浏览器/对象/工作流/地图预览时自动收起，切回允许的标签再恢复。
@@ -1453,6 +1459,26 @@ export default function App() {
       sessionsRefreshPendingRef.current = false;
     }
   }, [setScopeError, setScopeStatus]);
+
+  // 命令面板选择地图项目：先绑定当前会话，再打开地图模块；否则 onMap() 只会打开
+  // 当前会话原来的项目，用户看到的是“选了金东却还是浙江省图”。
+  const openMapProject = useCallback((project) => {
+    const name = String(project || "").trim();
+    if (!name) {
+      openExternalModule("map");
+      return;
+    }
+    setMapContexts((prev) => ({
+      ...prev,
+      [threadId]: mergeMapContext(prev[threadId], { mapProject: name }),
+    }));
+    if (currentSessionId) {
+      updateSessionMapContext(currentSessionId, name, null)
+        .then(() => refreshSessions())
+        .catch(() => { /* 本地上下文已生效，持久化失败不阻断打开 */ });
+    }
+    openExternalModule("map");
+  }, [threadId, currentSessionId, refreshSessions, openExternalModule]);
 
   // 根级事件订阅：当前对话继续使用原有 thread SSE，App 额外监听所有 thread 的重要状态，
   // 让切换后的后台任务仍能刷新历史和未读提示。
@@ -3301,6 +3327,21 @@ export default function App() {
             <strong>查看</strong>
           </button>
         )}
+        {globalMapAgentTarget && (
+          <button
+            type="button"
+            className="map-canvas-activity-pill"
+            style={{ right: 20, maxWidth: "min(420px, calc(100vw - 40px))" }}
+            onClick={() => openMapProject(globalMapAgentTarget.project)}
+            title="点击打开地图并切到 Agent 正在修改的项目"
+          >
+            <span className="map-canvas-activity-dot" aria-hidden="true" />
+            <span className="map-canvas-activity-text">
+              Agent 正在修改地图《{globalMapAgentTarget.project}》{globalMapAgentTarget.tool ? ` · ${globalMapAgentTarget.tool}` : ""}
+            </span>
+            <strong>查看</strong>
+          </button>
+        )}
         {activeModule === "map" && mapChatVisible && (
           <Resizer
             className="map-chat-resizer"
@@ -3796,7 +3837,7 @@ export default function App() {
           onOpenFile={open}
           onKb={() => openExternalModule("knowledge")}
           onTpl={() => openExternalModule("templates")}
-          onMap={() => openExternalModule("map")}
+          onMap={openMapProject}
           onSession={handleSelectSession}
         />
          </DeferredModule>

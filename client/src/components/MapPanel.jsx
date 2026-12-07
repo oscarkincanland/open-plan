@@ -397,6 +397,13 @@ export default function MapPanel({
   // 草稿几何缓存（方案 2026-11-18-002 C3）：列表摘要签名未变的草稿不再重复拉详情。
   const draftGeoCacheRef = useRef(new Map());
   const draftRefreshTimerRef = useRef(null);
+  // Agent 草稿事件携带 bbox；攒到下一次统一刷新后只 fit 一次，避免批量草稿连续跳视口。
+  const draftFocusBBoxRef = useRef(null);
+  const draftFocusProjectRef = useRef("");
+  // 草稿列表请求令牌：项目切换/连续事件时丢弃迟到响应，避免 A 项目草稿覆盖 B 项目。
+  const draftLoadSeqRef = useRef(0);
+  const projectRef = useRef(project);
+  projectRef.current = project;
   // 临时分析就绪队列（方案 2026-11-18-002 C4）：事件先于地图就绪时记账，onReady 消费。
   const pendingAnalysisRef = useRef([]);
   const analysisWatchdogRef = useRef(null);
@@ -411,6 +418,8 @@ export default function MapPanel({
   const loadDrafts = useCallback(async (name) => {
     const target = String(name || project || "").trim();
     if (!target) return [];
+    const requestId = ++draftLoadSeqRef.current;
+    const isCurrent = () => requestId === draftLoadSeqRef.current && String(target) === String(projectRef.current);
     try {
       const r = await mapDrafts(target);
       const list = Array.isArray(r?.drafts) ? r.drafts : [];
@@ -430,6 +439,7 @@ export default function MapPanel({
           return item;
         }
       }));
+      if (!isCurrent()) return [];
       // 清理已消失草稿的缓存条目，防泄漏。
       const alive = new Set(list.map((item) => `${target}:${item.id}`));
       for (const key of [...draftGeoCacheRef.current.keys()]) {
@@ -439,6 +449,7 @@ export default function MapPanel({
       mapRef.current?.showDrafts?.(detailed);
       return detailed;
     } catch {
+      if (!isCurrent()) return [];
       setDrafts([]);
       mapRef.current?.showDrafts?.([]);
       return [];
@@ -1665,9 +1676,18 @@ export default function MapPanel({
   const handleFileChanged = useCallback((changed = []) => {
     const paths = (Array.isArray(changed) ? changed : []).map((item) => String(item || "").replace(/\\/g, "/"));
     const projectPrefix = `maps/${project}/`;
+    const agentPrefix = `${projectPrefix}agent/`;
+    const internalFiles = new Set([`${projectPrefix}operations.jsonl`, `${projectPrefix}map.baseline.json`]);
+    // 草稿/报告/导出/操作日志等内部产物由各自事件驱动；这里若再 reloadStyle，
+    // setStyle 会清掉刚渲染的运行时草稿层（真实 run 收尾 payload 同时含 drafts 与 operations.jsonl）。
+    const relevantPaths = paths.filter((item) => (
+      item !== `${projectPrefix}agent`
+      && !item.startsWith(agentPrefix)
+      && !internalFiles.has(item)
+    ));
     // 共享 ChatPanel 会接收整个线程的 file_changed；只有当前地图项目的
     // 文件才能触发当前地图刷新，避免 A 项目的产物穿透到 B 项目。
-    if (!paths.some((item) => item === `maps/${project}` || item.startsWith(projectPrefix))) return;
+    if (!relevantPaths.some((item) => item === `maps/${project}` || item.startsWith(projectPrefix))) return;
     loadProject(project);
     mapRef.current?.reloadStyle();
   }, [project, loadProject]);
@@ -1833,6 +1853,12 @@ export default function MapPanel({
 
   const handleViewerReady = useCallback(() => {
     flushAnalysisQueue();
+    const bbox = draftFocusBBoxRef.current;
+    if (bbox && draftFocusProjectRef.current === projectRef.current) {
+      draftFocusBBoxRef.current = null;
+      draftFocusProjectRef.current = "";
+      mapRef.current?.focusBounds?.(bbox, { padding: 60, maxZoom: 15, duration: 600 });
+    }
   }, [flushAnalysisQueue]);
 
   const handleRenderIssue = useCallback((message) => {
@@ -2026,14 +2052,73 @@ export default function MapPanel({
   // 草稿层事件：Agent 生成/更新/丢弃草稿后刷新列表与地图渲染。
   const handleDraftChanged = useCallback((payload) => {
     if (!payload) return;
-    if (payload.project && payload.project !== project) return;
+    const toBBox = (value) => {
+      if (!Array.isArray(value) || value.length !== 4) return null;
+      const nums = value.map((item) => (item === null || item === undefined || item === "" ? NaN : Number(item)));
+      return nums.every(Number.isFinite) ? nums : null;
+    };
+    const rememberFocus = (bbox, focusProject) => {
+      if (!bbox?.length || bbox.length !== 4 || !bbox.every(Number.isFinite)) return;
+      const current = draftFocusBBoxRef.current;
+      draftFocusBBoxRef.current = current
+        ? [Math.min(current[0], bbox[0]), Math.min(current[1], bbox[1]), Math.max(current[2], bbox[2]), Math.max(current[3], bbox[3])]
+        : bbox;
+      draftFocusProjectRef.current = String(focusProject || project);
+    };
+    // 草稿事件同样让地图跟随 Agent 的项目；remove/隐藏不拽走当前项目。
+    if (payload.project && payload.project !== project) {
+      if (payload.action === "remove" || payload.visible === false) return;
+      const bbox = toBBox(payload.bbox);
+      rememberFocus(bbox, String(payload.project));
+      // 切项目前取消旧项目的延迟刷新，避免 A 的 timer 在 B 项目里再跑一次。
+      if (draftRefreshTimerRef.current) {
+        window.clearTimeout(draftRefreshTimerRef.current);
+        draftRefreshTimerRef.current = null;
+      }
+      draftLoadSeqRef.current += 1;
+      changeProject(String(payload.project));
+      return;
+    }
+    if (payload.action === "remove") {
+      draftFocusBBoxRef.current = null;
+      draftFocusProjectRef.current = "";
+    } else if (payload.visible !== false) {
+      const bbox = toBBox(payload.bbox);
+      rememberFocus(bbox, project);
+    }
     // 同一 tick 内的连续草稿事件合并为一次列表刷新（方案 2026-11-18-002 C3 批次合并）。
     if (draftRefreshTimerRef.current) window.clearTimeout(draftRefreshTimerRef.current);
-    draftRefreshTimerRef.current = window.setTimeout(() => {
+    draftRefreshTimerRef.current = window.setTimeout(async () => {
       draftRefreshTimerRef.current = null;
-      void loadDrafts(project);
+      await loadDrafts(project);
     }, 60);
-  }, [project, loadDrafts]);
+  }, [project, loadDrafts, changeProject]);
+
+  // 用户切到别的项目后，丢弃上一项目遗留的 bbox，避免下次同项目事件误合并。
+  useEffect(() => {
+    if (draftFocusProjectRef.current && draftFocusProjectRef.current !== project) {
+      draftFocusBBoxRef.current = null;
+      draftFocusProjectRef.current = "";
+    }
+  }, [project]);
+
+  // 草稿列表落定后再 fit：MapViewer 的 showDrafts 已在 loadDrafts 内同步执行，
+  // 这里等一帧让 MapLibre source 生效；同一批事件只消费一次 bbox。
+  useEffect(() => {
+    const bbox = draftFocusBBoxRef.current;
+    if (!bbox || draftFocusProjectRef.current !== project) return undefined;
+    if (!drafts.length || !drafts.every((draft) => !draft.project || draft.project === project)) return undefined;
+    const timer = window.setTimeout(() => {
+      if (!draftFocusBBoxRef.current || draftFocusProjectRef.current !== project) return;
+      // map 实例存在即可 fit（isStyleLoaded 会被大体量 source 长期拖住）；map 为空时
+      // 保留 pending，交给 onReady 的 handleViewerReady 消费。
+      if (!mapRef.current?.getMap?.()) return;
+      draftFocusBBoxRef.current = null;
+      draftFocusProjectRef.current = "";
+      mapRef.current.focusBounds(bbox, { padding: 60, maxZoom: 15, duration: 600 });
+    }, 120);
+    return () => window.clearTimeout(timer);
+  }, [drafts, project]);
 
   // 用户确认固化：写正式图层（服务端已做锁定/共享/坐标/记录数校验）。
   const handleConfirmDraft = useCallback(async (draft, { name, group } = {}) => {

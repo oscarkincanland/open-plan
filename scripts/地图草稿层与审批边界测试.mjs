@@ -32,6 +32,7 @@ const layerPanelSrc = read("client/src/components/LayerPanel.jsx");
 const mapViewerSrc = read("client/src/components/MapViewer.jsx");
 const apiSrc = read("client/src/api.js");
 const appSrc = read("client/src/App.jsx");
+const commandPaletteSrc = read("client/src/components/CommandPalette.jsx");
 
 let failed = 0;
 function test(name, fn) {
@@ -247,6 +248,46 @@ test("记录数一致通过", () => {
 
 test("要素数上限拒绝", () => {
   assert.throws(() => validateGeoJSON(pointFc2, { maxFeatures: 1 }), /超过上限/);
+});
+
+console.log("\n▶ 9. Agent 草稿可见性与地图跟随");
+
+test("草稿写盘不触发整图 reloadStyle（避免清掉运行时草稿层）", () => {
+  assert.match(mapPanelSrc, /const agentPrefix = `\$\{projectPrefix\}agent\/`/, "缺少 agent 目录前缀");
+  assert.match(mapPanelSrc, /operations\.jsonl/, "未过滤 operations.jsonl");
+  assert.match(mapPanelSrc, /relevantPaths = paths\.filter/, "file_changed 未过滤内部产物");
+  assert.match(mapPanelSrc, /!item\.startsWith\(agentPrefix\)/, "agent/ 内部产物仍会触发 reloadStyle");
+  assert.match(mapPanelSrc, /relevantPaths\.some/, "过滤后未重新判断项目路径");
+});
+
+test("草稿事件按 bbox 合并后自动 focusBounds（绑定项目）", () => {
+  assert.match(mapPanelSrc, /draftFocusBBoxRef/, "缺少草稿待定位 bbox");
+  assert.match(mapPanelSrc, /draftFocusProjectRef/, "bbox 未绑定项目");
+  assert.match(mapPanelSrc, /Math\.min\(current\[0\], bbox\[0\]\)/, "批事件 bbox 未合并");
+  assert.match(mapPanelSrc, /focusBounds\(bbox, \{ padding: 60, maxZoom: 15, duration: 600 \}\)/, "草稿落定后未自动定位");
+  assert.match(mapPanelSrc, /drafts\.every\(\(draft\) => !draft\.project \|\| draft\.project === project\)/, "未等新项目草稿列表落定即 fit");
+  assert.match(mapPanelSrc, /draftLoadSeqRef/, "缺少草稿请求令牌（跨项目迟到响应）");
+  assert.match(mapPanelSrc, /getMap\?\.\(\)/, "地图为空时未保留定位");
+  assert.match(mapPanelSrc, /handleViewerReady/, "未复用地图就绪回调");
+});
+
+test("Agent 草稿跨项目时地图跟随项目；remove/隐藏不拽项目", () => {
+  assert.match(mapPanelSrc, /payload\.project !== project/, "缺少跨项目判断");
+  assert.match(mapPanelSrc, /payload\.action === "remove" \|\| payload\.visible === false/, "remove/隐藏未排除跨项目切换");
+  assert.match(mapPanelSrc, /changeProject\(String\(payload\.project\)\)/, "草稿跨项目未切换地图项目");
+});
+
+test("命令面板选地图项目会绑定并打开所选项目", () => {
+  assert.match(commandPaletteSrc, /onMap\?\.\(p\.project \|\| p\.name\)/, "命令面板未把项目传给 onMap");
+  assert.match(appSrc, /const openMapProject = useCallback/, "App 缺少 openMapProject");
+  assert.match(appSrc, /updateSessionMapContext\(currentSessionId, name, null\)/, "选项目未写回会话绑定");
+  assert.match(appSrc, /onMap=\{openMapProject\}/, "CommandPalette 未接 openMapProject");
+});
+
+test("地图模块关闭时仍有 Agent 改图入口", () => {
+  assert.match(appSrc, /globalMapAgentTarget/, "缺少地图模块关闭时的活动入口");
+  assert.match(appSrc, /Agent 正在修改地图/, "活动入口文案缺失");
+  assert.match(appSrc, /if \(activeModule === "map"\) return null;/, "活动入口未限定地图模块关闭时展示");
 });
 
 console.log(failed === 0 ? "\n✓ 地图草稿层与审批边界回归：通过" : `\n✗ 地图草稿层与审批边界回归：失败 ${failed} 项`);
