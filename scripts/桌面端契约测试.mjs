@@ -110,7 +110,7 @@ await test("electron-builder.yml：asarUnpack bin + extraResources 全量", () =
   const conf = read("desktop/electron-builder.yml");
   assert.match(conf, /asar: true/, "应启用 asar");
   assert.match(conf, /asarUnpack:\s*\n\s*- "\*\*\/bin\/\*\*"/, "bin/ 必须解包（子进程不能从 asar 执行）");
-  for (const item of ["app/server", "app/client/dist", "app/node_modules", "bin"]) {
+  for (const item of ["app/server", "app/client/dist", "app/client/src", "app/shared", "app/templates", "app/node_modules", "bin"]) {
     assert.ok(conf.includes(item), `extraResources 应包含 ${item}`);
   }
   assert.match(conf, /target: nsis/, "应产出 NSIS 安装包");

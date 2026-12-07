@@ -25,7 +25,7 @@ const DEV_PROJECT_DIR = path.resolve(__dirname, "..", "..");
 const isPackaged = app.isPackaged;
 const PROJECT_DIR = isPackaged ? path.join(process.resourcesPath, "app") : DEV_PROJECT_DIR;
 
-const state = { service: null, window: null, quitting: false };
+const state = { service: null, window: null, splash: null, quitting: false };
 
 /** 桌面端可写目录：Electron userData（与 server/平台/宿主信息.mjs 的约定一致）。 */
 function resolveUserDataDir() {
@@ -39,6 +39,55 @@ function resolveClientDist() {
   return path.join(DEV_PROJECT_DIR, "client", "dist");
 }
 
+/**
+ * 启动页（2026-12-04 启动性能）：服务在进程内 import 需要数秒，主窗口又必须等服务
+ * 就绪后才有 URL；此前这段时间用户看到的是「双击后没有任何窗口」。这里先建一个
+ * 无边框小窗显示品牌与进度，主窗口 ready-to-show 后再关闭，避免空窗。
+ */
+function createSplashWindow() {
+  const splash = new BrowserWindow({
+    width: 420,
+    height: 260,
+    center: true,
+    frame: false,
+    resizable: false,
+    maximizable: false,
+    minimizable: false,
+    show: false,
+    skipTaskbar: true,
+    backgroundColor: "#0f1110",
+    title: "Open Plan 规聚",
+    webPreferences: { nodeIntegration: false, contextIsolation: true, sandbox: true },
+  });
+  splash.once("ready-to-show", () => {
+    if (!splash.isDestroyed()) splash.show();
+  });
+  splash.on("closed", () => {
+    if (state.splash === splash) state.splash = null;
+  });
+  const html = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><style>
+html,body{height:100%;margin:0}
+body{background:#0f1110;color:#e8eae6;font-family:"Segoe UI","Microsoft YaHei UI",system-ui,sans-serif;display:grid;place-items:center;overflow:hidden;user-select:none}
+.wrap{display:flex;flex-direction:column;align-items:center;gap:14px}
+.mark{width:64px;height:64px;border-radius:18px;background:linear-gradient(145deg,rgba(212,255,79,.2),rgba(212,255,79,.04));border:1px solid rgba(212,255,79,.35);display:grid;place-items:center;font-size:26px;font-weight:700;color:#d4ff4f}
+.name{font-size:15px;letter-spacing:.08em;color:rgba(232,234,230,.82)}
+.bar{width:132px;height:3px;border-radius:2px;background:rgba(232,234,230,.12);overflow:hidden}
+.bar i{display:block;width:40%;height:100%;background:#d4ff4f;border-radius:2px;animation:flow 1.2s ease-in-out infinite}
+.tip{font-size:12px;color:rgba(232,234,230,.5)}
+@keyframes flow{0%{transform:translateX(-110%)}100%{transform:translateX(360%)}}
+@media (prefers-reduced-motion: reduce){.bar i{animation:none;width:100%;opacity:.6}}
+</style></head><body><div class="wrap"><div class="mark">规</div><div class="name">Open Plan 规聚</div><div class="bar"><i></i></div><div class="tip">正在启动本地服务…</div></div></body></html>`;
+  splash.loadURL("data:text/html;charset=utf-8," + encodeURIComponent(html)).catch(() => {});
+  return splash;
+}
+
+function closeSplash() {
+  const splash = state.splash;
+  state.splash = null;
+  if (!splash || splash.isDestroyed()) return;
+  try { splash.destroy(); } catch {}
+}
+
 function createWindow(service) {
   const win = new BrowserWindow({
     width: 1440,
@@ -46,7 +95,7 @@ function createWindow(service) {
     minWidth: 1080,
     minHeight: 720,
     show: false,
-    backgroundColor: "#1b1f27",
+    backgroundColor: "#0f1110",
     title: "Open Plan 规聚",
     autoHideMenuBar: true,
     webPreferences: {
@@ -59,7 +108,10 @@ function createWindow(service) {
     },
   });
 
-  win.once("ready-to-show", () => win.show());
+  win.once("ready-to-show", () => {
+    closeSplash();
+    win.show();
+  });
 
   // 外部链接一律交给系统浏览器，禁止应用内开窗
   win.webContents.setWindowOpenHandler(({ url }) => {
@@ -181,9 +233,12 @@ if (!gotLock) {
 
   app.whenReady().then(async () => {
     registerNativeBridges();
+    // 先出启动页，再等进程内服务完成模块加载与监听，避免「双击后无窗口」。
+    state.splash = createSplashWindow();
     try {
       state.service = await bootService();
     } catch (error) {
+      closeSplash();
       dialog.showErrorBox("服务启动失败", String((error && (error.stack || error.message)) || error));
       app.quit();
       return;
@@ -197,7 +252,14 @@ if (!gotLock) {
     } catch (error) {
       console.warn("[desktop] 内嵌浏览器宿主注入失败，将回退系统浏览器驱动：", String((error && error.message) || error));
     }
-    await loadRenderer(state.window, state.service);
+    try {
+      await loadRenderer(state.window, state.service);
+    } catch (error) {
+      // 服务已就绪但页面加载失败：让出启动页并显示窗口，错误提示交给页面自身。
+      closeSplash();
+      if (state.window && !state.window.isDestroyed()) state.window.show();
+      console.warn("[desktop] 渲染进程加载失败：", String((error && error.message) || error));
+    }
   });
 
   app.on("window-all-closed", () => {

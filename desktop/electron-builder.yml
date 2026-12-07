@@ -25,6 +25,16 @@ extraResources:
     to: "app/server"
   - from: "../client/dist"
     to: "app/client/dist"
+  # server/map.mjs 与 server/agent.mjs 会 import client/src/地图/色板.js；
+  # 只带 client/dist 会让打包后的服务启动/地图能力直接失败。
+  - from: "../client/src"
+    to: "app/client/src"
+  # server/runs.mjs 启动期 import shared/文本清理.mjs（client 渲染前同源兜底）。
+  - from: "../shared"
+    to: "app/shared"
+  # server/tpl.mjs 与 Agent 写作提示词都从项目根 templates/ 读模板。
+  - from: "../templates"
+    to: "app/templates"
   - from: "../package.json"
     to: "app/package.json"
   - from: "../node_modules"
