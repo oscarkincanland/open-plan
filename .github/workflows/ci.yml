@@ -43,6 +43,9 @@ jobs:
       - name: 动效治理（持续动画白名单与降级）
         run: node scripts/CI运行测试.mjs 动效治理测试
 
+      - name: Markdown 结构纠偏（行尾编号剥离 / 思考块清理）
+        run: node scripts/CI运行测试.mjs Markdown结构纠偏测试
+
       - name: 主任务流（交互与结果卡）
         run: node scripts/CI运行测试.mjs 主任务流可信度测试
 
@@ -126,6 +129,12 @@ jobs:
 
       - name: Office CLI 调用规约（模式 / 路由 / 命令 / 流水线状态）
         run: node scripts/CI运行测试.mjs OfficeCLI调用规约测试
+
+      - name: OfficeCLI 安装路径（Windows .exe / 其他平台无后缀）
+        run: node scripts/CI运行测试.mjs OfficeCLI安装路径测试
+
+      - name: 预览身份注入（CSP nonce / ready 消息）
+        run: node scripts/CI运行测试.mjs 预览身份测试
 
       - name: 终稿边界与中断分类（thinking-only / 401 / 服务重启 / 预算）
         run: node scripts/CI运行测试.mjs 终稿与中断分类测试
