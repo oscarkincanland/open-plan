@@ -350,6 +350,7 @@ try {
   assert.equal(canReuseFailedAssistantBubble({ role: "assistant", status: "streaming" }), true, "流式气泡可复用");
   assert.equal(canReuseFailedAssistantBubble({ role: "assistant", status: "done" }), false, "已完成气泡不复用");
   assert.equal(shouldShowGenerationError({ status: "error", authoritativeFinalText: "终稿" }), false, "有终稿不显示红字");
+  assert.equal(shouldShowGenerationError({ status: "error" }, "runSummary 兜底终稿"), false, "展示层兜底终稿同样不显示红字");
   assert.equal(shouldShowGenerationError({ status: "error" }), true, "无终稿仍显示红字");
   assert.equal(shouldEndRunWithError({ agentError: true, hasFinalText: true }), false, "有终稿时 agent_end 不置失败");
   assert.equal(shouldEndRunWithError({ agentError: true, hasFinalText: false }), true, "无终稿仍按失败收尾");

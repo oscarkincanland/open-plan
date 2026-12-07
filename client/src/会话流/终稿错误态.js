@@ -14,9 +14,11 @@ export function canReuseFailedAssistantBubble(message) {
   return message.status === "error" || message.status === "streaming";
 }
 
-/** 消息级红字（头部徽记 / 正文 err-badge）：有权威终稿时不显示。 */
-export function shouldShowGenerationError(message) {
-  return Boolean(message) && message.status === "error" && !message.authoritativeFinalText;
+/** 消息级红字（头部徽记 / 正文 err-badge）：有展示终稿时不显示。
+ *  展示终稿可能来自 m.authoritativeFinalText，也可能来自 runSummary/事件兜底，
+ *  因此调用方应传入 Message 里最终的 authoritativeFinalText，而不是只看消息字段。 */
+export function shouldShowGenerationError(message, finalText = message?.authoritativeFinalText) {
+  return Boolean(message) && message.status === "error" && !String(finalText || "").trim();
 }
 
 /** agent_end 时本轮是否按失败收尾：已有权威终稿则不算失败。 */

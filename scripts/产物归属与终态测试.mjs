@@ -102,21 +102,24 @@ try {
   assert.equal(isCanvasInternalArtifactPath("designs/od-demo/exports/成图.png"), false, "导出文件不是画布内部文件");
   assert.equal(isCanvasInternalArtifactPath("reports/report.docx"), false, "非 designs 路径不受影响");
 
-  // 6. 暂存临时文件不参与校验（2026-12-07-004 A1）：根级 .work 空文件不得把整轮判失败。
-  //    必须镜像执行句柄：显式传 staged validations 与 publishPaths，不能依赖 finishRun 自动推导，
-  //    否则改前也是绿的（第二轮复审 P1-1）。
+  // 6. 暂存临时文件不参与校验（2026-12-07-004 A1）：复现 run_36314e4f 的事故形态——
+  //    staged 只有 .work 空文件，交付物是 workspace 直写；执行句柄过滤失败后 publishPaths=[]。
+  //    改前：staged .work failed + publishPaths=[] → hasPublishable=false → failed；
+  //    改后：staged 为空 + 直写 report.txt passed → completed。
   const run6 = beginRun({ clientId: "test", threadId: "t6", sessionId: "s6", cwd: workspace, task: { mode: "agent" } });
   stageWrite({ runId: run6.id, workspace, targetPath: path.join(workspace, ".work", "perf.html"), content: Buffer.from("", "utf8"), threadId: run6.threadId });
-  stageWrite({ runId: run6.id, workspace, targetPath: path.join(workspace, "report.txt"), content: Buffer.from("通过", "utf8"), threadId: run6.threadId });
+  fs.writeFileSync(path.join(workspace, "report.txt"), "通过", "utf8");
+  recordRunEvent(run6.id, "write_started", { path: "report.txt" });
   const staged6 = validateStagedArtifacts(run6.id);
-  assert.deepEqual(staged6.map((item) => item.path), ["report.txt"], ".work 空文件不得进入 staged 校验清单");
+  assert.deepEqual(staged6.map((item) => item.path), [], ".work 空文件不得进入 staged 校验清单");
   const changed6 = validatableRunArtifacts(getRun(run6.id), workspace);
+  assert.ok(changed6.includes("report.txt"), "直写交付物应进入送检清单");
   const validations6 = [...validateArtifacts(changed6, workspace), ...staged6];
-  const publishPaths6 = staged6.filter((item) => item.status !== "failed").map((item) => item.path);
+  const publishPaths6 = []; // 镜像执行句柄：没有可发布的 staged 文件
   const finished6 = finishRun(run6.id, { status: "completed", validations: validations6, publishPaths: publishPaths6 });
   assert.equal(finished6.status, "completed", ".work 空文件不得把整轮判失败");
   assert.ok(!(finished6.validations || []).some((item) => String(item?.path || "").includes(".work")), "校验结果不得包含 .work");
-  assert.equal(fs.readFileSync(path.join(workspace, "report.txt"), "utf8"), "通过", "真实交付物仍应发布");
+  assert.equal(fs.readFileSync(path.join(workspace, "report.txt"), "utf8"), "通过", "真实交付物不应受影响");
   assert.equal(isTempWorkPath(".work/perf.html"), true, "根级 .work 是临时文件");
   assert.equal(isTempWorkPath("sub/.work/perf.html"), false, "本稿只覆盖根级 .work，嵌套缺口明确保留");
 

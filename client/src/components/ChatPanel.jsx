@@ -2485,10 +2485,12 @@ export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "
         // 权威全文以已入队文本为前缀：只排队缺失后缀。
         // 用赋值而非累加——缺口已是相对 fullText 的完整缺失段，累加会重复缓冲里的字符。
         state.pending = gap.missing;
-      } else if (gap.mode === "replay") {
-        // 气泡还没有任何已显示文本：允许从权威全文清空重播。
-        // 断线重连或缺失 token 时宁可从最终文本重放，也不能保留截断回复。
-        state.pending = gap.missing;
+      } else if (gap.mode === "replay" || gap.mode === "conflict") {
+        // replay：气泡还没有任何已显示文本，允许从权威全文清空重播。
+        // conflict：权威终稿与已入队片段不构成前缀关系（例如 agent_error 保留下来的
+        // 进度片段与终稿不同）。终稿是权威，必须替换最后一段文本并立即重播，
+        // 不能保留旧片段到 run_finished 才显示；否则 2.7–9s 收尾窗口里用户看不到终稿。
+        state.pending = gap.mode === "conflict" ? text : gap.missing;
         rememberDisplayedText(id, "");
         patch(id, (m) => {
           const blocks = [...(m.blocks || [])];
@@ -2499,7 +2501,6 @@ export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "
         });
       }
       // mode=none：已入队内容就是权威全文，不追加。
-      // mode=conflict：权威全文不包含已入队文本（多回合累积），保留已显示内容、不追加、不清空。
       state.fullText = text;
     } else {
       state.fullText += text;
@@ -3976,10 +3977,14 @@ case "runtime_connecting":
         if (aid && data.text) {
           authoritativeFinalTextRef.current = String(data.text);
           agentErrorRef.current = false;
+          const finalRunId = data.runId || activeRunIdRef.current || runState.runId || null;
           patch(aid, (m) => ({
             ...m,
+            runId: m.runId || finalRunId || undefined,
+            runStatus: m.runStatus || runState.status || undefined,
             authoritativeFinalText: String(data.text),
             errorText: "",
+            stopped: false,
             status: m.status === "error" ? "streaming" : m.status,
           }));
           enqueueTextReveal(aid, data.text, { authoritative: true });
@@ -4332,14 +4337,21 @@ case "runtime_connecting":
             setAgentPhase("");
             // 2026-12-07-004 A2：有权威终稿时不再把气泡置 error；completed 一律清错误，
             // failed 只有在没有终稿时才保留红字（真实失败仍由结果卡说明）。
-            const finalMessage = [...(messagesRef.current || [])].reverse().find((m) => m?.role === "assistant" && m.authoritativeFinalText);
+            // 优先用本轮气泡 ref 定位，避免在历史消息里扫到上一轮的 authoritativeFinalText；
+            // 无 runId 的初始气泡（sendMessage 创建）允许按“无 runId”参与本轮。
+            const finalizeHint = lastAssistantIdRef.current || aid || null;
+            const scopedMessages = (messagesRef.current || []).filter((m) => m?.role === "assistant" && (!data.runId || !m.runId || m.runId === data.runId));
+            const hintedFinal = finalizeHint ? scopedMessages.find((m) => m.id === finalizeHint) : null;
+            const finalMessage = (hintedFinal?.authoritativeFinalText ? hintedFinal : null)
+              || [...scopedMessages].reverse().find((m) => m.authoritativeFinalText)
+              || null;
             const hasFinalText = Boolean(finalMessage?.authoritativeFinalText || authoritativeFinalTextRef.current);
             const terminalError = resolveRunFinishedErrorState({ finalStatus, hasFinalText });
             if (terminalError.keepError) agentErrorRef.current = true;
             else if (terminalError.clearError) agentErrorRef.current = false;
             // 即使没有权威终稿（failed/cancelled/无 finalText），也要把最后一个流式气泡
             // 从 streaming 收尾；否则它会永远停在四瓣/正在思考状态。
-            const finalizeId = finalMessage?.id || aid || lastAssistantIdRef.current;
+            const finalizeId = finalMessage?.id || finalizeHint;
             if (finalizeId) finishTextReveal(finalizeId);
             // 终态只保留有内容的助手气泡；重试/回退留下的空气泡不再占据对话流，
             // 失败原因由本轮结果卡统一说明（刷新后历史也会做同样的过滤）。
@@ -8237,7 +8249,7 @@ function Message({ m, model, onToggleTool, expandedToolIds = EMPTY_TOOL_IDS, onO
         <div className="msg-header">
           <span className="msg-author">{model || "Agent"}</span>
           <span className="msg-time">{formatMsgTime(m.createdAt || Date.now())}</span>
-          {shouldShowGenerationError(m) && <span className="msg-error-badge">生成失败</span>}
+          {shouldShowGenerationError(m, authoritativeFinalText) && <span className="msg-error-badge">生成失败</span>}
           {/* 中断既要认本地标记，也要认 Run 的终态：刷新/切回会话后本地标记会丢，只有 runStatus 还在 */}
           {(m.stopped || runInterrupted) && <span className="msg-stopped-badge">{m.stopped ? "已停止生成" : "本轮已中断"}</span>}
           {/* 运行中的用时/当前动作：放在固定高度的消息头里，结算时消失不会造成内容上跳。 */}
@@ -8380,7 +8392,7 @@ function Message({ m, model, onToggleTool, expandedToolIds = EMPTY_TOOL_IDS, onO
                 {!hasContent && waitSec > 0 && <span className="msg-streaming-elapsed">{waitSec}s</span>}
               </div>
             )}
-            {shouldShowGenerationError(m) && <div className="err-badge" title={m.errorText}>{m.errorText || "处理失败，请重试"}</div>}
+            {shouldShowGenerationError(m, authoritativeFinalText) && <div className="err-badge" title={m.errorText}>{m.errorText || "处理失败，请重试"}</div>}
           </>
         ) : (
           <>
@@ -8441,7 +8453,7 @@ function Message({ m, model, onToggleTool, expandedToolIds = EMPTY_TOOL_IDS, onO
               </div>
             )}
             {/* 已停止 / 错误标记 */}
-            {shouldShowGenerationError(m) && <div className="err-badge" title={m.errorText}>{m.errorText || "处理失败，请重试"}</div>}
+            {shouldShowGenerationError(m, authoritativeFinalText) && <div className="err-badge" title={m.errorText}>{m.errorText || "处理失败，请重试"}</div>}
           </>
         )}
         {/* 操作条：常显微透明，hover 加深（Proma MessageActions 风格） */}

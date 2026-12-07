@@ -74,7 +74,7 @@ try {
   /**
    * 每个场景：新建会话 → 新页面（localStorage 指向该会话）→ 注入事件 → 读 DOM → 清理。
    */
-  async function runScenario({ name, events, marker, assert }) {
+  async function runScenario({ name, events, finishEvent, marker, during, after }) {
     const sessionId = await createSession(name);
     if (!sessionId) throw new Error(`${name}: 无法创建测试会话`);
     const context = await browser.newContext({ viewport: { width: 1500, height: 950 } });
@@ -85,24 +85,32 @@ try {
     const page = await context.newPage();
     const pageErrors = [];
     page.on("pageerror", (error) => pageErrors.push(String(error?.message || error)));
+    const readState = () => page.evaluate((text) => {
+      const messages = [...document.querySelectorAll(".msg.assistant")].filter((node) => (node.textContent || "").includes(text));
+      return {
+        count: messages.length,
+        errorBadge: messages.some((node) => node.querySelector(".msg-error-badge")),
+        errBadge: messages.some((node) => node.querySelector(".err-badge")),
+        errorClass: messages.some((node) => node.classList.contains("error")),
+        text: messages.map((node) => (node.textContent || "").replace(/\s+/g, " ").slice(0, 180)),
+      };
+    }, marker);
     try {
       await page.goto(BASE, { waitUntil: "domcontentloaded", timeout: 30000 });
       await page.waitForTimeout(7000);
       await page.waitForFunction(() => Boolean(window.__oawChatEvents?.handle), { timeout: 15000 });
+      // 先注入到 agent_end（不含 run_finished），覆盖 2.7–9s 收尾窗口。
       await page.evaluate((list) => {
         for (const event of list) window.__oawChatEvents.handle(event);
       }, events);
-      await page.waitForTimeout(900);
-      const state = await page.evaluate((text) => {
-        const messages = [...document.querySelectorAll(".msg.assistant")].filter((node) => (node.textContent || "").includes(text));
-        return {
-          count: messages.length,
-          errorBadge: messages.some((node) => node.querySelector(".msg-error-badge")),
-          errBadge: messages.some((node) => node.querySelector(".err-badge")),
-          text: messages.map((node) => (node.textContent || "").replace(/\s+/g, " ").slice(0, 180)),
-        };
-      }, marker);
-      check(`${name}：${assert.label}`, assert.ok(state), JSON.stringify(state));
+      await page.waitForTimeout(700);
+      const duringState = await readState();
+      check(`${name}（收尾窗口）：${during.label}`, during.ok(duringState), JSON.stringify(duringState));
+      // 再注入 run_finished，断言终态不把错误态带回来。
+      await page.evaluate((event) => window.__oawChatEvents.handle(event), finishEvent);
+      await page.waitForTimeout(700);
+      const afterState = await readState();
+      check(`${name}（终态）：${after.label}`, after.ok(afterState), JSON.stringify(afterState));
       check(`${name}：无 pageerror`, pageErrors.length === 0, pageErrors.slice(0, 3).join(" | "));
     } finally {
       try { await context.close(); } catch {}
@@ -111,6 +119,7 @@ try {
   }
 
   const runId = (name) => `run_a2_test_${name}_${Date.now()}_${Math.random().toString(16).slice(2, 8)}`;
+  const noError = (s) => s.count === 1 && !s.errorBadge && !s.errBadge && !s.errorClass;
 
   await runScenario({
     name: "error→final",
@@ -121,10 +130,11 @@ try {
       { type: "agent_error", data: { message: "Connection error: other side closed", category: "network", retryable: true } },
       { type: "assistant_final", data: { text: "A2_ERROR_FIRST_FINAL" } },
       { type: "agent_end", data: {} },
-      { type: "run_finished", data: { status: "completed", finalText: "A2_ERROR_FIRST_FINAL" } },
     ],
+    finishEvent: { type: "run_finished", data: { status: "completed", finalText: "A2_ERROR_FIRST_FINAL" } },
     marker: "A2_ERROR_FIRST_FINAL",
-    assert: { label: "终稿只出现一次且无生成失败徽记", ok: (s) => s.count === 1 && !s.errorBadge && !s.errBadge },
+    during: { label: "旧错误气泡已被终稿复用，无红字/error 类", ok: noError },
+    after: { label: "终态仍无红字/error 类", ok: noError },
   });
 
   await runScenario({
@@ -136,12 +146,14 @@ try {
       { type: "assistant_final", data: { text: "A2_FINAL_FIRST_ANSWER" } },
       { type: "agent_error", data: { message: "Connection error: other side closed", category: "network", retryable: true } },
       { type: "agent_end", data: {} },
-      { type: "run_finished", data: { status: "completed", finalText: "A2_FINAL_FIRST_ANSWER" } },
     ],
+    finishEvent: { type: "run_finished", data: { status: "completed", finalText: "A2_FINAL_FIRST_ANSWER" } },
     marker: "A2_FINAL_FIRST_ANSWER",
-    assert: { label: "终稿只出现一次且无生成失败徽记", ok: (s) => s.count === 1 && !s.errorBadge && !s.errBadge },
+    during: { label: "终稿先到，收尾错误不回红", ok: noError },
+    after: { label: "终态仍无红字/error 类", ok: noError },
   });
 
+  const hasError = (s) => s.count === 1 && (s.errorBadge || s.errBadge || s.errorClass);
   await runScenario({
     name: "failed-no-final",
     events: [
@@ -150,10 +162,11 @@ try {
       { type: "token", data: { text: "A2_FAILED_PARTIAL" } },
       { type: "agent_error", data: { message: "Connection error: other side closed", category: "network", retryable: true } },
       { type: "agent_end", data: {} },
-      { type: "run_finished", data: { status: "failed" } },
     ],
+    finishEvent: { type: "run_finished", data: { status: "failed" } },
     marker: "A2_FAILED_PARTIAL",
-    assert: { label: "无终稿失败仍显示失败徽记", ok: (s) => s.count === 1 && (s.errorBadge || s.errBadge) },
+    during: { label: "无终稿失败仍显示失败徽记", ok: hasError },
+    after: { label: "终态仍显示失败徽记", ok: hasError },
   });
 } catch (error) {
   console.error(`\n[native] ${error?.stack || error}`);
