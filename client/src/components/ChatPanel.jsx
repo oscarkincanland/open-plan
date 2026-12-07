@@ -1255,6 +1255,8 @@ export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "
   // 2026-12-07-004 A2：本轮初始/复用气泡的同步 id。messagesRef 只在 effect 同步，
   // 冷启动回放/同 batch 注入时 assistant_final 看不到刚创建的 error 气泡；用这个 ref 复用。
   const currentRunBubbleIdRef = useRef("");
+  // 页面挂载时刻：用于区分“本轮新建气泡”与“水合历史气泡”（历史 createdAt 早于挂载）。
+  const pageMountedAtRef = useRef(Date.now());
   const queueRef = useRef(readQueueCache(threadId));
   // 组件挂载状态追踪，防止卸载后更新状态
   const mountedRef = useRef(true);
@@ -3150,6 +3152,15 @@ export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "
       enqueueExecutionEvent({ key: eventKey, type, data, at: envelope.at || new Date().toISOString() });
     }
     let aid = assistantIdRef.current;
+    // 当前 Run 气泡判定：水合历史消息的 createdAt 早于本页面挂载；
+    // 有 runId 的事件必须匹配该 runId 或仍是无 runId 的本轮初始气泡。
+    const isCurrentRunBubble = (id, runId = null) => {
+      if (!id) return false;
+      const bubble = (messagesRef.current || []).find((m) => m?.id === id);
+      if (!bubble) return true; // 刚创建、尚未进 messagesRef
+      if (runId) return bubble.runId === runId || (!bubble.runId && Number(bubble.createdAt || 0) >= pageMountedAtRef.current);
+      return Number(bubble.createdAt || 0) >= pageMountedAtRef.current;
+    };
     // 刷新、断线重连或切换回正在执行的子对话时，历史事件可能先于本地气泡到达。
     // 只在本轮仍处于运行态时恢复气泡，避免把已完成历史重复渲染一遍。
     const ensureAssistant = (force = false) => {
@@ -3976,7 +3987,8 @@ case "runtime_connecting":
         // 因此优先复用当前 Run 的同步气泡 id（currentRunBubbleIdRef），让终稿回到同一气泡。
         // 不用 messagesRef：冷启动回放/同 batch 注入时它还没同步到刚创建的 error 气泡。
         if (!aid) {
-          const reusableId = currentRunBubbleIdRef.current || "";
+          let reusableId = currentRunBubbleIdRef.current || "";
+          if (reusableId && !isCurrentRunBubble(reusableId, data.runId || activeRunIdRef.current || null)) reusableId = "";
           if (reusableId) {
             aid = reusableId;
             assistantIdRef.current = reusableId;
@@ -4050,7 +4062,9 @@ case "runtime_connecting":
         const endedWithError = shouldEndRunWithError({ agentError: agentErrorRef.current, hasFinalText: Boolean(authoritativeFinalTextRef.current) });
         flushToolOutput();
         if (streamBufRef.current) flushNow(aid);
-        const finalizeId = aid || currentRunBubbleIdRef.current;
+        const finalizeId = currentRunBubbleIdRef.current && isCurrentRunBubble(currentRunBubbleIdRef.current, activeRunIdRef.current)
+          ? currentRunBubbleIdRef.current
+          : null;
         if (finalizeId) finishTextReveal(finalizeId);
         assistantIdRef.current = null;
         streamBufRef.current = null;
@@ -4303,14 +4317,49 @@ case "runtime_connecting":
           ? data.runId === knownRunId
           : (!data.runId && !runInProgressRef.current && !busy);
         if (data.finalText && finalTextAllowed) {
-          // 只允许当前 Run 的同步气泡；不能用 lastAssistantIdRef（可能是历史水合的最后一条），
-          // 否则会把本轮终稿 patch 到上一轮历史消息上。
-          if (!aid) aid = assistantIdRef.current || currentRunBubbleIdRef.current || ensureAssistant(true);
-          if (aid) {
-            currentRunBubbleIdRef.current = currentRunBubbleIdRef.current || aid;
-            authoritativeFinalTextRef.current = String(data.finalText);
-            patch(aid, (m) => ({ ...m, authoritativeFinalText: String(data.finalText) }));
-            enqueueTextReveal(aid, data.finalText, { authoritative: true });
+          // 只允许当前 Run 的同步气泡；不能用 aid/assistantIdRef（历史水合可能指向上一轮），
+          // 也不能用 lastAssistantIdRef。currentRunBubbleIdRef 为空时直接新建本轮终稿气泡，
+          // 不依赖 ensureAssistant（它可能返回水合历史气泡）或 patch（新气泡尚未进 messages）。
+          // 有 runId 时才可能复用当前 Run 气泡；无 runId 的收尾（恢复/历史路径）
+          // 一律新建终稿气泡，绝不把终稿 patch 到水合历史气泡。
+          let currentId = "";
+          if (data.runId) {
+            const candidate = currentRunBubbleIdRef.current;
+            if (candidate && isCurrentRunBubble(candidate, data.runId)) currentId = candidate;
+          }
+          const finalRunId = data.runId || activeRunIdRef.current || runState.runId || "run_finished_final";
+          const finalText = String(data.finalText);
+          if (!currentId) {
+            currentId = newId();
+            assistantIdRef.current = currentId;
+            lastAssistantIdRef.current = currentId;
+            streamingMsgIdRef.current = currentId;
+            currentRunBubbleIdRef.current = currentId;
+            authoritativeFinalTextRef.current = finalText;
+            setMessages((ms) => [...ms, {
+              id: currentId,
+              role: "assistant",
+              runId: finalRunId,
+              runStatus: "completed",
+              blocks: [{ type: "text", text: finalText }],
+              authoritativeFinalText: finalText,
+              status: "done",
+              images: [],
+              createdAt: Date.now(),
+              threadId,
+            }]);
+            aid = currentId;
+          } else {
+            aid = currentId;
+            currentRunBubbleIdRef.current = currentId;
+            authoritativeFinalTextRef.current = finalText;
+            patch(currentId, (m) => ({
+              ...m,
+              runId: m.runId || finalRunId,
+              runStatus: m.runStatus || runState.status || "completed",
+              authoritativeFinalText: finalText,
+            }));
+            enqueueTextReveal(currentId, finalText, { authoritative: true });
           }
         }
         if (data.runId && activeRunIdRef.current === data.runId) activeRunIdRef.current = null;
@@ -4356,7 +4405,8 @@ case "runtime_connecting":
             // failed 只有在没有终稿时才保留红字（真实失败仍由结果卡说明）。
             // 只用当前 Run 的同步气泡 id（currentRunBubbleIdRef）定位，绝不扫描历史终稿；
             // messagesRef 可能晚一帧，但 id 与 authoritativeFinalTextRef 是同步的。
-            const finalizeHint = currentRunBubbleIdRef.current || aid || null;
+            const hint = currentRunBubbleIdRef.current || null;
+            const finalizeHint = hint && isCurrentRunBubble(hint, data.runId || null) ? hint : null;
             const finalMessage = finalizeHint ? (messagesRef.current || []).find((m) => m.id === finalizeHint) : null;
             const hasFinalText = Boolean(finalMessage?.authoritativeFinalText || authoritativeFinalTextRef.current);
             const terminalError = resolveRunFinishedErrorState({ finalStatus, hasFinalText });

@@ -15,6 +15,7 @@
  * 依赖：服务已启动（http://127.0.0.1:3002）+ playwright（与 test:ui-smoke 同源）。
  */
 import path from "node:path";
+import fs from "node:fs";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 
@@ -78,9 +79,46 @@ try {
    * steps：二维数组，逐段注入并等待，让 React 先提交上一段。
    * finishEvent：agent_end 之后注入的 run_finished。
    */
-  async function runScenario({ name, preSteps, preFinish, steps, finishEvent, marker, during, after }) {
+  async function runScenario({ name, preSteps, preFinish, steps, finishEvent, marker, during, after, seedHistory = false }) {
     const sessionId = await createSession(name);
     if (!sessionId) throw new Error(`${name}: 无法创建测试会话`);
+    if (seedHistory) {
+      // 用 Pi 会话格式重写测试会话文件：一条历史 assistant 消息，让页面水合时
+      // 把 assistantIdRef 指向历史气泡；当前 Run 只注入 run_finished(finalText)，
+      // 验证不会串写历史。
+      const file = path.join(PROJECT_DIR, ".规聚会话", `${sessionId}.jsonl`);
+      const now = new Date().toISOString();
+      const header = {
+        type: "session",
+        version: 3,
+        id: sessionId,
+        timestamp: now,
+        cwd: path.join(PROJECT_DIR, "office-workspace"),
+        threadId: sessionId,
+        label: name,
+        updatedAt: now,
+      };
+      const message = {
+        type: "message",
+        id: `hist_${sessionId.slice(0, 8)}`,
+        parentId: null,
+        timestamp: now,
+        message: { role: "user", content: [{ type: "text", text: "历史问题" }] },
+      };
+      const reply = {
+        type: "message",
+        id: `hist_reply_${sessionId.slice(0, 8)}`,
+        parentId: message.id,
+        timestamp: now,
+        message: {
+          role: "assistant",
+          content: [{ type: "text", text: "A2_HYDRATED_HISTORY_OLD" }],
+          stopReason: "stop",
+          usage: { input: 1, output: 1 },
+        },
+      };
+      fs.writeFileSync(file, `${JSON.stringify(header)}\n${JSON.stringify(message)}\n${JSON.stringify(reply)}\n`, "utf8");
+    }
     const context = await browser.newContext({ viewport: { width: 1500, height: 950 } });
     await context.addInitScript(({ id }) => {
       localStorage.setItem("oaw_client_id", "terminal-error-test");
@@ -106,6 +144,18 @@ try {
       await page.goto(BASE, { waitUntil: "domcontentloaded", timeout: 30000 });
       await page.waitForTimeout(7000);
       await page.waitForFunction(() => Boolean(window.__oawChatEvents?.handle), { timeout: 15000 });
+      if (seedHistory) {
+        // 确保打开的是带历史的那条测试会话（localStorage 的 thread id 可能被 App 的首屏恢复覆盖）。
+        const clicked = await page.evaluate((label) => {
+          const nodes = [...document.querySelectorAll(".session-item, .project-session-open, button, [role=button]")]
+            .filter((el) => (el.textContent || "").includes(label));
+          const target = nodes[nodes.length - 1];
+          if (!target) return false;
+          (target.closest("button") || target).click();
+          return true;
+        }, name);
+        if (clicked) await page.waitForTimeout(6000);
+      }
       if (preSteps?.length) {
         for (const events of preSteps) {
           await page.evaluate((list) => {
@@ -267,6 +317,20 @@ try {
     });
   }
 
+  // 8. 水合历史 + 当前 Run 无本地气泡 + 仅 run_finished(finalText)：
+  //    不得把本轮终稿 patch 到历史 assistantIdRef 指向的消息。
+  {
+    const id = runId("hydrated_history");
+    await runScenario({
+      name: "hydrated-history-only-run-finished",
+      seedHistory: true,
+      steps: [[{ type: "run_admitted", data: { runId: id } }]],
+      finishEvent: { type: "run_finished", data: { runId: id, status: "completed", finalText: "A2_HYDRATED_NEW_FINAL" } },
+      marker: "A2_HYDRATED_NEW_FINAL",
+      during: { label: "注入前只有历史消息", ok: (s) => s.count === 1 && s.finalCount === 0 && s.text[0].includes("A2_HYDRATED_HISTORY_OLD") },
+      after: { label: "新终稿落到新气泡，历史不变", ok: (s) => s.count === 2 && s.finalCount === 1 && s.text[0].includes("A2_HYDRATED_HISTORY_OLD") && s.text[1].includes("A2_HYDRATED_NEW_FINAL") },
+    });
+  }
   // 7. 历史消息 + 当前 Run 无本地气泡：run_finished finalText 不得落到历史消息。
   {
     const oldId = runId("history_old");
