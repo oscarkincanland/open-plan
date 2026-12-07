@@ -44,10 +44,288 @@
         } catch (error) {}
       })();
     </script>
+    <style>
+      /* 启动层默认不显示；颜色/布局全部在 styles.css 用令牌定义，这里只防 dev 未样式化闪烁。 */
+      #oaw-boot { display: none; }
+    </style>
+    <script>
+      /* OAW_BOOT_HEAD_START */
+      // 启动页首帧脚本 A（计划 2026-11-30-002）：
+      //   1. 先装 no-op 契约与 12s 兜底，再暴露启动层；
+      //   2. 任何一步失败都不应把页面永久锁在启动层；
+      //   3. 不给 webdriver 旁路，保证 Playwright 能测到真实启动层。
+      (function () {
+        var docEl = document.documentElement;
+        function dismiss() {
+          try {
+            docEl.removeAttribute("data-booting");
+            docEl.removeAttribute("data-boot-desktop");
+            docEl.removeAttribute("data-boot-state");
+            var root = document.getElementById("root");
+            if (root && "inert" in root) root.inert = false;
+            if (root) root.removeAttribute("inert");
+          } catch (error) {}
+        }
+        function loadError() {
+          try {
+            if (!docEl.hasAttribute("data-booting")) return;
+            docEl.dataset.bootState = "failed";
+            var boot = document.getElementById("oaw-boot");
+            if (boot) boot.setAttribute("aria-busy", "false");
+          } catch (error) {}
+        }
+        var api = window.__oawBoot || {};
+        api.stage = api.stage || function () {};
+        api.mounted = api.mounted || dismiss;
+        api.done = api.done || dismiss;
+        api.fail = api.fail || dismiss;
+        api.loadError = api.loadError || loadError;
+        window.__oawBoot = api;
+
+        // 12s 兜底必须早于 data-booting：A 中途抛错时定时器仍在。
+        window.setTimeout(function () {
+          try {
+            if (!docEl.hasAttribute("data-booting")) return;
+            if (docEl.getAttribute("data-boot-state") === "failed") return;
+            var root = document.getElementById("root");
+            var boot = document.getElementById("oaw-boot");
+            if (root && root.childElementCount > 0) {
+              dismiss();
+              return;
+            }
+            docEl.dataset.bootState = "timeout";
+            if (boot) boot.setAttribute("aria-busy", "false");
+          } catch (error) {}
+        }, 12000);
+
+        try {
+          var params = new URLSearchParams(window.location.search);
+          var skipBoot = params.has("export") || params.get("prototype") === "desktop";
+          if (skipBoot) return;
+          docEl.dataset.booting = "1";
+          docEl.dataset.bootState = "loading";
+          var host = window.__OAW_HOST__;
+          var titlebar = false;
+          if (host) titlebar = Boolean(host.isDesktop && host.window);
+          else {
+            var electronApi = window.electronAPI;
+            titlebar = Boolean(electronApi && typeof electronApi.selectFiles === "function");
+          }
+          if (titlebar) docEl.dataset.bootDesktop = "1";
+          try {
+            // Qoder 视觉层由运行开关在 /api/status 后挂标；服务端 qoderStyle 默认开，
+            // 启动层首帧读上一次缓存：1/无缓存 → 先按 Qoder，0 → 按基线皮肤。
+            // 避免“启动层用皮肤色、落地后整站换 Qoder 色”的跳变（计划 2026-11-30-002）。
+            if (window.localStorage.getItem("oaw_qoder_style") !== "0") docEl.dataset.oawStyle = "qoder";
+          } catch (error) {}
+          try {
+            var raw = window.localStorage.getItem("oaw_settings");
+            if (raw) {
+              var settings = JSON.parse(raw);
+              var level = settings && settings.motionLevel;
+              if (level === "full" || level === "calm" || level === "off") docEl.dataset.motionLevel = level;
+            }
+          } catch (error) {}
+        } catch (error) {}
+
+        window.addEventListener(
+          "error",
+          function (event) {
+            try {
+              var target = event && event.target;
+              if (!target || target.tagName !== "SCRIPT") return;
+              var src = String(target.src || "");
+              if (src.indexOf("/assets/index-") === -1 && src.indexOf("/src/main.jsx") === -1) return;
+              if (window.__oawBoot && typeof window.__oawBoot.loadError === "function") window.__oawBoot.loadError();
+              else loadError();
+            } catch (error) {}
+          },
+          true,
+        );
+      })();
+      /* OAW_BOOT_HEAD_END */
+    </script>
     <link rel="icon" href="/规聚标志.svg" />
   </head>
   <body>
-    <div id="root"><div style="display:flex;align-items:center;justify-content:center;height:100vh;flex-direction:column;gap:12px;font-family:system-ui;color:var(--muted, #8a8fa3);background:var(--body-bg, #1a1a2e)"><img width="36" height="36" src="/规聚标志.svg" alt="Open Plan" /><div>Open Plan 规聚 · 正在加载…</div></div></div>
+    <div id="root"></div>
+    <div id="oaw-boot" role="status" aria-live="polite" aria-busy="true">
+      <div class="oaw-boot-titlebar" aria-hidden="true">
+        <img class="oaw-boot-titlebar-logo" src="/规聚标志.svg" alt="" width="16" height="16" />
+      </div>
+      <div class="oaw-boot-stage">
+        <div class="oaw-boot-mark" aria-hidden="true">
+          <span class="oaw-boot-ring oaw-boot-ring-a"></span>
+          <span class="oaw-boot-ring oaw-boot-ring-b"></span>
+          <span class="oaw-boot-glow"></span>
+          <img class="oaw-boot-logo" src="/规聚标志.svg" alt="" width="84" height="84" />
+        </div>
+        <div class="oaw-boot-brand">
+          <strong>Open Plan</strong>
+          <span>规聚工作台</span>
+        </div>
+        <p class="oaw-boot-tagline">资料 · 知识 · 分析 · 成果</p>
+        <div class="oaw-boot-progress" role="progressbar" aria-label="正在启动 Open Plan 规聚">
+          <span class="oaw-boot-bar-track"><i class="oaw-boot-bar-flow"></i></span>
+          <span class="oaw-boot-dots" aria-hidden="true">
+            <i class="oaw-boot-dot is-on"></i>
+            <i class="oaw-boot-dot"></i>
+            <i class="oaw-boot-dot"></i>
+          </span>
+          <span class="oaw-boot-status">正在启动…</span>
+          <p class="oaw-boot-hint">加载时间较长，可 <a href="">重新加载</a></p>
+        </div>
+      </div>
+      <div class="oaw-boot-failure" role="alert">
+        <strong>界面加载失败</strong>
+        <span>请检查本地服务后重试。</span>
+        <a href="">重新加载</a>
+      </div>
+      <div class="oaw-boot-timeout">加载时间较长，可 <a href="">重新加载</a></div>
+    </div>
+    <script>
+      /* OAW_BOOT_CONTROLLER_START */
+      // 启动页控制器 B（计划 2026-11-30-002）：只做 UI 状态机，不发起请求、不等待数据。
+      (function () {
+        var docEl = document.documentElement;
+        if (!docEl.hasAttribute("data-booting")) return;
+        var boot = document.getElementById("oaw-boot");
+        var root = document.getElementById("root");
+        if (!boot) return;
+
+        var statusEl = boot.querySelector(".oaw-boot-status");
+        var dots = Array.prototype.slice.call(boot.querySelectorAll(".oaw-boot-dot"));
+        var failureLink = boot.querySelector(".oaw-boot-failure a");
+        var reduced =
+          docEl.getAttribute("data-reduce-motion") === "1" ||
+          docEl.getAttribute("data-motion-level") === "off" ||
+          docEl.getAttribute("data-motion-level") === "calm";
+        // 2026-12-04-001 阶段 3：最短展示 700→350ms（减少动效/克制/关闭动效三档 350→200ms），
+        // 淡出仍为 240ms（减少动效档 0ms）。数据与骨架加载不受影响，只缩短品牌层的强制停留。
+        var minDisplay = reduced ? 200 : 350;
+        var leaveMs = reduced ? 0 : 240;
+        var firstPaint = 0;
+        var mounted = false;
+        var finished = false;
+        var hintTimer = 0;
+        var waitTimer = 0;
+        var leaveTimer = 0;
+
+        if (root && "inert" in root) root.inert = true;
+
+        function setState(value) {
+          try {
+            docEl.dataset.bootState = value;
+          } catch (error) {}
+        }
+        function state() {
+          return docEl.getAttribute("data-boot-state") || "loading";
+        }
+        function clearTimers() {
+          if (hintTimer) window.clearTimeout(hintTimer);
+          if (waitTimer) window.clearTimeout(waitTimer);
+          hintTimer = 0;
+          waitTimer = 0;
+        }
+        function alive() {
+          return Boolean(boot && boot.isConnected);
+        }
+        function cleanup() {
+          try {
+            if (leaveTimer) window.clearTimeout(leaveTimer);
+            leaveTimer = 0;
+            boot.remove();
+          } catch (error) {}
+          try {
+            docEl.removeAttribute("data-booting");
+            docEl.removeAttribute("data-boot-desktop");
+            docEl.removeAttribute("data-boot-state");
+            if (root && "inert" in root) root.inert = false;
+            if (root) root.removeAttribute("inert");
+          } catch (error) {}
+        }
+        function leaveThenCleanup(ms) {
+          try {
+            boot.classList.add("is-leaving");
+            boot.setAttribute("aria-busy", "false");
+          } catch (error) {}
+          if (ms <= 0) cleanup();
+          else leaveTimer = window.setTimeout(cleanup, ms);
+        }
+        function done() {
+          if (finished || !alive() || state() === "failed") return;
+          finished = true;
+          clearTimers();
+          setState("leaving");
+          leaveThenCleanup(leaveMs);
+        }
+        function fail() {
+          if (finished || !alive()) return;
+          finished = true;
+          clearTimers();
+          setState("dismissed");
+          leaveThenCleanup(reduced ? 0 : 150);
+        }
+        function loadError() {
+          if (finished || !alive()) return;
+          finished = true;
+          clearTimers();
+          setState("failed");
+          boot.setAttribute("aria-busy", "false");
+          try {
+            if (failureLink) failureLink.focus();
+          } catch (error) {}
+        }
+        function lightDot(index) {
+          for (var i = 0; i <= index && i < dots.length; i += 1) dots[i].classList.add("is-on");
+        }
+        function maybeDone() {
+          if (finished || !mounted || !firstPaint || !alive()) return;
+          var elapsed = (window.performance && performance.now ? performance.now() : Date.now()) - firstPaint;
+          var left = minDisplay - elapsed;
+          if (left > 0) {
+            waitTimer = window.setTimeout(maybeDone, left);
+            return;
+          }
+          done();
+        }
+        function mountedNow() {
+          if (finished || mounted || !alive()) return;
+          mounted = true;
+          clearTimers();
+          if (state() === "timeout") setState("loading");
+          boot.classList.remove("is-slow");
+          lightDot(2);
+          if (statusEl) statusEl.textContent = "即将就绪…";
+          maybeDone();
+        }
+
+        window.__oawBoot = {
+          stage: function (id) {
+            if (finished || !alive()) return;
+            if (id !== "bundle") return;
+            lightDot(1);
+            if (statusEl) statusEl.textContent = "正在加载界面…";
+          },
+          mounted: mountedNow,
+          done: done,
+          fail: fail,
+          loadError: loadError,
+        };
+
+        hintTimer = window.setTimeout(function () {
+          if (!mounted && !finished && alive() && state() === "loading") boot.classList.add("is-slow");
+        }, 10000);
+
+        window.requestAnimationFrame(function () {
+          window.requestAnimationFrame(function () {
+            firstPaint = window.performance && performance.now ? performance.now() : Date.now();
+            maybeDone();
+          });
+        });
+      })();
+      /* OAW_BOOT_CONTROLLER_END */
+    </script>
     <script type="module" src="/src/main.jsx"></script>
   </body>
 </html>

@@ -124,6 +124,7 @@ export default function 画布标签栏({
                 role="tab"
                 aria-selected={active}
                 className="canvas-tab-main"
+                data-ui-id={`canvas-tab-${tab.id}`}
                 onClick={() => onActivate?.(tab.id)}
                 onAuxClick={(event) => { if (event.button === 1) { event.preventDefault(); onClose?.(tab.id); } }}
                 title={tab.title}
@@ -262,6 +263,7 @@ export default function 画布标签栏({
         <button
           type="button"
           className={`canvas-action ${maximized ? "active" : ""}`}
+          data-ui-id="canvas-maximize"
           onClick={onToggleMaximize}
           aria-pressed={maximized}
           aria-label={maximized ? "恢复画布宽度" : "最大化画布"}
@@ -272,6 +274,7 @@ export default function 画布标签栏({
         <button
           type="button"
           className="canvas-action"
+          data-ui-id="canvas-collapse"
           onClick={onCollapse}
           aria-label="收起画布"
           title="收起画布（保留标签）"

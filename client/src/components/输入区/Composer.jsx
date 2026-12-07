@@ -46,13 +46,13 @@ export default function Composer({
   onPick = () => {},
   onHover = () => {},
   onClose = () => {},
-  references = [],
   agentMentions = [],
   onRemoveReference = () => {},
   notice = null,
   onDismissNotice = () => {},
 }) {
-  const chips = [...references, ...agentMentions];
+  // 引用统一在输入卡 token 行呈现（单一入口）；本条的 chip 只承载 @智能体 提及。
+  const chips = agentMentions;
   return (
     <div className="composer-unified">
       {notice && (

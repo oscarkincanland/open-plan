@@ -203,6 +203,9 @@ export const setAgentModelForThread = (client, thread, model) =>
   api("/api/agent/model", { method: "POST", body: JSON.stringify({ client, thread, model }) });
 export const probeAgentModel = (model, timeoutMs = 15000) =>
   api("/api/agent/model/probe", { method: "POST", body: JSON.stringify({ model, timeoutMs }) });
+// 2026-12-01 设置页线框图：连接诊断（DNS → 代理 → Base URL → 首个模型）。
+export const diagnoseAgentModel = (provider, modelId = "", network = null, timeoutMs = 8000) =>
+  api("/api/agent/model-diagnostics", { method: "POST", body: JSON.stringify({ provider, modelId, network, timeoutMs }) });
 export const compactAgentContext = (client, thread, instructions = "") =>
   api("/api/agent/compact", { method: "POST", body: JSON.stringify({ client, thread, instructions }) });
 export const getApprovalMode = () => api("/api/agent/approval-mode");
@@ -673,6 +676,13 @@ export const mapSettingsSave = (basemaps) =>
 export const runtimeFlagsGet = () => api("/api/runtime-flags");
 export const runtimeFlagsSave = (flags, client) =>
   api("/api/runtime-flags", { method: "POST", body: JSON.stringify({ flags, client }) });
+// UI 自操作（2026-11-29 P0，ADR 0049）：目标标签轮询 pending，执行后回传结果。
+export const getUiPending = ({ client, tab, thread = "" } = {}) => {
+  const query = new URLSearchParams({ client: String(client || ""), tab: String(tab || ""), thread: String(thread || "") });
+  return api(`/api/agent/ui-actions/pending?${query.toString()}`);
+};
+export const postUiActionResult = (payload = {}) =>
+  api("/api/agent/ui-actions/result", { method: "POST", body: JSON.stringify(payload) });
 export const mapDeleteLayer = (name, layerId) =>
   api("/api/map/layer/delete", { method: "POST", body: JSON.stringify({ name, layerId }) });
 export const mapGetLayer = (name, layerId) =>

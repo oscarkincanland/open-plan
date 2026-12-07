@@ -12,6 +12,69 @@
 /** 围栏代码块标记（``` 或 ~~~，允许缩进）。 */
 const FENCE = /^\s*(```|~~~)/;
 
+/** 行尾悬空编号：段末孤零零的 `（1）` / `(1)`。 */
+const TRAILING_ORDINAL = /[ \t]*[（(]\d{1,2}[）)][ \t]*$/;
+
+/** 全文是否存在引用列表（有则整篇不剥，避免误删合法引注）。 */
+const HAS_REFERENCE_LIST = /^\[\^?\d+\]:/m;
+
+/**
+ * 剥掉行尾悬空的 `（1）` / `(1)` 编号（2026-12-01，方案 2026-12-01-004 第 2 层）。
+ *
+ * 背景：实测终稿 `run_0d5e8d17` 三段各以 `（1）` `（2）` `（3）` 结尾，全文没有任何引用
+ * 列表或脚注对应。根因是工作区《技术标写作蒸馏规范》规定的**正式文档**五级编号
+ * （`一、→（一）→1.→（1）→1）`）被误用进了聊天结论。
+ *
+ * 保守口径（对抗审查 2026-12-01 强化，勿放宽）：
+ *   1. 只在「全文无引用列表」时生效（有 `[1]:` 脚注则整篇不动）；
+ *   2. 只处理**行尾**，句中 `（数字）` 一律不动；
+ *   3. 围栏代码块内不动；
+ *   4. 行级排除（命中任一即跳过该行）——实测 336 轮里有 7 处句中编号**全部是合法内容**：
+ *      a) 含 `|`：表格行（`| （1）agent 进展 |`）
+ *      b) 含 .docx/.pptx/.xlsx/.pdf：文件名（`汇总(1).pptx`）
+ *      c) 含 `→` / `->`：编号体系说明（`…→ 1.1 →（1）`）
+ *      d) 含「编号/层级/第…条/见图/详见/重号」：在描述或引用编号
+ *      e) 剥掉编号后该行没有实义文字（只剩标点）也不处理，避免把 `（1）` 独立行弄空
+ *
+ * @param {string} source 原始 Markdown
+ * @returns {string} 纠偏后的文本
+ */
+export function stripDanglingOrdinals(source) {
+  const text = String(source ?? "");
+  if (!text || !/[（(]\d{1,2}[）)]/.test(text)) return text;
+  // 有引用列表：整篇不动。
+  if (HAS_REFERENCE_LIST.test(text)) return text;
+
+  const lines = text.split("\n");
+  let inFence = false;
+  let changed = false;
+
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = lines[index];
+    if (FENCE.test(line)) {
+      inFence = !inFence;
+      continue;
+    }
+    if (inFence) continue;
+    if (!TRAILING_ORDINAL.test(line)) continue;
+
+    // 行级排除：这些行里的（数字）是合法内容，不能剥。
+    if (line.includes("|")) continue;
+    if (/\.(?:docx|pptx|xlsx|pdf)\b/i.test(line)) continue;
+    if (line.includes("→") || line.includes("->")) continue;
+    if (/(?:编号|层级|第[一二三四五六七八九十百0-9]+条|见图|详见|重号|参见|附录)/.test(line)) continue;
+
+    const stripped = line.replace(TRAILING_ORDINAL, "");
+    // 剥完没有实义文字（只剩空白/标点）就不动，避免产生空行。
+    if (!/[\u4e00-\u9fa5A-Za-z0-9]/.test(stripped)) continue;
+
+    lines[index] = stripped;
+    changed = true;
+  }
+
+  return changed ? lines.join("\n") : text;
+}
+
 /** 已自带编号的标题：`一、` `1.` `（一）` `第X` / `一）` 等，视为作者自己管编号。 */
 const NUMBERED_HEADING = /^(?:[一二三四五六七八九十百]+[、.．)）]|[0-9]+[、.．)）]|[（(][一二三四五六七八九十百0-9]+[）)]|第[一二三四五六七八九十百0-9]+)/;
 

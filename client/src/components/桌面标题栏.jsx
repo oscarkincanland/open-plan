@@ -38,7 +38,6 @@ export default function 桌面标题栏() {
       <span className="titlebar-logo" aria-hidden="true">
         <Logo size={16} />
       </span>
-      <span className="titlebar-name">Open Plan 规聚</span>
       <span className="titlebar-spacer" />
       <button type="button" className="titlebar-btn" onClick={minimize} aria-label="最小化" title="最小化">
         <svg viewBox="0 0 12 12" width="12" height="12"><path d="M1 6h10" stroke="currentColor" strokeWidth="1.1" /></svg>

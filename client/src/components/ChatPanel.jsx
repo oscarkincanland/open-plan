@@ -10,7 +10,8 @@ import { detectMentionTrigger, filterAgentsForMention, buildMentionPrefix } from
 import { lintReferenceMarkers, parseAgentMentions, parseReferenceMarkers as parseUnifiedReferenceMarkers, REFERENCE_KIND_META, referenceChipLabel, referenceStatusTone, removeReferenceMarker, stripReferenceMarkers } from "../引用标记.js";
 import Composer from "./输入区/Composer.jsx";
 import ComposerTokenBar from "./输入区/ComposerTokenBar.jsx";
-import { applyComposerPick, resolveComposerKey, useComposerState } from "./输入区/useComposerState.js";
+import ComposerStatusBar from "./输入区/ComposerStatusBar.jsx";
+import { applyComposerPick, removeComposerTrigger, resolveComposerKey, useComposerState } from "./输入区/useComposerState.js";
 import 欢迎卡片 from "./欢迎卡片.jsx";
 import { ATTACHMENT_SIZE_LIMIT, ATTACHMENT_ALLOWED_EXT, mediaKindFor, formatBytes } from "./媒体工具.js";
 import { clipboardImageFiles, imageDedupeKey, imageContentKey, imageFileName, limitImages, compressImage, compressionSummary } from "../图片处理.js";
@@ -30,7 +31,7 @@ import { SessionList } from "./SessionSidebar.jsx";
 import { loadSettings } from "./SettingsPanel.jsx";
 import { isStaleChunkError, recoverFromStaleChunk } from "../分包恢复.js";
 import { isMotionReduced, motionScrollBehavior, useAppearance, useAppearanceSetter } from "../界面外观.js";
-import { startLatencyProbe, markLatency, patchLatencyMeta, markFirstDomText, finalizeLatencyProbe } from "../首字延迟埋点.js";
+import { startLatencyProbe, markLatency, patchLatencyMeta, markFirstDomText, finalizeLatencyProbe, getActiveProbe } from "../首字延迟埋点.js";
 import { acquireStream, closeEventSourceQuietly, noteCursorGap } from "../长连接预算.js";
 import { notifyError, askConfirm, askText } from "./Feedback.jsx";
 import { flag, flagsReady, numberFlag, subscribeRuntimeFlags } from "../运行开关.js";
@@ -210,9 +211,18 @@ function modelProviderMeta(model) {
   return MODEL_PROVIDER_META[provider] || { label: provider === "custom" ? "自定义供应商" : provider, icon: "custom" };
 }
 
+function prettyModelName(value) {
+  const raw = String(value || "").trim();
+  if (!raw) return "";
+  const bare = raw.split("/").pop();
+  const looksLikeId = !/\s/.test(bare) && /^[a-z0-9][a-z0-9._-]*$/i.test(bare) && (/[-_]/.test(bare) || bare === bare.toLowerCase());
+  if (!looksLikeId) return bare;
+  return bare.replace(/[-_]+/g, " ").replace(/\b\w/g, (char) => char.toUpperCase());
+}
+
 function modelDisplayName(model) {
   if (!model) return "按 Pi 配置";
-  return model.name || String(model.id || "").split("/").slice(1).join("/") || model.id;
+  return prettyModelName(model.name || String(model.id || "").split("/").slice(1).join("/") || model.id);
 }
 
 function eventMessageText(value, fallback = "") {
@@ -371,6 +381,8 @@ const MAX_RECENT_MODELS = 5;
 const DRAFT_CACHE_LIMIT = 20;
 const DRAFT_STORAGE_PREFIX = "oaw_draft_v1:";
 const DRAFT_INDEX_KEY = "oaw_draft_index_v1";
+// 引用 token 与正文分开存：正文键保持旧格式，引用键只存 token（刷新/模块重挂后恢复）。
+const DRAFT_REFS_PREFIX = "oaw_draft_refs_v1:";
 const draftCache = new Map();
 function draftStorage() {
   try {
@@ -416,6 +428,7 @@ function writeDraft(threadId, value) {
     const stale = draftCache.keys().next().value;
     draftCache.delete(stale);
     try { store?.removeItem(DRAFT_STORAGE_PREFIX + stale); } catch {}
+    try { store?.removeItem(DRAFT_REFS_PREFIX + stale); } catch {}
   }
   if (!store) return;
   try {
@@ -423,8 +436,38 @@ function writeDraft(threadId, value) {
     const index = readDraftIndex();
     const next = [threadId, ...index.filter((id) => id !== threadId)].slice(0, DRAFT_CACHE_LIMIT);
     store.setItem(DRAFT_INDEX_KEY, JSON.stringify(next));
-    for (const stale of index.filter((id) => !next.includes(id))) store.removeItem(DRAFT_STORAGE_PREFIX + stale);
+    for (const stale of index.filter((id) => !next.includes(id))) {
+      store.removeItem(DRAFT_STORAGE_PREFIX + stale);
+      store.removeItem(DRAFT_REFS_PREFIX + stale);
+    }
   } catch {}
+}
+
+function readDraftReferences(threadId) {
+  if (!threadId) return [];
+  try {
+    const raw = draftStorage()?.getItem(DRAFT_REFS_PREFIX + threadId) || "";
+    const list = raw ? JSON.parse(raw) : [];
+    return Array.isArray(list) ? list.filter((item) => item && item.target) : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeDraftReferences(threadId, references) {
+  if (!threadId) return;
+  const list = (Array.isArray(references) ? references : []).filter((item) => item?.target);
+  const store = draftStorage();
+  if (!store) return;
+  try {
+    if (!list.length) store.removeItem(DRAFT_REFS_PREFIX + threadId);
+    else store.setItem(DRAFT_REFS_PREFIX + threadId, JSON.stringify(list));
+  } catch {}
+}
+
+function clearDraftReferences(threadId) {
+  if (!threadId) return;
+  try { draftStorage()?.removeItem(DRAFT_REFS_PREFIX + threadId); } catch {}
 }
 
 // v0.12.1：队列按 thread 隔离保存在模块作用域，切会话/模块导航后仍能恢复；
@@ -744,7 +787,7 @@ export function extractSessionLinks(messages = []) {
   return [...seen.values()];
 }
 
-export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "", project = null, mapProject = null, creativeCanvas = null, frozen = false, agentReady = true, onFileChanged, onMapAction, onDraftChanged, onCanvasChanged, currentDoc, mapContext, models: modelsProp, defaultModel, onModelChange, onAgentEnd, onRunFinished, onOpenRunChanges, onOpenRunArtifacts, historyMessages, historyThreadId = null, historyWindow = null, historyHydrating = false, sessionId = "", onLoadOlderHistory, onReloadHistory, onLinksChange, onNewSession, onOpenFile, referenceFiles = [], sessions = [], unreadByThread = {}, onSelectSession, onSessionChange, onRefreshSessions = () => {}, onDeleteSession, onBatchDeleteSession, onArchiveSession, onBatchArchiveSession, onForkSession, onPinSession, onFreezeSession, embedded = false, compact = false, forcedMode = null, initialReferences = [], contextText = "", panelTitle = "Open Plan", onPromoteToAgent, onModeChange, onPhaseChange, onBrowserActivity, onOpenSubagent, onSubagentUpdate, sessionAgentId = "", onTeamChange, onOpenSettings, onOpenModelSettings, canvasOpen = false }, ref) {
+export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "", project = null, mapProject = null, creativeCanvas = null, focusedPreview = null, frozen = false, agentReady = true, onFileChanged, onMapAction, onDraftChanged, onCanvasChanged, currentDoc, mapContext, models: modelsProp, defaultModel, onModelChange, onAgentEnd, onRunFinished, onOpenRunChanges, onOpenRunArtifacts, historyMessages, historyThreadId = null, historyWindow = null, historyHydrating = false, sessionId = "", onLoadOlderHistory, onReloadHistory, onLinksChange, onNewSession, onOpenFile, referenceFiles = [], sessions = [], unreadByThread = {}, onSelectSession, onSessionChange, onRefreshSessions = () => {}, onDeleteSession, onBatchDeleteSession, onArchiveSession, onBatchArchiveSession, onForkSession, onPinSession, onFreezeSession, embedded = false, compact = false, forcedMode = null, initialReferences = [], contextText = "", panelTitle = "Open Plan", onPromoteToAgent, onModeChange, onPhaseChange, onBrowserActivity, onOpenSubagent, onSubagentUpdate, sessionAgentId = "", onTeamChange, onOpenSettings, onOpenModelSettings, canvasOpen = false }, ref) {
   // 会话流 v3（计划 2026-11-14-001 / OAW_TRANSCRIPT_V3，默认关）：
   // 行式过程区 + 运行扫光 + 折叠解析式补偿；关闭时下面的分支完全不生效。
   const transcriptV3 = flag("transcriptV3");
@@ -755,6 +798,11 @@ export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "
   const [messageWindowSize, setMessageWindowSize] = useState(MAX_VISIBLE_MESSAGES);
   // 草稿按 thread 恢复（交互 3）：模块导航会卸载本组件，重挂载时从缓存取回未发送内容。
   const [input, setInput] = useState(() => readDraft(threadId));
+  // 2026-11-29 P0（切片 C）：当前预览提示 chip；切换预览后重新显示，用户可本轮关闭。
+  const [previewChipHidden, setPreviewChipHidden] = useState(false);
+  useEffect(() => {
+    setPreviewChipHidden(false);
+  }, [focusedPreview?.tabId, focusedPreview?.path]);
   // v0.12.5：服务端游标续拉更早历史的状态（loading / 已到顶）与滚动锚点。
   const [olderHistory, setOlderHistory] = useState({ loading: false, exhausted: false, status: "" });
   const scrollAnchorRef = useRef(null);
@@ -865,7 +913,12 @@ export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "
     writeDraft(threadId, "");
     setInput("");
   }, [threadId]);
-  const [references, setReferences] = useState([]);
+  const [references, setReferences] = useState(() => readDraftReferences(threadId));
+  // 本轮引用 token 与草稿引用一起清；发送失败时由 restoreDraft 恢复。
+  const clearReferences = useCallback(() => {
+    setReferences([]);
+    clearDraftReferences(threadId);
+  }, [threadId]);
   const [histOpen, setHistOpen] = useState(false); // 会话历史抽屉（默认隐藏，点击展开）
   const [images, setImages] = useState([]);
   const [attachments, setAttachments] = useState([]); // 非图片附件
@@ -1015,6 +1068,29 @@ export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "
   const [todoItems, setTodoItems] = useState([]);
   const [executionEvents, setExecutionEvents] = useState([]);
   const executionEventsRef = useRef([]);
+  // 方案 2026-12-04-001 §4.1：输入卡下方状态栏的 TTFT（轮末会被 finalize 覆盖，
+  // 运行中靠活动探针快照先给一次，避免「首字已出但指标空白」）。
+  const [statusTtftMs, setStatusTtftMs] = useState(null);
+  // token/s 的分母：本轮首个→末个正文 delta 的时间跨度（含工具停顿，只作整轮平均）。
+  const statusStreamRef = useRef({ runId: "", firstAt: 0, lastAt: 0 });
+  // 本轮用量实时累计：每个回合结束时把该回合最后一条 stats 并入本轮。
+  // 不依赖 runSummary.events（历史/回放常缺失），保证每轮收口就能看到「本轮 tok · 缓存命中」。
+  const statusUsageRef = useRef({ runId: "", turn: null, total: 0, input: 0, cacheRead: 0, output: 0 });
+  const [statusRunUsage, setStatusRunUsage] = useState(null);
+  const resetStatusUsage = useCallback(() => {
+    statusUsageRef.current = { runId: "", turn: null, total: 0, input: 0, cacheRead: 0, output: 0 };
+    setStatusRunUsage(null);
+  }, []);
+  const flushStatusTurn = useCallback(() => {
+    const usage = statusUsageRef.current;
+    if (!usage.turn) return;
+    usage.total += Number(usage.turn.total) || 0;
+    usage.input += Number(usage.turn.input) || 0;
+    usage.cacheRead += Number(usage.turn.cacheRead) || 0;
+    usage.output += Number(usage.turn.output) || 0;
+    usage.turn = null;
+    setStatusRunUsage({ runId: usage.runId, total: usage.total, input: usage.input, cacheRead: usage.cacheRead, output: usage.output });
+  }, []);
   const executionEventQueueRef = useRef([]);
   const executionEventTimerRef = useRef(null);
   const replaceExecutionEvents = useCallback((nextOrUpdater) => {
@@ -1101,6 +1177,10 @@ export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "
   // 切会话：完全重置分页状态与提示文案。
   useEffect(() => {
     setOlderHistory({ loading: false, exhausted: false, status: "" });
+    // 切换会话：状态栏指标属于上一轮，必须一起清空，否则新会话会显示旧轮数字。
+    setStatusTtftMs(null);
+    statusStreamRef.current = { runId: "", firstAt: 0, lastAt: 0 };
+    resetStatusUsage();
   }, [threadId, historyThreadId]);
   // hasMore 变化：只同步 exhausted，保留"已加载 N 条 / 已到最早"这类提示文案。
   useEffect(() => {
@@ -1338,10 +1418,70 @@ export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "
   const selectedCompactionKeepRecent = Number(runState.usage?.compactionKeepRecentTokens) > 0
     ? Number(runState.usage.compactionKeepRecentTokens)
     : PI_COMPACTION_KEEP_RECENT_TOKENS;
+  // 输入卡下方状态栏（方案 2026-12-04-001 §4）：
+  //   1) 实时累计（statusRunUsage）——每个回合结束时把该回合最后一条 stats 并入本轮；
+  //   2) 落盘回退（statusRunMetrics）——从最近一条带 events 的 runSummary 归约，供历史会话使用。
+  // 实时累计不依赖 runSummary.events（回放/历史常缺失），保证每轮结束就能看到本轮用量。
+  const statusRunMessage = useMemo(() => {
+    const list = Array.isArray(messages) ? messages : [];
+    for (let index = list.length - 1; index >= 0; index -= 1) {
+      const item = list[index];
+      if (Array.isArray(item?.events) && item.events.length) return item;
+    }
+    return null;
+  }, [messages]);
+  const statusRunMetrics = useMemo(() => {
+    if (!statusRunMessage) return null;
+    const turns = reduceTurnMetrics(statusRunMessage.events);
+    if (!turns.length) return null;
+    const totalTokens = turns.reduce((sum, turn) => sum + (Number.isFinite(turn?.tokens?.total) ? turn.tokens.total : 0), 0);
+    return { runId: String(statusRunMessage.runId || ""), totals: summarizeTurnMetrics(turns), totalTokens };
+  }, [statusRunMessage]);
+  const statusLive = Boolean(busy) || runState.status === "running";
+  const statusCacheHitRatio = useMemo(() => {
+    const cacheRead = Number(statusRunUsage ? statusRunUsage.cacheRead : statusRunMetrics?.totals?.cacheRead);
+    const input = Number(statusRunUsage ? statusRunUsage.input : statusRunMetrics?.totals?.input);
+    if (!Number.isFinite(cacheRead) || !Number.isFinite(input)) return null;
+    const denominator = input + cacheRead;
+    return denominator > 0 ? cacheRead / denominator : null;
+  }, [statusRunUsage, statusRunMetrics]);
+  // 本轮 tok：优先实时累计；运行中且还没有任何回合收口时留空，避免显示上一轮数字。
+  const statusTurnTokens = statusRunUsage?.total > 0
+    ? statusRunUsage.total
+    : (statusLive ? null : statusRunMetrics?.totalTokens);
+  const statusTokensPerSec = useMemo(() => {
+    const output = Number(statusRunUsage?.output > 0 ? statusRunUsage.output : statusRunMetrics?.totals?.output);
+    const span = statusStreamRef.current;
+    if (!Number.isFinite(output) || output <= 0) return null;
+    const runId = statusRunUsage?.output > 0 ? statusRunUsage.runId : statusRunMetrics?.runId;
+    // 只有分母区间与统计口径指向同一轮时才给速度，避免拿本轮时长除上一轮输出。
+    if (!runId || runId !== span.runId) return null;
+    const duration = span.lastAt - span.firstAt;
+    if (!(duration > 0)) return null;
+    return output / (duration / 1000);
+  }, [statusRunUsage, statusRunMetrics]);
+  // 2026-12-01：对话模型选择器只展示可用模型，并按模型 ID 去重（同一网关双协议配置不重复出现）。
+  const usableModels = useMemo(() => {
+    const currentProvider = String(model || "").split("/")[0];
+    const sorted = [...models].sort((a, b) => (a.provider === currentProvider ? -1 : b.provider === currentProvider ? 1 : 0));
+    const seen = new Set();
+    const list = [];
+    for (const item of sorted) {
+      if (!item?.id || item.available === false || item.authError) continue;
+      const bare = String(item.id).split("/").pop();
+      const gateway = item.gateway || item.provider || "";
+      const key = `${gateway}|${bare}`;
+      if (!bare || seen.has(key)) continue;
+      seen.add(key);
+      list.push(item);
+    }
+    return list;
+  }, [models, model]);
+
   const modelGroups = useMemo(() => {
     const query = modelQ.trim().toLowerCase();
     const groups = new Map();
-    for (const item of models) {
+    for (const item of usableModels) {
       const searchable = `${item.id || ""} ${item.name || ""} ${item.provider || ""}`.toLowerCase();
       if (query && !searchable.includes(query)) continue;
       const provider = modelProvider(item);
@@ -1350,18 +1490,18 @@ export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "
       groups.get(provider).push(item);
     }
     return [...groups.entries()];
-  }, [models, modelQ, modelProviderFilter]);
+  }, [usableModels, modelQ, modelProviderFilter]);
 
   // 供应商选项：从真实模型目录推导，不写死名单；顺序按名称，数量用于条上小字。
   const providerChoices = useMemo(() => {
     const map = new Map();
-    for (const item of models) {
+    for (const item of usableModels) {
       const id = modelProvider(item);
       if (!map.has(id)) map.set(id, { id, label: modelProviderMeta(item).label, count: 0, sample: item });
       map.get(id).count += 1;
     }
     return [...map.values()].sort((a, b) => String(a.label).localeCompare(String(b.label), "zh"));
-  }, [models]);
+  }, [usableModels]);
 
   // 切换模型时记入“最近”，并在选中失败回退时也记录实际生效的那个。
   const rememberModel = useCallback((id) => {
@@ -1378,12 +1518,12 @@ export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "
     // 兼容两种调用方：模型对象（输入栏触发器、弹层）与模型 id 字符串（模型切换提示）。
     // 本函数在组件内遮蔽了模块级同名函数，若只接受字符串，传对象会显示成 "[object Object]"。
     if (spec && typeof spec === "object") {
-      return spec.name || String(spec.id || "").split("/").slice(1).join("/") || String(spec.id || "").trim();
+      return prettyModelName(spec.name || String(spec.id || "").split("/").slice(1).join("/") || String(spec.id || "").trim());
     }
     const value = String(spec || "").trim();
     if (!value) return "";
     const found = (models || []).find((item) => item.id === value);
-    return found?.name || value;
+    return prettyModelName(found?.name || value);
   }, [models]);
 
   const toggleFavoriteModel = useCallback((id) => {
@@ -1398,21 +1538,23 @@ export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "
   // 模型选择分区：搜索时有结果就直接铺全量，无搜索时按 当前/最近/收藏/全部 分区，
   // 每个分区按 id 去重且保留真实元数据标签。
   const modelSections = useMemo(() => {
-    const byId = new Map(models.map((item) => [item.id, item]));
+    const byId = new Map(usableModels.map((item) => [item.id, item]));
     const inFilter = (m) => modelProviderFilter === "all" || modelProvider(m) === modelProviderFilter;
     const pick = (ids) => ids.map((id) => byId.get(id)).filter(Boolean).filter(inFilter);
     if (modelQ.trim()) {
       return [{ key: "search", title: `搜索结果（${modelGroups.reduce((sum, [, list]) => sum + list.length, 0)}）`, items: modelGroups.flatMap(([, list]) => list) }];
     }
     const sections = [];
-    const current = selectedModelInfo || byId.get(model);
+    const current = (selectedModelInfo && selectedModelInfo.available !== false && !selectedModelInfo.authError)
+      ? selectedModelInfo
+      : byId.get(model);
     if (current && inFilter(current)) sections.push({ key: "current", title: "当前使用", items: [current] });
     const recent = pick(recentModels.filter((id) => id !== model));
     if (recent.length) sections.push({ key: "recent", title: "最近使用", items: recent });
     const favorites = pick(favoriteModels);
     if (favorites.length) sections.push({ key: "favorites", title: "收藏", items: favorites });
     return sections;
-  }, [models, modelGroups, modelQ, model, recentModels, favoriteModels, selectedModelInfo, modelProviderFilter]);
+  }, [usableModels, modelGroups, modelQ, model, recentModels, favoriteModels, selectedModelInfo, modelProviderFilter]);
 
   // 打开的当前文件发生变化时，恢复“本轮带上当前文件”的默认行为。
   useEffect(() => { setContextFileDismissed(false); }, [currentDoc]);
@@ -1576,7 +1718,8 @@ export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "
   }, [composerUnified, unifiedComposer.menu?.group]);
 
   // 统一面板选中：`/` 命令选中即执行（复用 send() 的命令分支，命令不进消息流）；
-  // 其余项把触发区间替换为引用标记，由 input→references 的同步 effect 生成 chip。
+  // 文件/知识库/模板/会话引用只登记 token 并清掉触发词，不把 `@文件[…]` 写进正文。
+  // 技能/插件/智能体保持原有“插入文本”路径（发送标记由各自逻辑处理）。
   const pickUnifiedComposerItem = (item) => {
     if (!item) return;
     const menu = unifiedComposer.menu;
@@ -1593,6 +1736,22 @@ export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "
       // 命令分支在 send() 内执行并 clearInput()，不会新增用户消息。
       void send(command);
       return;
+    }
+    const referencePickKinds = ["file", "knowledge", "knowledge_dir", "template", "template_dir", "session", "canvas", "chart"];
+    if (menu && item.group === "reference" && referencePickKinds.includes(item.kind)) {
+      const markers = parseUnifiedReferenceMarkers(item.insert);
+      if (markers.length) {
+        setReferences((prev) => [...prev, ...markers.filter((ref) => !prev.some((existing) => existing.id === ref.id))]);
+        updateInput((value) => removeComposerTrigger(value, menu));
+        requestAnimationFrame(() => {
+          const node = textareaRef.current;
+          if (!node) return;
+          const caret = Math.max(0, Math.min(menu.start, node.value.length));
+          node.focus();
+          node.setSelectionRange(caret, caret);
+        });
+        return;
+      }
     }
     updateInput((value) => applyComposerPick(value, menu, item.insert));
     requestAnimationFrame(() => textareaRef.current?.focus());
@@ -1651,9 +1810,27 @@ export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "
   }, [editMode, forcedMode]);
 
   const initialReferenceKey = initialReferences.map((r) => `${r.id || ""}:${r.kind || ""}:${r.target || ""}`).join("|");
+  const initialReferenceAppliedRef = useRef(false);
+  const referencesThreadRef = useRef(threadId);
   useEffect(() => {
+    // 主对话面板不传 initialReferences（默认 []）；首次空值不能覆盖已从草稿恢复的 token。
+    // 之后父组件显式改成非空/空，仍按 prop 覆盖（嵌入检索面板关闭文档时需要清空）。
+    const hasExplicit = initialReferences.some((item) => item?.target);
+    if (!initialReferenceAppliedRef.current && !hasExplicit) {
+      initialReferenceAppliedRef.current = true;
+      return;
+    }
+    initialReferenceAppliedRef.current = true;
     setReferences(initialReferences.filter((item) => item?.target));
   }, [initialReferenceKey]);
+
+  // 引用 token 单独持久化到草稿：正文清空但 token 仍在时，刷新/模块重挂后还能恢复。
+  // 切会话的同一轮 render 里 references 还是旧 thread 的，必须先由切会话 effect 换成新值再写，
+  // 否则会把 A 的 token 写进 B 的草稿键。
+  useEffect(() => {
+    if (referencesThreadRef.current !== threadId) return;
+    writeDraftReferences(threadId, references);
+  }, [threadId, references]);
 
   useEffect(() => {
     if (!embedded || !threadId) return;
@@ -2002,7 +2179,10 @@ export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "
     queueRef.current = restoredQueue;
     setQueuedMessages(restoredQueue);
     setInjectedContext([]);
-    setReferences([]);
+    // 切走前列先把旧 thread 的引用 token 写回它自己的草稿键，避免只依赖异步 effect。
+    if (previous && previous !== threadId) writeDraftReferences(previous, references);
+    referencesThreadRef.current = threadId;
+    setReferences(readDraftReferences(threadId));
     setImages([]);
     setAttachments([]);
     setPendingBranch(null);
@@ -2063,47 +2243,8 @@ export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "
     return () => { cancelled = true; };
   }, [threadId, clientId, emitTeam]);
 
-  // 新建会话：清空消息
-    const handleNewSession = useCallback(() => {
-      emitTeam(null, "event");
-      setMessages([]);
-      setMessageWindowSize(MAX_VISIBLE_MESSAGES);
-      setBusy(false);
-      stoppingRef.current = false;
-      stopRequestedRef.current = false;
-      roundStoppedRef.current = false;
-      setStopping(false);
-    assistantIdRef.current = null;
-    lastAssistantIdRef.current = null;
-    streamBufRef.current = null;
-    streamingMsgIdRef.current = null;
-    if (textRevealRafRef.current) cancelAnimationFrame(textRevealRafRef.current);
-    textRevealRafRef.current = null;
-    textRevealRef.current = null;
-    setInput("");
-    writeDraft(threadId, "");
-    setLastPrompt(null);
-    setAgentPhase("");
-    agentEventAtRef.current = 0;
-    agentErrorRef.current = false;
-    setReferences([]);
-    setImages([]);
-    setAttachments([]);
-    writeQueueCache(threadId, []);
-    queueRef.current = [];
-    setQueuedMessages([]);
-    setInjectedContext([]);
-    setGoal(null);
-    setPendingBranch(null);
-    pendingBranchRef.current = null;
-    setRunState({ status: "idle", runId: null, artifacts: [], references: [], task: null, mode: normalizeUiMode(editMode) });
-    setTodoItems([]);
-    replaceExecutionEvents([]);
-    activeRunIdRef.current = null;
-    runInProgressRef.current = false;
-    systemEventKeysRef.current.clear();
-    if (onNewSession) onNewSession(undefined, { agentId: sessionAgentId });
-  }, [onNewSession, replaceExecutionEvents, threadId, sessionAgentId]);
+  // 2026-12-04-001：输入栏「新建会话」按钮移除后，原 handleNewSession 成为死代码，已删除。
+  // 新建会话仍由 App 侧 handleNewSession（侧栏「新建任务」/项目卡「+」）与 /new 斜杠命令承担。
 
   // 暴露插入文本方法（供 @ 按钮调用）
   useImperativeHandle(ref, () => ({
@@ -3103,12 +3244,27 @@ case "runtime_connecting":
         setAgentPhase("模型正在生成");
         break;
       // 文本 token：节流合并到 blocks
-      case "token":
+      case "token": {
         setAgentPhase("生成回复");
         if (!aid) aid = ensureAssistant();
         if (aid) enqueueTextReveal(aid, data.text);
         markLatency("firstTextDeltaAt");
+        // 状态栏 TTFT（方案 2026-12-04-001 §4.1）：首个正文 delta 落地即取一次活动探针快照，
+        // 轮末再由 finalize 覆盖为权威值。优先用函数式更新，避免逐 token 重复写入。
+        try {
+          const snapshot = getActiveProbe()?.snapshot?.();
+          const ttft = Number(snapshot?.submitToFirstTextDeltaMs);
+          if (Number.isFinite(ttft) && ttft > 0) {
+            setStatusTtftMs((previous) => (previous != null ? previous : ttft));
+          }
+        } catch {}
+        // token/s 分母：同一 runId 内记首末 delta 时间；换轮则重开区间。
+        const streamRunId = String(activeRunIdRef.current || "");
+        const span = statusStreamRef.current;
+        if (span.runId !== streamRunId) statusStreamRef.current = { runId: streamRunId, firstAt: Date.now(), lastAt: Date.now() };
+        else span.lastAt = Date.now();
         break;
+      }
       // 思考过程：节流合并到 blocks
       case "thinking":
         setAgentPhase("模型思考");
@@ -3592,9 +3748,23 @@ case "runtime_connecting":
         setAgentPhase(data.steering ? "正在调整当前任务" : "正在等待后续任务");
         break;
       case "agent_turn_end":
+        // 回合收口：把本回合最后一条 stats 并入本轮累计，状态栏随即刷新。
+        flushStatusTurn();
         if (!agentErrorRef.current) setAgentPhase("整理回复");
         break;
-      case "stats":
+      case "stats": {
+        // 状态栏实时累计：同一回合可能来多条 stats，以最后一条为准；换回合在 agent_turn_end 合并。
+        const tokens = data.tokens || {};
+        const usageRunId = String(activeRunIdRef.current || "");
+        if (statusUsageRef.current.runId !== usageRunId) {
+          statusUsageRef.current = { runId: usageRunId, turn: null, total: 0, input: 0, cacheRead: 0, output: 0 };
+        }
+        statusUsageRef.current.turn = {
+          total: Number(tokens.totalTokens ?? tokens.total) || 0,
+          input: Number(tokens.inputTokens ?? tokens.input) || 0,
+          cacheRead: Number(tokens.cacheReadTokens ?? tokens.cacheRead) || 0,
+          output: Number(tokens.outputTokens ?? tokens.output) || 0,
+        };
         setRunState((s) => ({
           ...s,
           usage: data.tokens
@@ -3609,6 +3779,7 @@ case "runtime_connecting":
           cost: data.cost ?? null,
         }));
         break;
+      }
       case "agent_retry":
         // Pi 结算失败后，工作台可能会在同一请求内重放一次。失败回合
         // 已经发出 agent_end 并清空了 assistant 引用，这里重新建立一个
@@ -4040,7 +4211,14 @@ case "runtime_connecting":
         }
         // 首字延迟结算：run_finished 是本轮唯一的终态信号，
         // 成功后上报一次（sendBeacon，刷新/关闭页面也不丢）。
-        finalizeLatencyProbe({ runId: data?.runId || activeRunIdRef.current || runState.runId || null, finalStatus: data?.status || null });
+        // 返回值同时供输入卡下方状态栏使用（方案 2026-12-04-001 §4.1）。
+        const latencySample = finalizeLatencyProbe({ runId: data?.runId || activeRunIdRef.current || runState.runId || null, finalStatus: data?.status || null });
+        {
+          const finalTtft = Number(latencySample?.submitToFirstTextDeltaMs);
+          if (Number.isFinite(finalTtft) && finalTtft > 0) setStatusTtftMs(finalTtft);
+        }
+        // 终态兜底：最后一个回合可能没有 agent_turn_end（中断/失败），把残留回合并进本轮。
+        flushStatusTurn();
         // SSE 可能只保留了终结事件，或 agent_end 先清理了本地气泡。
         // 服务端从 Pi 的 assistant_final 事件带回权威全文，在这里补齐回复。
         // 断线重连回放时旧 run 的 run_finished 会穿透 runId 过滤：只允许把
@@ -4432,7 +4610,7 @@ case "runtime_connecting":
       }
       rawText = rest;
     }
-    if (!rawText && sourceImages.length === 0 && sourceAttachments.length === 0) return;
+    if (!rawText && sourceImages.length === 0 && sourceAttachments.length === 0 && sourceReferences.length === 0) return;
     // 失败兜底（D3）：统一面板开启时，发送前扫描无法识别的标记并明示，不静默降级为普通文字。
     if (composerUnified && !options.payload) {
       const lint = lintReferenceMarkers(rawText);
@@ -4461,7 +4639,7 @@ case "runtime_connecting":
       pushSystem("输入帮助：/goal 设置长期目标；/compact 压缩上下文；/new 新建会话；/chat、/agent 或 /review 切换模式；/team 开启团队模式（Work/Review）；@ 选择文件；& 选择历史会话。", "composer-help", { sticky: true });
       return;
     }
-    const text = rawText || (sourceImages.length ? "（图片消息）" : "（附件消息）");
+    const text = rawText || (sourceImages.length ? "（图片消息）" : sourceAttachments.length ? "（附件消息）" : "（引用材料）");
     scrollIntentRef.current?.toBottom(); // 跟底修复：发送即跟尾，intent 与镜像同步
     followLatestRef.current = true;
     const contextNotes = source.contextNotes || injectedContext;
@@ -4481,8 +4659,11 @@ case "runtime_connecting":
     const pendingAskOpen = messages.some((message) => (message.blocks || []).some((block) => block?.type === "ask" && !block.answer && !block.expired));
     if (busy && !options.force) {
       if (busyInputMode === "context") {
-        setInjectedContext((prev) => [...prev, { text, images: sourceImages, attachments: sourceAttachments }]);
+        // 注入下一轮：把引用展开成标记随文本一起保存，避免引用在注入轮丢失。
+        const contextBody = expandReferenceMarkers(text, sourceReferences);
+        setInjectedContext((prev) => [...prev, { text: contextBody, images: sourceImages, attachments: sourceAttachments }]);
         clearInput();
+        clearReferences();
         setImages([]);
         setAttachments([]);
         pushSystem("已加入待注入上下文，不会打断当前任务。", `context:${Date.now()}:${text.slice(0, 40)}`);
@@ -4519,6 +4700,7 @@ case "runtime_connecting":
           createdAt: Date.now(),
         }]);
         clearInput();
+        clearReferences();
         setImages([]);
         setAttachments([]);
         setInjectedContext([]);
@@ -4629,6 +4811,9 @@ case "runtime_connecting":
     clearInput();
     setImages([]);
     setAttachments([]);
+    // 本轮引用已随消息发送；清掉 token 与草稿引用，避免残留到下一轮。
+    // payload/队列来源的引用属于那条排队消息，不清当前输入区（也不回填）。
+    if (!options.payload) clearReferences();
     setInjectedContext([]);
     setContextFileDismissed(false);
       setBusy(true);
@@ -4646,10 +4831,22 @@ case "runtime_connecting":
     // 不用重新打一遍；队列来源的 payload 不属于草稿，不重复回填。
     const restoreDraft = () => {
       if (options.payload) return;
+      // 切到别的会话后不要把旧 thread 的正文/引用回填到新会话；旧草稿只在发送时清过，
+      // 这里不再尝试跨 thread 恢复（避免串页）。
+      if (referencesThreadRef.current !== threadId) return;
       updateInput((value) => (value ? value : rawText));
+      if (sourceReferences.length) {
+        setReferences(sourceReferences);
+        writeDraftReferences(threadId, sourceReferences);
+      }
       if (mountedRef.current) requestAnimationFrame(() => textareaRef.current?.focus());
     };
     try {
+      // 状态栏（方案 2026-12-04-001 §4.1）：新一轮从零开始，
+      // 避免同一会话上一轮的 TTFT / token-s 串到本轮。
+      setStatusTtftMs(null);
+      statusStreamRef.current = { runId: "", firstAt: 0, lastAt: 0 };
+      resetStatusUsage();
       // 首字延迟分项（方案 §3.5）：提交即开始计时。
       startLatencyProbe({ model: model || null, mode: selectedEditMode || null, reducedMotion: isMotionReduced() });
       // prompt 是异步 admission；SSE 未完成握手时，本轮最早的 run_admitting/首个 token
@@ -4678,6 +4875,8 @@ case "runtime_connecting":
         body: JSON.stringify({
           client: clientId,
           thread: threadId,
+          // 2026-11-29 P0：UI 自操作按 client+tab 定向；旧客户端不带 tab 时服务端拒绝而不广播。
+          tab: getTabId(),
           text: fullText,
           // 能力规划只读用户原始意图；完整 prompt 仍走 text（含当前文件/地图/引用/附件）。
           intentText: text,
@@ -4694,6 +4893,7 @@ case "runtime_connecting":
              mapProject: mapProject || null,
              // 2026-11-20-003：当前创作画布 slug（与 mapProject 同款），供 canvas_* 工具定位。
              creativeCanvas: creativeCanvas || null,
+             focusedPreview: focusedPreview || null,
              currentFile: selectedCurrentDoc || null,
             references: sendReferences,
             workflowId: text.match(/@工作流\[([^\]]+)\]/)?.[1] || null,
@@ -5290,6 +5490,21 @@ case "runtime_connecting":
     };
   }, [transcriptV3]);
   const textareaRef = useRef(null);
+  // 2026-11-29 P0（切片 B）：浏览器 Agent 操作结束后，若用户空闲则把焦点还给输入框。
+  // 守卫：用户正在输入/选中文本/打开浮层时不抢焦点。
+  useEffect(() => {
+    const onFocusComposer = () => {
+      const active = document.activeElement;
+      const tag = String(active?.tagName || "").toLowerCase();
+      if (["input", "textarea", "select"].includes(tag) || active?.isContentEditable === true) return;
+      const selected = String(window.getSelection?.()?.toString?.() || "").trim();
+      if (selected) return;
+      if (document.querySelector(".pending-modal-mask, .fb-confirm-mask, .composer-panel, .mention-menu")) return;
+      window.requestAnimationFrame(() => textareaRef.current?.focus?.({ preventScroll: true }));
+    };
+    window.addEventListener("oaw:focus-composer", onFocusComposer);
+    return () => window.removeEventListener("oaw:focus-composer", onFocusComposer);
+  }, []);
   // 按会话记录阅读位置：切回同一会话时恢复到上次停留处（只在用户主动滚离底部时记录，
   // 停在底部的会话下次仍跟到底部）。
   const scrollPositionsRef = useRef(new Map());
@@ -5559,7 +5774,7 @@ case "runtime_connecting":
     const label = String(nextTodo?.title || nextTodo?.name || "").trim();
     return label ? `下一步：${label}` : "";
   }, [pendingApproval, runState.status, todoItems]);
-  const hasDraft = Boolean(input.trim() || images.length || attachments.length);
+  const hasDraft = Boolean(input.trim() || images.length || attachments.length || references.length);
   const visibleStart = Math.max(0, messages.length - messageWindowSize);
   const visibleMessages = useMemo(
     () => associateRunMessages(messages.slice(visibleStart)),
@@ -6132,6 +6347,15 @@ case "runtime_connecting":
               </span>
             </div>
           )}
+          {focusedPreview && !previewChipHidden && (focusedPreview.path || focusedPreview.title) && (
+            <div className="composer-preview-chip" role="status" title="Agent 已知你当前查看的预览；需要正文时会用 preview_read 只读读取">
+              <Icon name="file" size={12} />
+              <span>当前预览：</span>
+              <strong>{focusedPreview.title || focusedPreview.path}</strong>
+              {focusedPreview.selection?.text ? <span>· 已选 {focusedPreview.selection.text.length} 字</span> : null}
+              <button type="button" onClick={() => setPreviewChipHidden(true)} aria-label="关闭当前预览提示">×</button>
+            </div>
+          )}
           {/* 统一输入区（D3，flag 开）：未识别标记提示 + 引用 chip 条 + 唯一候选面板。
               flag 关闭时整块不渲染，旧 composer-suggestions / 提及菜单路径保持基线行为。 */}
           {composerUnified && (
@@ -6145,7 +6369,6 @@ case "runtime_connecting":
               onPick={pickUnifiedComposerItem}
               onHover={unifiedComposer.setActiveIndex}
               onClose={unifiedComposer.close}
-              references={references}
               agentMentions={parseAgentMentions(input)}
               onRemoveReference={removeUnifiedReference}
               notice={composerNotice}
@@ -6182,6 +6405,7 @@ case "runtime_connecting":
             )}
             <textarea
               ref={textareaRef}
+              data-ui-id="composer-input"
               value={input}
               disabled={frozen || !agentReady}
               placeholder={!agentReady ? "正在恢复会话，请稍候…" : frozen ? "会话已冻结，可新建分支继续分析" : busy ? "输入后可排队执行，或仅注入下一轮上下文…" : "输入消息…"}
@@ -6267,31 +6491,10 @@ case "runtime_connecting":
                 setMentionIndex(0);
               }}
             />
-            <div className="input-send">
-              {busy ? (
-                <>
-                  {hasDraft && <button className="btn primary pending-send-btn" onClick={() => send()} disabled={compacting || !agentReady} title={!agentReady ? "正在恢复会话" : compacting ? "正在压缩上下文，请稍候" : busyInputMode === "steer" ? "打断当前回合立即执行（Enter）" : busyInputMode === "queue" ? "排队执行（Enter）" : "注入上下文（Enter）"}>
-                    <Icon name={busyInputMode === "steer" ? "send" : busyInputMode === "queue" ? "list" : "layers"} size={14} />
-                    <span>{busyInputMode === "steer" ? "立即" : busyInputMode === "queue" ? "排队" : "注入"}</span>
-                  </button>}
-                  <提示气泡 label={stopping ? "正在终止当前回复" : "终止当前回复"}>
-                    <button className="btn danger stop-btn" onClick={stop} disabled={stopping} title={stopping ? "正在终止当前回复" : "终止当前回复"} aria-label={stopping ? "正在终止当前回复" : "终止当前回复"}>
-                      <Icon name={stopping ? "loading" : "stop"} size={15} className={stopping ? "icon-loading" : ""} />
-                    </button>
-                  </提示气泡>
-                </>
-              ) : (
-                <button
-                  className="btn primary send-btn"
-                  onClick={() => send()}
-                  disabled={frozen || !agentReady || compacting || !hasDraft}
-                  title={!agentReady ? "正在恢复会话" : frozen ? "会话已冻结" : compacting ? "正在压缩上下文，请稍候" : !hasDraft ? "请输入内容后发送" : "发送 (Enter)"}
-                ><Icon name="send" size={14} /></button>
-              )}
-            </div>
           </div>
-          {/* 输入栏工具条：左侧「添加 + 权限」，右侧「上下文 · 模型 · 新会话」。
-              上下文用量与压缩都收进上下文 chip，不再在消息流上方单独占一条横带。 */}
+          {/* 输入栏工具条：左侧「添加 + 权限」，右侧「模型 · 发送」。
+              2026-12-04-001：发送/停止三态从文本框右侧移到工具条最右，与模式切换、模型同一行；
+              上下文用量与压缩入口移到输入卡下方的用量状态栏。 */}
           <div className="chat-toolbar">
             <input ref={fileInputRef} type="file" accept="image/*" multiple hidden onChange={(e) => { handleFiles(e.target.files); e.target.value = ""; }} />
             <input ref={attInputRef} type="file" accept=".docx,.xlsx,.pptx,.md,.markdown,.txt,.pdf,.html,.htm,.csv,.json,.mp4,.webm,.mov,.mp3,.wav,.m4a" multiple hidden onChange={(e) => { handleFiles(e.target.files); e.target.value = ""; }} />
@@ -6368,7 +6571,8 @@ case "runtime_connecting":
               </div>
             )}
             <span className="chat-toolbar-spacer" />
-            {/* 右：上下文用量（含压缩入口）、模型与思考程度 */}
+            {/* 右：上下文用量（含压缩入口）、模型与思考程度。
+                2026-12-04 用户反馈：上下文必须保留原来的圆环入口，不能只留状态栏文字。 */}
             <ContextUsageRing
               variant="inline"
               usage={runState.usage}
@@ -6426,7 +6630,7 @@ case "runtime_connecting":
                         onClick={() => setModelProviderFilter("all")}
                         title="显示全部供应商的模型"
                       >
-                        全部<small>{models.length}</small>
+                        全部<small>{usableModels.length}</small>
                       </button>
                       {providerChoices.map((provider) => (
                         <button
@@ -6548,12 +6752,30 @@ case "runtime_connecting":
                 )}
               </div>
             </div>
-            <div className="chat-toolbar-group toolbar-session-group">
-              <提示气泡 label="新建会话">
-                <button className="ct-btn" aria-label="新建会话" onClick={handleNewSession}>
-                  <Icon name="chatPlus" size={14} />
-                </button>
-              </提示气泡>
+            {/* 发送/停止三态：2026-12-04-001 起从文本框右侧移到工具条最右，
+                与模式切换、模型同一行；窄宽度靠容器查询把手写按钮收成图标，
+                避免被 .chat-toolbar 的 overflow-x: clip 裁掉。 */}
+            <div className="input-send">
+              {busy ? (
+                <>
+                  {hasDraft && <button className="btn primary pending-send-btn" onClick={() => send()} disabled={compacting || !agentReady} title={!agentReady ? "正在恢复会话" : compacting ? "正在压缩上下文，请稍候" : busyInputMode === "steer" ? "打断当前回合立即执行（Enter）" : busyInputMode === "queue" ? "排队执行（Enter）" : "注入上下文（Enter）"}>
+                    <Icon name={busyInputMode === "steer" ? "send" : busyInputMode === "queue" ? "list" : "layers"} size={14} />
+                    <span>{busyInputMode === "steer" ? "立即" : busyInputMode === "queue" ? "排队" : "注入"}</span>
+                  </button>}
+                  <提示气泡 label={stopping ? "正在终止当前回复" : "终止当前回复"}>
+                    <button className="btn danger stop-btn" onClick={stop} disabled={stopping} title={stopping ? "正在终止当前回复" : "终止当前回复"} aria-label={stopping ? "正在终止当前回复" : "终止当前回复"}>
+                      <Icon name={stopping ? "loading" : "stop"} size={15} className={stopping ? "icon-loading" : ""} />
+                    </button>
+                  </提示气泡>
+                </>
+              ) : (
+                <button
+                  className="btn primary send-btn"
+                  onClick={() => send()}
+                  disabled={frozen || !agentReady || compacting || !hasDraft}
+                  title={!agentReady ? "正在恢复会话" : frozen ? "会话已冻结" : compacting ? "正在压缩上下文，请稍候" : !hasDraft ? "请输入内容后发送" : "发送 (Enter)"}
+                ><Icon name="send" size={14} /></button>
+              )}
             </div>
             {modelMsg && <span className={`model-msg${pendingModel ? " pending" : ""}`} title={pendingModel ? `已排队：本轮结束后切换为 ${pendingModel}` : undefined}>{modelMsg}</span>}
             {modelFallbackNotice?.to && (
@@ -6574,6 +6796,16 @@ case "runtime_connecting":
             )}
           </div>
           </div>
+          {/* 输入卡下方用量状态栏（方案 2026-12-04-001）：只放 TTFT / token/s / 缓存命中 / 本轮 tok；
+              上下文圆环仍在工具条。embedded（检索对话）不渲染指标。 */}
+          {!embedded && (
+            <ComposerStatusBar
+              ttftMs={statusTtftMs}
+              tokensPerSec={statusTokensPerSec}
+              cacheHitRatio={statusRunUsage ? statusCacheHitRatio : (statusLive ? null : statusCacheHitRatio)}
+              turnTokens={statusTurnTokens}
+            />
+          )}
         </div>
       </div>
     </ErrorBoundary>
@@ -8732,8 +8964,8 @@ function ApprovalBlock({ block, onExpire }) {
 }
 
 // ========== Proma 风格上下文用量圈 ==========
-// variant="inline"：输入栏工具条里的紧凑形态（迷你环 + 百分比 + token 数），
-// 弹层内容不变，仍提供「压缩上下文」入口。
+// variant="text"：输入卡下方状态栏里的纯文本形态（「上下文 34%」），弹层向上展开；
+// 弹层内容不变，仍提供「压缩上下文」入口。其余形态保留环形触发器。
 function ContextUsageRing({ usage, contextWindow, contextTokens, compactThreshold, compactionMode, compactionReserveTokens, compactionKeepRecentTokens, compaction, model, compacting, busy, onCompact, variant = "default" }) {
   const [open, setOpen] = useState(false);
   const wrapRef = useRef(null);

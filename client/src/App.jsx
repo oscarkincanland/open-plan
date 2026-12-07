@@ -1,7 +1,8 @@
-import React, { lazy, Suspense, useState, useCallback, useEffect, useRef } from "react";
+import React, { lazy, Suspense, useMemo, useState, useCallback, useEffect, useRef } from "react";
 import SessionSidebar from "./components/SessionSidebar.jsx";
 import ChatPanel, { normalizeHistoryMessages } from "./components/ChatPanel.jsx";
 import { mergeRunSummaries } from "./运行展示投影.js";
+import { referenceMarker } from "./引用标记.js";
 import { applyToolMetadata } from "./工具展示.js";
 import Resizer from "./components/Resizer.jsx";
 const SkillsManager = lazy(() => import("./components/SkillsManager.jsx"));
@@ -18,7 +19,7 @@ const CommandPalette = lazy(() => import("./components/CommandPalette.jsx"));
 // 文档预览依赖 docx-preview / pptxviewjs / x-data-spreadsheet 等重库，按需加载
 const DocViewer = lazy(() => import("./components/DocViewer.jsx"));
 import Icon from "./components/Icon.jsx";
-import { isMotionReduced, useAppearance } from "./界面外观.js";
+import { useAppearance } from "./界面外观.js";
 import Logo from "./components/Logo.jsx";
 import TaskCenter from "./components/任务中心.jsx";
 import WorkProductPanel, { ArtifactPanel, RunChangesPanel } from "./components/工作产物面板.jsx";
@@ -28,7 +29,6 @@ import 文件树抽屉 from "./components/文件树抽屉.jsx";
 import { isStaleChunkError, recoverFromStaleChunk } from "./分包恢复.js";
 import BrowserPanel from "./components/内置浏览器面板.jsx";
 import SettingsPanel from "./components/SettingsPanel.jsx";
-import MemoryTab from "./components/MemoryTab.jsx";
 import 对象栏 from "./components/对象栏.jsx";
 import 工作流启动器 from "./components/工作流启动器.jsx";
 import 子代理详情面板 from "./components/子代理详情面板.jsx";
@@ -47,9 +47,10 @@ import { listFiles, listModels, refreshModels, listSessions, listProjects, listR
 import { buildDocUrls, makeFileIdentity, mergeFileIdentity, fileIdentityKey, identityMatches } from "./文件地址.js";
 import { mergeMapContext, normalizeMapView } from "./地图/地图上下文.js";
 import { resolveMapPreviewAction } from "./地图/预览策略.js";
-import FeedbackHost, { notifyError, askConfirm } from "./components/Feedback.jsx";
+import FeedbackHost, { notifyError, notifySuccess, notifyWarn, askConfirm } from "./components/Feedback.jsx";
 import 提示气泡 from "./components/提示气泡.jsx";
 import { initRuntimeFlags, flag, flagsReady, applyRuntimeFlagsSnapshot, subscribeRuntimeFlags } from "./运行开关.js";
+import { createUiActionBus } from "./界面操作总线.js";
 import { watchBuildChange } from "./构建版本.js";
 
 function historyReferences(text = "") {
@@ -134,33 +135,8 @@ function DeferredModule({ children, label = "模块" }) {
   );
 }
 
-function RefreshBloom() {
-  const [visible, setVisible] = useState(() => !isMotionReduced());
-  const [opened, setOpened] = useState(false);
-  const [closing, setClosing] = useState(false);
-
-  useEffect(() => {
-    if (!visible) return undefined;
-    const frame = window.requestAnimationFrame(() => setOpened(true));
-    const closeTimer = window.setTimeout(() => setClosing(true), 850);
-    const removeTimer = window.setTimeout(() => setVisible(false), 1200);
-    return () => {
-      window.cancelAnimationFrame(frame);
-      window.clearTimeout(closeTimer);
-      window.clearTimeout(removeTimer);
-    };
-  }, [visible]);
-
-  if (!visible) return null;
-  return (
-    <div className={`app-refresh-bloom ${opened ? "is-open" : ""} ${closing ? "is-closing" : ""}`} aria-hidden="true">
-      <Logo size={56} withBackground={false} markColor="currentColor" className="app-refresh-bloom-mark" />
-    </div>
-  );
-}
-
-// 全局错误边界
-class AppErrorBoundary extends React.Component {
+// 全局错误边界（main.jsx 也用它包裹 <App/>，承接 App 自身 render 抛错）
+export class AppErrorBoundary extends React.Component {
   constructor(props) {
     super(props);
     this.state = { hasError: false, error: null };
@@ -172,6 +148,8 @@ class AppErrorBoundary extends React.Component {
 
   componentDidCatch(error, errorInfo) {
     console.error("App error:", error, errorInfo);
+    // 让启动层立即让出，避免遮住 .app-error（幂等，内层/根层边界都可能调用）
+    try { window.__oawBoot?.fail(); } catch {}
     // 分包过期导致的加载失败：自动刷新一次，不再停留在错误页
     if (isStaleChunkError(error)) recoverFromStaleChunk(error?.message);
   }
@@ -459,6 +437,10 @@ function isNotFoundFilesError(error) {
 const wait = (ms) => new Promise((resolve) => window.setTimeout(resolve, ms));
 
 export default function App() {
+  // 启动页：App 已挂载（首帧已提交），通知控制器进入“即将就绪”，最短展示后淡出。
+  useEffect(() => {
+    try { window.__oawBoot?.mounted(); } catch {}
+  }, []);
   const [files, setFiles] = useState([]);
   const [sessions, setSessions] = useState([]);
   const [unreadByThread, setUnreadByThread] = useState({});
@@ -473,12 +455,10 @@ export default function App() {
   const sidebarManualCollapsedRef = useRef(loadUIState()?.sidebarManualCollapsed === true);
   const [sidebarOpen, setSidebarOpen] = useState(() => !sidebarManualCollapsedRef.current);
   const [activeModule, setActiveModule] = useState(null); // 0.10 统一模块入口
-  const [settingsModuleTab, setSettingsModuleTab] = useState("settings");
-  const [settingsSection, setSettingsSection] = useState("model");
+  const [settingsSection, setSettingsSection] = useState("general");
   // 2026-11-11-002：从模型浮层打开“模型与供应商”设置；at 用于重复点击同一入口也重新触发。
   const [modelPageIntent, setModelPageIntent] = useState(null); // { mode: "manage"|"new", at }
   const openModelSettings = (mode = "manage") => {
-    setSettingsModuleTab("settings");
     setSettingsSection("providers");
     setModelPageIntent({ mode: mode === "new" ? "new" : "manage", at: Date.now() });
     setActiveModule("settings");
@@ -507,14 +487,48 @@ export default function App() {
   const [canvasActiveId, setCanvasActiveId] = useState("");
   const [canvasCollapsed, setCanvasCollapsed] = useState(false);
   const [canvasMaximized, setCanvasMaximized] = useState(false);
+  // 2026-11-29 P0（切片 C）：按 tabId 保存预览上下文（滚动/选区/页码），用于任务信封 focusedPreview。
+  const [previewContexts, setPreviewContexts] = useState({});
   const [canvasSideOpen, setCanvasSideOpen] = useState(false);
   const [canvasBooted, setCanvasBooted] = useState(false);
   const pendingDocRestoreRef = useRef([]);
   const pendingActiveCanvasIdRef = useRef("");
   const openDocRef = useRef(null);
   const canvasTabsRef = useRef([]);
+  // 2026-11-29 P0（切片 D）：UI 自操作总线与最新界面状态快照。
+  const uiActionBusRef = useRef(null);
+  const uiStateRef = useRef({});
+  const conversationPhaseRef = useRef("");
   const canvasOpen = canvasTabs.length > 0 && !canvasCollapsed;
   const activeCanvasTab = canvasTabs.find((tab) => tab.id === canvasActiveId) || canvasTabs[canvasTabs.length - 1] || null;
+  // 预览类标签 → focusedPreview（只在模块未打开时带；path 必须是工作区相对路径）。
+  const focusedPreview = useMemo(() => {
+    if (!activeCanvasTab || activeModule || canvasCollapsed) return null;
+    if (!["doc", "browser", "design", "mapPreview", "artifacts", "links", "changes"].includes(activeCanvasTab.kind)) return null;
+    const context = previewContexts[activeCanvasTab.id] || {};
+    const rawPath = String(activeCanvasTab.docId || activeCanvasTab.payload?.path || "").replace(/\\/g, "/").replace(/^\/+/, "");
+    const path = rawPath && !/^[A-Za-z]:/.test(rawPath) && !rawPath.split("/").includes("..") ? rawPath : "";
+    const selectionText = String(context.selection?.text || "").trim().slice(0, 2000);
+    return {
+      tabId: activeCanvasTab.id,
+      kind: activeCanvasTab.kind,
+      title: String(activeCanvasTab.title || activeCanvasTab.payload?.name || activeCanvasTab.payload?.title || "").slice(0, 200),
+      ...(path ? { path } : {}),
+      ...(Number.isFinite(Number(context.page)) && Number(context.page) > 0 ? { page: Math.floor(Number(context.page)) } : {}),
+      ...(context.scroll && Number.isFinite(Number(context.scroll.top)) ? { scroll: { top: Math.max(0, Math.round(Number(context.scroll.top))), left: Math.max(0, Math.round(Number(context.scroll.left) || 0)) } } : {}),
+      ...(selectionText ? { selection: { text: selectionText } } : {}),
+      ...(context.updatedAt ? { updatedAt: context.updatedAt } : {}),
+    };
+  }, [activeCanvasTab, activeModule, canvasCollapsed, previewContexts]);
+  // 关闭标签时清理对应的预览上下文，避免下一次任务读到已关闭标签的旧选区。
+  useEffect(() => {
+    const ids = new Set(canvasTabs.map((tab) => tab.id));
+    setPreviewContexts((previous) => {
+      const keys = Object.keys(previous);
+      if (!keys.some((key) => !ids.has(key))) return previous;
+      return Object.fromEntries(Object.entries(previous).filter(([key]) => ids.has(key)));
+    });
+  }, [canvasTabs]);
   const workspaceTab = activeCanvasTab?.kind || "";
   const browserOpen = canvasTabs.some((tab) => tab.kind === "browser");
   const objectsOpen = canvasTabs.some((tab) => tab.kind === "objects");
@@ -589,7 +603,7 @@ export default function App() {
   // 用户手动关掉浏览器侧栏后，本轮不再自动弹开（否则每个 browser_* 工具都会把它重新拉起来）。
   const browserAutoOpenBlockedRef = useRef(false);
   // 运行开关快照到达后的重渲染触发器（值本身不参与渲染，只用来让 flag() 派生的状态重算）。
-  const [, setFlagsTick] = useState(0);
+  const [flagsTick, setFlagsTick] = useState(0);
 
   // 反馈基座/运行开关：挂载即拉取 /api/status 的 runtimeFlags 快照；拉取失败保持全关（= 基线行为）。
   useEffect(() => {
@@ -599,6 +613,9 @@ export default function App() {
       const root = document.documentElement;
       if (flag("qoderStyle")) root.setAttribute("data-oaw-style", "qoder");
       else root.removeAttribute("data-oaw-style");
+      // 启动层首帧要复刻最终配色：把 Qoder 视觉层结果缓存到 localStorage，
+      // index.html 脚本 A 在首帧前读取（见计划 2026-11-30-002）。
+      try { localStorage.setItem("oaw_qoder_style", flag("qoderStyle") ? "1" : "0"); } catch {}
       // P2-4（开关 visualEffectsOff，默认关）：打开时给 <html> 打标，
       // 由 styles.css 末尾的特效降级块去掉背景模糊与长动效；关掉即移除标记、特效立即恢复。
       if (flag("visualEffectsOff")) root.setAttribute("data-visual-effects", "off");
@@ -1190,10 +1207,10 @@ export default function App() {
     currentThreadRef.current = threadId;
   }, [threadId]);
 
-  // @ 按钮：把文件/文件夹路径插入到对话输入框
+  // @ 按钮：把文件/文件夹作为结构化引用插入对话（只登记 token，不把 @路径 写进正文）
   const handleAtMention = useCallback((rel, isDir) => {
     const marker = isDir ? rel + "/" : rel;
-    insertChatText(`@${marker}`);
+    insertChatText(referenceMarker("file", marker));
   }, [insertChatText]);
 
   // 知识库 / Skills 的只读 Chat 转 Agent：关闭入口后把问题、引用和上下文
@@ -1555,6 +1572,7 @@ export default function App() {
           const flagRoot = document.documentElement;
           if (flag("qoderStyle")) flagRoot.setAttribute("data-oaw-style", "qoder");
           else flagRoot.removeAttribute("data-oaw-style");
+          try { localStorage.setItem("oaw_qoder_style", flag("qoderStyle") ? "1" : "0"); } catch {}
           if (flag("visualEffectsOff")) flagRoot.setAttribute("data-visual-effects", "off");
           else flagRoot.removeAttribute("data-visual-effects");
         }
@@ -1995,9 +2013,18 @@ export default function App() {
     }
   }, [currentWorkspace, handleNewSession, refreshFiles, refreshProjects]);
 
+  const activeSessions = useMemo(
+    () => sessions.filter((session) => !session.archived),
+    [sessions],
+  );
+  // 左侧项目列表只显示未归档项目；归档项目的查看/恢复在设置「项目与记忆」。
+  const activeProjects = useMemo(
+    () => projects.filter((project) => project.status !== "已归档"),
+    [projects],
+  );
   const visibleSessions = currentWorkspace
-    ? sessions.filter((session) => !session.cwd || sameWorkspacePath(session.cwd, currentWorkspace))
-    : sessions;
+    ? activeSessions.filter((session) => !session.cwd || sameWorkspacePath(session.cwd, currentWorkspace))
+    : activeSessions;
   const recentMapSessions = visibleSessions.filter((session) => Boolean(session.mapProject)).slice(0, 3);
   // 启动加载失败提示：按分区列出，提供统一重试；失败期间保留上一次可用数据。
   const loadFailures = Object.entries(loadErrors).filter(([, message]) => Boolean(message));
@@ -2103,6 +2130,111 @@ export default function App() {
     if (activeModule === "map") mapBridgeRef.current?.onOpenFile?.(name);
     else open(name);
   }, [activeModule, open]);
+
+  // 2026-11-29 P0（切片 D）：UI 自操作状态快照；handler 经 ref 读取，避免状态变化重建轮询总线。
+  useEffect(() => {
+    uiStateRef.current = {
+      mode: conversationMode,
+      module: activeModule || null,
+      activeTabId: canvasActiveId || "",
+      tabs: canvasTabs.map((tab) => ({ id: tab.id, kind: tab.kind, title: tab.title || "" })),
+      sidebarOpen,
+      canvasCollapsed,
+      canvasMaximized,
+      theme,
+      skin: document.documentElement.dataset.skin || "",
+      motionLevel: document.documentElement.dataset.motionLevel || "",
+    };
+  }, [activeModule, canvasActiveId, canvasCollapsed, canvasMaximized, canvasTabs, conversationMode, sidebarOpen, theme]);
+
+  useEffect(() => { conversationPhaseRef.current = conversationPhase; }, [conversationPhase]);
+
+  // UI 自操作总线：开关开启 + 当前 thread 有活跃 Run + 页面可见时才轮询 pending（400ms）。
+  useEffect(() => {
+    if (!flag("uiSelfOperation") || !clientId) return undefined;
+    const HIGHLIGHT_PATTERN = /^[a-z0-9-]+$/;
+    const bus = createUiActionBus({
+      clientId,
+      threadId: threadId || "",
+      tabId: getTabId(),
+      handlers: {
+        "state.read": () => ({ ...uiStateRef.current }),
+        "module.open": ({ module }) => {
+          setActiveModule(module);
+          return { module };
+        },
+        "settings.open": ({ section }) => {
+          setSettingsSection(section || "general");
+          setActiveModule("settings");
+          return { section: section || "general" };
+        },
+        "canvas.tab.open": async ({ kind, payload }) => {
+          if (kind === "doc") {
+            await open(payload?.path, threadId, currentWorkspace);
+            return { kind, path: payload?.path };
+          }
+          if (kind === "links") {
+            setArtifactSegment("links");
+            openCanvasView("artifacts");
+            return { kind };
+          }
+          if (kind === "browser") openCanvasView("browser");
+          else if (kind === "artifacts") openCanvasView("artifacts");
+          else if (kind === "changes") openCanvasView("changes");
+          else if (kind === "start") openStartPage();
+          return { kind };
+        },
+        "canvas.tab.focus": ({ tabId }) => {
+          const exists = (canvasTabsRef.current || []).some((tab) => tab.id === tabId);
+          if (!exists) throw Object.assign(new Error(`标签不存在：${tabId}`), { code: "UI_TAB_NOT_FOUND" });
+          activateCanvasTabById(tabId);
+          return { tabId };
+        },
+        "sidebar.toggle": ({ open: nextOpen }) => {
+          sidebarManualCollapsedRef.current = nextOpen !== true;
+          setSidebarOpen(nextOpen === true);
+          return { open: nextOpen === true };
+        },
+        "canvas.collapse": ({ collapsed }) => {
+          setCanvasCollapsed(collapsed === true);
+          return { collapsed: collapsed === true };
+        },
+        "canvas.maximize": ({ maximized }) => {
+          setCanvasMaximized(maximized === true);
+          return { maximized: maximized === true };
+        },
+        "ui.highlight": ({ targetId }) => {
+          if (!HIGHLIGHT_PATTERN.test(String(targetId || ""))) {
+            throw Object.assign(new Error("非法 targetId"), { code: "UI_ACTION_INVALID" });
+          }
+          const element = document.querySelector(`[data-ui-id="${targetId}"]`);
+          if (!element) throw Object.assign(new Error(`控件未找到：${targetId}`), { code: "UI_TARGET_NOT_FOUND" });
+          element.classList.add("ui-action-highlight");
+          window.setTimeout(() => element.classList.remove("ui-action-highlight"), 2000);
+          return { targetId, highlighted: true };
+        },
+        "ui.toast": ({ message, tone }) => {
+          const text = String(message || "").trim();
+          if (!text) throw Object.assign(new Error("message 不能为空"), { code: "UI_ACTION_INVALID" });
+          if (tone === "error") notifyError(text);
+          else if (tone === "warn") notifyWarn(text);
+          else notifySuccess(text);
+          return { message: text, tone: tone || "info" };
+        },
+      },
+    });
+    bus.start();
+    bus.setActive(Boolean(conversationPhaseRef.current));
+    uiActionBusRef.current = bus;
+    return () => {
+      bus.stop();
+      if (uiActionBusRef.current === bus) uiActionBusRef.current = null;
+    };
+  }, [activateCanvasTabById, clientId, currentWorkspace, flagsTick, open, openCanvasView, openStartPage, threadId]);
+
+  useEffect(() => {
+    uiActionBusRef.current?.setActive(Boolean(conversationPhase));
+  }, [conversationPhase]);
 
   // 子代理卡片 → 画布临时「子代理」标签：展示该子代理的思考 / 回复 / 工具调用完整过程。
   // 传入的是点击时刻的 block 快照；运行中想看最新过程可再次点击卡片。
@@ -2556,8 +2688,12 @@ export default function App() {
   // 避免用户正在看的对话被“归档”动作直接关掉；切走后再从默认列表消失。
   const handleArchiveSession = useCallback(async (id, archived = true) => {
     await archiveSession(id, archived);
-    await refreshSessions();
-  }, [refreshSessions]);
+    // 本地先标记，列表/项目卡不必等下一次 /api/sessions 刷新；失败时下面的刷新会纠正。
+    setSessions((previous) => previous.map((session) => (session.id === id
+      ? { ...session, archived: Boolean(archived), archivedAt: archived ? new Date().toISOString() : "" }
+      : session)));
+    await Promise.all([refreshSessions(), refreshProjects()]);
+  }, [refreshSessions, refreshProjects]);
 
   // 归档恢复联动（2026-11-09 地图预览改口径）：恢复后自动选中该会话，
   // 历史/地图预览/创作画布随会话载入一并带出；失败只提示，不阻断恢复结果。
@@ -2580,13 +2716,22 @@ export default function App() {
 
   const handleBatchArchiveSessions = useCallback(async (ids, archived = true) => {
     const result = await archiveSessions(ids, archived);
-    await refreshSessions();
+    // 只标记接口确认改过的 id：运行中被跳过的会话不能本地误标为归档。
+    const changed = Array.isArray(archived ? result.archivedIds : result.restoredIds)
+      ? (archived ? result.archivedIds : result.restoredIds)
+      : (Array.isArray(ids) ? ids : []);
+    if (changed.length) {
+      setSessions((previous) => previous.map((session) => (changed.includes(session.id)
+        ? { ...session, archived: Boolean(archived), archivedAt: archived ? new Date().toISOString() : "" }
+        : session)));
+    }
+    await Promise.all([refreshSessions(), refreshProjects()]);
     if (result.skipped?.length) {
       const reasons = [...new Set(result.skipped.map((item) => item.reason).filter(Boolean))];
       if (reasons.length) window.setTimeout(() => notifyError(`部分会话未${archived ? "归档" : "恢复"}：${reasons.join("、")}`), 0);
     }
     return result;
-  }, [refreshSessions]);
+  }, [refreshSessions, refreshProjects]);
 
   const handleDeleteSession = useCallback(async (id) => {
     await deleteSession(id);
@@ -2976,6 +3121,7 @@ export default function App() {
        // 2026-11-21-001：当前创作画布 slug 随任务下发（与 mapProject 同款会话绑定）。
        // 地图模块遮住画布槽时画布不可操作，不能把隐藏画布当上下文。
        creativeCanvas={activeModule === "map" ? null : boundCanvasSlug}
+      focusedPreview={focusedPreview}
       models={models}
       defaultModel={defaultModel}
       onModelChange={setSelectedModel}
@@ -3028,7 +3174,6 @@ export default function App() {
     <AppErrorBoundary>
       <div className={`app ${canvasMaximized && canvasOpen ? "canvas-maximized" : ""} ${browserFullscreen ? "browser-fullscreen" : ""} ${sidebarOpen ? "sidebar-expanded" : "sidebar-collapsed"} ${activeModule === "map" ? "map-module-active" : ""}`}>
         <桌面标题栏 />
-        <RefreshBloom />
         <FeedbackHost />
         {/* 构建版本守卫：dist 保留历史 assets，已打开的页面不会自己失效，
             部署新构建后必须主动提示，否则用户会一直跑旧代码并把"已修好"当成"没修"。 */}
@@ -3182,7 +3327,7 @@ export default function App() {
               onOpenFile={open}
               onRefreshFiles={refreshFiles}
               onUploaded={refreshFiles}
-              projects={projects}
+              projects={activeProjects}
               currentProjectId={currentProject?.id || ""}
               onProjectChange={handleProjectChange}
               // v0.13.8：工作区菜单「创建新任务」——在该项目工作区下新建会话
@@ -3201,7 +3346,7 @@ export default function App() {
               threadId={threadId}
               activeModel={selectedModel}
               onModelChange={setSelectedModel}
-              sessions={sessions}
+              sessions={activeSessions}
               unreadByThread={unreadByThread}
               onSelectSession={handleSelectSession}
               onRefreshSessions={refreshSessions}
@@ -3222,7 +3367,7 @@ export default function App() {
                onOpenTasks={() => openExternalModule("tasks")}
                onOpenMcp={() => openExternalModule("mcp")}
                onOpenPiPlugins={() => openExternalModule("piPlugins")}
-               onOpenSettings={(tab = "settings", projectSeed = null) => { if (tab === "memory") setSettingsModuleTab("memory"); else { setSettingsModuleTab("settings"); setSettingsSection(tab === "project" ? "project" : "model"); } setProjectCreateSeed(projectSeed ? { path: projectSeed, nonce: Date.now() } : null); openExternalModule("settings"); }}
+               onOpenSettings={(tab = "settings", projectSeed = null) => { if (tab === "memory") setSettingsSection("memory"); else if (tab === "project") setSettingsSection("project"); else if (tab === "model" || tab === "providers" || tab === "plans") setSettingsSection("providers"); else setSettingsSection("general"); setProjectCreateSeed(projectSeed ? { path: projectSeed, nonce: Date.now() } : null); openExternalModule("settings"); }}
                onOpenArtifacts={() => openExternalModule("artifacts")}
               onBeforeOpenModal={closeExternalModules}
               onOpenCommandPalette={() => setPaletteOpen(true)}
@@ -3237,7 +3382,7 @@ export default function App() {
           <div className="center-content">
             <div className="topbar">
               {!sidebarOpen && (
-                <button className="btn-sm topbar-sidebar-toggle" onClick={() => { sidebarManualCollapsedRef.current = false; setSidebarOpen(true); }} title="展开侧栏" aria-label="展开侧栏">
+                <button className="btn-sm topbar-sidebar-toggle" data-ui-id="sidebar-toggle" onClick={() => { sidebarManualCollapsedRef.current = false; setSidebarOpen(true); }} title="展开侧栏" aria-label="展开侧栏">
                   <Icon name="chevronRight" size={14} />
                 </button>
               )}
@@ -3455,6 +3600,14 @@ export default function App() {
                         onSendToAgent={insertChatText}
                         onInsertContext={(t) => chatInputRef.current?.insertContext(t)}
                         onDirtyChange={handleDocDirtyChange}
+                        onPreviewContext={(patch) => {
+                          const tabId = activeCanvasTab?.id;
+                          if (!tabId) return;
+                          setPreviewContexts((previous) => ({
+                            ...previous,
+                            [tabId]: { ...(previous[tabId] || {}), ...patch, updatedAt: new Date().toISOString() },
+                          }));
+                        }}
                       />
                     </Suspense>
                   </div>
@@ -3648,21 +3801,9 @@ export default function App() {
         />
          </DeferredModule>
          {activeModule === "settings" && (
-           <div className="module-view">
-             <div className="module-head">
-               <提示气泡 label="返回对话">
-                 <button className="module-back" onClick={closeExternalModules} aria-label="返回对话"><Icon name="back" size={15} /></button>
-               </提示气泡>
-               <div className="module-brand-heading"><Logo size={22} /><span><h2>设置</h2><p>外观、模型、项目运行和工作区记忆</p></span></div>
-               <div className="module-head-tabs">
-                 <button className={settingsModuleTab === "settings" ? "active" : ""} onClick={() => setSettingsModuleTab("settings")}>设置</button>
-                 <button className={settingsModuleTab === "memory" ? "active" : ""} onClick={() => setSettingsModuleTab("memory")}>记忆与沉淀</button>
-               </div>
-             </div>
+           <div className="module-view settings-module">
              <div className="module-body module-settings-body">
-               {settingsModuleTab === "memory"
-                 ? <MemoryTab workspace={currentWorkspace} projectId={currentProject?.id || ""} />
-                 : <SettingsPanel project={currentProject} projects={projects} currentWorkspace={currentWorkspace} models={models} defaultModel={defaultModel} activeModel={selectedModel} clientId={clientId} threadId={threadId} initialSection={settingsSection} modelPageIntent={modelPageIntent} onSessionsChanged={refreshSessions} onRestoredSession={handleSessionsRestored} onModelChange={setSelectedModel} onModelsRefresh={refreshModelCatalog} onProjectUpdated={refreshProjects} projectCreateSeed={projectCreateSeed} onSeedConsumed={() => setProjectCreateSeed(null)} onProjectSelect={(id) => { closeExternalModules(); handleProjectChange(id); }} />}
+               <SettingsPanel project={currentProject} projects={projects} currentWorkspace={currentWorkspace} models={models} defaultModel={defaultModel} activeModel={selectedModel} clientId={clientId} threadId={threadId} initialSection={settingsSection} modelPageIntent={modelPageIntent} onSessionsChanged={refreshSessions} onRestoredSession={handleSessionsRestored} onModelsRefresh={refreshModelCatalog} onProjectUpdated={refreshProjects} projectCreateSeed={projectCreateSeed} onSeedConsumed={() => setProjectCreateSeed(null)} onProjectSelect={(id) => { closeExternalModules(); handleProjectChange(id); }} onClose={closeExternalModules} />
              </div>
            </div>
          )}

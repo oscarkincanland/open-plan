@@ -7,7 +7,7 @@ import remarkToc from "remark-toc";
 import Icon from "./Icon.jsx";
 import { buildArtifactIndex, resolveArtifactTarget, normalizeLocalFileHref, normalizeArtifactPath } from "../产物类型.js";
 import { buildDocUrls } from "../文件地址.js";
-import { normalizeAtxHeadings, numberTopLevelSections } from "../markdown规范化.js";
+import { normalizeAtxHeadings, numberTopLevelSections, stripDanglingOrdinals } from "../markdown规范化.js";
 import { motionScrollBehavior } from "../界面外观.js";
 
 /** cwd 前缀剥离：模型可能写工作区绝对路径（/Volumes/.../ws/回报/截图/x.png），
@@ -238,9 +238,12 @@ function MarkdownBody({ children, className = "", withToc = false, onTagClick, o
   // 预处理：[[目标]] → 内部 wikilink 标记链接（保留显示文本，供 a 组件拦截渲染）
   // 以及把正文里提到的本轮产物转成 #artifact: 链接（同样由 a 组件渲染为文件条）。
   const processed = useMemo(() => {
-    // 先纠偏无空格标题，再（可选）给二级标题补「一、二、三」编号：
-    // 顺序不能反，否则 `##结论` 不会被识别成 h2，也就拿不到编号。
-    const normalized = normalizeAtxHeadings(children);
+    // 2026-12-01（方案 2026-12-01-004 第 2 层）：先剥行尾悬空编号（（1）（2）（3）），
+    // 再纠偏无空格标题，最后（可选）给二级标题补「一、二、三」编号。
+    // 顺序说明：剥编号只动正文行末，编号只动标题行首，作用域不重叠；
+    // 放在最前是为了让后续的标题识别与编号看到「已经干净」的正文。
+    const withoutDangling = stripDanglingOrdinals(children);
+    const normalized = normalizeAtxHeadings(withoutDangling);
     const source = numberSections ? numberTopLevelSections(normalized) : normalized;
     const withWikilinks = onWikilinkHover
       ? source.replace(/\[\[([^\]]+)\]\]/g, (_, target) => {

@@ -170,7 +170,7 @@ function selectionToContainerCoords(iframe, range) {
 }
 
 // 单文件内容渲染
-function DocContent({ doc, loading, onRefresh, onSendToAgent, onInsertContext, onDirtyChange }) {
+function DocContent({ doc, loading, onRefresh, onSendToAgent, onInsertContext, onDirtyChange, onPreviewContext }) {
   const [watchUrl, setWatchUrl] = useState(null);
   const [watchLoading, setWatchLoading] = useState(false);
   const [watchErr, setWatchErr] = useState("");
@@ -208,6 +208,25 @@ function DocContent({ doc, loading, onRefresh, onSendToAgent, onInsertContext, o
   const [annoInput, setAnnoInput] = useState(null); // {mode:'comment'|'agent', text, value}
 
   const iframeReadyRef = useRef(false);
+  // 2026-11-29 P0（切片 C）：预览上下文上报（滚动/选区），去抖 300ms 合并。
+  const previewBodyRef = useRef(null);
+  const previewReportRef = useRef({ timer: null, pending: {} });
+  const reportPreviewContext = useCallback((patch) => {
+    if (!onPreviewContext || !patch) return;
+    const state = previewReportRef.current;
+    Object.assign(state.pending, patch);
+    if (state.timer) return;
+    state.timer = setTimeout(() => {
+      state.timer = null;
+      const next = state.pending;
+      state.pending = {};
+      onPreviewContext(next);
+    }, 300);
+  }, [onPreviewContext]);
+  useEffect(() => () => {
+    if (previewReportRef.current.timer) clearTimeout(previewReportRef.current.timer);
+    previewReportRef.current.timer = null;
+  }, []);
   const saveTimerRef = useRef(null);
   const lastSavedJsonRef = useRef("[]");
   // 预览/源码切换：只对文本类（Markdown/文本/HTML/代码）有意义，切文件时复位。
@@ -246,6 +265,38 @@ function DocContent({ doc, loading, onRefresh, onSendToAgent, onInsertContext, o
   }, []);
 
   const isHtmlKind = doc?.kind === "html" || doc?.kind === "htmlfile";
+  // 2026-11-29 P0（切片 C）：选区上报（HTML iframe 与普通文本预览共用 document 选区）。
+  useEffect(() => {
+    if (!onPreviewContext) return undefined;
+    const onSelection = () => {
+      const text = String(window.getSelection?.()?.toString?.() || "").trim().slice(0, 2000);
+      if (text) reportPreviewContext({ selection: { text } });
+    };
+    document.addEventListener("selectionchange", onSelection);
+    return () => document.removeEventListener("selectionchange", onSelection);
+  }, [onPreviewContext, reportPreviewContext]);
+  // HTML iframe 内滚动/选区（同源预览页可访问 contentDocument）。
+  useEffect(() => {
+    if (!onPreviewContext || !isHtmlKind || !iframeReady) return undefined;
+    const iframe = htmlFrameRef.current;
+    if (!iframe) return undefined;
+    let innerDoc = null;
+    try { innerDoc = iframe.contentDocument; } catch { return undefined; }
+    const win = iframe.contentWindow;
+    if (!innerDoc || !win) return undefined;
+    const onScroll = () => reportPreviewContext({ scroll: { top: Math.round(win.scrollY || 0), left: Math.round(win.scrollX || 0) } });
+    const onInnerSelection = () => {
+      const text = String(innerDoc.getSelection?.()?.toString?.() || "").trim().slice(0, 2000);
+      if (text) reportPreviewContext({ selection: { text } });
+    };
+    win.addEventListener("scroll", onScroll, { passive: true });
+    innerDoc.addEventListener("selectionchange", onInnerSelection);
+    onScroll();
+    return () => {
+      win.removeEventListener("scroll", onScroll);
+      innerDoc.removeEventListener("selectionchange", onInnerSelection);
+    };
+  }, [isHtmlKind, iframeReady, doc?.id, onPreviewContext, reportPreviewContext]);
   // DOCX/PPTX 使用各自的专用查看器；通用 HTML 工具栏对这两类文件不生效。
   const isOfficePreview = doc?.kind === "html" && (doc.ext === "docx" || doc.ext === "pptx");
 
@@ -745,7 +796,16 @@ function DocContent({ doc, loading, onRefresh, onSendToAgent, onInsertContext, o
           ))}
         </div>
       )}
-      <div className="docview-body">
+      <div
+        className="docview-body"
+        ref={previewBodyRef}
+        onScroll={(event) => reportPreviewContext({
+          scroll: {
+            top: Math.round(event.currentTarget.scrollTop || 0),
+            left: Math.round(event.currentTarget.scrollLeft || 0),
+          },
+        })}
+      >
         {doc.kind === "code" && (
           <CodeViewerBoundary key={`${docKey}:code:${codeRetry}`} onRetry={() => setCodeRetry((value) => value + 1)}>
             <React.Suspense fallback={<div className="code-viewer-loading" role="status">正在加载源码…</div>}>
@@ -984,7 +1044,7 @@ function DocContent({ doc, loading, onRefresh, onSendToAgent, onInsertContext, o
   );
 }
 
-export default function DocViewer({ tabs = [], activeTab, onSwitchTab, onCloseTab, onOpenFile, loading, onSendToAgent, onInsertContext, hideTabBar = false, onDirtyChange }) {
+export default function DocViewer({ tabs = [], activeTab, onSwitchTab, onCloseTab, onOpenFile, loading, onSendToAgent, onInsertContext, hideTabBar = false, onDirtyChange, onPreviewContext }) {
   // activeTab 是标签 id（工作区 + 相对路径），兼容旧数据仍可能传文件名。
   const doc = tabs.find((t) => (t.id || t.name) === activeTab) || null;
   useEffect(() => { onDirtyChange?.(false); }, [doc?.id, onDirtyChange]);
@@ -1060,7 +1120,7 @@ export default function DocViewer({ tabs = [], activeTab, onSwitchTab, onCloseTa
           </div>
         </div>
       ) : (
-        <DocContent doc={doc} loading={loading} onSendToAgent={onSendToAgent} onInsertContext={onInsertContext} onDirtyChange={onDirtyChange} />
+        <DocContent doc={doc} loading={loading} onSendToAgent={onSendToAgent} onInsertContext={onInsertContext} onDirtyChange={onDirtyChange} onPreviewContext={onPreviewContext} />
       )}
     </div>
   );

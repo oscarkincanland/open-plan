@@ -155,9 +155,29 @@ export default function BrowserPanel({ clientId, threadId, visible = true, fulls
   const [agentAction, setAgentAction] = useState(null);
   const [agentPoint, setAgentPoint] = useState({ nx: 0.5, ny: 0.5 });
   const [agentVisible, setAgentVisible] = useState(false);
+  // B1（2026-11-29 P0）：Agent 写操作期间面板呼吸光；只依赖 agent-action，1.2s 无新动作熄灭。
+  const [agentOperating, setAgentOperating] = useState(false);
+  const agentOperatingTimerRef = useRef(null);
   const [imgBox, setImgBox] = useState(null); // 帧画面相对 .browser-view 的像素位置，用于叠加定位
   const agentSeqRef = useRef(0);
   const agentHideTimerRef = useRef(null);
+
+  // B2（2026-11-29 P0）：缩放按标签记忆（仅客户端画面，不改服务端页面 zoom）。
+  const [zoomByTab, setZoomByTab] = useState({});
+  const activeTabId = useMemo(() => String((tabs || []).find((tab) => tab.active)?.id || "__single__"), [tabs]);
+  const zoomKey = activeTabId;
+  const zoom = Math.min(2, Math.max(0.5, Number(zoomByTab[zoomKey]) || 1));
+  const setZoom = useCallback((next) => {
+    setZoomByTab((value) => {
+      const clamped = Math.min(2, Math.max(0.5, Math.round(Number(next) * 100) / 100));
+      if (clamped === 1) {
+        const copy = { ...value };
+        delete copy[zoomKey];
+        return copy;
+      }
+      return { ...value, [zoomKey]: clamped };
+    });
+  }, [zoomKey]);
 
   const addressEditingRef = useRef(false);
   const inputQueueRef = useRef(Promise.resolve());
@@ -225,12 +245,29 @@ export default function BrowserPanel({ clientId, threadId, visible = true, fulls
             if (Number.isFinite(data.nx) && Number.isFinite(data.ny)) setAgentPoint({ nx: data.nx, ny: data.ny });
             setAgentAction({ ...data, seq: ++agentSeqRef.current });
             setAgentVisible(true);
+            setAgentOperating(true);
             if (agentHideTimerRef.current) clearTimeout(agentHideTimerRef.current);
             agentHideTimerRef.current = setTimeout(() => setAgentVisible(false), 6000);
+            // B1：1.2s 无新动作 → 熄灭呼吸光；用户空闲时把焦点还给输入框（不抢正在输入/选中文本）。
+            if (agentOperatingTimerRef.current) clearTimeout(agentOperatingTimerRef.current);
+            agentOperatingTimerRef.current = setTimeout(() => {
+              setAgentOperating(false);
+              try {
+                const active = document.activeElement;
+                const tag = String(active?.tagName || "").toLowerCase();
+                const inInput = ["input", "textarea", "select"].includes(tag) || active?.isContentEditable === true;
+                const hasSelection = String(window.getSelection?.()?.toString?.() || "").trim().length > 0;
+                const floating = document.querySelector(".pending-modal-mask, .fb-confirm-mask, .composer-panel, .mention-menu");
+                if (!inInput && !hasSelection && !floating) {
+                  window.dispatchEvent(new CustomEvent("oaw:focus-composer", { detail: { source: "browser" } }));
+                }
+              } catch {}
+            }, 1200);
           } else if (payload.type === "closed") {
             setFrame(null);
             setFrameSize({ width: 0, height: 0 });
             setTabs([]);
+            setAgentOperating(false);
             setState((previous) => ({ ...previous, active: false, hasFrame: false, actions: [], actionTotal: 0, actionSites: [] }));
           }
         } catch {}
@@ -261,6 +298,7 @@ export default function BrowserPanel({ clientId, threadId, visible = true, fulls
       try { source?.close(); } catch {}
       if (retryTimer) clearTimeout(retryTimer);
       if (agentHideTimerRef.current) clearTimeout(agentHideTimerRef.current);
+      if (agentOperatingTimerRef.current) clearTimeout(agentOperatingTimerRef.current);
       cancelWaiting?.();
       sourceRef.current = null;
       slot?.release();
@@ -444,6 +482,11 @@ export default function BrowserPanel({ clientId, threadId, visible = true, fulls
     // 用 hasFrame 布尔值：只在「第一帧出现/画面消失」时重新绑定一次。
   }, [state.active, hasFrame, normalizedPoint, sendPointer]);
 
+  // 浏览器关闭 / 状态切到未启动时熄灭呼吸光（不依赖 browser_step_end）。
+  useEffect(() => {
+    if (!state.active) setAgentOperating(false);
+  }, [state.active]);
+
   // 滚轮接管：把面板滚轮转发为页面滚动（节流合并，避免刷屏）
   const wheelRef = useRef({ deltaX: 0, deltaY: 0, timer: null, point: null });
   useEffect(() => {
@@ -459,6 +502,12 @@ export default function BrowserPanel({ clientId, threadId, visible = true, fulls
       queueBrowserInput({ action: "wheel", nx: point.nx, ny: point.ny, deltaX, deltaY }).catch(() => {});
     };
     const onWheel = (event) => {
+      // B2：Ctrl/Cmd + 滚轮 / 触控板捏合 = 面板缩放，不转发给页面。
+      if (event.ctrlKey || event.metaKey) {
+        event.preventDefault();
+        setZoom(zoom + (event.deltaY < 0 ? 0.1 : -0.1));
+        return;
+      }
       event.preventDefault();
       const point = normalizedPoint(event);
       if (!point) return;
@@ -473,7 +522,7 @@ export default function BrowserPanel({ clientId, threadId, visible = true, fulls
       img.removeEventListener("wheel", onWheel);
       if (wheelRef.current.timer) window.clearTimeout(wheelRef.current.timer);
     };
-  }, [state.active, hasFrame, queueBrowserInput, normalizedPoint]);
+  }, [state.active, hasFrame, queueBrowserInput, normalizedPoint, setZoom, zoom]);
 
   // 测量帧画面在面板中的实际位置，供 Agent 虚拟鼠标叠加定位（标题栏显隐、面板缩放时自动更新）
   useLayoutEffect(() => {
@@ -538,6 +587,18 @@ export default function BrowserPanel({ clientId, threadId, visible = true, fulls
       sendQuiet({ action: "key", key });
     }
   }, [state.active, sendQuiet]);
+
+  useEffect(() => {
+    if (!state.active) return undefined;
+    const onKey = (event) => {
+      if ((event.ctrlKey || event.metaKey) && (event.key === "0" || event.code === "Digit0")) {
+        event.preventDefault();
+        setZoom(1);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [state.active, setZoom]);
 
   const handleClose = useCallback(async () => {
     setBusy(true);
@@ -659,7 +720,7 @@ export default function BrowserPanel({ clientId, threadId, visible = true, fulls
   }
 
   return (
-    <div className="browser-panel">
+    <div className={`browser-panel ${agentOperating && !userOwns ? "agent-active" : ""}`}>
       <div className="browser-tabs" role="tablist">
         {tabs.map((tab) => (
           <div
@@ -671,6 +732,7 @@ export default function BrowserPanel({ clientId, threadId, visible = true, fulls
             title={tab.url || tab.title}
           >
             <span className="browser-tab-title">{tab.title || "新标签页"}</span>
+            {tab.openerId && <span className="browser-tab-newbadge" title="由页面弹窗/新窗口打开">新</span>}
             <button
               type="button"
               className="browser-tab-close"
@@ -704,6 +766,9 @@ export default function BrowserPanel({ clientId, threadId, visible = true, fulls
         <span className={`browser-status ${state.loading ? "loading" : state.active ? "active" : ""}`} title={state.error || "浏览器连接状态"}>
           <i /> {statusText}
         </span>
+        {agentOperating && !userOwns && (
+          <span className="browser-agent-pill" title="Agent 正在操作浏览器"><i />Agent 操作中 · 点击 / 输入 / 读取</span>
+        )}
         <span className={`browser-connection ${connected ? "online" : "offline"}`}><i />{connected ? "同步中" : "重连中"}</span>
         <span className={`browser-takeover ${userOwns ? "is-user" : "is-agent"}`} title={userOwns ? `${ownership.reason || "你正在操作"}；Agent 写操作已暂停，交还或等待 ${secondsRemainingLocal}s 后自动恢复` : "Agent 可继续使用此浏览器"}>
           <i />{userOwns ? `你在操作${secondsRemainingLocal ? ` · ${secondsRemainingLocal}s` : ""}` : "Agent 可用"}
@@ -771,7 +836,8 @@ export default function BrowserPanel({ clientId, threadId, visible = true, fulls
         </details>
       )}
       {state.title && <div className="browser-title" title={state.title}>{state.title}</div>}
-      <div ref={viewRef} className="browser-view" title="滚轮滚动 · 单击接管 · 按住拖动可操作滑块">
+      <div ref={viewRef} className="browser-view" title="滚轮滚动 · Ctrl/Cmd+滚轮缩放 · 单击接管 · 按住拖动可操作滑块">
+        {zoom !== 1 && <span className="browser-zoom-badge" title="Ctrl/Cmd+0 重置缩放">{Math.round(zoom * 100)}%</span>}
         <textarea
           ref={keyboardRef}
           className="browser-keyboard-capture"
@@ -797,7 +863,10 @@ export default function BrowserPanel({ clientId, threadId, visible = true, fulls
             src={frameSrc || undefined}
             alt="浏览器画面"
             draggable={false}
-            style={frameSize.width && frameSize.height ? { aspectRatio: `${frameSize.width} / ${frameSize.height}` } : undefined}
+            style={{
+              ...(frameSize.width && frameSize.height ? { aspectRatio: `${frameSize.width} / ${frameSize.height}` } : {}),
+              ...(zoom !== 1 ? { transform: `scale(${zoom})`, transformOrigin: "center center" } : {}),
+            }}
           />
         ) : (
           <div className="browser-placeholder"><span>{state.loading ? "正在加载网页…" : "正在获取画面…"}</span><button className="btn-sm" onClick={() => send({ action: "reload" })} disabled={busy}>重新连接</button></div>
