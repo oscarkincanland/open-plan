@@ -63,12 +63,15 @@ async function 接口场景(name, fn) {
   }
 }
 
-/** 把样式表拆成「选择器 → 规则体」，用于核对动画闸门。 */
+/** 把样式表拆成「选择器 → 规则体」，用于核对动画闸门。
+ *  解析前剥离注释：注释里的措辞（如 "warning 圆点"）不是选择器的一部分，
+ *  卷进来会让「失败/错误态不得挂无限动画」误伤 running 等合法等待态（2026-11-18）。 */
 function 样式规则(样式) {
   const blocks = [];
   const re = /([^{}]+)\{([^{}]*)\}/g;
   let m;
-  while ((m = re.exec(样式))) {
+  const 去注释 = 样式.replace(/\/\*[\s\S]*?\*\//g, "");
+  while ((m = re.exec(去注释))) {
     blocks.push({ 选择器: m[1].trim().replace(/\s+/g, " "), 规则: m[2] });
   }
   return blocks;
@@ -123,10 +126,10 @@ function 查询无限动画(匹配) {
   assert.match(源码.审批策略, /export function listPendingApprovals/, "应能列出待审批记录");
   assert.match(源码.ChatPanel, /data-approval-id=\{block\.id \|\| ""\}/, "审批卡应带稳定锚点 id");
   assert.match(源码.ChatPanel, /querySelector\("\.approval-block:not\(\.resolved\)"\)/, "定位只找未决审批");
-  assert.match(源码.ChatPanel, /onLocateApproval: locateApproval/, "执行流应能定位到同一条审批（随执行流配置传入）");
-  assert.match(源码.ChatPanel, /className="efs-approval"/, "执行流应展示审批等待态");
+  assert.match(源码.ChatPanel, /onLocateApproval=\{locateApproval\}/, "审批交互卡应能定位到同一条审批");
+  assert.match(源码.ChatPanel, /className="chat-pending-bar"/, "输入栏应展示审批等待态");
 
-  const 审批动画 = 查询无限动画(/approval-block|efs-approval/);
+  const 审批动画 = 查询无限动画(/approval-block/);
   assert.equal(审批动画.length, 0, "审批等待不得靠循环闪动表达");
 });
 

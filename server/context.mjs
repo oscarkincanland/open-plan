@@ -12,7 +12,10 @@ import { RUNTIME_FLAGS } from "./运行开关.mjs";
 const execFileAsync = promisify(execFile);
 const MAX_READ_CHARS = 50000;
 // CAD agent 读取（开关 cadAgent，默认关）：开启后 DXF/DWG 可被 @引用/context_read 读取（CAD 方案 AC3）
-const SUPPORTED = new Set(["docx", "xlsx", "pptx", "pdf", "csv", "json", "md", "markdown", "txt", "html", "htm", ...(RUNTIME_FLAGS.cadAgent ? ["dxf", "dwg"] : [])]);
+// 调用期求值（2026-11-19-002 阶段1）：cadAgent 热更后新的 @引用/context_read 即时生效。
+export function supportedDocumentExts() {
+  return new Set(["docx", "xlsx", "pptx", "pdf", "csv", "json", "md", "markdown", "txt", "html", "htm", ...(RUNTIME_FLAGS.cadAgent ? ["dxf", "dwg"] : [])]);
+}
 const MAX_DOCUMENT_CACHE_ENTRIES = 32;
 const MAX_DOCUMENT_CACHE_CHARS = 2_000_000;
 const documentReadCache = new Map();
@@ -59,13 +62,17 @@ function makeRef(kind, target, extra = {}) {
   let cleanTarget = String(target || "").trim();
   const cell = kind === "file" ? cleanTarget.match(/^(.*?)#([^!]+)!([A-Z]+\d+(?::[A-Z]+\d+)?)$/i) : null;
   const locator = kind === "file" ? cleanTarget.match(/^(.*?)#(page|p|slide|paragraph)=(\d+)(?:-(\d+))?$/i) : null;
+  const element = kind === "canvas" ? cleanTarget.match(/^(.*?)#element=([A-Za-z0-9_-]{1,64})$/) : null;
   const range = cell
     ? { ...(extra.range || {}), sheet: cell[2], cell: cell[3] }
     : locator
       ? { ...(extra.range || {}), [locator[2].toLowerCase() === "p" ? "page" : locator[2].toLowerCase()]: Number(locator[3]), ...(locator[4] ? { end: Number(locator[4]) } : {}) }
-      : extra.range;
+      : element
+        ? { ...(extra.range || {}), element: element[2] }
+        : extra.range;
   if (cell) cleanTarget = cell[1];
   if (locator) cleanTarget = locator[1];
+  if (element) cleanTarget = element[1];
   const ref = { kind, target: cleanTarget, ...extra };
   if (range) ref.range = range;
   ref.id = idFor(ref);
@@ -94,11 +101,15 @@ export function parseReferences(text = "") {
   for (const m of source.matchAll(/#插件\[([^\]]+)\]/g)) add(makeRef("plugin", m[1], { source: m[0] }));
   for (const m of source.matchAll(/#文件\[([^\]]+)\]/g)) add(makeRef("file", m[1], { source: m[0] }));
   for (const m of source.matchAll(/&会话\[([^\]]+)\]/g)) add(makeRef("session", m[1], { source: m[0] }));
+  // 创作画布：`@画布[designs/<slug>/project/<boardPath>#element=<id>]`。
+  for (const m of source.matchAll(/@画布\[([^\]]+)\]/g)) add(makeRef("canvas", m[1], { source: m[0] }));
+  // 图表工作台（2026-11-19-001，ADR 0041）：`@图表[charts/<slug>/project/<chartId>.json]`。
+  for (const m of source.matchAll(/@图表\[([^\]]+)\]/g)) add(makeRef("chart", m[1], { source: m[0] }));
   // @引用裸写法扩展名识别：CAD 开启时把 dxf/dwg 也当文件引用（与 SUPPORTED 同步门控）
   const ext = new RegExp(`\\.(docx|xlsx|pptx|pdf|csv|json|md|markdown|txt|html|htm${RUNTIME_FLAGS.cadAgent ? "|dxf|dwg" : ""})$`, "i");
   for (const m of source.matchAll(/(^|[\s(])@([^\s@，。！？\]}]+)/g)) {
     const target = m[2].replace(/[),;。！？]+$/, "");
-    if (/^(?:文件|知识库|模板|模板目录)\[/.test(target)) continue;
+    if (/^(?:文件|知识库|知识库目录|模板|模板目录|技能|插件|会话|画布|图表)\[/.test(target)) continue;
     if (target.includes("/") || target.includes("\\") || ext.test(target)) add(makeRef("file", target, { source: `@${target}` }));
   }
   return out;
@@ -198,6 +209,81 @@ function resolveFile(ref, workspace = getWorkspace()) {
   return resolvePath(ref.target, workspace);
 }
 
+/** 画布引用：designs/<slug>/project/(canvas.json | boards/*.board.json)[#element=id]。 */
+function resolveCanvasReference(ref, workspace = getWorkspace()) {
+  const target = String(ref.target || "").replace(/\\/g, "/");
+  const parts = target.split("/").filter(Boolean);
+  if (parts[0] !== "designs" || parts.length < 4 || parts[2] !== "project") {
+    return { ...ref, status: "missing", metadata: null, message: "画布引用必须指向 designs/<slug>/project/ 下的 canvas.json 或 board 文件" };
+  }
+  const slug = parts[1];
+  const boardPath = parts.slice(3).join("/");
+  const file = resolvePath(target, workspace);
+  if (!file || !fs.existsSync(file)) {
+    return { ...ref, status: "missing", metadata: null, message: `画板不存在：${target}` };
+  }
+  const canvasFile = resolvePath(`designs/${slug}/project/canvas.json`, workspace);
+  let index = null;
+  try { index = JSON.parse(fs.readFileSync(canvasFile, "utf8")); } catch { index = null; }
+  if (!index || typeof index !== "object") {
+    return { ...ref, status: "missing", metadata: null, message: `画布索引不存在或无法解析：${slug}` };
+  }
+  const entry = boardPath === "canvas.json" ? null : index.boards?.[boardPath] || null;
+  const name = String(entry?.title || (boardPath === "canvas.json" ? index.title : path.basename(boardPath)) || slug);
+  return {
+    ...ref,
+    status: "resolved",
+    metadata: {
+      path: file,
+      relativePath: target,
+      name,
+      mime: "application/json",
+      canvas: true,
+      canvasSlug: slug,
+      canvasTitle: String(index.title || slug),
+      boardPath,
+      pageId: String(entry?.page || ""),
+      elementId: ref.range?.element ? String(ref.range.element) : "",
+    },
+  };
+}
+
+/** 图表引用（2026-11-19-001，ADR 0041）：charts/<slug>/project/(chart-<id>.json | datasets/<id>.json)。 */
+function resolveChartReference(ref, workspace = getWorkspace()) {
+  const target = String(ref.target || "").replace(/\\/g, "/");
+  const parts = target.split("/").filter(Boolean);
+  if (parts[0] !== "charts" || parts.length < 4 || parts[2] !== "project") {
+    return { ...ref, status: "missing", metadata: null, message: "图表引用必须指向 charts/<slug>/project/ 下的 chart-*.json 或 datasets/*.json 文件" };
+  }
+  const slug = parts[1];
+  const relParts = parts.slice(3).join("/");
+  const file = resolvePath(target, workspace);
+  if (!file || !fs.existsSync(file)) {
+    return { ...ref, status: "missing", metadata: null, message: `图表文件不存在：${target}` };
+  }
+  let payload = null;
+  try { payload = JSON.parse(fs.readFileSync(file, "utf8")); } catch { payload = null; }
+  if (!payload || typeof payload !== "object") {
+    return { ...ref, status: "missing", metadata: null, message: `图表文件无法解析：${target}` };
+  }
+  const isDataset = /^datasets\//i.test(relParts);
+  return {
+    ...ref,
+    status: "resolved",
+    metadata: {
+      path: file,
+      relativePath: target,
+      name: String(payload.title || path.basename(relParts)),
+      mime: "application/json",
+      chart: true,
+      chartSlug: slug,
+      chartId: isDataset ? "" : String(payload.id || ""),
+      datasetId: isDataset ? String(payload.id || "") : String(payload.data?.datasetId || ""),
+      internalPath: relParts,
+    },
+  };
+}
+
 export function resolveReference(input, workspace = getWorkspace()) {
   const ref = typeof input === "string" ? makeRef("file", input) : { ...input };
   ref.id ||= idFor(ref);
@@ -210,6 +296,8 @@ export function resolveReference(input, workspace = getWorkspace()) {
       ? { ...ref, status: "resolved", metadata: { path: session.file, name: path.basename(session.file), mime: "text/plain", sessionId: ref.target } }
       : { ...ref, status: "missing", metadata: null, message: "未找到该历史会话" };
   }
+  if (ref.kind === "canvas") return resolveCanvasReference(ref, workspace);
+  if (ref.kind === "chart") return resolveChartReference(ref, workspace);
   const file = resolveFile(ref, workspace);
   if (!file) return { ...ref, status: "missing", metadata: null, message: "文件不存在或不在已登记目录内" };
   const stat = fs.statSync(file);
@@ -221,13 +309,13 @@ export function resolveReference(input, workspace = getWorkspace()) {
         if (entry.name.startsWith(".")) continue;
         const p = path.join(dir, entry.name);
         if (entry.isDirectory()) walk(p, depth + 1);
-        else if (SUPPORTED.has(path.extname(entry.name).slice(1).toLowerCase())) files.push(metadata(p, ref.rootId || null, workspace));
+        else if (supportedDocumentExts().has(path.extname(entry.name).slice(1).toLowerCase())) files.push(metadata(p, ref.rootId || null, workspace));
       }
     };
     walk(file);
     return { ...ref, status: "resolved", metadata: { ...metadata(file, ref.rootId || null, workspace), isDirectory: true, files } };
   }
-  return { ...ref, status: SUPPORTED.has(path.extname(file).slice(1).toLowerCase()) ? "resolved" : "unsupported", metadata: metadata(file, ref.rootId || null, workspace) };
+  return { ...ref, status: supportedDocumentExts().has(path.extname(file).slice(1).toLowerCase()) ? "resolved" : "unsupported", metadata: metadata(file, ref.rootId || null, workspace) };
 }
 
 export function resolveReferences(references = [], text = "", workspace = getWorkspace()) {
@@ -349,8 +437,87 @@ export async function readReference(input, query = "", range = null, workspace =
     const text = q ? session.text.split(/\r?\n/).filter((line) => line.toLowerCase().includes(q)).join("\n") : session.text;
     return { ...resolved, status: "resolved", text: text.slice(0, MAX_READ_CHARS), truncated: text.length > MAX_READ_CHARS };
   }
-  if (resolved.kind === "knowledge") {
-    const kb = await import("./kb.mjs");
+  if (resolved.kind === "canvas") {
+    const cvs = await import("./创作画布.mjs");
+    const meta = resolved.metadata || {};
+    let text = "";
+    if (meta.boardPath === "canvas.json") {
+      const read = cvs.readCanvas(workspace, meta.canvasSlug);
+      const lines = read.boards.map((board) => `- ${board.path}（${board.title || board.path} · ${board.w}×${board.h}${board.page ? ` · 页 ${board.page}` : ""}${board.kind === "html" ? " · 兼容板只读" : ""}）`);
+      text = `【画布引用】${read.canvas.title || meta.canvasSlug}（slug=${meta.canvasSlug}，${read.canvas.kind || "board"}，rev ${read.canvas.rev}）\n板（${read.boards.length}）：\n${lines.join("\n") || "（空）"}\n\n修改约束：新增/修改画板请用 canvas_write，并显式传 slug=${meta.canvasSlug}；不要把整张画布当成单个板覆盖。`;
+    } else {
+      const read = cvs.readBoard(workspace, meta.canvasSlug, meta.boardPath);
+      if (read.board?.kind === "html") {
+        text = `【画布引用】${meta.canvasTitle} / ${meta.name}（兼容板只读，slug=${meta.canvasSlug}，board=${meta.boardPath}）\n该板是 .dc.html 兼容板，产品内不编辑内部对象、不写回原文件。`;
+      } else if (read.board?.kind === "svg") {
+        text = `【画布引用】${meta.canvasTitle} / ${meta.name}（SVG 矢量板只读，slug=${meta.canvasSlug}，board=${meta.boardPath}）`;
+      } else {
+        const board = read.board || {};
+        const elements = Array.isArray(board.elements) ? board.elements : [];
+        const wanted = String(meta.elementId || "");
+        const selected = wanted ? elements.filter((element) => String(element.id) === wanted) : [];
+        const summary = elements.slice(0, 60).map((element) => {
+          const label = element.type === "text" ? String(element.text || "").slice(0, 40) : element.type;
+          return `- ${element.id}（${element.type}${label ? ` · ${label}` : ""}）`;
+        });
+        text = `【画布引用】${meta.canvasTitle} / ${meta.name}（slug=${meta.canvasSlug}，board=${meta.boardPath}，页=${meta.pageId || "未指定"}，板 rev ${read.rev}）\n`
+          + `板尺寸：${board.w || "?"}×${board.h || "?"}；元素 ${elements.length} 个。\n`
+          + (wanted
+            ? `选中元素 ${wanted}：\n${JSON.stringify(selected[0] || null, null, 2)}\n${selected.length ? "" : "（该元素已不存在；请先 canvas_read 确认当前元素 id）\n"}`
+            : `元素摘要：\n${summary.join("\n") || "（空板）"}\n`)
+          + `\n修改约束：只改引用范围（${wanted ? `元素 ${wanted}` : `画板 ${meta.boardPath}`}）；使用 canvas_write patch_board 时传 slug=${meta.canvasSlug}、board=${meta.boardPath}，并保留未涉及的元素。`;
+      }
+    }
+    return {
+      ...resolved,
+      status: "resolved",
+      metadata: { ...meta, parser: "canvas", readAt: new Date().toISOString() },
+      text: text.slice(0, 4000),
+      truncated: text.length > 4000,
+    };
+  }
+  if (resolved.kind === "chart") {
+    const charts = await import("./图表工作台.mjs");
+    const meta = resolved.metadata || {};
+    let text = "";
+    try {
+      if (meta.datasetId && !meta.chartId) {
+        const read = charts.readDataset(workspace, meta.chartSlug, meta.datasetId);
+        const d = read.dataset || {};
+        const preview = (d.rows || []).slice(0, 20).map((row) => row.join(" | ")).join("\n");
+        text = `【数据表引用】${d.title || meta.datasetId}（slug=${meta.chartSlug}，datasetId=${meta.datasetId}，${(d.fields || []).length} 列 × ${(d.rows || []).length} 行${(d.rows || []).length > 20 ? "，仅预览前 20 行" : ""}）\n`
+          + `字段：${(d.fields || []).map((f) => `${f.name}:${f.type}`).join(", ")}\n${preview || "（空表）"}`
+          + `\n\n修改约束：修改数据请用 data_write（全量写，slug=${meta.chartSlug}，id=${meta.datasetId}），行数/行宽/类型必须与 fields 一致；删除用 data_delete（需审批）。`;
+      } else {
+        const read = charts.readChart(workspace, meta.chartSlug, meta.chartId);
+        const chart = read.chart || {};
+        let dataDescription = "";
+        if (chart.data?.kind === "dataset") {
+          try {
+            const ds = charts.readDataset(workspace, meta.chartSlug, chart.data.datasetId).dataset || {};
+            dataDescription = `绑定数据表 ${chart.data.datasetId}「${ds.title}」（${(ds.fields || []).length} 列 × ${(ds.rows || []).length} 行）`;
+          } catch {
+            dataDescription = `绑定数据表 ${chart.data.datasetId}（已删除，渲染将标记 missing）`;
+          }
+        } else {
+          dataDescription = `内联数据（${JSON.stringify(chart.data?.inline ?? null).length} 字节）`;
+        }
+        text = `【图表引用】${chart.title || meta.chartId}（slug=${meta.chartSlug}，${meta.chartId}）\n`
+          + `option：\n${JSON.stringify(chart.option ?? {}, null, 2).slice(0, 3000)}\n数据：${dataDescription}${chart.note ? `\n备注：${chart.note}` : ""}`
+          + `\n\n修改约束：改 option/标题用 chart_write（slug=${meta.chartSlug}，id=${meta.chartId}）；只改数据用 chart_set_data；改数据表内容用 data_write。绑定数据表的图表 series 不得直连 data、不得自带 option.dataset。`;
+      }
+    } catch (e) {
+      return { ...resolved, status: "missing", message: `图表引用读取失败：${e?.message || e}` };
+    }
+    return {
+      ...resolved,
+      status: "resolved",
+      metadata: { ...meta, parser: "chart", readAt: new Date().toISOString() },
+      text: text.slice(0, 4000),
+      truncated: text.length > 4000,
+    };
+  }
+  if (resolved.kind === "knowledge") {    const kb = await import("./kb.mjs");
     await kb.scan();
     const [relPath, rootName] = String(resolved.target).split("@").map((s) => s.trim());
     const rootIdx = rootName ? kb.status().roots.findIndex((r) => r.name === rootName) : null;

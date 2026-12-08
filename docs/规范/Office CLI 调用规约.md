@@ -1,6 +1,6 @@
 # Office CLI 调用规约
 
-> 状态：生效　版本：1.0　基线：v0.13.3（develop @ f9f40866）　更新：2026-11-05
+> 状态：生效　版本：1.1　基线：v0.13.26（develop @ 7a74623e）　更新：2026-11-23
 > 关联：[AGENTS.md](../../AGENTS.md) §5 / [REQUIREMENTS.md](../../REQUIREMENTS.md) R1 / [DESIGN.md](../../DESIGN.md) / [017 计划](../plans/2026-11-05-017-对话终稿任务中断与OfficeCLI调用规约收敛计划.md) / `server/office规范/OfficeCLI调用规约.mjs`
 > 唯一判定源：`officeCliPolicy({ mode, route, command, args, pipelineProduced, clarificationPending, manualAllowed })`。本规范与实现冲突时，以该函数与测试为准并同步修正本文件。
 
@@ -28,9 +28,19 @@
 | `edit` | 既有 Office 文件 + 修改/编辑/替换/删除/批注等意图 | 首选；读写都允许；不澄清；不强制流水线；预检阻塞 |
 | `template` | 显式 `@模板[...]`，或没有既有文件且命中模板关键词 + 生成意图 | 只读允许；写命令必须 `pipelineProduced=true`；澄清前置；预检惰性 |
 | `generate` | 有生成意图 + Office 意图，无既有文件/无模板 | 同 `template` |
-| `read` | 其余 | 只读允许；写命令拒绝 `OFFICE_READONLY_ONLY` |
+| `read` | 其余 | 只读允许；写命令拒绝 `OFFICE_READONLY_ONLY`（可申请一次性写入授权，见下） |
 
 短句“继续/继续修改”在当前文件是 Office、上一轮是 `edit/template/generate` 时沿用上一轮路由；不得重新按文件名匹配模板。
+
+**写作跟进继承（2026-11-29，ADR 0048）**：「生成第 X 章 / 把图插进去 / 再试一次」这类跟进不重述"文档"，
+判定时若上一轮是写作路由且（命中跟进措辞 **或** 命中文档结构词 + 写作动作）则继承上一轮路由；
+"今天天气"这类无关闲聊不继承，"生成一张风景图片"仍按 read。
+
+**一次性写入授权（2026-11-29，ADR 0048）**：`read`（含未知）路由下，`agent` 模式要执行**改内容**命令
+（`create/add/set/batch/import/remove/move/swap/delete/raw-set/add-part/merge/refresh`）时，
+先弹一次审批（"本轮 Office 写入权限"）；允许后本次 Run 内放行，Run 结束即失效。
+审批模式为 `auto` 也必须真的问一次；用户显式「总是允许」规则直通；显式 `deny` 不可绕过；
+Chat 仍不可用，Review 维持原语义；`close` 只释放 resident，只读路由直接放行。
 
 ## 4. 命令分级
 
@@ -46,7 +56,7 @@
 
 | 路由 | 预检 |
 |---|---|
-| `edit` | 阻塞式 `checkOfficecli()`；不可用直接拒绝 admission |
+| `edit` | 阻塞式 `checkOfficecli()`；`available=false` 拒绝 admission；`environment=false`（临时目录不可写）放行但标注“批注/回读/验收不可用”，不误伤 `set/add` 写入 |
 | `template/generate` | 后台惰性预检，不阻塞生成主链 |
 | `read` | 无 |
 
@@ -62,5 +72,15 @@
 ## 7. 测试
 
 - `npm run test:office-cli-policy`
+- `npm run test:office-cli-env`
 - `npm run test:office-exec-gate`
 - `npm run test:office-route`
+
+## 8. 运行环境与临时目录（2026-11-23）
+
+1. **唯一执行入口**：所有 OfficeCLI 子进程必须走 `officecliRuntime()`（`server/平台/外部二进制.mjs`），禁止裸 `spawn(OFFICECLI)`。`workspace.mjs` 的 `OFFICECLI` 仅为诊断/兼容导出。
+2. **staging**：随包 exe 若位于项目目录内，运行时复制到 `localDataDir()/runtime/officecli/officecli-<sha12>.exe`（工作区外、带 hash 校验）；staging 失败依次回退全局安装、随包 exe。
+3. **专用临时目录**：子进程 `TEMP/TMP/TMPDIR` 指向 `officecliRuntime().tempDir`；不得依赖系统 `%TEMP%`。回退/预览副本同样走 `officecliTempDir()`，不得只改 exe 不改目录。
+4. **功能探测**：`checkOfficecli()` 不只跑 `--version`；`environment=true/false/null` 表示临时目录可用/不可写/未知。`environment=false` 时批注、回读、`validate` 不可用，但不应据此拒绝 `set/add` 写入。
+5. **错误分流**：`Access to the path` 先抽取路径——工作区内 → 真实权限/占用；工作区外 Temp/`officecli-temp` → `OFFICE_TEMP_DENIED`（环境，503）；其它工作区外路径 → `OFFICE_EXTERNAL_PATH_DENIED`（403）。禁止把 Temp 拒绝统一归为 `WORKSPACE_PERMISSION_DENIED`。
+6. **验收口径**：流水线 Evaluator 遇到 `environment=true` 时把 `validate` 标为 `qa_skipped_environment`，不触发内容 revise；`view issues` 的真实问题仍参与判定。

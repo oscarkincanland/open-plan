@@ -2,7 +2,8 @@
  * OfficeCLI 内置安装器（scripts/install-officecli.mjs）
  *
  * 从 iOfficeAI/OfficeCLI（开源，单二进制，免 Office 安装）下载当前平台二进制
- * 到项目 bin/officecli，校验 SHA256，处理 macOS quarantine/签名。
+ * 到项目 bin/（Windows 为 officecli.exe，其他平台为 officecli），校验 SHA256，
+ * 处理 macOS quarantine/签名。
  *
  * 用法：node scripts/install-officecli.mjs
  * 支持环境变量：OFFICECLI_VERSION（固定版本，默认 latest）
@@ -10,13 +11,19 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import crypto from "node:crypto";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PROJECT_DIR = path.resolve(__dirname, "..");
 const BIN_DIR = path.join(PROJECT_DIR, "bin");
-const BIN_PATH = path.join(BIN_DIR, "officecli");
+
+/** 平台对应的随包二进制文件名（Windows 运行时只认 officecli.exe）。 */
+export function binNameFor(platform = process.platform) {
+  return platform === "win32" ? "officecli.exe" : "officecli";
+}
+
+const BIN_PATH = path.join(BIN_DIR, binNameFor());
 
 const REPO = "iOfficeAI/OfficeCLI";
 const MIRROR_BASE = "https://d.officecli.ai";
@@ -66,7 +73,6 @@ function sha256(buf) {
 async function main() {
   console.log("OfficeCLI 安装器（内置到项目 bin/）");
   const asset = assetName();
-  const win = asset.endsWith(".exe");
   console.log(`平台资产: ${asset}`);
 
   const version = process.env.OFFICECLI_VERSION || (await resolveVersion());
@@ -97,8 +103,18 @@ async function main() {
   }
 
   fs.mkdirSync(BIN_DIR, { recursive: true });
-  fs.writeFileSync(BIN_PATH, buf);
-  fs.chmodSync(BIN_PATH, 0o755);
+  // 先写临时文件并复核，避免下载/写入中断留下半个可执行文件。
+  const tmpPath = `${BIN_PATH}.new`;
+  try {
+    fs.writeFileSync(tmpPath, buf);
+    if (sha256(fs.readFileSync(tmpPath)) !== sha256(buf)) throw new Error("写入校验失败：临时文件哈希与下载内容不一致");
+    fs.chmodSync(tmpPath, 0o755);
+    try { fs.rmSync(BIN_PATH, { force: true }); } catch {}
+    fs.renameSync(tmpPath, BIN_PATH);
+  } catch (error) {
+    try { fs.rmSync(tmpPath, { force: true }); } catch {}
+    throw error;
+  }
 
   // macOS：清除 quarantine + 校验签名（Apple Silicon 要求签名，CI 已签名则保留）
   if (os.platform() === "darwin") {
@@ -126,7 +142,9 @@ async function main() {
   console.log("运行验证: officecli --help");
 }
 
-main().catch((e) => {
-  console.error("安装失败:", e.message);
-  process.exit(1);
-});
+if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
+  main().catch((e) => {
+    console.error("安装失败:", e.message);
+    process.exit(1);
+  });
+}

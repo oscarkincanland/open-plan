@@ -59,8 +59,11 @@ test("恢复失败时输入与发送禁用", () => {
 });
 
 test("agentReady=false 时不连接对话流", () => {
-  assert.match(chat, /if \(!agentReady\) return undefined;/);
-  assert.match(chat, /\[clientId, threadId, workspace, agentReady\]/);
+  // 2026-11-06：守卫由「只有 agentReady 才连」演进为「恢复中但本地已确认活跃 Run 时也要连」
+  // （streamAttachAllowed = agentReady || busy），避免切回运行中会话时冻结不刷新。
+  assert.match(chat, /const streamAttachAllowed = Boolean\(agentReady \|\| busy\);/);
+  assert.match(chat, /if \(!streamAttachAllowed\) return undefined;/);
+  assert.match(chat, /\[clientId, threadId, workspace, streamAttachAllowed\]/);
 });
 
 test("重试恢复成功/失败联动 agentReady", () => {
@@ -72,6 +75,25 @@ test("重试恢复成功/失败联动 agentReady", () => {
 test("run_finished 使后台会话历史缓存失效", () => {
   assert.match(app, /finishedSessionId/);
   assert.match(app, /sessionHistoryCacheRef\.current\.delete\(finishedSessionId\)/);
+});
+
+// 2026-11-20 串页修复（方案 docs/plans/2026-11-19-012 §8）：以下为结构断言（规范 §3 豁免路径），
+// 只防实现被回改，不验证打标运行时取值；行为级守护见 scripts/会话切换串页回归测试.mjs（test:session-leak）。
+console.log("\n▶ 会话切换串页防线（结构断言）");
+
+test("4 个流式气泡创建点均携带 threadId 归属标记", () => {
+  // ensureAssistant（事件驱动恢复，泄漏源）
+  assert.match(chat, /status: "streaming", images: \[\], createdAt: Date\.now\(\), threadId: threadId \|\| undefined/);
+  // 提问卡恢复气泡
+  assert.match(chat, /runId: question\.runId \|\| null,\s*threadId, \/\/ 归属标记/);
+  // 模型重试气泡
+  assert.match(chat, /id: retryAid, role: "assistant", blocks: \[\],\s*status: "streaming", images: \[\], createdAt: Date\.now\(\),\s*threadId, \/\/ 归属标记/);
+  // 发送消息气泡
+  assert.match(chat, /model: model \|\| "",\s*status: "streaming", images: \[\],\s*createdAt: Date\.now\(\),\s*threadId, \/\/ 归属标记/);
+});
+
+test("历史水合合并只保留属于当前会话的 streaming 气泡", () => {
+  assert.match(chat, /item\?\.status === "streaming"\s*&&\s*String\(item\?\.threadId \|\| ""\) === String\(threadId \|\| ""\)/);
 });
 
 console.log(failed ? "\n✗ 会话切换稳定性测试存在失败" : "\n✓ 会话切换稳定性测试全部通过");

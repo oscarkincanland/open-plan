@@ -138,6 +138,32 @@ test("App 接线：归档不清空当前会话，并把回调传给侧栏/对话
   assert.match(app, /onSessionsChanged=\{refreshSessions\}/);
 });
 
+test("归档后从目录/计数隐藏：activeSessions + 本地标记 + 项目计数", () => {
+  assert.match(app, /const activeSessions = useMemo\(/, "缺少 activeSessions");
+  assert.match(app, /sessions\.filter\(\(session\) => !session\.archived\)/, "activeSessions 未过滤归档");
+  assert.match(app, /sessions=\{activeSessions\}/, "侧栏仍收原始 sessions");
+  assert.match(app, /setSessions\(\(previous\) => previous\.map\(\(session\) => \(session\.id === id/, "单条归档未本地标记");
+  assert.match(app, /result\.archivedIds/, "批量归档未使用 archivedIds");
+  assert.match(app, /result\.restoredIds/, "批量恢复未使用 restoredIds");
+  assert.match(app, /refreshProjects/, "归档后未刷新项目计数");
+  assert.match(sidebar, /会话 \{projectSessions\(project\)\.length\}/, "项目卡会话数未改为本地未归档计数");
+  assert.doesNotMatch(sidebar, /project\.sessionCount \?\? projectSessions\(project\)\.length/, "项目卡仍优先服务端总数");
+  assert.match(server, /archived: Boolean\(header\.archived\)/, "项目计数未读取 archived");
+  assert.match(server, /filter\(\(item\) => item\.id && !item\.archived\)/, "项目计数未排除归档");
+});
+
+test("归档项目不出现在左侧项目列表；目录缺失禁用新建会话", () => {
+  assert.match(app, /const activeProjects = useMemo\(/, "缺少 activeProjects");
+  assert.match(app, /projects\.filter\(\(project\) => project\.status !== "已归档"\)/, "activeProjects 未过滤已归档项目");
+  const sidebarStart = app.indexOf("<SessionSidebar");
+  assert.ok(sidebarStart > 0, "未找到 SessionSidebar");
+  const sidebarBlock = app.slice(sidebarStart, app.indexOf("onAtMention={handleAtMention}", sidebarStart));
+  assert.match(sidebarBlock, /projects=\{activeProjects\}/, "侧栏项目列表未使用 activeProjects");
+  assert.doesNotMatch(sidebarBlock, /projects=\{projects\}/, "侧栏项目列表仍传全部项目");
+  assert.match(sidebar, /disabled=\{projectActionBusy === project\.id \|\| project\.rootMissing\}/, "目录缺失项目仍可点新建会话");
+  assert.match(sidebar, /项目目录不存在，无法新建会话/, "目录缺失项目缺少新建会话原因");
+});
+
 test("对话栏历史抽屉也接到归档回调", () => {
   assert.match(chat, /onArchiveSession, onBatchArchiveSession/);
   assert.match(chat, /onArchive=\{onArchiveSession/);
@@ -149,6 +175,24 @@ test("项目卡「最近会话」行也有 ⋮（重命名/归档/删除）", ()
   assert.match(sidebar, /project-session-more/);
   assert.match(sidebar, /setHistoryEditSessionId\(session\.id\)/);
   assert.match(styles, /\.project-session-more \{/);
+});
+
+test("项目卡：待沉淀/会话数默认不占位，hover 才显示；另有「+」新建会话", () => {
+  // 2026-11-25：数字默认 display:none（不占位，项目名能拿满宽度），hover/菜单/聚焦才 inline-flex
+  const metaRule = styles.match(/\.sidebar-project-meta \{[^}]*\}/);
+  assert.ok(metaRule, "缺少 .sidebar-project-meta 基础规则");
+  assert.match(metaRule[0], /display: none/, "待沉淀/会话数默认必须不占位");
+  assert.match(styles, /\.sidebar-project-card:hover \.sidebar-project-meta,[\s\S]{0,200}?display: inline-flex/, "hover 时应恢复显示");
+  // 「+」按钮复用 onCreateTask（在项目内新建会话），不新增第二套入口
+  const toolsAt = sidebar.indexOf('<span className="sidebar-project-tools"');
+  assert.ok(toolsAt > 0, "缺少项目卡工具区");
+  const tools = sidebar.slice(toolsAt, toolsAt + 900);
+  assert.match(tools, /label="新建会话"/, "⋯ 旁应有新建会话按钮");
+  assert.match(tools, /onClick=\{\(\) => onCreateTask\?\.\(project\)\}/, "新建会话应复用 onCreateTask");
+  // 头部「查看全部」与底部「还有 N 个会话」的重复入口已合并为「显示更多」
+  assert.doesNotMatch(sidebar, /查看全部/, "查看全部入口应已删除");
+  assert.doesNotMatch(sidebar, /还有 \{[\s\S]{0,40}个会话/, "「还有 N 个会话」应已改为「显示更多」");
+  assert.match(sidebar, />显示更多</, "底部应是「显示更多」");
 });
 
 test("⋮ 菜单与归档历史有样式", () => {

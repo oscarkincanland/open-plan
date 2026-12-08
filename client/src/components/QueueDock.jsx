@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import Icon from "./Icon.jsx";
 import 提示气泡 from "./提示气泡.jsx";
 
@@ -32,30 +32,30 @@ export default function QueueDock({
   onPromote,
   onClear,
 }) {
-  const [collapsed, setCollapsed] = useState(items.length > 1);
+  // 2026-12-07-008：默认始终折叠为一行计数，1 条时也不自动展开；
+  // 用户点开或进入编辑才展开，清空后回到默认折叠。
+  const [collapsed, setCollapsed] = useState(true);
   const [editingId, setEditingId] = useState(null);
   const [draft, setDraft] = useState("");
-  const prevCountRef = useRef(items.length);
 
   useEffect(() => {
-    const previous = prevCountRef.current;
-    prevCountRef.current = items.length;
     if (items.length === 0) {
       setEditingId(null);
-      setCollapsed(false);
-      return;
+      setCollapsed(true);
     }
-    // 从 1 条增长到多条时默认折叠，符合 AVA 的“计数头默认收起”；
-    // 用户手动展开后不再强行收起。
-    if (items.length > 1 && previous <= 1) setCollapsed(true);
   }, [items.length]);
 
   useEffect(() => {
     if (editingId && !items.some((item) => item.id === editingId)) setEditingId(null);
   }, [items, editingId]);
 
-  const expanded = !collapsed || items.length <= 1 || Boolean(editingId);
+  const expanded = !collapsed || Boolean(editingId);
   const countLabel = useMemo(() => `${items.length} 条排队消息`, [items.length]);
+  const peekLabel = useMemo(() => {
+    if (!items.length) return "";
+    const raw = previewText(items[0]);
+    return raw.length > 60 ? `${raw.slice(0, 60)}…` : raw;
+  }, [items]);
 
   if (!items.length) return null;
 
@@ -91,7 +91,10 @@ export default function QueueDock({
         >
           <Icon name={expanded ? "chevronDown" : "chevronRight"} size={12} />
           <Icon name="list" size={12} />
-          <span>{countLabel}</span>
+          <span className="chat-queue-count">{countLabel}</span>
+          {!expanded && peekLabel && (
+            <span className="chat-queue-peek" title={previewText(items[0])}>· {peekLabel}</span>
+          )}
           {items.some((item) => item.status === "failed") && <em>有失败项</em>}
         </button>
         <div className="chat-queue-head-actions">

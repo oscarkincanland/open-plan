@@ -36,10 +36,29 @@ test("能力契约 v3：每个能力都声明 provider", () => {
   }
 });
 test("能力 ID 全部来自方案枚举或既有模式能力", () => {
-  const allowed = new Set(["chat", "office", "agent", "review", "document", "knowledge", "officecli", "office_generate", "template", "reviewEvidence", "subagent", "team", "map", "skills", "skill_drafts", "editorial_pipeline"]);
+  const allowed = new Set(["chat", "office", "agent", "review", "document", "knowledge", "officecli", "office_generate", "template", "reviewEvidence", "subagent", "team", "map", "canvas", "chartWorkbench", "skills", "skill_drafts", "editorial_pipeline"]);
   for (const mode of TASK_MODES) {
     const plan = planTaskCapabilities({ text: "生成一份 Word 报告", task: { mode }, references: [] });
     for (const capability of plan.capabilities) assert.ok(allowed.has(capability.id), `未知能力 ${capability.id}`);
+  }
+});
+test("chartWorkbench 只在 agent 声明且白名单含 12 个图表工具（ADR 0041）", () => {
+  // 默认开（ADR 0043）：agent 能力声明 chartWorkbench；chat/review/office 不声明。
+  const agent = planTaskCapabilities({ text: "画一张 OD 柱状图", task: { mode: "agent" }, references: [] });
+  const chartCap = agent.capabilities.find((c) => c.id === "chartWorkbench");
+  if (chartCap) {
+    assert.equal(chartCap.provider, "native");
+    const tools = toolPolicyForMode("agent").tools;
+    for (const name of ["chart_read", "chart_write", "chart_set_data", "chart_export", "chart_delete", "board_read", "board_write", "board_export", "board_delete", "data_read", "data_write", "data_delete"]) {
+      assert.ok(tools.includes(name), `agent 白名单缺 ${name}`);
+    }
+  }
+  for (const mode of ["chat", "office", "review"]) {
+    const plan = planTaskCapabilities({ text: "画一张 OD 柱状图", task: { mode }, references: [] });
+    assert.equal(plan.capabilities.some((c) => c.id === "chartWorkbench"), false, `${mode} 不应声明 chartWorkbench`);
+    for (const name of ["chart_write", "data_write", "board_write"]) {
+      assert.equal(toolPolicyForMode(mode).tools.includes(name), false, `${mode} 白名单不应含 ${name}`);
+    }
   }
 });
 test("editorial_pipeline 只在写作路由声明（Chat/Review 不声明）", () => {
@@ -121,9 +140,9 @@ test("editorial_pipeline 仅出现在 agent 模式白名单，且工具真的存
 });
 
 console.log("\n▶ 地图/知识/技能路由回归");
-test("地图只读与读写按模式区分", () => {
+test("地图只在 Work（Chat 不再启用地图能力）", () => {
   const chat = planTaskCapabilities({ text: "画一张 OD 热力图", task: { mode: "chat" } });
-  assert.equal(chat.routing.map, "read_only");
+  assert.equal(chat.routing.map, "not_needed");
   const agent = planTaskCapabilities({ text: "画一张 OD 热力图并保存图层", task: { mode: "agent" } });
   assert.equal(agent.routing.map, "read_write");
 });

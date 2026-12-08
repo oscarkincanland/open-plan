@@ -26,6 +26,9 @@ export async function api(path, opts = {}) {
     // 保留服务端结构化错误信息（如 SESSION_BUSY 的占用详情），供界面区分处理
     if (data.code) error.code = data.code;
     if (data.detail) error.detail = data.detail;
+    // 2026-11-23-001：保留 HTTP 状态码。审批/提问需要区分 404（已超时/已结算 → 收起卡片）
+    // 与网络失败（保留卡片可重试），原先只能靠调用方各自 fetch 才拿得到状态码。
+    error.status = res.status;
     throw error;
   }
   return data;
@@ -64,7 +67,14 @@ export async function apiControl(path, opts = {}, { timeoutMs = CONTROL_TIMEOUT_
     if (!isTimeoutError(error)) throw error;
     const reclaimed = closeOptionalStreams(`控制面请求超时：${path}`);
     if (!reclaimed) {
-      throw new Error(`本地服务 ${Math.round(timeoutMs / 1000)} 秒未响应（${path}）。服务可能正在处理其他任务，请稍后重试。`);
+      // 没有可放弃的流 = 占住连接的是"必需流"（每个窗口的对话流/全局事件流）。
+      // 浏览器同源只有 6 个连接槽，3 个以上窗口就可能全部占满；给出可执行的处置建议，
+      // 而不是让用户对着"未响应"干等（2026-11-10 实测：6 条同源 SSE 即可让本接口全部超时）。
+      throw new Error(
+        `本地服务 ${Math.round(timeoutMs / 1000)} 秒未响应（${path}）。`
+        + "常见原因是同时打开了多个窗口/标签页，每个窗口都占用实时连接（浏览器同源只有 6 个连接槽）。"
+        + "关闭不用的窗口后点重试即可；若只有一个窗口，请刷新本页。",
+      );
     }
     try {
       return await api(path, withTimeout(opts, timeoutMs));
@@ -193,12 +203,21 @@ export const setAgentModelForThread = (client, thread, model) =>
   api("/api/agent/model", { method: "POST", body: JSON.stringify({ client, thread, model }) });
 export const probeAgentModel = (model, timeoutMs = 15000) =>
   api("/api/agent/model/probe", { method: "POST", body: JSON.stringify({ model, timeoutMs }) });
+// 2026-12-01 设置页线框图：连接诊断（DNS → 代理 → Base URL → 首个模型）。
+export const diagnoseAgentModel = (provider, modelId = "", network = null, timeoutMs = 8000) =>
+  api("/api/agent/model-diagnostics", { method: "POST", body: JSON.stringify({ provider, modelId, network, timeoutMs }) });
 export const compactAgentContext = (client, thread, instructions = "") =>
   api("/api/agent/compact", { method: "POST", body: JSON.stringify({ client, thread, instructions }) });
 export const getApprovalMode = () => api("/api/agent/approval-mode");
 export const setApprovalMode = (mode) => api("/api/agent/approval-mode", { method: "PATCH", body: JSON.stringify({ mode }) });
 export const getPermissionRules = () => api("/api/agent/permissions");
 export const removePermissionRule = (rule) => api("/api/agent/permissions/rule", { method: "DELETE", body: JSON.stringify(rule) });
+// 2026-11-23-001：审批结算 / 提问回答的通道（原来散落在 ChatPanel / PendingActionBar /
+// ApprovalBlock 三处直接 fetch，架构边界棘轮计数因此上涨）。统一走 api.js，组件不再自己拼 URL。
+export const resolveAgentApproval = (id, decision) =>
+  api("/api/agent/approval", { method: "POST", body: JSON.stringify({ id, decision }) });
+export const answerAgentQuestion = (client, thread, payload = {}) =>
+  api("/api/agent/answer", { method: "POST", body: JSON.stringify({ client, thread, ...payload }) });
 // 会话切换/新会话属于控制面：连接被占满时要能自愈，超时给足 20 秒（Runtime 可能冷启动）。
 export const createAgentThread = (client, thread, cwd, options = {}) =>
   apiControl("/api/agent/new", { method: "POST", body: JSON.stringify({ client, thread, cwd, ...options }) }, { timeoutMs: 20000 });
@@ -244,6 +263,9 @@ export const pickWorkspace = () =>
 export const cancelWorkspacePick = () =>
   api("/api/workspace/pick/cancel", { method: "POST", body: JSON.stringify({}) });
 export const workspacePickState = () => api("/api/workspace/pick/state");
+// 在已存在的父目录下新建一层文件夹作为新工作区（服务端只建一层、不递归、不删除）。
+export const createWorkspaceFolder = (path) =>
+  api("/api/workspace/create", { method: "POST", body: JSON.stringify({ path }) });
 
 // 本机原生能力（macOS Finder / Windows 资源管理器）
 export const pickNativeFiles = (options = {}) =>
@@ -265,6 +287,12 @@ export const resolveContext = (references, text) => api("/api/context/resolve", 
 export const readContext = (reference, query, range) => api("/api/context/read", { method: "POST", body: JSON.stringify({ reference, query, range }) });
 
 export const listSkills = () => api("/api/skills");
+// 2026-11-24 计划 2026-11-24-003：技能依赖设备优先（只读探测 + 设置）。
+export const skillDeps = (name, workspace = "") =>
+  api(`/api/skills/${encodeURIComponent(name)}/deps${workspace ? `?workspace=${encodeURIComponent(workspace)}` : ""}`);
+export const skillDepsSettings = () => api("/api/skills/deps/settings");
+export const skillDepsSettingsSave = (settings) =>
+  api("/api/skills/deps/settings", { method: "PATCH", body: JSON.stringify(settings || {}) });
 // 2026-11-03 技能草稿：只写工作区；安装到技能库必须由用户显式确认。
 export const listSkillDrafts = (workspace = "") => api(`/api/skills/drafts${workspace ? `?workspace=${encodeURIComponent(workspace)}` : ""}`);
 export const installSkillDraft = (name, workspace = "", overwrite = false) =>
@@ -321,6 +349,9 @@ export const pinSession = (id, pinned = true) =>
 // 地图会话绑定：项目名 + 视口（初始页小地图 / 重启后切回恢复）
 export const updateSessionMapContext = (id, mapProject, mapView) =>
   api(`/api/sessions/${encodeURIComponent(id)}/map-context`, { method: "POST", body: JSON.stringify({ mapProject, mapView }) });
+// 创作画布会话绑定：只存 slug，画布内容在工作区 designs/<slug>/。
+export const updateSessionCanvasContext = (id, creativeCanvas) =>
+  api(`/api/sessions/${encodeURIComponent(id)}/canvas-context`, { method: "POST", body: JSON.stringify({ creativeCanvas }) });
 export const freezeSession = (id, frozen = true, reason = "") =>
   api(`/api/sessions/${encodeURIComponent(id)}/freeze`, { method: "POST", body: JSON.stringify({ frozen, reason }) });
 export const forkSession = (id, label, options = {}) =>
@@ -395,6 +426,29 @@ export const listMemoryProposals = (workspace = "", status = "", projectId = "")
   if (projectId) params.set("projectId", projectId);
   return api(`/api/memory/proposals?${params.toString()}`);
 };
+// 2026-11-23：记忆文件/健康度/复核/撤回/迁移都显式带 workspace，避免面板两半读不同工作区。
+export const listMemoryFiles = (workspace = "") => {
+  const params = new URLSearchParams();
+  if (workspace) params.set("workspace", workspace);
+  return api(`/api/memory?${params.toString()}`);
+};
+export const readMemoryFile = (rel, workspace = "") => {
+  const params = new URLSearchParams();
+  if (workspace) params.set("workspace", workspace);
+  return api(`/api/memory/${encodeURIComponent(rel)}?${params.toString()}`);
+};
+export const saveMemoryFile = (rel, content, workspace = "", extra = {}) => api(`/api/memory/${encodeURIComponent(rel)}`, {
+  method: "POST",
+  body: JSON.stringify({ content, workspace, ...extra }),
+});
+export const getMemoryHealth = (workspace = "") => {
+  const params = new URLSearchParams();
+  if (workspace) params.set("workspace", workspace);
+  return api(`/api/memory/health?${params.toString()}`);
+};
+export const verifyMemoryEntry = (payload = {}) => api("/api/memory/entries/verify", { method: "POST", body: JSON.stringify(payload || {}) });
+export const revokeMemoryEntry = (payload = {}) => api("/api/memory/entries/revoke", { method: "POST", body: JSON.stringify(payload || {}) });
+export const migrateMemoryLayout = (workspace = "") => api("/api/memory/migrate-layout", { method: "POST", body: JSON.stringify({ workspace }) });
 export const listPendingQuestions = (client, thread) => api(`/api/agent/pending?client=${encodeURIComponent(client)}&thread=${encodeURIComponent(thread)}`);
 
 export function getClientId() {
@@ -470,6 +524,128 @@ export const mapUpdateLayerMeta = (name, layerId, patch) =>
   api(`/api/map/project/${encodeURIComponent(name)}/layer/${encodeURIComponent(layerId)}`, { method: "PATCH", body: JSON.stringify(patch || {}) });
 export const mapLayerExport = (name, layerId) =>
   api(`/api/map/project/${encodeURIComponent(name)}/layer/${encodeURIComponent(layerId)}/export`);
+// 地图草稿层（2026-11-07）：Agent 生成、等待用户确认固化的点/线/面图层。
+export const mapDrafts = (name) => api(`/api/map/project/${encodeURIComponent(name)}/drafts`);
+export const mapDraft = (name, id) => api(`/api/map/project/${encodeURIComponent(name)}/drafts/${encodeURIComponent(id)}`);
+export const mapDraftConfirm = (name, id, payload = {}) =>
+  api(`/api/map/project/${encodeURIComponent(name)}/drafts/${encodeURIComponent(id)}/confirm`, {
+    method: "POST",
+    body: JSON.stringify({ confirmed: true, ...payload }),
+  });
+export const mapDraftDiscard = (name, id) =>
+  api(`/api/map/project/${encodeURIComponent(name)}/drafts/${encodeURIComponent(id)}`, { method: "DELETE" });
+export const mapDraftUpdate = (name, id, patch = {}) =>
+  api(`/api/map/project/${encodeURIComponent(name)}/drafts/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify(patch) });
+
+// ---- 创作画布（2026-11-09 计划 2026-11-09-003；服务端开关 OAW_CREATIVE_CANVAS）----
+const canvasWorkspaceQuery = (workspace = "") => (workspace ? `?workspace=${encodeURIComponent(workspace)}` : "");
+export const listCanvases = (workspace = "") => api(`/api/canvas/list${canvasWorkspaceQuery(workspace)}`);
+export const getCanvas = (workspace, slug) =>
+  api(`/api/canvas/${encodeURIComponent(slug)}${canvasWorkspaceQuery(workspace)}`);
+export const getCanvasBoard = (workspace, slug, boardPath) => {
+  const query = new URLSearchParams({ path: String(boardPath || "") });
+  if (workspace) query.set("workspace", workspace);
+  return api(`/api/canvas/${encodeURIComponent(slug)}/board?${query.toString()}`);
+};
+export const saveCanvasBoard = (workspace, slug, boardPath, board, expectedRev) =>
+  api(`/api/canvas/${encodeURIComponent(slug)}/board`, {
+    method: "PUT",
+    body: JSON.stringify({ path: boardPath, board, expectedRev, workspace }),
+  });
+export const createCanvasBoard = (workspace, slug, payload = {}) =>
+  api(`/api/canvas/${encodeURIComponent(slug)}/board`, { method: "POST", body: JSON.stringify({ ...payload, workspace }) });
+export const duplicateCanvasBoard = (workspace, slug, payload = {}) =>
+  api(`/api/canvas/${encodeURIComponent(slug)}/board/duplicate`, { method: "POST", body: JSON.stringify({ ...payload, workspace }) });
+export const deleteCanvasBoard = (workspace, slug, boardPath, { confirmed = false } = {}) =>
+  api(`/api/canvas/${encodeURIComponent(slug)}/board`, { method: "DELETE", body: JSON.stringify({ path: boardPath, confirmed, workspace }) });
+export const updateCanvasPages = (workspace, slug, payload = {}) =>
+  api(`/api/canvas/${encodeURIComponent(slug)}/pages`, { method: "PATCH", body: JSON.stringify({ ...payload, workspace }) });
+export const patchCanvas = (workspace, slug, patch = {}) =>
+  api(`/api/canvas/${encodeURIComponent(slug)}`, { method: "PATCH", body: JSON.stringify({ patch, workspace }) });
+export const createCanvas = (workspace, payload = {}) =>
+  api("/api/canvas", { method: "POST", body: JSON.stringify({ ...payload, workspace }) });
+export const deleteCanvas = (workspace, slug, { confirmed = false } = {}) =>
+  api(`/api/canvas/${encodeURIComponent(slug)}`, { method: "DELETE", body: JSON.stringify({ confirmed, workspace }) });
+export const importCanvas = (workspace, payload = {}) =>
+  api("/api/canvas/import", { method: "POST", body: JSON.stringify({ ...payload, workspace }) });
+// 画布模板（2026-11-10）：内置 + 用户模板（designs/.templates/<slug>/）。
+export const listCanvasTemplates = (workspace = "") => api(`/api/canvas/templates${canvasWorkspaceQuery(workspace)}`);
+export const importCanvasTemplate = (workspace, payload = {}) =>
+  api("/api/canvas/templates/import", { method: "POST", body: JSON.stringify({ ...payload, workspace }) });
+export const deleteCanvasTemplate = (workspace, slug, { confirmed = false } = {}) =>
+  api(`/api/canvas/templates/${encodeURIComponent(slug)}`, { method: "DELETE", body: JSON.stringify({ confirmed, workspace }) });
+export const saveCanvasAsTemplate = (workspace, slug, payload = {}) =>
+  api(`/api/canvas/${encodeURIComponent(slug)}/save-as-template`, { method: "POST", body: JSON.stringify({ ...payload, workspace }) });
+export const exportCanvas = (workspace, slug, payload = {}) =>
+  api(`/api/canvas/${encodeURIComponent(slug)}/export`, { method: "POST", body: JSON.stringify({ ...payload, workspace }) });
+export const getCanvasExport = (workspace, jobId) =>
+  api(`/api/canvas/exports/${encodeURIComponent(jobId)}${canvasWorkspaceQuery(workspace)}`);
+export const listCanvasHistory = (workspace, slug, boardPath = "", scope = "board") => {
+  const query = new URLSearchParams({ scope });
+  if (boardPath) query.set("board", String(boardPath));
+  if (workspace) query.set("workspace", workspace);
+  return api(`/api/canvas/${encodeURIComponent(slug)}/history?${query.toString()}`);
+};
+export const restoreCanvasHistory = (workspace, slug, payload = {}) =>
+  api(`/api/canvas/${encodeURIComponent(slug)}/history/restore`, {
+    method: "POST",
+    body: JSON.stringify({ ...payload, workspace }),
+  });
+export const listCanvasVersions = (workspace, slug, { limit = 100 } = {}) => {
+  const query = new URLSearchParams({ scope: "canvas", limit: String(limit) });
+  if (workspace) query.set("workspace", workspace);
+  return api(`/api/canvas/${encodeURIComponent(slug)}/history?${query.toString()}`);
+};
+export const getCanvasVersion = (workspace, slug, n) =>
+  api(`/api/canvas/${encodeURIComponent(slug)}/history/${encodeURIComponent(n)}${canvasWorkspaceQuery(workspace)}`);
+export const diffCanvasVersions = (workspace, slug, from, to = "") => {
+  const query = new URLSearchParams({ from: String(from) });
+  if (to !== "" && to != null) query.set("to", String(to));
+  if (workspace) query.set("workspace", workspace);
+  return api(`/api/canvas/${encodeURIComponent(slug)}/history/diff?${query.toString()}`);
+};
+export const restoreCanvasVersion = (workspace, slug, version, paths = null) =>
+  api(`/api/canvas/${encodeURIComponent(slug)}/history/restore`, {
+    method: "POST",
+    body: JSON.stringify({ version, paths, workspace }),
+  });
+export const listCanvasOperations = (workspace, slug, limit = 200) => {
+  const query = new URLSearchParams({ limit: String(limit) });
+  if (workspace) query.set("workspace", workspace);
+  return api(`/api/canvas/${encodeURIComponent(slug)}/operations?${query.toString()}`);
+};
+
+// ---- 图表工作台（2026-11-19-001，ADR 0041；服务端开关 OAW_CHART_WORKBENCH）----
+const chartWorkspaceQuery = (workspace = "") => (workspace ? `?workspace=${encodeURIComponent(workspace)}` : "");
+export const listChartWorkbenches = (workspace = "") => api(`/api/charts/workbenches${chartWorkspaceQuery(workspace)}`);
+export const createChartWorkbench = (workspace, payload = {}) =>
+  api("/api/charts/workbenches", { method: "POST", body: JSON.stringify({ ...payload, workspace }) });
+export const getChartWorkbenchSummary = (workspace, slug) =>
+  api(`/api/charts/${encodeURIComponent(slug)}/summary${chartWorkspaceQuery(workspace)}`);
+export const getChart = (workspace, slug, chartId) =>
+  api(`/api/charts/${encodeURIComponent(slug)}/chart/${encodeURIComponent(chartId)}${chartWorkspaceQuery(workspace)}`);
+export const saveChart = (workspace, slug, payload = {}) =>
+  api(`/api/charts/${encodeURIComponent(slug)}/chart`, { method: "POST", body: JSON.stringify({ ...payload, workspace }) });
+export const patchChart = (workspace, slug, chartId, patch = {}) =>
+  api(`/api/charts/${encodeURIComponent(slug)}/chart/${encodeURIComponent(chartId)}`, { method: "PUT", body: JSON.stringify({ ...patch, workspace }) });
+export const deleteChart = (workspace, slug, chartId, { confirmed = false } = {}) =>
+  api(`/api/charts/${encodeURIComponent(slug)}/chart/${encodeURIComponent(chartId)}`, { method: "DELETE", body: JSON.stringify({ confirmed, workspace }) });
+export const exportChartSvg = (workspace, slug, chartId, payload = {}) =>
+  api(`/api/charts/${encodeURIComponent(slug)}/chart/${encodeURIComponent(chartId)}/export`, { method: "POST", body: JSON.stringify({ ...payload, workspace }) });
+export const getDataset = (workspace, slug, datasetId) =>
+  api(`/api/charts/${encodeURIComponent(slug)}/dataset/${encodeURIComponent(datasetId)}${chartWorkspaceQuery(workspace)}`);
+export const saveDataset = (workspace, slug, payload = {}) =>
+  api(`/api/charts/${encodeURIComponent(slug)}/dataset`, { method: "POST", body: JSON.stringify({ ...payload, workspace }) });
+export const deleteDataset = (workspace, slug, datasetId, { confirmed = false } = {}) =>
+  api(`/api/charts/${encodeURIComponent(slug)}/dataset/${encodeURIComponent(datasetId)}`, { method: "DELETE", body: JSON.stringify({ confirmed, workspace }) });
+export const getChartBoard = (workspace, slug, boardId) =>
+  api(`/api/charts/${encodeURIComponent(slug)}/board/${encodeURIComponent(boardId)}${chartWorkspaceQuery(workspace)}`);
+export const saveChartBoard = (workspace, slug, payload = {}) =>
+  api(`/api/charts/${encodeURIComponent(slug)}/board`, { method: "POST", body: JSON.stringify({ ...payload, workspace }) });
+export const deleteChartBoard = (workspace, slug, boardId, { confirmed = false } = {}) =>
+  api(`/api/charts/${encodeURIComponent(slug)}/board/${encodeURIComponent(boardId)}`, { method: "DELETE", body: JSON.stringify({ confirmed, workspace }) });
+export const exportBoardHtml = (workspace, slug, boardId, payload = {}) =>
+  api(`/api/charts/${encodeURIComponent(slug)}/board/${encodeURIComponent(boardId)}/export`, { method: "POST", body: JSON.stringify({ ...payload, workspace }) });
 export const mapLayerReplace = (name, layerId, geojson, format = "geojson") =>
   api(`/api/map/project/${encodeURIComponent(name)}/layer/${encodeURIComponent(layerId)}/replace`, { method: "POST", body: JSON.stringify({ geojson, format }) });
 export const mapBaseline = (name) => api(`/api/map/project/${encodeURIComponent(name)}/baseline`);
@@ -496,6 +672,17 @@ export const mapRebuild = (name, layerIds) =>
 export const mapSettings = () => api("/api/map/settings");
 export const mapSettingsSave = (basemaps) =>
   api("/api/map/settings", { method: "POST", body: JSON.stringify({ basemaps }) });
+// 运行开关设置页（2026-11-19-002 阶段3）：GET 快照+来源+白名单；POST 切换（client=发起页标识，供跨标签页事件投递）。
+export const runtimeFlagsGet = () => api("/api/runtime-flags");
+export const runtimeFlagsSave = (flags, client) =>
+  api("/api/runtime-flags", { method: "POST", body: JSON.stringify({ flags, client }) });
+// UI 自操作（2026-11-29 P0，ADR 0049）：目标标签轮询 pending，执行后回传结果。
+export const getUiPending = ({ client, tab, thread = "" } = {}) => {
+  const query = new URLSearchParams({ client: String(client || ""), tab: String(tab || ""), thread: String(thread || "") });
+  return api(`/api/agent/ui-actions/pending?${query.toString()}`);
+};
+export const postUiActionResult = (payload = {}) =>
+  api("/api/agent/ui-actions/result", { method: "POST", body: JSON.stringify(payload) });
 export const mapDeleteLayer = (name, layerId) =>
   api("/api/map/layer/delete", { method: "POST", body: JSON.stringify({ name, layerId }) });
 export const mapGetLayer = (name, layerId) =>
@@ -578,4 +765,14 @@ export function fileToBase64(file) {
     reader.onerror = reject;
     reader.readAsDataURL(file);
   });
+}
+
+// 本地语音识别（2026-12-08）：桌面/本机浏览器优先走 Windows System.Speech，
+// 组件不直接 fetch，保持 api.js 单一出口。
+export async function voiceRecognitionStatus() {
+  return api("/api/voice/status");
+}
+
+export async function voiceTranscribe(timeoutSeconds = 8) {
+  return api(`/api/voice/transcribe?timeoutSeconds=${encodeURIComponent(String(timeoutSeconds))}`, { method: "POST" });
 }

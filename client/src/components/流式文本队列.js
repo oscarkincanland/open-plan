@@ -2,15 +2,48 @@
  * 计算一次展示帧应揭示的字符数。
  * 常规流式保持可感知的逐字节奏；当供应商只在结束时给出整段文本时，
  * 自动追赶积压，避免动画反而拖慢任务完成。
+ *
+ * 拟人节奏（方案 docs/plans/2026-11-20-001 §3 E1，拍板点 3 开启）：
+ * 传入 state（调用方持有的可变对象）与 pending（剩余待揭示文本）时，
+ * 上一帧揭示停在句末标点 → 本帧预算先扣「停顿债」——标点后短暂停半拍再继续。
+ * 积压追赶（catchUp ≥ 常速）时自动关闭停顿，动画永不拖慢任务完成；
+ * reduced-motion 与动效闸门照旧由调用方先落定，不经过本函数。
+ * 不传 state 时行为与旧版逐字等价（既有测试与调用方不受影响）。
  */
-export function 计算展示字符数({ remaining = 0, elapsedMs = 16, reducedMotion = false } = {}) {
+export const RHYTHM_PAUSE = Object.freeze({ strong: 120, soft: 50 });
+const RHYTHM_STRONG_STOP = /[。！？!?…]/u;
+const RHYTHM_SOFT_STOP = /[，,、；;：:]/u;
+
+export function 计算展示字符数({ remaining = 0, elapsedMs = 16, reducedMotion = false, pending = "", state = null } = {}) {
   const total = Math.max(0, Number(remaining) || 0);
   if (!total) return 0;
   if (reducedMotion) return total;
   const normalPerSecond = 90;
   const catchUpPerSecond = Math.ceil(total / 0.24);
   const rate = Math.max(normalPerSecond, catchUpPerSecond);
-  return Math.min(total, Math.max(1, Math.ceil(rate * Math.max(1, elapsedMs) / 1000)));
+  const catchingUp = catchUpPerSecond > normalPerSecond;
+  let budgetMs = Math.max(1, elapsedMs);
+  if (state && !catchingUp) {
+    const debt = Math.max(0, Number(state.pauseDebtMs) || 0);
+    if (debt >= budgetMs) {
+      // 整帧都在停顿内：0 字，余债顺延到下一帧。
+      state.pauseDebtMs = debt - budgetMs;
+      return 0;
+    }
+    budgetMs -= debt;
+  }
+  const count = Math.min(total, Math.max(1, Math.ceil(rate * budgetMs / 1000)));
+  if (state) {
+    if (catchingUp) {
+      state.pauseDebtMs = 0;
+    } else {
+      const lastChar = String(pending || "").charAt(Math.min(total, count) - 1);
+      state.pauseDebtMs = RHYTHM_STRONG_STOP.test(lastChar) ? RHYTHM_PAUSE.strong
+        : RHYTHM_SOFT_STOP.test(lastChar) ? RHYTHM_PAUSE.soft
+        : 0;
+    }
+  }
+  return count;
 }
 
 /**
@@ -40,6 +73,9 @@ export function 追加文本块(blocks = [], text = "") {
     last.text = (last.text || "") + value;
     return arr;
   }
+  // 纯空白增量不新开文本块：否则时间流会多出一块看不见的 .textblock，
+  // 在工具卡与下一条之间撑出空白（2026-11-07 实测）。
+  if (!value.trim()) return arr;
   arr.push({ type: "text", text: value });
   return arr;
 }
@@ -62,6 +98,8 @@ export function 并回上一段文本块(blocks = [], text = "") {
     arr[index] = { ...block, text: (block.text || "") + value };
     return arr;
   }
+  // 没有可并回的文本块且增量只有空白：不新开空块。
+  if (!value.trim()) return arr;
   arr.push({ type: "text", text: value });
   return arr;
 }
@@ -84,6 +122,9 @@ export function 追加流式文本块(blocks = [], text = "") {
     last.text = (last.text || "") + value;
     return arr;
   }
+  // 尾部不是 text 块且增量只有空白：属于轮次之间的换行/缩进，不构成可见正文。
+  // 新开一块会渲染成空的 .textblock（有 padding 却无内容），表现为工具卡后的空白。
+  if (!value.trim()) return arr;
   // 尾部不是 text 块：向前找最近的一段 text，判断新文本是否它的同句延续。
   for (let index = arr.length - 1; index >= 0; index -= 1) {
     const block = arr[index];

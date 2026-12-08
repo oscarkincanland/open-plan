@@ -1,7 +1,10 @@
-import React, { lazy, Suspense, useState, useCallback, useEffect, useRef } from "react";
+import React, { lazy, Suspense, useMemo, useState, useCallback, useEffect, useRef } from "react";
 import SessionSidebar from "./components/SessionSidebar.jsx";
+import 对话模式切换 from "./components/对话模式切换.jsx";
 import ChatPanel, { normalizeHistoryMessages } from "./components/ChatPanel.jsx";
 import { mergeRunSummaries } from "./运行展示投影.js";
+import { referenceMarker } from "./引用标记.js";
+import { applyToolMetadata } from "./工具展示.js";
 import Resizer from "./components/Resizer.jsx";
 const SkillsManager = lazy(() => import("./components/SkillsManager.jsx"));
 const AgentMarket = lazy(() => import("./components/AgentMarket.jsx"));
@@ -9,38 +12,46 @@ const IntegrationsCenter = lazy(() => import("./components/IntegrationsCenter.js
 const KnowledgeBase = lazy(() => import("./components/KnowledgeBase.jsx"));
 const TemplateLibrary = lazy(() => import("./components/TemplateLibrary.jsx"));
 const MapPanel = lazy(() => import("./components/MapPanel.jsx"));
+// 创作画布编辑器较重（画布 + 导出对话框），按需加载；开关关闭时不进入任何 bundle 路径。
+const 创作画布 = lazy(() => import("./components/创作画布.jsx"));
+// 图表工作台（2026-11-19-001，ADR 0041）：数据表 + ECharts 图表 + 展板，按需加载。
+const 图表工作台 = lazy(() => import("./components/图表工作台.jsx"));
 const CommandPalette = lazy(() => import("./components/CommandPalette.jsx"));
 // 文档预览依赖 docx-preview / pptxviewjs / x-data-spreadsheet 等重库，按需加载
 const DocViewer = lazy(() => import("./components/DocViewer.jsx"));
 import Icon from "./components/Icon.jsx";
-import { isMotionReduced, useAppearance } from "./界面外观.js";
+import { useAppearance } from "./界面外观.js";
 import Logo from "./components/Logo.jsx";
 import TaskCenter from "./components/任务中心.jsx";
 import WorkProductPanel, { ArtifactPanel, RunChangesPanel } from "./components/工作产物面板.jsx";
+import 工作区开始页 from "./components/工作区开始页.jsx";
 import 画布标签栏 from "./components/画布标签栏.jsx";
 import 文件树抽屉 from "./components/文件树抽屉.jsx";
 import { isStaleChunkError, recoverFromStaleChunk } from "./分包恢复.js";
 import BrowserPanel from "./components/内置浏览器面板.jsx";
 import SettingsPanel from "./components/SettingsPanel.jsx";
-import MemoryTab from "./components/MemoryTab.jsx";
 import 对象栏 from "./components/对象栏.jsx";
 import 工作流启动器 from "./components/工作流启动器.jsx";
 import 子代理详情面板 from "./components/子代理详情面板.jsx";
 import TeamHeaderChip from "./components/TeamHeaderChip.jsx";
 import TeamPanel from "./components/TeamPanel.jsx";
 import MiniMapPreview from "./components/MiniMapPreview.jsx";
-import { createDocTab, createViewTab, createSubagentTab, openCanvasTab, closeCanvasTab, reorderCanvasTabs, loadCanvasState, saveCanvasState, saveCanvasWidth, docTabId } from "./画布状态.js";
+// 桌面标题栏（ADR 0044 P5）：Proma 壳 frameless 窗口的窗口控制承接，浏览器形态不渲染
+import 桌面标题栏 from "./components/桌面标题栏.jsx";
+import { createDocTab, createViewTab, createDesignTab, designTabId, createChartTab, createSubagentTab, openCanvasTab, closeCanvasTab, reorderCanvasTabs, loadCanvasState, saveCanvasState, saveCanvasWidth, docTabId, canvasToolMeta } from "./画布状态.js";
 import { sideDrawerAllowed } from "./画布抽屉.js";
 import { useTheme } from "./theme.jsx";
 import { loadUIState, saveUIState } from "./persist-ui.js";
 import { acquireStream } from "./长连接预算.js";
 import { createGlobalEventsLease } from "./跨标签页流租约.js";
-import { listFiles, listModels, refreshModels, listSessions, listProjects, listRuns, listWorkspaces, switchWorkspace, deleteSession, deleteSessions, archiveSession, archiveSessions, renameSession, getSession, getClientId, getTabId, createAgentThread, resumeAgentThread, markAgentEventsRead, forkSession, pinSession, freezeSession, cancelRun, updateSessionMapContext } from "./api.js";
+import { listFiles, listModels, refreshModels, listSessions, listProjects, listRuns, listWorkspaces, switchWorkspace, deleteSession, deleteSessions, archiveSession, archiveSessions, renameSession, getSession, getClientId, getTabId, createAgentThread, resumeAgentThread, markAgentEventsRead, forkSession, pinSession, freezeSession, cancelRun, updateSessionMapContext, updateSessionCanvasContext } from "./api.js";
 import { buildDocUrls, makeFileIdentity, mergeFileIdentity, fileIdentityKey, identityMatches } from "./文件地址.js";
 import { mergeMapContext, normalizeMapView } from "./地图/地图上下文.js";
-import FeedbackHost, { notifyError, askConfirm } from "./components/Feedback.jsx";
+import { resolveMapPreviewAction } from "./地图/预览策略.js";
+import FeedbackHost, { notifyError, notifySuccess, notifyWarn, askConfirm } from "./components/Feedback.jsx";
 import 提示气泡 from "./components/提示气泡.jsx";
-import { initRuntimeFlags, flag, flagsReady } from "./运行开关.js";
+import { initRuntimeFlags, flag, flagsReady, applyRuntimeFlagsSnapshot, subscribeRuntimeFlags } from "./运行开关.js";
+import { createUiActionBus } from "./界面操作总线.js";
 import { watchBuildChange } from "./构建版本.js";
 
 function historyReferences(text = "") {
@@ -125,33 +136,8 @@ function DeferredModule({ children, label = "模块" }) {
   );
 }
 
-function RefreshBloom() {
-  const [visible, setVisible] = useState(() => !isMotionReduced());
-  const [opened, setOpened] = useState(false);
-  const [closing, setClosing] = useState(false);
-
-  useEffect(() => {
-    if (!visible) return undefined;
-    const frame = window.requestAnimationFrame(() => setOpened(true));
-    const closeTimer = window.setTimeout(() => setClosing(true), 850);
-    const removeTimer = window.setTimeout(() => setVisible(false), 1200);
-    return () => {
-      window.cancelAnimationFrame(frame);
-      window.clearTimeout(closeTimer);
-      window.clearTimeout(removeTimer);
-    };
-  }, [visible]);
-
-  if (!visible) return null;
-  return (
-    <div className={`app-refresh-bloom ${opened ? "is-open" : ""} ${closing ? "is-closing" : ""}`} aria-hidden="true">
-      <Logo size={56} withBackground={false} markColor="currentColor" className="app-refresh-bloom-mark" />
-    </div>
-  );
-}
-
-// 全局错误边界
-class AppErrorBoundary extends React.Component {
+// 全局错误边界（main.jsx 也用它包裹 <App/>，承接 App 自身 render 抛错）
+export class AppErrorBoundary extends React.Component {
   constructor(props) {
     super(props);
     this.state = { hasError: false, error: null };
@@ -163,6 +149,8 @@ class AppErrorBoundary extends React.Component {
 
   componentDidCatch(error, errorInfo) {
     console.error("App error:", error, errorInfo);
+    // 让启动层立即让出，避免遮住 .app-error（幂等，内层/根层边界都可能调用）
+    try { window.__oawBoot?.fail(); } catch {}
     // 分包过期导致的加载失败：自动刷新一次，不再停留在错误页
     if (isStaleChunkError(error)) recoverFromStaleChunk(error?.message);
   }
@@ -292,15 +280,33 @@ function buildHistoryMessages(entries = []) {
  * @param {Array} runs listRuns 返回的 Run 列表
  * @returns {Array} 可直接交给 mergeRunSummaries 的摘要消息
  */
-function buildRunSummaryMessages(runs = []) {
-  return [...(runs || [])]
+function readableRunError(error) {
+  const raw = String(error || "").trim();
+  if (!raw) return "";
+  const message = raw.match(/"message"\s*:\s*"([^"]+)"/)?.[1] || "";
+  const status = raw.match(/\b(?:4|5)\d\d\b/)?.[0] || "";
+  if (message) return [status, message].filter(Boolean).join(" ");
+  return raw.replace(/\s+/g, " ").slice(0, 240);
+}
+
+/** 失败摘要只有泛化文案时，把 Run 的真实错误带到卡片上，避免用户只看到“任务执行失败”。 */
+function failedRunSummary(run = {}) {
+  if (run.status !== "failed") return "";
+  const current = String(run.summary || "").trim();
+  if (current && current !== "任务执行失败") return "";
+  const reason = readableRunError(run.error || run.completion?.error);
+  return reason ? `任务执行失败：${reason}` : "";
+}
+
+function buildRunSummaryMessages(runs = []) {  return [...(runs || [])]
     .filter((run) => run?.status)
     .filter((run, index, list) => list.findIndex((item) => item.id === run.id) === index)
     .sort((a, b) => String(a.startedAt || "").localeCompare(String(b.startedAt || "")))
     .map((run, index, list) => ({
       id: `run-summary-${run.id}`,
       role: "system",
-      text: run.summary || run.finalText || (run.status === "running" ? "本轮任务仍在执行中" : `本轮任务${run.status === "failed" ? "失败" : run.status === "cancelled" ? "已取消" : "完成"}，处理 ${run.artifactCount ?? run.artifacts?.length ?? 0} 个文件`),
+      text: failedRunSummary(run) || run.summary || run.finalText || (run.status === "running" ? "本轮任务仍在执行中" : `本轮任务${run.status === "failed" ? "失败" : run.status === "cancelled" ? "已取消" : "完成"}，处理 ${run.artifactCount ?? run.artifacts?.length ?? 0} 个文件`),
+      error: run.error || run.completion?.error || "",
       products: (run.artifacts || []).map((a) => a.path).filter(Boolean),
       artifacts: run.artifacts || [],
       runId: run.id,
@@ -312,8 +318,13 @@ function buildRunSummaryMessages(runs = []) {
       runIndex: index + 1,
       runCount: list.length,
       runMode: run.task?.mode || "agent",
-      // 完成语义：显式 complete_task 或服务端推断结果
-      completion: run.completion || null,
+      // 完成语义：显式 complete_task 或服务端推断结果；失败时补真实错误，卡片不再只显示泛化文案。
+      completion: (() => {
+        const failure = failedRunSummary(run);
+        return failure
+          ? { ...(run.completion || { status: "failed", source: "inferred" }), summary: failure }
+          : (run.completion || null);
+      })(),
       finalText: run.finalText || "",
       summarySource: run.summarySource || "",
       durationMs: Number(run.durationMs) || 0,
@@ -333,6 +344,51 @@ function buildRunSummaryMessages(runs = []) {
       finishedAt: run.finishedAt || null,
       createdAt: run.finishedAt || run.startedAt || null,
     }));
+}
+
+/**
+ * 孤儿尾部补卡（2026-11-06）：取消/中断后仍会有 assistant 消息继续落盘，但它们晚于
+ * 最后一次 Run 的 finishedAt，没有任何 Run 记录可归属 → `associateRunMessages` 找不到
+ * 本轮，于是**每条消息各自退回一个「思考与工具过程」折叠头**（实测：取消后 6 条消息
+ * 各成一个折叠块，界面完全变形）。这里为「最后一张运行卡之后的 assistant」合成一张
+ * 「运行记录缺失（可能被中断）」卡，让这些消息归到同一轮，只渲染一个折叠头。
+ */
+function buildOrphanRunCards(messages = [], runCards = []) {
+  const timeOf = (value) => Date.parse(value || "") || 0;
+  const lastEnd = (Array.isArray(runCards) ? runCards : [])
+    .reduce((max, card) => Math.max(max, timeOf(card?.finishedAt || card?.startedAt)), 0);
+  const orphans = (Array.isArray(messages) ? messages : [])
+    .filter((message) => message?.role === "assistant" && (!lastEnd || timeOf(message.createdAt) > lastEnd));
+  if (!orphans.length) return [];
+  const first = orphans[0];
+  const last = orphans[orphans.length - 1];
+  const runId = `run-orphan-${String(first.id || last.id || "tail")}`;
+  return [{
+    id: `run-summary-${runId}`,
+    role: "system",
+    summary: true,
+    runId,
+    runStatus: "cancelled",
+    text: "本轮运行记录缺失（可能被中断），以下是过程与结论。",
+    status: "done",
+    runMode: "agent",
+    completion: null,
+    events: [],
+    artifacts: [],
+    references: [],
+    task: null,
+    startedAt: first.createdAt || null,
+    finishedAt: last.createdAt || null,
+    createdAt: last.createdAt || null,
+    durationMs: 0,
+    stepCount: orphans.length,
+    toolCount: 0,
+    artifactCount: 0,
+    eventCount: 0,
+    runIndex: (Array.isArray(runCards) ? runCards.length : 0) + 1,
+    runCount: (Array.isArray(runCards) ? runCards.length : 0) + 1,
+    synthetic: true,
+  }];
 }
 
 function sameWorkspacePath(a, b) {
@@ -355,6 +411,13 @@ function pathBaseName(value) {
 }
 
 const GLOBAL_EVENT_NOTICES = new Set(["run_finished", "run_recovered", "run_cancel_requested", "agent_error", "ask_user"]);
+
+// 地图写类工具（2026-11-11-012）：全局流活动跟踪名单（排除只读 map_read/map_datasets/
+// map_layer_info/map_clear_analysis/map_template）。map_analyze 会改变地图观感，纳入跟踪。
+const MAP_WRITE_TOOLS = new Set([
+  "map_draft_layer", "map_fixate_layer", "map_edit", "map_import",
+  "map_save_analysis", "map_reset", "map_analyze", "map_project_create", "map_export",
+]);
 // 启动加载分区文案：失败提示与重试按钮按分区说明，避免只报一句笼统错误。
 const LOAD_SCOPE_LABELS = { files: "文件列表", sessions: "会话列表", projects: "项目列表", workspaces: "工作区列表" };
 
@@ -375,6 +438,10 @@ function isNotFoundFilesError(error) {
 const wait = (ms) => new Promise((resolve) => window.setTimeout(resolve, ms));
 
 export default function App() {
+  // 启动页：App 已挂载（首帧已提交），通知控制器进入“即将就绪”，最短展示后淡出。
+  useEffect(() => {
+    try { window.__oawBoot?.mounted(); } catch {}
+  }, []);
   const [files, setFiles] = useState([]);
   const [sessions, setSessions] = useState([]);
   const [unreadByThread, setUnreadByThread] = useState({});
@@ -383,10 +450,22 @@ export default function App() {
   const [tabs, setTabs] = useState([]); // [{ id, name, identity, kind, url?, sheets?, grids?, content? }]
   const [activeTab, setActiveTab] = useState(null); // 当前激活标签的 id（工作区 + 相对路径）
   const current = activeTab ? tabs.find((t) => (t.id || t.name) === activeTab) || null : null;
-  const [sidebarOpen, setSidebarOpen] = useState(true);
+  // 侧栏“主动收起”偏好：只有用户在宽屏下主动收起才在刷新后保留。
+  // 旧版本把窄屏自动收起也写成 sidebarOpen:false，刷新后侧栏会一直消失；
+  // 缺 marker 的旧状态按展开处理，让已经“消失”的侧栏自动回来。
+  const sidebarManualCollapsedRef = useRef(loadUIState()?.sidebarManualCollapsed === true);
+  const [sidebarOpen, setSidebarOpen] = useState(() => !sidebarManualCollapsedRef.current);
   const [activeModule, setActiveModule] = useState(null); // 0.10 统一模块入口
-  const [settingsModuleTab, setSettingsModuleTab] = useState("settings");
-  const [settingsSection, setSettingsSection] = useState("model");
+  const [settingsSection, setSettingsSection] = useState("general");
+  // 2026-11-11-002：从模型浮层打开“模型与供应商”设置；at 用于重复点击同一入口也重新触发。
+  const [modelPageIntent, setModelPageIntent] = useState(null); // { mode: "manage"|"new", at }
+  const openModelSettings = (mode = "manage") => {
+    setSettingsSection("providers");
+    setModelPageIntent({ mode: mode === "new" ? "new" : "manage", at: Date.now() });
+    setActiveModule("settings");
+  };
+  // 侧栏"+"直达新建项目：选择文件夹后把路径作为种子传给设置面板的创建表单（nonce 保证同一路径也能重复触发）
+  const [projectCreateSeed, setProjectCreateSeed] = useState(null); // { path, nonce }
   const [mapChatVisible, setMapChatVisible] = useState(true); // 地图模式保留 Agent 对话，可独立隐藏
   // B03：右栏页签（预览 / 改动 / 产物）；改动与产物默认看“本轮”，可切回“会话”
   const [changesRunId, setChangesRunId] = useState("");
@@ -409,21 +488,102 @@ export default function App() {
   const [canvasActiveId, setCanvasActiveId] = useState("");
   const [canvasCollapsed, setCanvasCollapsed] = useState(false);
   const [canvasMaximized, setCanvasMaximized] = useState(false);
+  // 2026-11-29 P0（切片 C）：按 tabId 保存预览上下文（滚动/选区/页码），用于任务信封 focusedPreview。
+  const [previewContexts, setPreviewContexts] = useState({});
   const [canvasSideOpen, setCanvasSideOpen] = useState(false);
   const [canvasBooted, setCanvasBooted] = useState(false);
   const pendingDocRestoreRef = useRef([]);
   const pendingActiveCanvasIdRef = useRef("");
   const openDocRef = useRef(null);
   const canvasTabsRef = useRef([]);
+  // 2026-11-29 P0（切片 D）：UI 自操作总线与最新界面状态快照。
+  const uiActionBusRef = useRef(null);
+  const uiStateRef = useRef({});
+  const conversationPhaseRef = useRef("");
   const canvasOpen = canvasTabs.length > 0 && !canvasCollapsed;
   const activeCanvasTab = canvasTabs.find((tab) => tab.id === canvasActiveId) || canvasTabs[canvasTabs.length - 1] || null;
+  // 预览类标签 → focusedPreview（只在模块未打开时带；path 必须是工作区相对路径）。
+  const focusedPreview = useMemo(() => {
+    if (!activeCanvasTab || activeModule || canvasCollapsed) return null;
+    if (!["doc", "browser", "design", "mapPreview", "artifacts", "links", "changes"].includes(activeCanvasTab.kind)) return null;
+    const context = previewContexts[activeCanvasTab.id] || {};
+    const rawPath = String(activeCanvasTab.docId || activeCanvasTab.payload?.path || "").replace(/\\/g, "/").replace(/^\/+/, "");
+    const path = rawPath && !/^[A-Za-z]:/.test(rawPath) && !rawPath.split("/").includes("..") ? rawPath : "";
+    const selectionText = String(context.selection?.text || "").trim().slice(0, 2000);
+    return {
+      tabId: activeCanvasTab.id,
+      kind: activeCanvasTab.kind,
+      title: String(activeCanvasTab.title || activeCanvasTab.payload?.name || activeCanvasTab.payload?.title || "").slice(0, 200),
+      ...(path ? { path } : {}),
+      ...(Number.isFinite(Number(context.page)) && Number(context.page) > 0 ? { page: Math.floor(Number(context.page)) } : {}),
+      ...(context.scroll && Number.isFinite(Number(context.scroll.top)) ? { scroll: { top: Math.max(0, Math.round(Number(context.scroll.top))), left: Math.max(0, Math.round(Number(context.scroll.left) || 0)) } } : {}),
+      ...(selectionText ? { selection: { text: selectionText } } : {}),
+      ...(context.updatedAt ? { updatedAt: context.updatedAt } : {}),
+    };
+  }, [activeCanvasTab, activeModule, canvasCollapsed, previewContexts]);
+  // 关闭标签时清理对应的预览上下文，避免下一次任务读到已关闭标签的旧选区。
+  useEffect(() => {
+    const ids = new Set(canvasTabs.map((tab) => tab.id));
+    setPreviewContexts((previous) => {
+      const keys = Object.keys(previous);
+      if (!keys.some((key) => !ids.has(key))) return previous;
+      return Object.fromEntries(Object.entries(previous).filter(([key]) => ids.has(key)));
+    });
+  }, [canvasTabs]);
   const workspaceTab = activeCanvasTab?.kind || "";
   const browserOpen = canvasTabs.some((tab) => tab.kind === "browser");
   const objectsOpen = canvasTabs.some((tab) => tab.kind === "objects");
   const workflowsOpen = canvasTabs.some((tab) => tab.kind === "workflows");
   const mapPreviewTab = canvasTabs.find((tab) => tab.kind === "mapPreview") || null;
+  // 2026-11-21-001：当前激活的创作画布 slug（类比 mapProject）。供任务信封下发，
+  // 让 agent 不必靠标题猜 slug。画布槽收起/激活的不是 design 标签时给 null。
+  const boundCanvasSlug = (() => {
+    const tab = canvasTabs.find((item) => item.id === canvasActiveId);
+    if (!tab || tab.kind !== "design") return null;
+    const slug = String(tab.payload?.slug || "").trim();
+    return slug || null;
+  })();
   // 地图文件（agent 写入/用户保存）变更时递增；只影响预览刷新，不重挂 MapViewer。
   const [mapPreviewRevision, setMapPreviewRevision] = useState(0);
+  // 创作画布实时：按 slug 保存增量刷新信息与 Agent 活动（不再用全局标量）。
+  const [canvasRefresh, setCanvasRefresh] = useState({}); // slug -> { rev, scope, boardPath, changedPaths, at }
+  // 2026-11-11-009：slug -> { active, boardPath, action, threadId }（全局流驱动，Run 终态权威收口）。
+  const [canvasActivity, setCanvasActivity] = useState({});
+  const [pendingCanvasOpen, setPendingCanvasOpen] = useState(null); // { slug, title, workspace }
+  // 图表工作台实时（2026-11-19-001，ADR 0041）：slug -> { rev, action, chartId, datasetId, boardId, at }。
+  // 与 canvasRefresh 同款管线：全局流 chart_changed 单一刷新入口，datasetId 变更由工作台扇出到绑定图表。
+  const [chartRefresh, setChartRefresh] = useState({});
+  const chartRefreshPendingRef = useRef(new Map());
+  const chartRefreshTimerRef = useRef(null);
+  // agent 新建图表 → 自动开工作台标签（chart_created 经 pending 消化，与 pendingCanvasOpen 同款）。
+  const [pendingChartOpen, setPendingChartOpen] = useState(null);
+  // 地图写类工具活动（2026-11-11-012）：project -> { active, tool, threadId }。
+  // 与 canvasActivity 同款：全局流驱动、Run 终态权威收口；供地图模式活动 pill 显示。
+  const [mapActivity, setMapActivity] = useState({});
+  // 地图模式画布活动指示数据（2026-11-11-010）：活动画布 slug + 标题（标签标题优先）。
+  // 必须在 canvasActivity 声明之后（TDZ）。
+  // 2026-11-11-012：地图项目活动优先（地图项目画布），其次创作画布活动。
+  const mapActiveTarget = (() => {
+    if (activeModule !== "map") return null;
+    const mapEntry = Object.entries(mapActivity).find(([, info]) => info?.active);
+    if (mapEntry) {
+      return { kind: "map", project: String(mapEntry[0] || ""), tool: String(mapEntry[1]?.tool || "") };
+    }
+    const entry = Object.entries(canvasActivity).find(([, info]) => info?.active);
+    if (!entry) return null;
+    const slug = String(entry[0] || "");
+    if (!slug) return null;
+    const tab = canvasTabs.find((item) => item.kind === "design" && item.payload?.slug === slug);
+    return { kind: "design", slug, title: tab?.title || slug };
+  })();
+  // 地图模块关闭时也要让用户知道 Agent 在改图；只给入口，不自动弹出/抢模块。
+  const globalMapAgentTarget = (() => {
+    if (activeModule === "map") return null;
+    const entry = Object.entries(mapActivity).find(([, info]) => info?.active && (!info.threadId || info.threadId === threadId));
+    return entry ? { project: String(entry[0] || ""), tool: String(entry[1]?.tool || "") } : null;
+  })();
+  const canvasRefreshPendingRef = useRef(new Map()); // 150ms 合并窗口：slug -> 刷新信息
+  const canvasRefreshTimerRef = useRef(null);
   // 文件树抽屉只服务文档/产物/改动；切到浏览器/对象/工作流/地图预览时自动收起，切回允许的标签再恢复。
   const canvasSideVisible = canvasSideOpen && sideDrawerAllowed(activeCanvasTab?.kind);
   const canvasSideOpenRef = useRef(canvasSideOpen);
@@ -450,7 +610,7 @@ export default function App() {
   // 用户手动关掉浏览器侧栏后，本轮不再自动弹开（否则每个 browser_* 工具都会把它重新拉起来）。
   const browserAutoOpenBlockedRef = useRef(false);
   // 运行开关快照到达后的重渲染触发器（值本身不参与渲染，只用来让 flag() 派生的状态重算）。
-  const [, setFlagsTick] = useState(0);
+  const [flagsTick, setFlagsTick] = useState(0);
 
   // 反馈基座/运行开关：挂载即拉取 /api/status 的 runtimeFlags 快照；拉取失败保持全关（= 基线行为）。
   useEffect(() => {
@@ -460,6 +620,9 @@ export default function App() {
       const root = document.documentElement;
       if (flag("qoderStyle")) root.setAttribute("data-oaw-style", "qoder");
       else root.removeAttribute("data-oaw-style");
+      // 启动层首帧要复刻最终配色：把 Qoder 视觉层结果缓存到 localStorage，
+      // index.html 脚本 A 在首帧前读取（见计划 2026-11-30-002）。
+      try { localStorage.setItem("oaw_qoder_style", flag("qoderStyle") ? "1" : "0"); } catch {}
       // P2-4（开关 visualEffectsOff，默认关）：打开时给 <html> 打标，
       // 由 styles.css 末尾的特效降级块去掉背景模糊与长动效；关掉即移除标记、特效立即恢复。
       if (flag("visualEffectsOff")) root.setAttribute("data-visual-effects", "off");
@@ -470,19 +633,41 @@ export default function App() {
     });
   }, []);
 
+  // 运行开关热更（2026-11-19-002）：设置页保存 / 其他标签页切换后，事件流携全量快照
+  // 调 applyRuntimeFlagsSnapshot 替换（见 handlePayload 的 runtime_flags_changed 分支），
+  // 这里订阅版本号触发重渲染，下游 flag() 内联读取自然吃到新值。
+  useEffect(() => subscribeRuntimeFlags(() => setFlagsTick((value) => value + 1)), []);
+
   useEffect(() => {
     canvasTabsRef.current = canvasTabs;
   }, [canvasTabs]);
 
+  // 工具展示映射（verb / icon）：唯一事实源是服务端 工具元数据.presentation，
+  // 经 /api/harness/tools 下发。拉取失败静默，工具卡回落 ChatPanel 内置映射。
   useEffect(() => {
-    if (!browserOpen) setBrowserFullscreen(false);
-  }, [browserOpen]);
+    let cancelled = false;
+    fetch("/api/harness/tools")
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!cancelled && Array.isArray(data?.tools)) applyToolMetadata(data.tools);
+      })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, []);
 
-  // ≤768px 时侧栏与画布都是覆盖层；收起侧栏抽屉，避免盖住对话输入区。
+  useEffect(() => {
+    // 2026-11-25：画布收起（⌄）时也要退出浏览器全屏——browserOpen 只看标签是否存在，
+    // 收起后槽位已卸载，但 .app.browser-fullscreen 仍会隐藏侧栏与对话区（空白屏）。
+    if (!browserOpen || !canvasOpen) setBrowserFullscreen(false);
+  }, [browserOpen, canvasOpen]);
+
+  // ≤768px 时侧栏与画布都是覆盖层：自动收起抽屉，避免盖住对话输入区。
+  // 自动收起不算用户的“主动收起”偏好；回到宽屏时若用户没主动收起就自动恢复。
   useEffect(() => {
     if (typeof window === "undefined") return undefined;
     const enforceNarrowLayout = () => {
       if (window.innerWidth <= 768) setSidebarOpen(false);
+      else if (!sidebarManualCollapsedRef.current) setSidebarOpen(true);
     };
     enforceNarrowLayout();
     window.addEventListener("resize", enforceNarrowLayout);
@@ -500,6 +685,10 @@ export default function App() {
     return id;
   });
   const [mapContexts, setMapContexts] = useState({});
+  // mapContextsRef：全局流 handlePayload 在 mount-once 的 effect 里闭包，直读 state 会拿到
+  // 挂载时的旧值——活动跟踪里回退会话绑定项目必须走 ref（2026-11-11-012）。
+  const mapContextsRef = useRef(mapContexts);
+  mapContextsRef.current = mapContexts;
   const currentMapContext = mapContexts[threadId] || null;
   const currentMapProject = currentMapContext?.mapProject || "zhejiang-map";
   // 主界面只要会话已绑定地图，也必须把项目/视口交给 Agent；否则地图工具会回退
@@ -520,6 +709,23 @@ export default function App() {
     const tab = createViewTab(kind, payload);
     setCanvasTabs((prev) => openCanvasTab(prev, tab).tabs);
     setCanvasActiveId(tab.id);
+    setCanvasCollapsed(false);
+  }, []);
+
+  // 2026-11-11-011：工作区开始页（单例、不持久化，见 画布状态.js sanitizeTab）。
+  const openStartPage = useCallback(() => {
+    openCanvasView("start");
+  }, [openCanvasView]);
+
+  /**
+   * 把开始页放到标签栏首位并激活（已有则复用），不关闭用户其他标签。
+   * 与 openStartPage 的区别：本函数只重排标签、不改动其他状态，供「新建会话」
+   * 「切换工作区」「刷新后画布为空」三条路径共用。
+   */
+  const ensureStartPage = useCallback(() => {
+    const startTab = createViewTab("start");
+    setCanvasTabs((prev) => [startTab, ...prev.filter((tab) => tab.kind !== "start")]);
+    setCanvasActiveId(startTab.id);
     setCanvasCollapsed(false);
   }, []);
 
@@ -591,7 +797,7 @@ export default function App() {
 
   const closeCanvasTabById = useCallback(async (id) => {
     const tab = canvasTabs.find((item) => item.id === id);
-    if (tab?.kind === "doc" && tab.dirty) {
+    if ((tab?.kind === "doc" || tab?.kind === "design") && tab.dirty) {
       const ok = await askConfirm(`「${tab.title || "文档"}」有未保存修改，仍要关闭吗？`);
       if (!ok) return;
     }
@@ -676,28 +882,54 @@ export default function App() {
   const currentProject = projects.find((project) => sameWorkspacePath(project.rootPath, currentWorkspace)) || null;
 
   const canvasRestoreRef = useRef("");
+  // 2026-11-11-011：切换工作区后要打开「开始」页，但画布标签会被下面的恢复 effect
+  // 用持久化状态整体覆盖，所以不能在切换流程里直接 openStartPage()，而是在恢复时注入。
+  const pendingStartPageRef = useRef(false);
   useEffect(() => {
-    if (!currentWorkspace || canvasRestoreRef.current === currentWorkspace) return;
-    canvasRestoreRef.current = currentWorkspace;
-    const saved = loadCanvasState(currentWorkspace);
-    const savedDocs = (saved.tabs || []).filter((tab) => tab.kind === "doc" && tab.payload?.name).map((tab) => String(tab.payload.name));
-    pendingDocRestoreRef.current = savedDocs;
-    pendingActiveCanvasIdRef.current = saved.activeId || "";
-    const allowed = (saved.tabs || [])
-      .filter((tab) => tab.kind !== "doc" && tab.kind !== "subagent")
-      .filter((tab) => tab.kind !== "objects" || flag("qoderObjectBar"))
-      .filter((tab) => tab.kind !== "workflows" || flag("domainWorkflows"));
-    setCanvasTabs(allowed);
-    setCanvasActiveId(saved.activeId && allowed.some((tab) => tab.id === saved.activeId) ? saved.activeId : (allowed[allowed.length - 1]?.id || ""));
-    setCanvasMaximized(Boolean(saved.maximized));
-    setCanvasSideOpen(saved.side?.kind === "files");
-    setCanvasWidth(saved.width || 420);
-    setCanvasSideWidth(saved.sideWidth || 260);
-    try {
-      document.documentElement.style.setProperty("--canvas-w", `${saved.width || 420}px`);
-      document.documentElement.style.setProperty("--canvas-side-w", `${saved.sideWidth || 260}px`);
-    } catch {}
-    setCanvasBooted(true);
+    if (!currentWorkspace || canvasRestoreRef.current === currentWorkspace) return undefined;
+    let cancelled = false;
+    // 等运行开关快照（/api/status）就绪后再恢复：否则 design 标签会在 flag 尚未到达时
+    // 被当成“关闭”丢弃，表现为刷新后创作画布标签消失。
+    const restore = () => {
+      if (cancelled || canvasRestoreRef.current === currentWorkspace) return;
+      canvasRestoreRef.current = currentWorkspace;
+      const saved = loadCanvasState(currentWorkspace);
+      const savedDocs = (saved.tabs || []).filter((tab) => tab.kind === "doc" && tab.payload?.name).map((tab) => String(tab.payload.name));
+      pendingDocRestoreRef.current = savedDocs;
+      pendingActiveCanvasIdRef.current = saved.activeId || "";
+      const allowed = (saved.tabs || [])
+        .filter((tab) => tab.kind !== "doc" && tab.kind !== "subagent")
+        .filter((tab) => tab.kind !== "objects" || flag("qoderObjectBar"))
+        .filter((tab) => tab.kind !== "design" || flag("creativeCanvas"))
+        .filter((tab) => tab.kind !== "workflows" || flag("domainWorkflows"));
+      let nextTabs = allowed;
+      let nextActiveId = saved.activeId && allowed.some((tab) => tab.id === saved.activeId) ? saved.activeId : (allowed[allowed.length - 1]?.id || "");
+      if (pendingStartPageRef.current) {
+        // 用户刚切换了工作区：先给一个「开始」页（单例、不持久化），原有标签保留在其后。
+        pendingStartPageRef.current = false;
+        const startTab = createViewTab("start");
+        nextTabs = [startTab, ...allowed.filter((tab) => tab.kind !== "start")];
+        nextActiveId = startTab.id;
+        // 文档恢复 effect 结束时会把 active 切回“上次激活的标签”，这里一并改写，
+        // 否则开始页会被刚恢复的画布/设计标签抢走焦点。
+        pendingActiveCanvasIdRef.current = startTab.id;
+      }
+      // 2026-11-25：该工作区没有任何已保存标签时不再强行注入「开始」页——右侧预览区默认收起，
+      // 用户需要时用顶栏「工作区」按钮打开；否则「新建会话后收起」在刷新时又会被重新打开。
+      setCanvasTabs(nextTabs);
+      setCanvasActiveId(nextActiveId);
+      setCanvasMaximized(Boolean(saved.maximized));
+      setCanvasSideOpen(saved.side?.kind === "files");
+      setCanvasWidth(saved.width || 420);
+      setCanvasSideWidth(saved.sideWidth || 260);
+      try {
+        document.documentElement.style.setProperty("--canvas-w", `${saved.width || 420}px`);
+        document.documentElement.style.setProperty("--canvas-side-w", `${saved.sideWidth || 260}px`);
+      } catch {}
+      setCanvasBooted(true);
+    };
+    Promise.resolve(flagsReady).then(restore).catch(restore);
+    return () => { cancelled = true; };
   }, [currentWorkspace]);
 
   useEffect(() => {
@@ -711,6 +943,117 @@ export default function App() {
       sideWidth: canvasSideWidth,
     });
   }, [canvasActiveId, canvasBooted, canvasMaximized, canvasSideOpen, canvasSideWidth, canvasTabs, canvasWidth, currentWorkspace]);
+
+  // ---- 创作画布（2026-11-09 计划 2026-11-09-003；flag creativeCanvas，默认关）----
+  // 多画布多标签：一画布一标签（工作区 + slug 去重）；slug 为空表示“新建”占位标签，
+  // 组件创建成功后回调 onCreated，App 把占位标签替换成真实 slug 标签。
+  const openDesignCanvas = useCallback((slug, title = "") => {
+    if (!flag("creativeCanvas")) return;
+    if (!currentWorkspace) return;
+    const tab = createDesignTab({ workspace: currentWorkspace, slug: String(slug || ""), title });
+    setCanvasTabs((prev) => openCanvasTab(prev, tab).tabs);
+    setCanvasActiveId(tab.id);
+    setCanvasCollapsed(false);
+  }, [currentWorkspace]);
+
+  const handleDesignCreated = useCallback((oldId, slug, title) => {
+    if (!currentWorkspace || !slug) return;
+    const nextTab = createDesignTab({ workspace: currentWorkspace, slug, title });
+    setCanvasTabs((prev) => {
+      const cleaned = prev.filter((tab) => tab.id !== oldId && !(tab.kind === "design" && tab.payload?.slug === slug));
+      return openCanvasTab(cleaned, nextTab).tabs;
+    });
+    setCanvasActiveId(nextTab.id);
+    setCanvasCollapsed(false);
+  }, [currentWorkspace]);
+
+  const handleDesignDirty = useCallback((tabId, dirty) => {
+    setCanvasTabs((prev) => prev.map((tab) => (tab.id === tabId ? { ...tab, dirty: Boolean(dirty) } : tab)));
+  }, []);
+  const handleDesignTitle = useCallback((tabId, title) => {
+    setCanvasTabs((prev) => prev.map((tab) => (tab.id === tabId ? { ...tab, title: title || "创作画布" } : tab)));
+  }, []);
+
+  // ---- 图表工作台（2026-11-19-001，ADR 0041）----
+  // 与创作画布同构：一工作台一标签（工作区 + slug 去重）；slug 为空表示“新建”占位标签，
+  // 组件创建成功后回调 onCreated 替换为真实 slug 标签。
+  const openChartWorkbench = useCallback((slug, title = "") => {
+    if (!flag("chartWorkbench")) return;
+    if (!currentWorkspace) return;
+    const tab = createChartTab({ workspace: currentWorkspace, slug: String(slug || ""), title });
+    setCanvasTabs((prev) => openCanvasTab(prev, tab).tabs);
+    setCanvasActiveId(tab.id);
+    setCanvasCollapsed(false);
+  }, [currentWorkspace]);
+
+  const handleChartCreated = useCallback((oldId, slug, title) => {
+    if (!currentWorkspace || !slug) return;
+    const nextTab = createChartTab({ workspace: currentWorkspace, slug, title });
+    setCanvasTabs((prev) => {
+      const cleaned = prev.filter((tab) => tab.id !== oldId && !(tab.kind === "chartWorkbench" && tab.payload?.slug === slug));
+      return openCanvasTab(cleaned, nextTab).tabs;
+    });
+    setCanvasActiveId(nextTab.id);
+    setCanvasCollapsed(false);
+  }, [currentWorkspace]);
+
+  const handleChartDirty = useCallback((tabId, dirty) => {
+    setCanvasTabs((prev) => prev.map((tab) => (tab.id === tabId ? { ...tab, dirty: Boolean(dirty) } : tab)));
+  }, []);
+  const handleChartTitle = useCallback((tabId, title) => {
+    setCanvasTabs((prev) => prev.map((tab) => (tab.id === tabId ? { ...tab, title: title || "图表工作台" } : tab)));
+  }, []);
+
+  // Agent 在当前会话新建画布：全局事件先落 pending，由 closeExternalModules 声明之后的
+  // 消费 effect 统一处理（打开标签 + 地图模式自动切换，见 openExternalModule 下方），避免 TDZ。
+
+  // Agent 编辑画布自动定位（2026-11-11-009）：出现新的激活 slug 时自动打开/激活对应
+  // 设计标签，让“agent 正在操作哪个画布”一眼可见。用户 10s 内手动切换过画布标签则
+  // 不抢焦点（语义同 autoTab）；活动结束不清标签、不动焦点。
+  const agentActiveSlugRef = useRef("");
+  useEffect(() => {
+    const entry = Object.entries(canvasActivity).find(([, info]) => info?.active);
+    const slug = String(entry?.[0] || "");
+    if (!slug || slug === agentActiveSlugRef.current) return;
+    agentActiveSlugRef.current = slug;
+    if (!flag("creativeCanvas") || !currentWorkspace) return;
+    if (Date.now() - canvasTabManualAtRef.current < 10000) return;
+    const tabId = designTabId({ workspace: currentWorkspace, slug });
+    const existing = (canvasTabsRef.current || []).find((tab) => tab.id === tabId);
+    if (existing) {
+      if (canvasActiveId !== tabId) {
+        setCanvasActiveId(tabId);
+        setCanvasCollapsed(false);
+      }
+    } else {
+      openDesignCanvas(slug, slug);
+    }
+  }, [canvasActivity, canvasActiveId, currentWorkspace, openDesignCanvas]);
+
+  // 当前会话 id（用于界面恢复）。必须声明在使用它的回调/effect 之前：
+  // 2026-11-09 空白页事故——下方 useCallback / useEffect 的依赖数组在渲染期读取该变量，
+  // 声明在其后会触发 TDZ（Cannot access 'currentSessionId' before initialization）。
+  const [currentSessionId, setCurrentSessionId] = useState(null);
+
+  // 地图预览：`+` 菜单的手动入口（仅当前会话绑定地图项目时可用）。
+  const openMapPreviewForCurrentSession = useCallback(() => {
+    const project = String(currentMapContext?.mapProject || "");
+    if (!project) return;
+    openCanvasView("mapPreview", { project, view: currentMapContext, sessionId: currentSessionId || threadId });
+  }, [currentMapContext, currentSessionId, threadId, openCanvasView]);
+
+  // 创作画布会话绑定：当前激活的是创作画布标签时，把 slug 写回会话 header（类比 mapProject），
+  // 切回历史会话时由 openSession 恢复；开关关闭时不写。
+  useEffect(() => {
+    if (!flag("creativeCanvas") || !currentSessionId) return undefined;
+    const tab = canvasTabs.find((item) => item.id === canvasActiveId);
+    if (tab?.kind !== "design" || !tab.payload?.slug) return undefined;
+    const timer = window.setTimeout(() => {
+      updateSessionCanvasContext(currentSessionId, tab.payload.slug).catch(() => {});
+    }, 800);
+    return () => window.clearTimeout(timer);
+  }, [canvasActiveId, canvasTabs, currentSessionId]);
+
   const [currentDir, setCurrentDir] = useState(""); // 相对路径子目录
   const currentDirRef = useRef(""); // 与 currentDir 同步的最新值，供无参 refreshFiles 使用
   const currentWorkspaceRef = useRef(""); // 与 currentWorkspace 同步：文件请求必须带上它，避免用旧闭包值
@@ -737,7 +1080,6 @@ export default function App() {
   // 工作区切换失败（交互 8）：保留原状态并提示原因，不再静默 refreshFiles。
   const [workspaceSwitchError, setWorkspaceSwitchError] = useState(null); // { message, workspace }
   const [sessionResumeRetrying, setSessionResumeRetrying] = useState(false);
-  const [currentSessionId, setCurrentSessionId] = useState(null); // 当前会话 id（用于界面恢复）
   const currentSession = sessions.find((session) => session.id === currentSessionId) || null;
   // 团队清空由 ChatPanel 的 thread 切换统一负责（它就是投影来源）；App 不再按
   // currentSessionId 二次清空，避免与 ChatPanel 恢复/拉取团队的事件竞争。
@@ -758,6 +1100,11 @@ export default function App() {
   const sessionHistoryCursorRef = useRef(new Map());
   const chatInputRef = useRef(null); // 引用 ChatPanel 输入框（@ 按钮插入）
   const mapBridgeRef = useRef(null); // 地图模式复用同一个 ChatPanel，保持消息与 SSE 事件流连续
+  // 2026-12-08：侧栏/顶栏的模式切换与地图对话共用同一个入口，先让 ChatPanel 真正切模式。
+  const changeConversationMode = useCallback((next) => {
+    const switched = chatInputRef.current?.setMode?.(next);
+    if (switched !== false) setConversationMode(next);
+  }, []);
   const sessionLoadSeqRef = useRef(0);
   const workspaceSwitchSeqRef = useRef(0);
   // 统一导航代际（交互 8）：项目/工作区/会话/新建共享一条失效边界；
@@ -793,8 +1140,38 @@ export default function App() {
     setActiveModule(null);
   }, []);
   const openExternalModule = useCallback((module) => {
+    // 地图模块只在 Work 模式开放（2026-11-07 决策：地图不再保留 Chat）。
+    // 进入地图前若不是 Work，先切到 Work，避免出现"地图只读/不可写"的分裂边界。
+    if (module === "map" && conversationMode !== "agent") {
+      const switched = chatInputRef.current?.setMode?.("agent");
+      if (switched !== false) setConversationMode("agent");
+    }
     setActiveModule(module);
-  }, []);
+  }, [conversationMode]);
+
+  // 当前会话新建画布时若在地图模块，自动退出地图并打开新画布标签（2026-11-11-010）：
+  // 地图模式下画布槽整个被遮罩隐藏（styles.css .map-module-active），自动开标签用户看不见；
+  // 用户要求"及时切换到新生成的画布"。仅在事件消费时触发，放在 closeExternalModules 声明之后避免 TDZ。
+  useEffect(() => {
+    if (!pendingCanvasOpen) return;
+    const { slug, title, workspace } = pendingCanvasOpen;
+    setPendingCanvasOpen(null);
+    if (!slug) return;
+    if (workspace && workspace !== currentWorkspace) return;
+    if (activeModule === "map") closeExternalModules();
+    openDesignCanvas(slug, title || slug);
+  }, [pendingCanvasOpen, openDesignCanvas, currentWorkspace, activeModule, closeExternalModules]);
+
+  // 图表工作台自动开标签（chart_created 事件 → pending 状态 → 打开/聚焦工作台标签）。
+  useEffect(() => {
+    if (!pendingChartOpen) return;
+    const { slug, title, workspace } = pendingChartOpen;
+    setPendingChartOpen(null);
+    if (!slug) return;
+    if (workspace && workspace !== currentWorkspace) return;
+    if (activeModule === "map") closeExternalModules();
+    openChartWorkbench(slug, title || slug);
+  }, [pendingChartOpen, openChartWorkbench, currentWorkspace, activeModule, closeExternalModules]);
 
   // 外部模块打开时主 ChatPanel 会卸载；先暂存 @ 引用，待回到对话后再写入，
   // 避免“点击调用但输入框没有任何内容”的竞态。
@@ -842,10 +1219,10 @@ export default function App() {
     currentThreadRef.current = threadId;
   }, [threadId]);
 
-  // @ 按钮：把文件/文件夹路径插入到对话输入框
+  // @ 按钮：把文件/文件夹作为结构化引用插入对话（只登记 token，不把 @路径 写进正文）
   const handleAtMention = useCallback((rel, isDir) => {
     const marker = isDir ? rel + "/" : rel;
-    insertChatText(`@${marker}`);
+    insertChatText(referenceMarker("file", marker));
   }, [insertChatText]);
 
   // 知识库 / Skills 的只读 Chat 转 Agent：关闭入口后把问题、引用和上下文
@@ -871,6 +1248,9 @@ export default function App() {
     const generation = ++navGenerationRef.current;
     setCreatingSession(true);
     setNewSessionError(null);
+    // 2026-11-25：快照进入新建流程时的标签。await 期间用户可能又开了文档/浏览器，
+    // 那部分新标签不能跟着被清掉（只清理这次请求开始前就存在的无未保存修改标签）。
+    const tabsAtStart = canvasTabsRef.current;
     const next = `thread-${globalThis.crypto?.randomUUID?.() || Math.random().toString(36).slice(2)}`;
     let created = null;
     try {
@@ -919,12 +1299,24 @@ export default function App() {
     void refreshFiles("");
     setCurrentSessionId(created?.sessionId || null);
     setMapContexts((prev) => ({ ...prev, [next]: null }));
-    // 新会话没有地图绑定：关闭上一条会话留下的地图预览，避免预览项目与当前会话不一致。
-    setCanvasTabs((prev) => {
-      if (!prev.some((tab) => tab.kind === "mapPreview")) return prev;
-      return prev.filter((tab) => tab.kind !== "mapPreview");
-    });
-    setCanvasActiveId((prev) => (prev === "view:mapPreview" ? "" : prev));
+    // 2026-11-25：新建会话时右侧预览区整体重置并默认收起——但**不丢未保存内容**：
+    // 有 dirty 标记的创作画布/图表标签保留（单标签关闭时都要二次确认，批量更不能静默清掉）；
+    // await 期间新开的标签也保留（不在进入时的快照里）。
+    // 切换工作区例外（options.keepDirty === false）：旧工作区标签全部清掉。
+    const keepDirty = options?.keepDirty !== false;
+    const removable = new Set(tabsAtStart.filter((tab) => !(keepDirty && tab?.dirty)));
+    const latestTabs = canvasTabsRef.current || [];
+    const nextTabs = latestTabs.filter((tab) => !removable.has(tab));
+    setCanvasTabs(nextTabs);
+    setCanvasActiveId((prev) => (nextTabs.some((tab) => tab.id === prev) ? prev : (nextTabs[nextTabs.length - 1]?.id || "")));
+    setCanvasCollapsed(nextTabs.length === 0);
+    // 最大化也一并复位：否则下一次从顶栏打开画布会直接铺满，看起来不像「新会话」。
+    setCanvasMaximized(false);
+    // 浏览器全屏同样复位：全屏态下画布槽一卸载就会隐藏侧栏与对话区。
+    setBrowserFullscreen(false);
+    // 浏览器未读徽标与「手关后抑制自动打开」都是上一会话的状态，不带到新会话。
+    setBrowserActivityPing(0);
+    browserAutoOpenBlockedRef.current = false;
     lastSessionIdRef.current = created?.sessionId || null;
     newSessionInFlightRef.current = false;
     setCreatingSession(false);
@@ -1074,6 +1466,26 @@ export default function App() {
     }
   }, [setScopeError, setScopeStatus]);
 
+  // 命令面板选择地图项目：先绑定当前会话，再打开地图模块；否则 onMap() 只会打开
+  // 当前会话原来的项目，用户看到的是“选了金东却还是浙江省图”。
+  const openMapProject = useCallback((project) => {
+    const name = String(project || "").trim();
+    if (!name) {
+      openExternalModule("map");
+      return;
+    }
+    setMapContexts((prev) => ({
+      ...prev,
+      [threadId]: mergeMapContext(prev[threadId], { mapProject: name }),
+    }));
+    if (currentSessionId) {
+      updateSessionMapContext(currentSessionId, name, null)
+        .then(() => refreshSessions())
+        .catch(() => { /* 本地上下文已生效，持久化失败不阻断打开 */ });
+    }
+    openExternalModule("map");
+  }, [threadId, currentSessionId, refreshSessions, openExternalModule]);
+
   // 根级事件订阅：当前对话继续使用原有 thread SSE，App 额外监听所有 thread 的重要状态，
   // 让切换后的后台任务仍能刷新历史和未读提示。
   useEffect(() => {
@@ -1115,8 +1527,183 @@ export default function App() {
         if (!seq || seq <= eventCursorRef.current) return;
         eventCursorRef.current = seq;
         localStorage.setItem(cursorKey, String(seq));
+        // 创作画布：全局流是唯一刷新入口（ChatPanel 不再转发 canvas_changed）。
+        // 按 slug 累积 changedPaths，画布组件只增量拉变化的板。
+        if (event.type === "canvas_changed") {
+          const data = event.data || {};
+          const sameWorkspace = !data.workspace || data.workspace === currentWorkspaceRef.current;
+          if (data.slug && sameWorkspace) {
+            const pending = canvasRefreshPendingRef.current;
+            const old = pending.get(data.slug) || {};
+            pending.set(data.slug, {
+              rev: Number(data.revision) || (Number(old.rev) || 0) + 1,
+              scope: String(data.scope || "board"),
+              boardPath: String(data.boardPath || ""),
+              changedPaths: [...new Set([
+                ...(Array.isArray(old.changedPaths) ? old.changedPaths : []),
+                ...(Array.isArray(data.changedPaths) ? data.changedPaths.map(String) : []),
+              ])],
+              action: String(data.action || ""),
+              at: new Date().toISOString(),
+            });
+            if (!canvasRefreshTimerRef.current) {
+              canvasRefreshTimerRef.current = window.setTimeout(() => {
+                canvasRefreshTimerRef.current = null;
+                const batch = new Map(pending);
+                pending.clear();
+                setCanvasRefresh((prev) => {
+                  const next = { ...prev };
+                  for (const [slug, info] of batch) {
+                    const before = next[slug] || {};
+                    next[slug] = {
+                      ...info,
+                      changedPaths: [...new Set([
+                        ...(Array.isArray(before.changedPaths) ? before.changedPaths : []),
+                        ...(info.changedPaths || []),
+                      ])],
+                    };
+                  }
+                  return next;
+                });
+              }, 150);
+            }
+            // 2026-11-11-009：canvas_changed 只负责内容刷新，不再触碰 canvasActivity——
+            // 工具执行中写盘必发此事件，旧逻辑在这里把 active 置 false，
+            // “Agent 正在编辑”标识存活不到 1 秒（实测 22 次采样全程扑空）。
+          }
+        }
+        // 图表工作台：全局流是唯一刷新入口；按 slug 合并、200ms 去抖后批量下发。
+        if (event.type === "chart_changed") {
+          const data = event.data || {};
+          const sameWorkspace = !data.workspace || data.workspace === currentWorkspaceRef.current;
+          if (data.slug && sameWorkspace) {
+            const pending = chartRefreshPendingRef.current;
+            const old = pending.get(data.slug) || {};
+            pending.set(data.slug, {
+              rev: Number(data.revision) || (Number(old.rev) || 0) + 1,
+              action: String(data.action || ""),
+              chartId: String(data.chartId || old.chartId || ""),
+              datasetId: String(data.datasetId || old.datasetId || ""),
+              boardId: String(data.boardId || old.boardId || ""),
+              at: new Date().toISOString(),
+            });
+            if (!chartRefreshTimerRef.current) {
+              chartRefreshTimerRef.current = window.setTimeout(() => {
+                chartRefreshTimerRef.current = null;
+                const batch = new Map(chartRefreshPendingRef.current);
+                chartRefreshPendingRef.current.clear();
+                setChartRefresh((prev) => ({ ...prev, ...Object.fromEntries(batch) }));
+              }, 200);
+            }
+          }
+        }
+        // 运行开关热更（2026-11-19-002）：其他标签页/设置页保存后，服务端广播全量生效快照。
+        // 整体替换快照 + 重挂换肤/特效 DOM 标记；重渲染由 subscribeRuntimeFlags 订阅驱动。
+        if (event.type === "runtime_flags_changed" && event.data?.flags && typeof event.data.flags === "object") {
+          applyRuntimeFlagsSnapshot(event.data.flags);
+          const flagRoot = document.documentElement;
+          if (flag("qoderStyle")) flagRoot.setAttribute("data-oaw-style", "qoder");
+          else flagRoot.removeAttribute("data-oaw-style");
+          try { localStorage.setItem("oaw_qoder_style", flag("qoderStyle") ? "1" : "0"); } catch {}
+          if (flag("visualEffectsOff")) flagRoot.setAttribute("data-visual-effects", "off");
+          else flagRoot.removeAttribute("data-visual-effects");
+        }
+        // canvas_* 工具活动跟踪（2026-11-11-009）：全局流单一事实源。
+        // thread 流随会话切换开合，tool_end 会丢，导致“编辑中”标识卡死；
+        // 全局流常驻且信封自带 threadId，服务端终态围栏（runs.mjs recordRunEvent）
+        // 已拦截 Run 收尾后的迟到 tool_start，不会复活已结束的标识。
+        if (event.type === "tool_start" || event.type === "tool_end") {
+          const data = event.data || {};
+          if (String(data.name || "").startsWith("canvas_")) {
+            const meta = canvasToolMeta(data);
+            if (meta.slug) {
+              const active = event.type === "tool_start";
+              setCanvasActivity((prev) => ({
+                ...prev,
+                [meta.slug]: {
+                  active,
+                  boardPath: String(meta.boardPath || (active ? "" : prev[meta.slug]?.boardPath || "")),
+                  action: String(meta.action || ""),
+                  threadId: String(event.threadId || prev[meta.slug]?.threadId || ""),
+                },
+              }));
+            }
+          } else if (MAP_WRITE_TOOLS.has(String(data.name || ""))) {
+            // 地图写类工具活动（2026-11-11-012）：project 取入参，缺省回退会话绑定项目。
+            let input = data.input;
+            if (typeof input === "string") { try { input = JSON.parse(input); } catch { input = null; } }
+            const project = String(input?.project || mapContextsRef.current[String(event.threadId || "")]?.mapProject || "当前地图项目");
+            const active = event.type === "tool_start";
+            setMapActivity((prev) => ({
+              ...prev,
+              [project]: {
+                active,
+                tool: String(data.name || ""),
+                threadId: String(event.threadId || prev[project]?.threadId || ""),
+              },
+            }));
+          }
+        }
+        // Run 终态权威收口（2026-11-11-009）：凡该 thread 的画布活动一律落定，
+        // 不再依赖逐个 tool_end；run_recovered 视为服务重启后的终态（原 Run 已收口）。
+        // 2026-11-11-012：地图写类工具活动同款收口。
+        if (["run_finished", "agent_error", "run_recovered"].includes(event.type)) {
+          const finishedThreadId = String(event.threadId || "");
+          if (finishedThreadId) {
+            setCanvasActivity((prev) => {
+              let changed = false;
+              const next = { ...prev };
+              for (const [slug, info] of Object.entries(prev)) {
+                if (info?.active && (!info.threadId || info.threadId === finishedThreadId)) {
+                  next[slug] = { ...info, active: false };
+                  changed = true;
+                }
+              }
+              return changed ? next : prev;
+            });
+            setMapActivity((prev) => {
+              let changed = false;
+              const next = { ...prev };
+              for (const [project, info] of Object.entries(prev)) {
+                if (info?.active && (!info.threadId || info.threadId === finishedThreadId)) {
+                  next[project] = { ...info, active: false };
+                  changed = true;
+                }
+              }
+              return changed ? next : prev;
+            });
+          }
+        }
+        if (event.type === "canvas_created") {
+          const data = event.data || {};
+          const sameWorkspace = !data.workspace || data.workspace === currentWorkspaceRef.current;
+          // 只对当前会话自动开标签；UI 新建走组件 onCreated，不依赖事件。
+          const sameThread = Boolean(event.threadId) && event.threadId === currentThreadRef.current;
+          if (data.slug && sameWorkspace && sameThread) {
+            setPendingCanvasOpen({ slug: data.slug, title: data.title || "", workspace: data.workspace || currentWorkspaceRef.current });
+          }
+        }
+        if (event.type === "canvas_exported") {
+          setArtifactVersion((value) => value + 1);
+        }
+        // 图表工作台（2026-11-19-001）：与画布同款——当前会话 agent 新建图表时自动开标签；
+        // 导出产物进产物台账（artifactVersion 递增）。经 pending 状态消化，避免事件回调闭包过期。
+        if (event.type === "chart_created") {
+          const data = event.data || {};
+          const sameWorkspace = !data.workspace || data.workspace === currentWorkspaceRef.current;
+          const sameThread = Boolean(event.threadId) && event.threadId === currentThreadRef.current;
+          if (data.slug && sameWorkspace && sameThread && flag("chartWorkbench")) {
+            setPendingChartOpen({ slug: data.slug, title: data.title || "", workspace: data.workspace || currentWorkspaceRef.current });
+          }
+        }
+        if (event.type === "chart_exported") {
+          setArtifactVersion((value) => value + 1);
+        }
         const isCurrentThread = !event.threadId || event.threadId === currentThreadRef.current;
-        scheduleEventBatch(isCurrentThread && ["run_finished", "file_changed", "artifact_published", ...(flag("stagedVisible") ? ["artifact_staged"] : [])].includes(event.type));
+        // 产物面板刷新面（2026-11-20 调研方案 P1.3）：stagedVisible 默认开，运行中 staged 投影
+        // 由 artifact_staged 驱动；补 artifact_materialized（提问预览物化，运行中会出现）。
+        // artifact_created 不存在（事件事实源=服务端注册表）；artifacts_validated 是收尾事件（防抖合并后增量≈0）。
+        scheduleEventBatch(isCurrentThread && ["run_finished", "file_changed", "artifact_published", "artifact_materialized", ...(flag("stagedVisible") ? ["artifact_staged"] : [])].includes(event.type));
         const thread = event.threadId || "";
         const noticeKey = `${thread}:${event.runId || "event"}:${event.type}`;
         if (thread && thread !== currentThreadRef.current && GLOBAL_EVENT_NOTICES.has(event.type) && !eventNoticeKeysRef.current.has(noticeKey)) {
@@ -1223,6 +1810,11 @@ export default function App() {
         clearTimeout(eventRefreshTimerRef.current);
         eventRefreshTimerRef.current = null;
       }
+      if (canvasRefreshTimerRef.current) {
+        clearTimeout(canvasRefreshTimerRef.current);
+        canvasRefreshTimerRef.current = null;
+      }
+      canvasRefreshPendingRef.current.clear();
       slot?.release();
     };
   }, [clientId, refreshSessions]);
@@ -1314,35 +1906,44 @@ export default function App() {
     return () => window.clearTimeout(timer);
   }, [currentSessionId, currentMapContext]);
 
-  // 预览标签跟随当前会话的地图项目：只更新 payload，不激活标签、不抢占已有画布。
-  // 会话解绑时关闭预览；空画布且已绑定项目时自动打开（与选择会话的既有策略一致）。
+  // 预览标签跟随当前会话的地图项目：显式点击会话已在载入流程里打开/激活；
+  // 这里只做兜底同步（不激活、不抢占）：payload 变化时更新，空画布时自动补建。
   useEffect(() => {
-    // 新会话在落盘 header 之前 currentSessionId 可能为空，但视口上报已经能确定
-    // 当前线程的地图项目；预览仍应打开，因此会话键回退到 threadId。
     const sessionKey = currentSessionId || threadId;
     if (!sessionKey) return;
-    const project = String(currentMapContext?.mapProject || "");
-    const openTabs = canvasTabsRef.current || [];
-    const preview = openTabs.find((tab) => tab.kind === "mapPreview") || null;
-    if (!project) {
-      if (!preview) return;
+    const preview = (canvasTabsRef.current || []).find((tab) => tab.kind === "mapPreview") || null;
+    const action = resolveMapPreviewAction({
+      session: {
+        id: sessionKey,
+        mapProject: String(currentMapContext?.mapProject || ""),
+        mapView: currentMapContext
+          ? {
+            center: currentMapContext.center,
+            zoom: currentMapContext.zoom,
+            bounds: currentMapContext.bounds,
+            regionName: currentMapContext.regionName,
+            updatedAt: currentMapContext.updatedAt,
+          }
+          : null,
+      },
+      previewTab: preview,
+      userInitiated: false,
+    });
+    if (action.type === "close") {
       setCanvasTabs((prev) => prev.filter((tab) => tab.kind !== "mapPreview"));
       setCanvasActiveId((prev) => (prev === "view:mapPreview" ? "" : prev));
       return;
     }
-    if (preview) {
-      const previewSession = String(preview.payload?.sessionId || "");
-      if (previewSession && previewSession !== String(currentSessionId || "") && previewSession !== String(threadId || "")) return;
-      if (String(preview.payload?.project || "") === project) return;
+    if (action.type === "update") {
       setCanvasTabs((prev) => prev.map((tab) => (tab.kind === "mapPreview"
-        ? { ...tab, payload: { ...tab.payload, project, sessionId: sessionKey } }
+        ? { ...tab, payload: { ...tab.payload, ...action.payload } }
         : tab)));
       return;
     }
-    if (activeModule === "map") return;
-    if (openTabs.length > 0) return;
-    openCanvasView("mapPreview", { project, view: currentMapContext, sessionId: sessionKey });
-  }, [currentSessionId, threadId, currentMapContext?.mapProject, activeModule, openCanvasView]);
+    if (action.type === "open" && !preview && !(canvasTabsRef.current || []).length && activeModule !== "map") {
+      openCanvasView("mapPreview", action.payload);
+    }
+  }, [currentSessionId, threadId, currentMapContext, activeModule, openCanvasView]);
 
   useEffect(() => {
     refreshFiles();
@@ -1388,6 +1989,9 @@ export default function App() {
   }, []);
 
   // 切换工作区
+  // 缺陷修复（2026-11-10）：会话/历史/预览标签的清空原来发生在服务端校验之前，
+  // 切换失败（目录不存在/不可写/点了失效项目）会把聊天区历史一起清空，
+  // 表现为"整个项目历史崩溃"。现在只在切换成功后清空，失败时保留原会话仅提示错误。
   const handleWorkspaceChange = useCallback(async (dir) => {
     const requestedPath = String(dir || "").trim();
     if (!requestedPath || sameWorkspacePath(requestedPath, currentWorkspace)) return;
@@ -1397,17 +2001,10 @@ export default function App() {
     // 记下失败时要恢复的原状态：切换未成功前不应让用户丢掉当前目录。
     const previousDir = currentDirRef.current;
     const previousFiles = filesRef.current;
-    // 先清空旧工作区的视图，避免等待服务端时继续操作旧文件。
+    // 文件视图可以先清（失败时恢复），避免等待服务端时继续操作旧文件。
     currentDirRef.current = "";
     setCurrentDir("");
     setFiles([]);
-    // 切工作区时中止在途打开请求并清空标签，旧工作区的预览结果不得写入。
-    docRequestSeqRef.current += 1;
-    if (docAbortRef.current) { try { docAbortRef.current.abort(); } catch {} docAbortRef.current = null; }
-    clearDocumentTabs();
-    setHistoryMessages(null);
-    setHistoryWindow(null);
-    setCurrentSessionId(null);
     try {
       const r = await switchWorkspace(requestedPath);
       if (switchSeq !== workspaceSwitchSeqRef.current) return;
@@ -1415,6 +2012,13 @@ export default function App() {
       // currentWorkspaceRef 取身份，晚一拍就会把新工作区的请求发到旧路径上。
       currentWorkspaceRef.current = r.workspace;
       setCurrentWorkspace(r.workspace);
+      // 切换成功后才丢弃旧工作区的会话视图与预览标签。
+      docRequestSeqRef.current += 1;
+      if (docAbortRef.current) { try { docAbortRef.current.abort(); } catch {} docAbortRef.current = null; }
+      clearDocumentTabs();
+      setHistoryMessages(null);
+      setHistoryWindow(null);
+      setCurrentSessionId(null);
       // 新工作区加入下拉列表（自定义路径切换后也能在下拉中看到）
       setWorkspaces((prev) => {
         if (prev.some((w) => w.path === r.workspace)) return prev;
@@ -1424,10 +2028,15 @@ export default function App() {
       setFiles(r.files || []);
       // 工作区切换后异步刷新项目：让新打开的本地目录立即出现在项目栏，且不阻塞文件视图。
       void refreshProjects();
-      void handleNewSession(r.workspace);
+      // 工作区切换的开始页由下面的 pendingStartPageRef 统一注入（需要等标签恢复完成）；
+      // 切工作区必须清掉旧工作区全部标签（含 dirty 的创作画布，它们属于旧工作区）。
+      void handleNewSession(r.workspace, { keepDirty: false });
+      // 2026-11-11-011：切到新工作区后打开「开始」页。标记交给画布恢复 effect 注入
+      //（标签会被持久化状态覆盖，直接 open 会被冲掉）。
+      pendingStartPageRef.current = true;
     } catch (e) {
       if (switchSeq === workspaceSwitchSeqRef.current) {
-        // 切换失败保留原有效状态：恢复原目录与文件列表，只提示失败原因。
+        // 切换失败保留原有效状态：恢复原目录与文件列表，会话/历史/预览标签不动，只提示失败原因。
         currentDirRef.current = previousDir;
         setCurrentDir(previousDir);
         setFiles(previousFiles);
@@ -1436,9 +2045,18 @@ export default function App() {
     }
   }, [currentWorkspace, handleNewSession, refreshFiles, refreshProjects]);
 
+  const activeSessions = useMemo(
+    () => sessions.filter((session) => !session.archived),
+    [sessions],
+  );
+  // 左侧项目列表只显示未归档项目；归档项目的查看/恢复在设置「项目与记忆」。
+  const activeProjects = useMemo(
+    () => projects.filter((project) => project.status !== "已归档"),
+    [projects],
+  );
   const visibleSessions = currentWorkspace
-    ? sessions.filter((session) => !session.cwd || sameWorkspacePath(session.cwd, currentWorkspace))
-    : sessions;
+    ? activeSessions.filter((session) => !session.cwd || sameWorkspacePath(session.cwd, currentWorkspace))
+    : activeSessions;
   const recentMapSessions = visibleSessions.filter((session) => Boolean(session.mapProject)).slice(0, 3);
   // 启动加载失败提示：按分区列出，提供统一重试；失败期间保留上一次可用数据。
   const loadFailures = Object.entries(loadErrors).filter(([, message]) => Boolean(message));
@@ -1545,6 +2163,111 @@ export default function App() {
     else open(name);
   }, [activeModule, open]);
 
+  // 2026-11-29 P0（切片 D）：UI 自操作状态快照；handler 经 ref 读取，避免状态变化重建轮询总线。
+  useEffect(() => {
+    uiStateRef.current = {
+      mode: conversationMode,
+      module: activeModule || null,
+      activeTabId: canvasActiveId || "",
+      tabs: canvasTabs.map((tab) => ({ id: tab.id, kind: tab.kind, title: tab.title || "" })),
+      sidebarOpen,
+      canvasCollapsed,
+      canvasMaximized,
+      theme,
+      skin: document.documentElement.dataset.skin || "",
+      motionLevel: document.documentElement.dataset.motionLevel || "",
+    };
+  }, [activeModule, canvasActiveId, canvasCollapsed, canvasMaximized, canvasTabs, conversationMode, sidebarOpen, theme]);
+
+  useEffect(() => { conversationPhaseRef.current = conversationPhase; }, [conversationPhase]);
+
+  // UI 自操作总线：开关开启 + 当前 thread 有活跃 Run + 页面可见时才轮询 pending（400ms）。
+  useEffect(() => {
+    if (!flag("uiSelfOperation") || !clientId) return undefined;
+    const HIGHLIGHT_PATTERN = /^[a-z0-9-]+$/;
+    const bus = createUiActionBus({
+      clientId,
+      threadId: threadId || "",
+      tabId: getTabId(),
+      handlers: {
+        "state.read": () => ({ ...uiStateRef.current }),
+        "module.open": ({ module }) => {
+          setActiveModule(module);
+          return { module };
+        },
+        "settings.open": ({ section }) => {
+          setSettingsSection(section || "general");
+          setActiveModule("settings");
+          return { section: section || "general" };
+        },
+        "canvas.tab.open": async ({ kind, payload }) => {
+          if (kind === "doc") {
+            await open(payload?.path, threadId, currentWorkspace);
+            return { kind, path: payload?.path };
+          }
+          if (kind === "links") {
+            setArtifactSegment("links");
+            openCanvasView("artifacts");
+            return { kind };
+          }
+          if (kind === "browser") openCanvasView("browser");
+          else if (kind === "artifacts") openCanvasView("artifacts");
+          else if (kind === "changes") openCanvasView("changes");
+          else if (kind === "start") openStartPage();
+          return { kind };
+        },
+        "canvas.tab.focus": ({ tabId }) => {
+          const exists = (canvasTabsRef.current || []).some((tab) => tab.id === tabId);
+          if (!exists) throw Object.assign(new Error(`标签不存在：${tabId}`), { code: "UI_TAB_NOT_FOUND" });
+          activateCanvasTabById(tabId);
+          return { tabId };
+        },
+        "sidebar.toggle": ({ open: nextOpen }) => {
+          sidebarManualCollapsedRef.current = nextOpen !== true;
+          setSidebarOpen(nextOpen === true);
+          return { open: nextOpen === true };
+        },
+        "canvas.collapse": ({ collapsed }) => {
+          setCanvasCollapsed(collapsed === true);
+          return { collapsed: collapsed === true };
+        },
+        "canvas.maximize": ({ maximized }) => {
+          setCanvasMaximized(maximized === true);
+          return { maximized: maximized === true };
+        },
+        "ui.highlight": ({ targetId }) => {
+          if (!HIGHLIGHT_PATTERN.test(String(targetId || ""))) {
+            throw Object.assign(new Error("非法 targetId"), { code: "UI_ACTION_INVALID" });
+          }
+          const element = document.querySelector(`[data-ui-id="${targetId}"]`);
+          if (!element) throw Object.assign(new Error(`控件未找到：${targetId}`), { code: "UI_TARGET_NOT_FOUND" });
+          element.classList.add("ui-action-highlight");
+          window.setTimeout(() => element.classList.remove("ui-action-highlight"), 2000);
+          return { targetId, highlighted: true };
+        },
+        "ui.toast": ({ message, tone }) => {
+          const text = String(message || "").trim();
+          if (!text) throw Object.assign(new Error("message 不能为空"), { code: "UI_ACTION_INVALID" });
+          if (tone === "error") notifyError(text);
+          else if (tone === "warn") notifyWarn(text);
+          else notifySuccess(text);
+          return { message: text, tone: tone || "info" };
+        },
+      },
+    });
+    bus.start();
+    bus.setActive(Boolean(conversationPhaseRef.current));
+    uiActionBusRef.current = bus;
+    return () => {
+      bus.stop();
+      if (uiActionBusRef.current === bus) uiActionBusRef.current = null;
+    };
+  }, [activateCanvasTabById, clientId, currentWorkspace, flagsTick, open, openCanvasView, openStartPage, threadId]);
+
+  useEffect(() => {
+    uiActionBusRef.current?.setActive(Boolean(conversationPhase));
+  }, [conversationPhase]);
+
   // 子代理卡片 → 画布临时「子代理」标签：展示该子代理的思考 / 回复 / 工具调用完整过程。
   // 传入的是点击时刻的 block 快照；运行中想看最新过程可再次点击卡片。
   const openSubagentDetail = useCallback((block) => {
@@ -1575,6 +2298,15 @@ export default function App() {
     setArtifactScope("session");
     setArtifactNotice(null);
     const loadSeq = ++sessionLoadSeqRef.current;
+    // 恢复/加载失败必须落到「有横幅 + 可重试」，不能静默停在 agentReady=false：
+    // 一旦停在 false，ChatPanel 的 SSE effect 会直接 return，界面永久没有实时流
+    // （2026-11-06 调查：切回运行中会话冻结的根因之一）。
+    const markSessionLoadFailed = (message, code = "") => {
+      if (loadSeq !== sessionLoadSeqRef.current) return;
+      setSessionResumeError({ sessionId: session.id, message, code, detail: null });
+      setAgentReady(false);
+      setHistoryLoading(false);
+    };
     // 选择历史同样推进统一导航代际：在途的新建/工作区切换不得覆盖本次结果。
     navGenerationRef.current += 1;
     // 会话自带工作区归属；先切换文件视图，再切换 thread，避免历史会话在另一个项目目录下恢复。
@@ -1661,6 +2393,7 @@ export default function App() {
       if (loadSeq !== sessionLoadSeqRef.current) return;
       if (!historyResult.ok) {
         notifyError("加载会话历史失败: " + (historyResult.error?.message || "未知错误"));
+        markSessionLoadFailed(`加载会话历史失败：${historyResult.error?.message || "未知错误"}`, "SESSION_HISTORY_FAILED");
         return;
       }
       const { d, runData } = historyResult;
@@ -1685,35 +2418,35 @@ export default function App() {
           ...(session.mapView || {}),
         }),
       }));
-      // 初始页点击地图会话：画布为空时自动打开只读“地图预览”标签；
-      // 已有预览标签时同步到当前会话；其他标签保持不动，不抢用户正在看的文档。
-      const sessionMapProject = String(session.mapProject || "").trim();
-      if (sessionMapProject) {
-        const openTabs = canvasTabsRef.current;
-        if (!openTabs.length || openTabs.some((tab) => tab.kind === "mapPreview")) {
-          openCanvasView("mapPreview", {
-            project: sessionMapProject,
-            view: session.mapView || null,
-            sessionId: session.id,
-          });
-        }
-      } else {
-        // 切到无地图绑定的会话：关闭上一条会话的地图预览，避免预览项目与当前会话不一致。
-        setCanvasTabs((prev) => {
-          if (!prev.some((tab) => tab.kind === "mapPreview")) return prev;
-          return prev.filter((tab) => tab.kind !== "mapPreview");
-        });
+      // 地图预览（2026-11-09 口径调整）：显式点击会话即打开并激活预览，不再要求画布为空；
+      // 草稿回放由 MiniMapPreview 负责；无地图绑定的会话关闭过期预览。
+      const previewTab = (canvasTabsRef.current || []).find((tab) => tab.kind === "mapPreview") || null;
+      const mapPreviewAction = resolveMapPreviewAction({
+        session: { id: session.id, mapProject: session.mapProject || "", mapView: session.mapView || null },
+        previewTab,
+        userInitiated: true,
+      });
+      if (mapPreviewAction.type === "open" || mapPreviewAction.type === "update") {
+        openCanvasView("mapPreview", mapPreviewAction.payload);
+      } else if (mapPreviewAction.type === "close") {
+        setCanvasTabs((prev) => prev.filter((tab) => tab.kind !== "mapPreview"));
         setCanvasActiveId((prev) => (prev === "view:mapPreview" ? "" : prev));
       }
+      // 创作画布会话绑定（flag 关闭时完全跳过）。
+      const sessionCanvasSlug = flag("creativeCanvas") ? String(session.creativeCanvas || "").trim() : "";
+      if (sessionCanvasSlug) openDesignCanvas(sessionCanvasSlug, session.title || sessionCanvasSlug);
       setChatLinks([]);
       localStorage.setItem("oaw_thread_id", conversationId);
       // 按原始 JSONL 顺序重建消息。toolResult 是工具输出，不能渲染成 You 的用户气泡；
       // 它要按 toolCallId 回填到对应 Agent 工具卡，否则 Word/PPT 读取结果会被误认为用户输入。
       const msgs = buildHistoryMessages(d.entries || []);
       const runMessages = buildRunSummaryMessages(runData?.runs);
+      // 取消/中断后仍会写入的 assistant 没有 Run 记录可归属，补一张「运行记录缺失」卡，
+      // 否则它们每条各渲染一个「思考与工具过程」折叠头（2026-11-06 实测）。
+      const orphanCards = buildOrphanRunCards(msgs, runMessages);
       // Run 总结按收尾时间插回原始消息流。不能按 createdAt 全局排序：运行中的 Run
       // 只有 startedAt，会让总结卡跑到本轮消息之前，整轮因此拿不到 runId 并退回旧渲染。
-      const loadedHistory = normalizeHistoryMessages(mergeRunSummaries(msgs, runMessages));
+      const loadedHistory = normalizeHistoryMessages(mergeRunSummaries(msgs, [...runMessages, ...orphanCards]));
       sessionHistoryCacheRef.current.set(session.id, loadedHistory);
       const historyStart = Number(d.info?.historyStart || 0);
       const historyHasMore = Boolean(d.info?.historyHasMore);
@@ -1767,11 +2500,80 @@ export default function App() {
         window.__oawLastSessionError = { message: e?.message, stack: e?.stack, at: Date.now() };
       } catch {}
       if (loadSeq === sessionLoadSeqRef.current) notifyError("加载会话失败: " + e.message);
+      markSessionLoadFailed(`加载会话失败：${e.message}`, "SESSION_LOAD_FAILED");
     } finally {
       // 无论成功/失败都结束骨架屏（成功路径已提前置 false，这里兜住提前 return 与异常）。
       if (loadSeq === sessionLoadSeqRef.current) setHistoryLoading(false);
     }
-  }, [clientId, currentWorkspace, open, refreshProjects, openCanvasView]);
+  }, [clientId, currentWorkspace, open, refreshProjects, openCanvasView, openDesignCanvas]);
+
+  // stream_resync 快照兜底（2026-11-30 P3）：对话流回放窗口不连续时，从持久
+  // JSONL 重建当前会话的消息基线（分页拉全 + 一次性 setHistoryMessages 原子替换）。
+  // 普通问答从此不再只依赖 Run 对账；实时内容不丢失由 ChatPanel 既有 hydrate
+  // effect 收敛（保留未落盘的 streaming 气泡 + toolCallId/文本去重）。
+  const snapshotHydrateRef = useRef({ session: "", at: 0 });
+  const hydrateSnapshotAfterResync = useCallback(async (info = {}) => {
+    const sessionId = String(info?.sessionId || currentSessionId || "");
+    const targetThread = String(info?.threadId || threadId || "");
+    if (!sessionId) return;
+    // 只 hydrate 当前会话：其他会话的 resync 由其打开时的正常 hydrate 覆盖。
+    if (targetThread && threadId && targetThread !== threadId) return;
+    // 防抖：同一会话 8s 内不重复拉全（对话流与全局流可能各报一次 resync）。
+    const mark = snapshotHydrateRef.current;
+    if (mark.session === sessionId && Date.now() - mark.at < 8000) return;
+    snapshotHydrateRef.current = { session: sessionId, at: Date.now() };
+    try {
+      const runData = await listRuns("", 50, { sessionId, fields: "summary" }).catch(() => ({ runs: [] }));
+      // 分页拉全：单页取服务端上限 600，最多 12 页（7200 条）；极端超长会话
+      // 超出部分仍按服务端窗口兜底，不无限拉取拖慢首屏。
+      let page = await getSession(sessionId, { view: "chat", limit: 600 });
+      let entries = page?.entries || [];
+      let guard = 0;
+      while (page?.info?.historyHasMore && guard < 12) {
+        guard += 1;
+        const before = Number(page.info.historyStart || 0);
+        if (!before) break;
+        page = await getSession(sessionId, { view: "chat", limit: 600, before });
+        const older = page?.entries || [];
+        if (!older.length) break;
+        entries = [...older, ...entries];
+      }
+      const msgs = buildHistoryMessages(entries);
+      const runMessages = buildRunSummaryMessages(runData?.runs);
+      const orphanCards = buildOrphanRunCards(msgs, runMessages);
+      const loadedHistory = normalizeHistoryMessages(mergeRunSummaries(msgs, [...runMessages, ...orphanCards]));
+      sessionHistoryCacheRef.current.set(sessionId, loadedHistory);
+      sessionHistoryCursorRef.current.set(sessionId, {
+        before: Number(page?.info?.historyStart || 0),
+        hasMore: Boolean(page?.info?.historyHasMore),
+        total: Number(page?.info?.historyTotal || 0),
+      });
+      if (page?.info?.historyHasMore) {
+        sessionHistoryMetaRef.current.set(sessionId, {
+          total: Number(page.info.historyTotal || 0),
+          start: Number(page.info.historyStart || 0),
+          end: Number(page.info.historyEnd || 0),
+          pageSize: Number(page.info.historyPageSize || 600),
+          hasMore: true,
+        });
+      } else {
+        sessionHistoryMetaRef.current.delete(sessionId);
+      }
+      // 原子替换：新引用触发 ChatPanel 的 hydrate effect 整块替换消息基线。
+      setHistoryMessages(loadedHistory);
+      setHistoryWindow(sessionHistoryMetaRef.current.get(sessionId) || null);
+    } catch {
+      // 快照兜底失败静默：保留现状（Run 对账 + 流式续传仍是兜底路径）。
+    } finally {
+      if (snapshotHydrateRef.current.session === sessionId) snapshotHydrateRef.current = { session: "", at: 0 };
+    }
+  }, [currentSessionId, threadId]);
+
+  useEffect(() => {
+    const onSnapshotHydrate = (event) => { void hydrateSnapshotAfterResync(event?.detail || {}); };
+    window.addEventListener("oaw:snapshot-hydrate", onSnapshotHydrate);
+    return () => window.removeEventListener("oaw:snapshot-hydrate", onSnapshotHydrate);
+  }, [hydrateSnapshotAfterResync]);
 
   // v0.12.5：按游标续拉更早的历史（50 条/页），返回可直接前插的规范化消息。
   const loadOlderSessionHistory = useCallback(async () => {
@@ -1789,8 +2591,9 @@ export default function App() {
       const runData = await listRuns("", 50, { sessionId });
       runMessages = buildRunSummaryMessages(runData?.runs);
     } catch {}
+    const appendedMessages = buildHistoryMessages(d.entries || []);
     const pageMessages = normalizeHistoryMessages(
-      mergeRunSummaries(buildHistoryMessages(d.entries || []), runMessages),
+      mergeRunSummaries(appendedMessages, [...runMessages, ...buildOrphanRunCards(appendedMessages, runMessages)]),
     );
     const messages = pageMessages;
     const info = d.info || {};
@@ -1864,13 +2667,15 @@ export default function App() {
     if (!silent) setSessionResumeRetrying(false);
   }, [clientId, currentSessionId, currentWorkspace, sessionResumeError, threadId]);
 
-  // A2（OAW_RESUME_AUTO_RETRY，默认关）：恢复遇忙（SESSION_BUSY）时自动等待任务结束后重试，
-  // 上限 10 分钟；等待时长在横幅展示，并提供"取消当前任务"直达入口。
+  // A2（2026-11-06 修订）：恢复失败后自动重试，不再依赖默认关闭的开关。
+  // 只对"等一会可能成功"的原因重试：SESSION_BUSY（任务占用）与空 code（超时/网络）。
+  // 工作区不匹配、会话不存在等确定性失败不重试，避免无意义轮询。
   const resumeWaitStartRef = useRef(0);
   const [resumeWaitSec, setResumeWaitSec] = useState(0);
   useEffect(() => {
-    const busy = flag("resumeAutoRetry") && sessionResumeError?.code === "SESSION_BUSY";
-    if (!busy) {
+    const code = String(sessionResumeError?.code || "");
+    const transient = Boolean(sessionResumeError) && (code === "SESSION_BUSY" || code === "");
+    if (!transient) {
       resumeWaitStartRef.current = 0;
       setResumeWaitSec(0);
       return undefined;
@@ -1915,18 +2720,50 @@ export default function App() {
   // 避免用户正在看的对话被“归档”动作直接关掉；切走后再从默认列表消失。
   const handleArchiveSession = useCallback(async (id, archived = true) => {
     await archiveSession(id, archived);
-    await refreshSessions();
-  }, [refreshSessions]);
+    // 本地先标记，列表/项目卡不必等下一次 /api/sessions 刷新；失败时下面的刷新会纠正。
+    setSessions((previous) => previous.map((session) => (session.id === id
+      ? { ...session, archived: Boolean(archived), archivedAt: archived ? new Date().toISOString() : "" }
+      : session)));
+    await Promise.all([refreshSessions(), refreshProjects()]);
+  }, [refreshSessions, refreshProjects]);
+
+  // 归档恢复联动（2026-11-09 地图预览改口径）：恢复后自动选中该会话，
+  // 历史/地图预览/创作画布随会话载入一并带出；失败只提示，不阻断恢复结果。
+  const handleSessionRestored = useCallback(async (session) => {
+    if (!session?.id) return;
+    try { await handleSelectSession(session); } catch (e) { notifyError(`恢复后打开会话失败：${e?.message || e}`); }
+  }, [handleSelectSession]);
+
+  const handleSessionsRestored = useCallback(async (ids) => {
+    const id = (Array.isArray(ids) ? ids.find(Boolean) : ids) || "";
+    if (!id) return;
+    try {
+      const data = await listSessions();
+      const session = (data?.sessions || []).find((item) => item.id === id);
+      if (session) await handleSelectSession(session);
+    } catch (e) {
+      notifyError(`恢复后打开会话失败：${e?.message || e}`);
+    }
+  }, [handleSelectSession]);
 
   const handleBatchArchiveSessions = useCallback(async (ids, archived = true) => {
     const result = await archiveSessions(ids, archived);
-    await refreshSessions();
+    // 只标记接口确认改过的 id：运行中被跳过的会话不能本地误标为归档。
+    const changed = Array.isArray(archived ? result.archivedIds : result.restoredIds)
+      ? (archived ? result.archivedIds : result.restoredIds)
+      : (Array.isArray(ids) ? ids : []);
+    if (changed.length) {
+      setSessions((previous) => previous.map((session) => (changed.includes(session.id)
+        ? { ...session, archived: Boolean(archived), archivedAt: archived ? new Date().toISOString() : "" }
+        : session)));
+    }
+    await Promise.all([refreshSessions(), refreshProjects()]);
     if (result.skipped?.length) {
       const reasons = [...new Set(result.skipped.map((item) => item.reason).filter(Boolean))];
       if (reasons.length) window.setTimeout(() => notifyError(`部分会话未${archived ? "归档" : "恢复"}：${reasons.join("、")}`), 0);
     }
     return result;
-  }, [refreshSessions]);
+  }, [refreshSessions, refreshProjects]);
 
   const handleDeleteSession = useCallback(async (id) => {
     await deleteSession(id);
@@ -2191,7 +3028,9 @@ export default function App() {
       setCurrentDir("");
       void refreshFiles("");
       setActiveModule(null);
-      setSidebarOpen(saved.sidebarOpen !== false);
+      // 旧状态没有 sidebarManualCollapsed，说明可能是历史遗留的自动收起；默认展开。
+      sidebarManualCollapsedRef.current = saved.sidebarManualCollapsed === true;
+      setSidebarOpen(!sidebarManualCollapsedRef.current);
       // 清掉会触发旧行为的持久化字段，避免遗留值继续自动恢复。
       saveUIState({ ...saved, currentDir: "", lastSessionId: null });
       setUiRestored(true);
@@ -2247,6 +3086,7 @@ export default function App() {
       workspace: currentWorkspace,
       currentDir,
       sidebarOpen,
+      sidebarManualCollapsed: sidebarManualCollapsedRef.current,
     });
   }, [tabs, activeTab, activeModule, currentWorkspace, currentDir, sidebarOpen, currentSessionId, uiRestored]);
 
@@ -2265,16 +3105,57 @@ export default function App() {
         handleFileChanged(changed);
         mapBridgeRef.current?.onFileChanged?.(changed);
       }}
-      onMapAction={(action) => mapBridgeRef.current?.onMapAction?.(action)}
+      onMapAction={(action) => {
+        // 创建即交付（2026-11-11-004 §3.1 / ADR-0038）：agent 新建**地图项目**后，
+        // 自动绑定当前会话并被动打开地图预览；绑定失败不打断 Run（可手动切换）。
+        // 2026-11-21-001 术语订正：这里说的是「地图项目」（maps/<project>/），
+        // 与 §8.4「创作画布」（designs/<slug>/）是两件事，旧注释写成「地图画布」会误导人。
+        if (action?.action === "project_created" && String(action.project || "")) {
+          const sid = currentSessionId || "";
+          const matchesSession = sid && (!action.sessionId || String(action.sessionId) === String(sid));
+          if (matchesSession) {
+            const project = String(action.project);
+            // 本地 mapContext 立即生效（下一条消息的 task.mapProject 就指向新项目）。
+            setMapContexts((prev) => ({ ...prev, [threadId]: mergeMapContext(prev[threadId], { mapProject: project }) }));
+            fetch(`/api/sessions/${encodeURIComponent(sid)}/map-context`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ mapProject: project, mapView: null }),
+            })
+              .then((response) => (response.ok ? response.json() : Promise.reject(new Error(`HTTP ${response.status}`))))
+              .then(() => refreshSessions())
+              .then(() => {
+                const previewTab = (canvasTabsRef.current || []).find((tab) => tab.kind === "mapPreview") || null;
+                const previewAction = resolveMapPreviewAction({
+                  session: { id: sid, mapProject: project, mapView: null },
+                  previewTab,
+                  userInitiated: false, // 被动路径：补建/同步，不抢用户正在看的标签
+                });
+                if (previewAction.type === "open" || previewAction.type === "update") openCanvasView("mapPreview", previewAction.payload);
+              })
+              .catch(() => { /* 绑定失败静默：用户仍可在地图项目菜单手动切换 */ });
+          }
+        }
+        mapBridgeRef.current?.onMapAction?.(action);
+      }}
+      onDraftChanged={(payload) => {
+        mapBridgeRef.current?.onDraftChanged?.(payload);
+        // 草稿变更也驱动只读预览刷新（2026-11-09：预览回放未固化草稿）。
+        setMapPreviewRevision((value) => value + 1);
+      }}
+      // canvas_* 活动上报已迁全局流（2026-11-11-009）：不再从 ChatPanel 接收。
        // 地图项目不是“打开的文件”；不要再把「地图项目:x」塞进 currentDoc，
        // 否则提示词会同时出现伪文件与地图上下文，模型可能先尝试读取不存在的文件。
        // 地图模式下也不把画布里恰好打开的业务文档带进地图任务。
        currentDoc={activeModule === "map" ? null : current?.name}
        mapContext={boundMapProject ? currentMapContext : null}
        mapProject={boundMapProject || null}
+       // 2026-11-21-001：当前创作画布 slug 随任务下发（与 mapProject 同款会话绑定）。
+       // 地图模块遮住画布槽时画布不可操作，不能把隐藏画布当上下文。
+       creativeCanvas={activeModule === "map" ? null : boundCanvasSlug}
+      focusedPreview={focusedPreview}
       models={models}
       defaultModel={defaultModel}
-      selectedModel={selectedModel}
       onModelChange={setSelectedModel}
       onAgentEnd={() => {
         handleAgentEnd();
@@ -2286,6 +3167,7 @@ export default function App() {
       onOpenSubagent={openSubagentDetail}
       onSubagentUpdate={handleSubagentUpdate}
       onOpenSettings={() => setActiveModule("settings")}
+      onOpenModelSettings={openModelSettings}
       onTeamChange={handleTeamChange}
       onModeChange={setConversationMode}
       onPhaseChange={setConversationPhase}
@@ -2315,13 +3197,15 @@ export default function App() {
       onForkSession={handleForkSession}
       onPinSession={handlePinSession}
       onFreezeSession={handleFreezeSession}
+      // 历史定位导轨显隐（2026-11-11-008）：右侧栏（工作区画布）展开时导轨隐藏，收起即恢复。
+      canvasOpen={canvasOpen}
     />
   );
 
   return (
     <AppErrorBoundary>
-      <div className={`app ${canvasMaximized ? "canvas-maximized" : ""} ${browserFullscreen ? "browser-fullscreen" : ""} ${sidebarOpen ? "sidebar-expanded" : "sidebar-collapsed"} ${activeModule === "map" ? "map-module-active" : ""}`}>
-        <RefreshBloom />
+      <div className={`app ${canvasMaximized && canvasOpen ? "canvas-maximized" : ""} ${browserFullscreen ? "browser-fullscreen" : ""} ${sidebarOpen ? "sidebar-expanded" : "sidebar-collapsed"} ${activeModule === "map" ? "map-module-active" : ""}`}>
+        <桌面标题栏 />
         <FeedbackHost />
         {/* 构建版本守卫：dist 保留历史 assets，已打开的页面不会自己失效，
             部署新构建后必须主动提示，否则用户会一直跑旧代码并把"已修好"当成"没修"。 */}
@@ -2403,12 +3287,7 @@ export default function App() {
             onFocusRun={(run) => chatInputRef.current?.focusRun?.(run?.id)}
             onProjectChange={(name) => setMapContexts((prev) => ({ ...prev, [threadId]: mergeMapContext(prev[threadId], { mapProject: name }) }))}
             conversationMode={conversationMode}
-            onModeChange={(next) => {
-              // 与主对话的模式切换同源：先让 ChatPanel 真正切模式，成功后再更新状态，
-              // 避免"按钮变了但 Agent 还是旧模式"。
-              const switched = chatInputRef.current?.setMode?.(next);
-              if (switched !== false) setConversationMode(next);
-            }}
+            onModeChange={changeConversationMode}
             hideChat
             chatVisible={mapChatVisible}
             onToggleChat={() => setMapChatVisible((value) => !value)}
@@ -2422,6 +3301,48 @@ export default function App() {
           />
           </DeferredModule>
         )}
+        {/* 地图模式活动指示（2026-11-11-010/011）：画布槽在地图模式下被遮罩隐藏——
+            地图项目活动（优先）显示"正在编辑地图项目"，点击让面板切到该项目（不退出地图）；
+            创作画布活动显示"正在编辑画布"，点击退出地图并打开画布。 */}
+        {activeModule === "map" && mapActiveTarget && (
+          <button
+            type="button"
+            className="map-canvas-activity-pill"
+            onClick={() => {
+              if (mapActiveTarget.kind === "map") {
+                // 地图项目活动：面板切到活动项目（bridge switch_project），不退出地图模块。
+                mapBridgeRef.current?.onMapAction?.({ action: "switch_project", project: mapActiveTarget.project });
+                return;
+              }
+              closeExternalModules();
+              openDesignCanvas(mapActiveTarget.slug, mapActiveTarget.title || mapActiveTarget.slug);
+            }}
+            title={mapActiveTarget.kind === "map" ? "点击让地图面板切到该项目" : "点击查看 Agent 正在编辑的画布"}
+          >
+            <span className="map-canvas-activity-dot" aria-hidden="true" />
+            <span className="map-canvas-activity-text">
+              {mapActiveTarget.kind === "map"
+                ? `Agent 正在编辑地图项目《${mapActiveTarget.project}》${mapActiveTarget.tool ? ` · ${mapActiveTarget.tool}` : ""}`
+                : `Agent 正在编辑画布《${mapActiveTarget.title || mapActiveTarget.slug}》`}
+            </span>
+            <strong>查看</strong>
+          </button>
+        )}
+        {globalMapAgentTarget && (
+          <button
+            type="button"
+            className="map-canvas-activity-pill"
+            style={{ right: 20, maxWidth: "min(420px, calc(100vw - 40px))" }}
+            onClick={() => openMapProject(globalMapAgentTarget.project)}
+            title="点击打开地图并切到 Agent 正在修改的项目"
+          >
+            <span className="map-canvas-activity-dot" aria-hidden="true" />
+            <span className="map-canvas-activity-text">
+              Agent 正在修改地图《{globalMapAgentTarget.project}》{globalMapAgentTarget.tool ? ` · ${globalMapAgentTarget.tool}` : ""}
+            </span>
+            <strong>查看</strong>
+          </button>
+        )}
         {activeModule === "map" && mapChatVisible && (
           <Resizer
             className="map-chat-resizer"
@@ -2434,7 +3355,11 @@ export default function App() {
         {/* 地图模式保留主布局挂载：对话面板必须常驻，否则进入/退出地图会卸载 ChatPanel，
             本地消息、SSE 游标与运行态全部丢失，服务端回放只会重建孤立总结卡。
             地图覆盖层由 .mp 负责遮罩，对话槽位在地图模式下用 CSS 固定到右侧。 */}
-        {!["knowledge", "templates"].includes(activeModule) && (
+        {/* 2026-11-06（P1-5）：知识库/模板库改为「隐藏」而非卸载主布局。
+            卸载会丢 ChatPanel 的 messages、SSE 游标与 streamGeneration，返回时只能
+            从 after=0 重连并受服务端 300 条回放上限影响（表现为"变样/丢内容"）。
+            app-main-shell 可见时 display:contents，不改变既有 flex 布局。 */}
+        <div className="app-main-shell" hidden={["knowledge", "templates"].includes(activeModule)}>
         <>
         {sidebarOpen && (
           <>
@@ -2444,7 +3369,7 @@ export default function App() {
               onOpenFile={open}
               onRefreshFiles={refreshFiles}
               onUploaded={refreshFiles}
-              projects={projects}
+              projects={activeProjects}
               currentProjectId={currentProject?.id || ""}
               onProjectChange={handleProjectChange}
               // v0.13.8：工作区菜单「创建新任务」——在该项目工作区下新建会话
@@ -2463,13 +3388,14 @@ export default function App() {
               threadId={threadId}
               activeModel={selectedModel}
               onModelChange={setSelectedModel}
-              sessions={sessions}
+              sessions={activeSessions}
               unreadByThread={unreadByThread}
               onSelectSession={handleSelectSession}
               onRefreshSessions={refreshSessions}
               onDeleteSession={handleDeleteSession}
               onBatchDeleteSession={handleBatchDeleteSessions}
               onArchiveSession={handleArchiveSession}
+              onRestoredSession={handleSessionRestored}
               onBatchArchiveSession={handleBatchArchiveSessions}
               onRenameSession={handleRenameSession}
               onForkSession={handleForkSession}
@@ -2483,71 +3409,36 @@ export default function App() {
                onOpenTasks={() => openExternalModule("tasks")}
                onOpenMcp={() => openExternalModule("mcp")}
                onOpenPiPlugins={() => openExternalModule("piPlugins")}
-               onOpenSettings={(tab = "settings") => { if (tab === "memory") setSettingsModuleTab("memory"); else { setSettingsModuleTab("settings"); setSettingsSection(tab === "project" ? "project" : "model"); } openExternalModule("settings"); }}
+               onOpenSettings={(tab = "settings", projectSeed = null) => { if (tab === "memory") setSettingsSection("memory"); else if (tab === "project") setSettingsSection("project"); else if (tab === "model" || tab === "providers" || tab === "plans") setSettingsSection("providers"); else setSettingsSection("general"); setProjectCreateSeed(projectSeed ? { path: projectSeed, nonce: Date.now() } : null); openExternalModule("settings"); }}
                onOpenArtifacts={() => openExternalModule("artifacts")}
               onBeforeOpenModal={closeExternalModules}
               onOpenCommandPalette={() => setPaletteOpen(true)}
               onToggleTheme={toggleTheme}
-              onCollapseSidebar={() => setSidebarOpen(false)}
+              onCollapseSidebar={() => { sidebarManualCollapsedRef.current = true; setSidebarOpen(false); }}
+              conversationMode={conversationMode}
+              onConversationModeChange={changeConversationMode}
               theme={theme}
             />
-            <Resizer side="left" min={180} max={400} cssVar="--sidebar-w" />
+            <Resizer side="left" min={236} max={440} cssVar="--sidebar-w" />
           </>
         )}
         <div className="center-area">
           <div className="center-content">
             <div className="topbar">
               {!sidebarOpen && (
-                <button className="btn-sm topbar-sidebar-toggle" onClick={() => setSidebarOpen(true)} title="展开侧栏" aria-label="展开侧栏">
+                <button className="btn-sm topbar-sidebar-toggle" data-ui-id="sidebar-toggle" onClick={() => { sidebarManualCollapsedRef.current = false; setSidebarOpen(true); }} title="展开侧栏" aria-label="展开侧栏">
                   <Icon name="chevronRight" size={14} />
                 </button>
+              )}
+              {!sidebarOpen && (
+                <对话模式切换 mode={conversationMode} onChange={changeConversationMode} className="topbar-mode-switch" />
               )}
             <span className="topbar-title">
               <Icon name="comment" size={16} />
               <span>{currentSession?.title || currentSession?.label || currentProject?.name || "新建 Agent 会话"}</span>
               {current?.name && <span className="topbar-file"> · {current.name}</span>}
             </span>
-            <div className="conversation-mode-switch" role="group" aria-label="对话工作模式">
-              <button
-                type="button"
-                className={`conversation-mode-option ${conversationMode === "chat" ? "active" : ""}`}
-                aria-pressed={conversationMode === "chat"}
-                title="Chat：只读问答和资料检索"
-                onClick={() => {
-                  const switched = chatInputRef.current?.setMode?.("chat");
-                  if (switched !== false) setConversationMode("chat");
-                }}
-              >
-                <Icon name="comment" size={15} />
-                <span>Chat</span>
-              </button>
-              <button
-                type="button"
-                className={`conversation-mode-option work ${conversationMode === "agent" ? "active" : ""}`}
-                aria-pressed={conversationMode === "agent"}
-                title="Work：允许 Agent 调用编辑工具；实际读写与联网仍受运行环境权限限制"
-                onClick={() => {
-                  const switched = chatInputRef.current?.setMode?.("agent");
-                  if (switched !== false) setConversationMode("agent");
-                }}
-              >
-                <Icon name="tool" size={15} />
-                <span>Work</span>
-              </button>
-              <button
-                type="button"
-                className={`conversation-mode-option review ${conversationMode === "review" ? "active" : ""}`}
-                aria-pressed={conversationMode === "review"}
-                title="Review：先依据实际读取的规范生成审查报告与安全副本，确认后才写回原文"
-                onClick={() => {
-                  const switched = chatInputRef.current?.setMode?.("review");
-                  if (switched !== false) setConversationMode("review");
-                }}
-              >
-                <Icon name="shield" size={15} />
-                <span>Review</span>
-              </button>
-            </div>
+            {/* 2026-12-08：对话工作模式在侧栏品牌行下方整行；侧栏收起时这里用同文案兜底，顶栏标题保持完整宽度。 */}
             <span className={`conversation-status ${conversationPhase ? "working" : ""}`}><i /> {conversationPhase || "待命"}</span>
             <TeamHeaderChip
               team={agentTeam}
@@ -2571,129 +3462,15 @@ export default function App() {
                 <button
                   ref={previewToggleRef}
                   className={`btn-sm topbar-tools-toggle ${topbarMenuOpen ? "active" : ""}`}
-                  onClick={() => setTopbarMenuOpen((v) => !v)}
+                  onClick={() => { setTopbarMenuOpen(false); ensureStartPage(); }}
                   aria-label="工作区"
-                  aria-expanded={topbarMenuOpen}
                   aria-haspopup="dialog"
-                  title="工作区：文件、产物、改动、浏览器与任务中心"
+                  title="打开工作区开始页：文件、产物、改动、浏览器、任务中心与最近会话"
                 >
                   <Icon name="columns" size={14} />
                   {(Object.values(unreadByThread).reduce((sum, count) => sum + Number(count || 0), 0) > 0 || artifactNotice) && <i className="topbar-tools-dot" aria-hidden="true" />}
                 </button>
               </提示气泡>
-              {/* 工作区面板（2026-11-03）：把原来的下拉菜单换成卡片面板。
-                  每个卡片仍调用原来的打开逻辑，不新增页面、不改页面内部。 */}
-              {topbarMenuOpen && (
-                <div className="topbar-tools-panel" role="dialog" aria-label="工作区">
-                  <div className="topbar-tools-panel-head">
-                    <span className="topbar-tools-panel-title"><Icon name="folder" size={13} /> 工作区</span>
-                    <span className="topbar-tools-panel-sub" title={currentWorkspace || ""}>
-                      {currentWorkspace ? pathBaseName(currentWorkspace) : "未选择工作区"}
-                    </span>
-                  </div>
-                  <div className="topbar-tools-cards">
-                    <button
-                      type="button"
-                      className={`topbar-tools-card ${canvasSideVisible ? "on" : ""}`}
-                      onClick={() => { setTopbarMenuOpen(false); if (!canvasOpen) openCanvasView("artifacts"); setCanvasSideOpen(true); }}
-                      title="浏览会话工作区的文件"
-                    >
-                      <Icon name="folder" size={15} />
-                      <span><strong>工作区文件</strong><small>浏览会话工作区的文件</small></span>
-                    </button>
-                    <button
-                      type="button"
-                      className="topbar-tools-card"
-                      onClick={() => { setTopbarMenuOpen(false); setArtifactSegment("artifacts"); openCanvasView("artifacts"); }}
-                      title="打开工作产物：任务摘要 / 产物 / 链接"
-                    >
-                      <Icon name="package" size={15} />
-                      <span><strong>工作产物</strong><small>任务摘要、产物与链接</small></span>
-                    </button>
-                    <button
-                      type="button"
-                      className="topbar-tools-card"
-                      onClick={() => { setTopbarMenuOpen(false); openCanvasView("changes"); }}
-                      title="打开改动：本轮文件变化"
-                    >
-                      <Icon name="history" size={15} />
-                      <span><strong>本轮改动</strong><small>本轮文件变化</small></span>
-                    </button>
-                    <button
-                      type="button"
-                      className={`topbar-tools-card ${browserOpen ? "on" : ""}`}
-                      onClick={() => {
-                        setTopbarMenuOpen(false);
-                        if (browserOpen) { closeBrowserPanel(); return; }
-                        browserAutoOpenBlockedRef.current = false;
-                        setBrowserActivityPing(0);
-                        openCanvasView("browser");
-                      }}
-                      title={browserOpen ? "关闭内置浏览器标签" : "打开内置浏览器标签"}
-                    >
-                      <Icon name="globe" size={15} />
-                      <span><strong>内置浏览器</strong><small>{browserOpen ? "点击关闭浏览器标签" : "浏览网页"}</small></span>
-                      {browserActivityPing > 0 && !browserOpen && <i className="browser-activity-dot" aria-hidden="true" />}
-                    </button>
-                    <button
-                      type="button"
-                      className="topbar-tools-card"
-                      onClick={() => { setTopbarMenuOpen(false); taskCenterRef.current?.open(); }}
-                      title="任务中心：并行任务、运行状态与历史会话"
-                    >
-                      <Icon name="list" size={15} />
-                      <span><strong>任务中心</strong><small>并行任务与运行状态</small></span>
-                    </button>
-                  </div>
-                  {(artifactNotice || flag("qoderObjectBar") || flag("domainWorkflows")) && (
-                    <div className="topbar-tools-more">
-                      <span className="topbar-tools-more-label">更多工具</span>
-                      {artifactNotice && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const target = artifactNotice;
-                            setTopbarMenuOpen(false);
-                            setArtifactNotice(null);
-                            void open(target.path, threadId, currentWorkspace);
-                          }}
-                          title={`打开本轮新产物：${artifactNotice.path}`}
-                        >
-                          <Icon name="file" size={13} /><span>本轮新产物：{artifactNotice.name}</span>
-                        </button>
-                      )}
-                      {flag("qoderObjectBar") && (
-                        <button
-                          type="button"
-                          onClick={() => { setTopbarMenuOpen(false); if (objectsOpen) closeObjects(); else openCanvasView("objects"); }}
-                          title={objectsOpen ? "关闭对象栏标签" : "打开对象栏：本轮产出 / 来源 / 技能 / 记忆汇总"}
-                        >
-                          <Icon name="layers" size={13} /><span>对象栏</span>
-                        </button>
-                      )}
-                      {flag("domainWorkflows") && (
-                        <button
-                          type="button"
-                          onClick={() => { setTopbarMenuOpen(false); if (workflowsOpen) closeWorkflows(); else openCanvasView("workflows"); }}
-                          title={workflowsOpen ? "关闭领域工作流标签" : "打开领域工作流：阶段 / 工具白名单 / 预算 / 产物契约与预检试算"}
-                        >
-                          <Icon name="flow" size={13} /><span>领域工作流</span>
-                        </button>
-                      )}
-                    </div>
-                  )}
-                  <div className="topbar-tools-foot">
-                    <button
-                      type="button"
-                      onClick={() => { setTopbarMenuOpen(false); handleNewSession(undefined, { agentId: currentSession?.agentId || "" }); }}
-                      disabled={creatingSession}
-                      title={currentSession?.agentId ? "新建对话（沿用当前会话的智能体）" : "新建对话"}
-                    >
-                      <Icon name="chatPlus" size={14} /><span>新建对话</span>
-                    </button>
-                  </div>
-                </div>
-              )}
               <TaskCenter
                 ref={taskCenterRef}
                 sessions={visibleSessions}
@@ -2717,8 +3494,8 @@ export default function App() {
                 <Icon name="warning" size={14} />
                 <span>
                   历史已加载为只读：Agent 会话恢复失败（{sessionResumeError.message}），继续对话前请先重试恢复。
-                  {sessionResumeError.code === "SESSION_BUSY" && flag("resumeAutoRetry") && (
-                    <> 已等待 {resumeWaitSec}s，当前任务结束后将自动恢复{sessionResumeError.detail?.busyForMs ? `（任务已运行 ${Math.round(sessionResumeError.detail.busyForMs / 1000)}s）` : ""}。</>
+                  {resumeWaitSec > 0 && (
+                    <> 已等待 {resumeWaitSec}s，将自动重试{sessionResumeError.detail?.busyForMs ? `（任务已运行 ${Math.round(sessionResumeError.detail.busyForMs / 1000)}s）` : ""}。</>
                   )}
                 </span>
                 {sessionResumeError.code === "SESSION_BUSY" && sessionResumeError.detail?.activeRunId && (
@@ -2777,7 +3554,14 @@ export default function App() {
         {canvasOpen && (
           <aside className={`app-canvas-slot ${canvasMaximized ? "canvas-maximized" : ""}`} aria-label="工作区画布">
             <画布标签栏
-              tabs={canvasTabs}
+              // 2026-11-11-004 §3.5：agent 正在编辑的画布，标签加呼吸点（数据源 canvasActivity，渲染时注入，不改持久化 state）。
+              tabs={canvasTabs.map((tab) => (tab.kind === "design" && tab.payload?.slug
+                ? {
+                    ...tab,
+                    agentEditing: Boolean(canvasActivity[tab.payload.slug]?.active),
+                    agentBoard: String(canvasActivity[tab.payload.slug]?.boardPath || ""),
+                  }
+                : tab))}
               activeId={canvasActiveId}
               onActivate={activateCanvasTabById}
               onClose={closeCanvasTabById}
@@ -2786,12 +3570,16 @@ export default function App() {
               onToggleMaximize={() => setCanvasMaximized((value) => !value)}
               maximized={canvasMaximized}
               onPlusAction={(action) => {
+                if (action === "start") { openStartPage(); return; }
                 if (action === "files") { setCanvasSideOpen((value) => !value); if (!canvasOpen) openCanvasView("artifacts"); return; }
                 if (action === "artifacts") { setArtifactSegment("artifacts"); openCanvasView("artifacts"); return; }
                 if (action === "changes") { openCanvasView("changes"); return; }
                 if (action === "browser") { browserAutoOpenBlockedRef.current = false; setBrowserActivityPing(0); openCanvasView("browser"); return; }
                 if (action === "objects") { openCanvasView("objects"); return; }
-                if (action === "workflows") { openCanvasView("workflows"); }
+                if (action === "workflows") { openCanvasView("workflows"); return; }
+                if (action === "mapPreview") { openMapPreviewForCurrentSession(); return; }
+                if (action === "design") { openDesignCanvas("", ""); return; }
+                if (action === "chartWorkbench") { openChartWorkbench("", ""); }
               }}
               onSearch={() => setPaletteOpen(true)}
               onToggleFiles={() => setCanvasSideOpen((value) => !value)}
@@ -2799,14 +3587,53 @@ export default function App() {
               onNewChat={async () => { await handleNewSession(currentWorkspaceRef.current || currentWorkspace); chatInputRef.current?.focusInput?.(); }}
               mapSessions={recentMapSessions}
               onOpenMapSession={async (session) => { await handleSelectSession(session); setActiveModule("map"); }}
+              showMapPreview={Boolean(currentMapContext?.mapProject)}
+              showDesignCanvas={flag("creativeCanvas")}
+              showChartWorkbench={flag("chartWorkbench")}
               showObjects={flag("qoderObjectBar")}
               showWorkflows={flag("domainWorkflows")}
               browserActivityPing={browserActivityPing}
-              browserFullscreen={browserFullscreen}
-              onToggleBrowserFullscreen={() => setBrowserFullscreen((value) => !value)}
             />
             <div className={`canvas-workarea ${canvasSideVisible ? "with-side" : ""}`}>
               <div className="canvas-main">
+                {canvasTabs.some((tab) => tab.kind === "start") && (
+                  <div className={`app-canvas-body canvas-body-start ${activeCanvasTab?.kind === "start" ? "" : "canvas-hidden"}`}>
+                    <工作区开始页
+                      project={currentProject}
+                      workspace={currentWorkspace}
+                      fileCount={files.length}
+                      sessionCount={visibleSessions.length}
+                      sessions={visibleSessions}
+                      entries={[
+                        { id: "files", title: "工作区文件", hint: `${files.length} 个目录项 · 浏览与搜索`, icon: "folder", onOpen: () => setCanvasSideOpen(true) },
+                        { id: "artifacts", title: "任务摘要", hint: "本轮结论、产物与验收", icon: "package", onOpen: () => openCanvasView("artifacts") },
+                        { id: "changes", title: "代码审查和变更", hint: "本轮/历史文件改动与 diff", icon: "history", onOpen: () => openCanvasView("changes") },
+                        { id: "browser", title: "浏览器", hint: "内置浏览器：抓取与比对资料", icon: "globe", onOpen: () => { browserAutoOpenBlockedRef.current = false; setBrowserActivityPing(0); openCanvasView("browser"); } },
+                        {
+                          id: "mapPreview",
+                          title: "地图预览",
+                          hint: currentMapContext?.mapProject ? `当前会话绑定：${currentMapContext.mapProject}` : "",
+                          icon: "map",
+                          disabled: !currentMapContext?.mapProject,
+                          disabledReason: "当前会话未绑定地图项目",
+                          onOpen: () => openMapPreviewForCurrentSession(),
+                        },
+                        { id: "design", title: "创作画布", hint: "画板/对象编辑与导出", icon: "grid", disabled: !flag("creativeCanvas"), disabledReason: "创作画布开关未开启", onOpen: () => openDesignCanvas("", "") },
+                        { id: "chartWorkbench", title: "图表工作台", hint: "数据表 + ECharts 图表 + 展板", icon: "chart", disabled: !flag("chartWorkbench"), disabledReason: "图表工作台开关未开启", onOpen: () => openChartWorkbench("", "") },
+                        { id: "newSession", title: "新建对话", hint: "在当前工作区开一个新会话", icon: "chatPlus", onOpen: () => { void handleNewSession(currentWorkspaceRef.current || currentWorkspace); chatInputRef.current?.focusInput?.(); } },
+                      ]}
+                      moreEntries={[
+                        { id: "objects", title: "对象栏", hint: "选中对象的属性与操作", icon: "layers", disabled: !flag("qoderObjectBar"), disabledReason: "对象栏开关未开启", onOpen: () => openCanvasView("objects") },
+                        { id: "workflows", title: "领域工作流", hint: "按领域编排的任务流程", icon: "flow", disabled: !flag("domainWorkflows"), disabledReason: "领域工作流开关未开启", onOpen: () => openCanvasView("workflows") },
+                        { id: "taskCenter", title: "运行记录", hint: "任务中心：运行状态、事件与失败原因", icon: "list", onOpen: () => taskCenterRef.current?.open() },
+                      ]}
+                      onOpenSession={handleSelectSession}
+                      onOpenArtifacts={() => openCanvasView("artifacts")}
+                      onNewChat={() => { void handleNewSession(currentWorkspaceRef.current || currentWorkspace); chatInputRef.current?.focusInput?.(); }}
+                      onSearch={() => setPaletteOpen(true)}
+                    />
+                  </div>
+                )}
                 {tabs.length > 0 && (
                   <div className={`app-canvas-body canvas-body-doc ${activeCanvasTab?.kind === "doc" ? "" : "canvas-hidden"}`}>
                     <Suspense fallback={<div className="module-loading">正在加载文档预览…</div>}>
@@ -2819,6 +3646,14 @@ export default function App() {
                         onSendToAgent={insertChatText}
                         onInsertContext={(t) => chatInputRef.current?.insertContext(t)}
                         onDirtyChange={handleDocDirtyChange}
+                        onPreviewContext={(patch) => {
+                          const tabId = activeCanvasTab?.id;
+                          if (!tabId) return;
+                          setPreviewContexts((previous) => ({
+                            ...previous,
+                            [tabId]: { ...(previous[tabId] || {}), ...patch, updatedAt: new Date().toISOString() },
+                          }));
+                        }}
                       />
                     </Suspense>
                   </div>
@@ -2866,6 +3701,47 @@ export default function App() {
                     </div>
                   </div>
                 )}
+                {canvasTabs.filter((tab) => tab.kind === "design").map((tab) => (
+                  <div key={tab.id} className={`app-canvas-body canvas-body-design ${activeCanvasTab?.id === tab.id ? "" : "canvas-hidden"}`}>
+                    <Suspense fallback={<div className="module-loading">正在加载创作画布…</div>}>
+                      <创作画布
+                        slug={tab.payload?.slug || ""}
+                        workspace={tab.payload?.workspace || currentWorkspace}
+                        refreshToken={canvasRefresh[tab.payload?.slug] || 0}
+                        agentBusy={canvasActivity[tab.payload?.slug] || false}
+                        onDirtyChange={(dirty) => handleDesignDirty(tab.id, dirty)}
+                        onTitleChange={(title) => handleDesignTitle(tab.id, title)}
+                        onCreated={(slug, title) => handleDesignCreated(tab.id, slug, title)}
+                        onOpenCanvas={(slug, title) => handleDesignCreated(tab.id, slug, title || slug)}
+                        onAddToChat={(text) => {
+                          // 最大化画布时对话栏被隐藏：插入引用后自动恢复布局，避免"点了没反应"。
+                          if (canvasMaximized) setCanvasMaximized(false);
+                          insertChatText(text);
+                        }}
+                        onClose={() => closeCanvasTabById(tab.id)}
+                      />
+                    </Suspense>
+                  </div>
+                ))}
+                {canvasTabs.filter((tab) => tab.kind === "chartWorkbench").map((tab) => (
+                  <div key={tab.id} className={`app-canvas-body canvas-body-chart ${activeCanvasTab?.id === tab.id ? "" : "canvas-hidden"}`}>
+                    <Suspense fallback={<div className="module-loading">正在加载图表工作台…</div>}>
+                      <图表工作台
+                        slug={tab.payload?.slug || ""}
+                        workspace={tab.payload?.workspace || currentWorkspace}
+                        refreshToken={chartRefresh[tab.payload?.slug] || 0}
+                        onDirtyChange={(dirty) => handleChartDirty(tab.id, dirty)}
+                        onTitleChange={(title) => handleChartTitle(tab.id, title)}
+                        onCreated={(slug, title) => handleChartCreated(tab.id, slug, title)}
+                        onAddToChat={(text) => {
+                          if (canvasMaximized) setCanvasMaximized(false);
+                          insertChatText(text);
+                        }}
+                        onClose={() => closeCanvasTabById(tab.id)}
+                      />
+                    </Suspense>
+                  </div>
+                ))}
                 {browserOpen && (
                   <div className={`app-canvas-body canvas-body-browser ${activeCanvasTab?.kind === "browser" ? "" : "canvas-hidden"}`}>
                     {/* T1：面板只在浏览器画布标签为激活页时连帧流；隐藏的其他画布标签不挂流 */}
@@ -2957,7 +3833,7 @@ export default function App() {
         <IntegrationsCenter kind={activeModule === "mcp" ? "mcp" : "pi"} open={activeModule === "mcp" || activeModule === "piPlugins"} onClose={closeExternalModules} />
         </DeferredModule>
         </>
-        )}
+        </div>
         {/* 重复入口已整合：预览/浏览器的唯一开关在顶栏，打开内容统一进入右侧画布页签 */}
          <DeferredModule label="命令面板">
         <CommandPalette
@@ -2966,26 +3842,14 @@ export default function App() {
           onOpenFile={open}
           onKb={() => openExternalModule("knowledge")}
           onTpl={() => openExternalModule("templates")}
-          onMap={() => openExternalModule("map")}
+          onMap={openMapProject}
           onSession={handleSelectSession}
         />
          </DeferredModule>
          {activeModule === "settings" && (
-           <div className="module-view">
-             <div className="module-head">
-               <提示气泡 label="返回对话">
-                 <button className="module-back" onClick={closeExternalModules} aria-label="返回对话"><Icon name="back" size={15} /></button>
-               </提示气泡>
-               <div className="module-brand-heading"><Logo size={22} /><span><h2>设置</h2><p>外观、模型、项目运行和工作区记忆</p></span></div>
-               <div className="module-head-tabs">
-                 <button className={settingsModuleTab === "settings" ? "active" : ""} onClick={() => setSettingsModuleTab("settings")}>设置</button>
-                 <button className={settingsModuleTab === "memory" ? "active" : ""} onClick={() => setSettingsModuleTab("memory")}>记忆与沉淀</button>
-               </div>
-             </div>
+           <div className="module-view settings-module">
              <div className="module-body module-settings-body">
-               {settingsModuleTab === "memory"
-                 ? <MemoryTab workspace={currentWorkspace} projectId={currentProject?.id || ""} />
-                 : <SettingsPanel project={currentProject} projects={projects} currentWorkspace={currentWorkspace} models={models} defaultModel={defaultModel} activeModel={selectedModel} clientId={clientId} threadId={threadId} initialSection={settingsSection} onSessionsChanged={refreshSessions} onModelChange={setSelectedModel} onModelsRefresh={refreshModelCatalog} onProjectUpdated={refreshProjects} onProjectSelect={(id) => { closeExternalModules(); handleProjectChange(id); }} />}
+               <SettingsPanel project={currentProject} projects={projects} currentWorkspace={currentWorkspace} models={models} defaultModel={defaultModel} activeModel={selectedModel} clientId={clientId} threadId={threadId} initialSection={settingsSection} modelPageIntent={modelPageIntent} onSessionsChanged={refreshSessions} onRestoredSession={handleSessionsRestored} onModelsRefresh={refreshModelCatalog} onProjectUpdated={refreshProjects} projectCreateSeed={projectCreateSeed} onSeedConsumed={() => setProjectCreateSeed(null)} onProjectSelect={(id) => { closeExternalModules(); handleProjectChange(id); }} onClose={closeExternalModules} />
              </div>
            </div>
          )}

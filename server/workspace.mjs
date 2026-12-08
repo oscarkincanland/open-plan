@@ -4,37 +4,16 @@ import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { atomicWriteJson } from "./持久化工具.mjs";
 import { RUNTIME_FLAGS } from "./运行开关.mjs";
+import { resolveOfficecli } from "./平台/外部二进制.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const PROJECT_DIR = path.resolve(__dirname, "..");
 export const WORKSPACE_DIR = path.join(PROJECT_DIR, "office-workspace");
 export const CLIENT_DIST = path.join(PROJECT_DIR, "client", "dist");
 
-// OfficeCLI 二进制解析优先级：
-//   1. 环境变量 OFFICECLI_BIN（显式指定）
-//   2. 项目内置 bin/officecli（node scripts/install-officecli.mjs 安装）
-//   3. 系统 PATH 中的 officecli
-//   4. Windows 默认安装路径（officecli.ai 官方安装脚本）
-function resolveOfficecli() {
-  if (process.env.OFFICECLI_BIN) return process.env.OFFICECLI_BIN;
-  const bundled = path.join(PROJECT_DIR, "bin", process.platform === "win32" ? "officecli.exe" : "officecli");
-  if (fs.existsSync(bundled)) return bundled;
-  const onPath = process.platform === "win32" ? null : (() => { try { return requireResolveInPath("officecli"); } catch { return null; } })();
-  if (onPath) return onPath;
-  return path.join(process.env.LOCALAPPDATA || path.join(process.env.USERPROFILE || process.env.HOME || ".", "AppData", "Local"), "OfficeCLI", "officecli.exe");
-}
-
-function requireResolveInPath(name) {
-  const dirs = (process.env.PATH || "").split(path.delimiter);
-  for (const d of dirs) {
-    try {
-      const p = path.join(d, name);
-      if (fs.existsSync(p)) return p;
-    } catch {}
-  }
-  return null;
-}
-
+// OfficeCLI 二进制解析唯一事实源：server/平台/外部二进制.mjs。
+// 这里保留 OFFICECLI 导出仅为既有 import 兼容与诊断；真正执行必须走
+// officecliRuntime()（会 staging 到工作区外并注入专用临时目录）。
 export const OFFICECLI = resolveOfficecli();
 
 // AGENT_DIR 是规聚自己的配置目录；LOCAL_PI_AGENT_DIR 仅用于检测/显式导入。
@@ -46,8 +25,14 @@ fs.mkdirSync(WORKSPACE_DIR, { recursive: true });
 const ROOTS_STATE_FILE = path.join(PROJECT_DIR, ".file-roots.json");
 // CAD 预览开关（默认关）：开启后 DXF/DWG 进入文件树与文件搜索白名单（CAD 方案 AC1/AC6）。
 // 开关为进程级静态快照，正则只在模块加载时构建一次，flag 关 = 白名单与基线逐字节一致。
-const CAD_EXT_SEGMENT = RUNTIME_FLAGS.cadPreview ? "|dxf|dwg" : "";
-const SUPPORTED_EXTENSIONS = new RegExp(`\\.(docx|doc|xlsx|xls|pptx|pdf|csv|json|md|markdown|txt|html|htm|wps|png|jpg|jpeg|gif|webp|bmp|svg|avif${CAD_EXT_SEGMENT})$`, "i");
+// CAD 扩展段与支持扩展名改为调用期求值（2026-11-19-002 阶段1）：cadPreview 热更后
+// 新的文件树列表/搜索即时生效，不再在模块加载期固化。
+function cadExtSegment() {
+  return RUNTIME_FLAGS.cadPreview ? "|dxf|dwg" : "";
+}
+function supportedExtensions() {
+  return new RegExp(`\\.(docx|doc|xlsx|xls|pptx|pdf|csv|json|md|markdown|txt|html|htm|wps|png|jpg|jpeg|gif|webp|bmp|svg|avif${cadExtSegment()})$`, "i");
+}
 const SEARCH_SKIP_DIRS = new Set(["node_modules", ".git", ".venv", "__pycache__", ".next", "dist", "build", "coverage"]);
 
 // 当前工作区（可切换），默认项目内的 office-workspace；切换后持久化，重启恢复
@@ -58,9 +43,18 @@ try {
   const restored = saved?.workspace ? normalizeWorkspace(saved.workspace) : null;
   if (restored) _currentWorkspace = restored;
 } catch {}
+// 测试/多实例隔离（2026-11-18）：显式传 OAW_WORKSPACE 时覆盖持久化状态，且不写回 .workspace-state.json。
+// 属于基础设施参数（架构规范 §3 第 9 条允许在对应模块解析），不是功能开关。
+const ENV_WORKSPACE = process.env.OAW_WORKSPACE ? normalizeWorkspace(process.env.OAW_WORKSPACE) : null;
+if (ENV_WORKSPACE) _currentWorkspace = ENV_WORKSPACE;
 
 export function getWorkspace() {
   return _currentWorkspace;
+}
+
+/** 是否由 OAW_WORKSPACE 固定（固定时 setWorkspace 不持久化，避免污染用户状态）。 */
+export function isWorkspacePinnedByEnv() {
+  return Boolean(ENV_WORKSPACE);
 }
 
 /**
@@ -87,6 +81,7 @@ export function setWorkspace(dir) {
     const real = normalizeWorkspace(dir, { create: true });
     if (!real) return false;
     _currentWorkspace = real;
+    if (isWorkspacePinnedByEnv()) return true; // 由 OAW_WORKSPACE 固定的实例不写用户状态
     // 合并写入，保留 hiddenWorkspaces 等已持久化字段
     let prev = {};
     try { prev = fs.existsSync(WS_STATE_FILE) ? JSON.parse(fs.readFileSync(WS_STATE_FILE, "utf8")) : {}; } catch {}
@@ -199,7 +194,7 @@ export function listWorkspace(dir) {
   const files = [];
   for (const entry of items) {
     if (!entry.isFile() || entry.name.startsWith("~$") || entry.name.startsWith(".")) continue;
-    if (!SUPPORTED_EXTENSIONS.test(entry.name)) continue;
+    if (!supportedExtensions().test(entry.name)) continue;
     try {
       const st = fs.statSync(path.join(target, entry.name));
       files.push({ name: entry.name, size: st.size, mtime: st.mtimeMs, ext: path.extname(entry.name).slice(1).toLowerCase(), isDir: false });
@@ -246,7 +241,7 @@ export function searchWorkspace(query, { dir = _currentWorkspace, limit = 200, m
         if (current.depth < maxDepth) pending.push({ absolute, relative, depth: current.depth + 1 });
         continue;
       }
-      if (!SUPPORTED_EXTENSIONS.test(entry.name) || !matches(relative)) continue;
+      if (!supportedExtensions().test(entry.name) || !matches(relative)) continue;
       try {
         const stat = fs.statSync(absolute);
         results.push({ name: entry.name, relPath: relative, isDir: false, ext: path.extname(entry.name).slice(1).toLowerCase(), size: stat.size, mtime: stat.mtimeMs });
@@ -281,4 +276,4 @@ export function filePath(name, workspace = _currentWorkspace) {
   return resolvePath(name, workspace);
 }
 
-export { SUPPORTED_EXTENSIONS };
+export { supportedExtensions };

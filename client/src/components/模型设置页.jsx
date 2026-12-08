@@ -1,15 +1,16 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import Icon, { ProviderIcon } from "./Icon.jsx";
+import 模型参数抽屉 from "./模型参数抽屉.jsx";
 import { 供应商库, formatContext } from "./供应商库.jsx";
 import { providerIdentity } from "../供应商标识.js";
 import {
   agentAuth, agentAuthRemove, agentConfigStatus, agentImportConfig, agentImportPreview,
   agentModelConfigs, agentPlanApply, agentPlanDisconnect, agentPlanModels, agentPlans,
-  agentProviderCatalog, agentProviderDetail, agentProviderImport,
-  agentSetDefaultModel, deleteAgentModelConfig, fetchAgentModels, probeAgentModel,
-  refreshModels, saveAgentModelConfig,
+  agentProviderCatalog, agentProviderCatalogRefresh, agentProviderDetail, agentProviderImport,
+  agentNetworkSettings, agentSetDefaultModel, deleteAgentModelConfig, diagnoseAgentModel, fetchAgentModels,
+  probeAgentModel, refreshModels, saveAgentModelConfig,
 } from "../api.js";
-import { askConfirm } from "./Feedback.jsx";
+import { askConfirm, askText } from "./Feedback.jsx";
 
 /**
  * 模型设置页：左侧供应商列表 + 右侧详情。
@@ -40,11 +41,36 @@ const INTERNATIONAL_PROVIDER_IDS = new Set([
 ]);
 
 const GROUP_LIMIT = 6;
+/** Pi 内置库默认只展示前 4 项，其余由「全部展开」展开（线框图 §二）。 */
 const MODEL_API_OPTIONS = [
   ["openai-completions", "OpenAI Chat Completions"],
   ["anthropic-messages", "Anthropic Messages"],
   ["openai-codex-responses", "OpenAI Responses"],
 ];
+// 线框图文案：列表副标题统一用「OpenAI 兼容 / Anthropic 协议 / OAuth」这类用户能读懂的说法。
+const PROTOCOL_LABELS = {
+  "openai-completions": "OpenAI 兼容",
+  "anthropic-messages": "Anthropic 协议",
+  "openai-responses": "OpenAI Responses",
+  "openai-codex-responses": "OpenAI Codex",
+  "google-generative-ai": "Google Gemini",
+  "mistral-conversations": "Mistral 协议",
+};
+
+function protocolLabel(config, catalogProvider) {
+  if (catalogProvider?.auth?.oauth && !catalogProvider?.auth?.apiKey) return "OAuth";
+  return PROTOCOL_LABELS[config?.api] || config?.api || "OpenAI 兼容";
+}
+
+function networkModeLabel(mode) {
+  if (mode === "system") return "跟随系统代理";
+  if (mode === "manual") return "自定义代理";
+  return "系统直连（未启用）";
+}
+
+function gatewayHost(baseUrl) {
+  try { return new URL(String(baseUrl || "")).host.toLowerCase(); } catch { return ""; }
+}
 
 function providerGroup(id) {
   if (DOMESTIC_PROVIDER_IDS.has(id)) return "domestic";
@@ -53,12 +79,24 @@ function providerGroup(id) {
 }
 
 function normalizeModel(model) {
+  // 2026-11-29 P0：必须保留 maxTokens / thinkingLevelMap / samplingParams / input 等新字段，
+  // 否则参数抽屉读不到当前值；同时用展开保留 cost / headers / compat 等未编辑字段。
+  const input = Array.isArray(model?.input)
+    ? model.input
+    : (model?.vision === true ? ["text", "image"] : ["text"]);
   return {
+    ...model,
     id: String(model?.id || "").trim(),
     name: String(model?.name || "").trim(),
-    contextWindow: model?.contextWindow === 0 ? "0" : String(model?.contextWindow || ""),
+    contextWindow: model?.contextWindow === 0 ? "0" : String(model?.contextWindow ?? ""),
+    maxTokens: model?.maxTokens === 0 ? "0" : String(model?.maxTokens ?? ""),
     reasoning: model?.reasoning !== false,
-    vision: model?.vision === true,
+    vision: input.includes("image"),
+    input,
+    thinkingLevelMap: model?.thinkingLevelMap === null
+      ? null
+      : (model?.thinkingLevelMap && typeof model.thinkingLevelMap === "object" ? { ...model.thinkingLevelMap } : undefined),
+    samplingParams: model?.samplingParams && typeof model.samplingParams === "object" ? { ...model.samplingParams } : {},
     enabled: model?.enabled !== false,
   };
 }
@@ -90,12 +128,11 @@ function modelCountText(models = []) {
 }
 
 export default function 模型设置页({
-  models = [],
   defaultModel = "",
   activeModel = "",
-  onModelChange,
   onModelsRefresh,
   integration = null,
+  intent = null,
 }) {
   const [configs, setConfigs] = useState([]);
   const [catalog, setCatalog] = useState(null);
@@ -103,18 +140,25 @@ export default function 模型设置页({
   const [plans, setPlans] = useState([]);
   const [auth, setAuth] = useState({});
   const [authErrors, setAuthErrors] = useState({});
-  const [modelList, setModelList] = useState(Array.isArray(models) ? models : []);
   const [selection, setSelection] = useState({ type: "", id: "" });
   const [query, setQuery] = useState("");
-  const [expanded, setExpanded] = useState({});
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState("");
   const [message, setMessage] = useState("");
   const [draft, setDraft] = useState(null);
   const [modelQuery, setModelQuery] = useState("");
-  const [newModel, setNewModel] = useState({ id: "", name: "", contextWindow: "" });
+  const [newModel, setNewModel] = useState({ id: "", name: "", contextWindow: "", vision: false, reasoning: true });
   const [addModelOpen, setAddModelOpen] = useState(false);
+  const [paramIndex, setParamIndex] = useState(-1);
+  // 2026-12-01 设置页线框图：Pi 内置库搜索、详情抽屉与行内操作菜单。
+  const [addMenuOpen, setAddMenuOpen] = useState(false);
+  const [diagState, setDiagState] = useState({ running: false, result: null, error: "" });
+  const [networkMode, setNetworkMode] = useState("");
+  const [rowMenu, setRowMenu] = useState("");
   const [probeMsg, setProbeMsg] = useState("");
+  // 每个模型单独记录最近一次真实探测结果：行内与抽屉都能看到结论，而不是只写在一处提示里。
+  const [probingKey, setProbingKey] = useState("");
+  const [probeResults, setProbeResults] = useState({});
   const [fetchOpen, setFetchOpen] = useState(false);
   const [fetchUrl, setFetchUrl] = useState("");
   const [fetchKey, setFetchKey] = useState("");
@@ -130,10 +174,6 @@ export default function 模型设置页({
   const [piImporting, setPiImporting] = useState(false);
   const [piImportSessions, setPiImportSessions] = useState(false);
   const [maintenanceMsg, setMaintenanceMsg] = useState("");
-
-  useEffect(() => {
-    if (Array.isArray(models)) setModelList(models);
-  }, [models]);
 
   const loadCore = useCallback(async ({ quiet = false } = {}) => {
     if (!quiet) setLoading(true);
@@ -176,9 +216,7 @@ export default function 模型设置页({
   const refreshModelCatalog = useCallback(async () => {
     try {
       const result = onModelsRefresh ? await onModelsRefresh() : await refreshModels();
-      const next = Array.isArray(result?.models) ? result.models : [];
-      if (next.length) setModelList(next);
-      return next;
+      return Array.isArray(result?.models) ? result.models : [];
     } catch (error) {
       setMessage(`模型目录刷新失败 · ${error.message}`);
       return [];
@@ -192,11 +230,31 @@ export default function 模型设置页({
     });
   }, [loadCore]);
 
+  // 连接诊断要同时展示代理状态；只读脱敏设置，不在这里改网络。
+  useEffect(() => {
+    agentNetworkSettings()
+      .then((data) => setNetworkMode(String(data?.mode || "")))
+      .catch(() => {});
+  }, []);
+
   useEffect(() => {
     if (!message) return undefined;
     const timer = setTimeout(() => setMessage(""), 6000);
     return () => clearTimeout(timer);
   }, [message]);
+
+  // 行内菜单只保留一个；点空白处或 Esc 收起（触发器自己 stopPropagation）。
+  useEffect(() => {
+    if (!rowMenu && !addMenuOpen) return undefined;
+    const close = () => { setRowMenu(""); setAddMenuOpen(false); };
+    const onKey = (event) => { if (event.key === "Escape") close(); };
+    window.addEventListener("click", close);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("click", close);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [rowMenu, addMenuOpen]);
 
   // 首次进入：优先选中默认模型所属供应商，其次第一个已接入项，最后第一个套餐。
   useEffect(() => {
@@ -204,7 +262,7 @@ export default function 模型设置页({
     const defaultProvider = String(defaultModel || activeModel || "").split("/")[0];
     const planProviderIds = new Set(plans.map((plan) => plan.providerId));
     const normalConfigs = configs.filter((config) => !planProviderIds.has(config.provider));
-    const config = normalConfigs.find((item) => item.provider === defaultProvider) || normalConfigs[0];
+    const config = configs.find((item) => item.provider === defaultProvider) || normalConfigs[0] || configs[0];
     if (config) {
       setSelection({ type: "config", id: config.provider });
       return;
@@ -252,74 +310,115 @@ export default function 模型设置页({
   }, [catalog]);
 
   const planProviderIds = useMemo(() => new Set(plans.map((plan) => plan.providerId)), [plans]);
-  const normalConfigs = useMemo(() => configs.filter((config) => !planProviderIds.has(config.provider)), [configs, planProviderIds]);
   const configuredIds = useMemo(() => new Set(configs.map((config) => config.provider)), [configs]);
-
-  const groups = useMemo(() => {
-    const configured = [];
-    const custom = [];
-    for (const config of normalConfigs) {
-      if (catalogById.has(config.provider)) configured.push(config);
-      else custom.push(config);
+  // 同一网关可能同时有套餐与普通供应商（如 OpenCode Zen Go / OpenCode Go），模型会重叠。
+  const gatewayCounts = useMemo(() => {
+    const map = new Map();
+    for (const config of configs) {
+      const host = gatewayHost(config.baseUrl);
+      if (host) map.set(host, (map.get(host) || 0) + 1);
     }
-    const catalogProviders = catalog?.providers || [];
-    const available = catalogProviders.filter((provider) => !configuredIds.has(provider.id));
-    return {
-      connected: configured,
-      custom,
-      domestic: available.filter((provider) => providerGroup(provider.id) === "domestic"),
-      international: available.filter((provider) => providerGroup(provider.id) === "international"),
-      other: available.filter((provider) => providerGroup(provider.id) === "other"),
-    };
-  }, [normalConfigs, catalogById, catalog, configuredIds]);
+    return map;
+  }, [configs]);
+  const duplicateGatewayCount = useMemo(() => [...gatewayCounts.values()].filter((count) => count > 1).length, [gatewayCounts]);
 
-  const searchResults = useMemo(() => {
-    const text = query.trim().toLowerCase();
-    if (!text) return null;
-    const rows = [];
-    for (const plan of plans) {
-      if (`${plan.name} ${plan.vendor} ${plan.planId}`.toLowerCase().includes(text)) rows.push({ type: "plan", id: plan.planId, label: plan.name });
-    }
-    for (const config of normalConfigs) {
-      if (`${config.name} ${config.provider}`.toLowerCase().includes(text)) rows.push({ type: "config", id: config.provider, label: config.name || config.provider });
-    }
-    for (const provider of catalog?.providers || []) {
-      if (configuredIds.has(provider.id)) continue;
-      if (`${provider.name} ${provider.id} ${provider.apiLabel || ""}`.toLowerCase().includes(text)) rows.push({ type: "catalog", id: provider.id, label: provider.name || provider.id });
-    }
-    return rows.slice(0, 40);
-  }, [query, plans, normalConfigs, catalog, configuredIds]);
+  // 切换供应商前保护未保存的编辑，避免静默丢弃。
+  const hasUnsavedDraft = () => {
+    if (selection.type !== "config" || !draft) return false;
+    const config = configs.find((item) => item.provider === selection.id);
+    if (!config) return false;
+    return JSON.stringify(draft) !== JSON.stringify(configDraft(config));
+  };
 
-  const currentSpec = String(activeModel || defaultModel || "").trim();
-  const selectedModelInfo = modelList.find((item) => item.id === currentSpec) || null;
-  const availableModels = modelList.filter((item) => item.available !== false || item.authError);
-
-  const select = (type, id) => {
+  const select = async (type, id) => {
+    if ((type !== selection.type || id !== selection.id) && hasUnsavedDraft()) {
+      if (!(await askConfirm("当前供应商有未保存的修改，切换后丢弃？"))) return;
+    }
     setSelection({ type, id });
     setCatalogKey("");
     setCatalogSetDefault(false);
     setProbeMsg("");
   };
 
-  const saveConfig = async () => {
-    if (!draft || busy) return;
-    if (!draft.provider.trim()) { setMessage("请先填写供应商 ID"); return; }
-    if (!/^https?:\/\//i.test(draft.baseUrl.trim())) { setMessage("接口地址必须以 http:// 或 https:// 开头"); return; }
-    if (!draft.models.length) { setMessage("至少保留一个模型"); return; }
+  // 线框图统一状态徽标：●已连通 / ○未配置 / ⚠认证失败。
+  const providerStatus = (config) => {
+    if (authErrors[config.provider] || config.authError) return { tone: "warn", label: "⚠认证失败", title: authErrors[config.provider]?.message || config.authError || "" };
+    if (config.keyConfigured === false || (auth[config.provider] === undefined && config.keyConfigured !== true)) return { tone: "muted", label: "○未配置", title: "尚未配置 API Key" };
+    return { tone: "ok", label: "●已连通", title: "凭据与模型配置已保存" };
+  };
+  const firstEnabledModel = (config) => (Array.isArray(config?.models) ? config.models : []).find((model) => model.enabled !== false)?.id || config?.models?.[0]?.id || "";
+
+  const renameProvider = async (config) => {
+    if (!config || busy) return;
+    const next = await askText(`重命名供应商「${config.name || config.provider}」`, config.name || config.provider);
+    if (next === null) return;
+    const name = String(next || "").trim();
+    if (!name || name === config.name) return;
+    setBusy(`rename:${config.provider}`);
+    try {
+      await saveAgentModelConfig({
+        provider: config.provider,
+        name,
+        api: config.api,
+        baseUrl: config.baseUrl,
+        enabled: config.enabled !== false,
+        apiKey: "",
+        models: (config.models || []).map(normalizeModel),
+      });
+      setMessage(`已重命名为 ${name}`);
+      await loadCore({ quiet: true });
+    } catch (error) {
+      setMessage(`重命名失败 · ${error.message}`);
+    } finally {
+      setBusy("");
+    }
+  };
+
+  // 线框图：DNS → 代理 → Base URL → 首个模型，结果落成时间线。
+  const runDiagnostics = async (config) => {
+    if (!config || diagState.running) return;
+    const provider = config.provider;
+    const modelId = firstEnabledModel(config);
+    setDiagState({ running: true, result: null, error: "" });
+    setProbeMsg("正在体检…");
+    try {
+      const result = await diagnoseAgentModel(provider, modelId, null, 8000);
+      setDiagState({ running: false, result, error: "" });
+      setProbeMsg(`${provider} ${result.ok ? "✅" : "⚠"} ${result.totalMs}ms`);
+    } catch (error) {
+      setDiagState({ running: false, result: null, error: `体检失败 · ${error.message}` });
+      setProbeMsg(`体检失败 · ${error.message}`);
+    }
+  };
+
+  const saveConfig = async (overrideDraft = null) => {
+    const current = overrideDraft || draft;
+    if (!current || busy) return;
+    if (!current.provider.trim()) { setMessage("请先填写供应商 ID"); return; }
+    // 2026-11-11-002：新建时若 ID 已存在，转为打开现有配置，避免静默覆盖。
+    const providerId = current.provider.trim();
+    if (selection.type === "new" && configs.some((item) => item.provider === providerId)) {
+      setMessage(`供应商 ${providerId} 已存在，已为你打开现有配置`);
+      setSelection({ type: "config", id: providerId });
+      return;
+    }
+    if (!/^https?:\/\//i.test(current.baseUrl.trim())) { setMessage("接口地址必须以 http:// 或 https:// 开头"); return; }
+    if (!current.models.length) { setMessage("至少保留一个模型"); return; }
     setBusy("save");
     try {
       const payload = {
-        provider: draft.provider.trim(),
-        name: draft.name.trim() || draft.provider.trim(),
-        api: draft.api,
-        baseUrl: draft.baseUrl.trim(),
-        enabled: draft.enabled !== false,
-        apiKey: draft.key.trim(),
-        models: draft.models.map((model) => ({
+        provider: current.provider.trim(),
+        name: current.name.trim() || current.provider.trim(),
+        api: current.api,
+        baseUrl: current.baseUrl.trim(),
+        enabled: current.enabled !== false,
+        apiKey: current.key.trim(),
+        models: current.models.map((model) => ({
           ...model,
           id: String(model.id || "").trim(),
           name: String(model.name || "").trim(),
           contextWindow: model.contextWindow === "" ? "" : Number(model.contextWindow),
+          maxTokens: model.maxTokens === "" || model.maxTokens === undefined ? undefined : Number(model.maxTokens),
         })),
       };
       const result = await saveAgentModelConfig(payload);
@@ -344,7 +443,7 @@ export default function 模型设置页({
       await deleteAgentModelConfig(provider);
       setMessage(`已删除 ${config.name || provider}`);
       setSelection({ type: "", id: "" });
-      await loadCore({ quiet: true });
+            await loadCore({ quiet: true });
       await refreshModelCatalog();
     } catch (error) {
       setMessage(`删除失败 · ${error.message}`);
@@ -354,17 +453,26 @@ export default function 模型设置页({
   };
 
   const probe = async (provider, modelId) => {
+    if (!provider || !modelId || probingKey) return;
     const target = `${provider}/${modelId}`;
-    setBusy("probe");
+    setProbingKey(target);
+    setProbeResults((value) => ({ ...value, [target]: { running: true } }));
     setProbeMsg("正在测试真实模型链路…");
     try {
       const result = await probeAgentModel(target, 15000);
-      if (result.ok) setProbeMsg(`连接成功 · ${result.latencyMs} ms${result.response?.preview ? ` · ${result.response.preview}` : ""}`);
-      else setProbeMsg(`连接失败 · ${result.diagnostic?.category || "unknown"} · ${result.diagnostic?.message || "未返回错误"}`);
+      if (result.ok) {
+        setProbeResults((value) => ({ ...value, [target]: { ok: true, latencyMs: result.latencyMs, preview: result.response?.preview || "" } }));
+        setProbeMsg(`连接成功 · ${result.latencyMs} ms${result.response?.preview ? ` · ${result.response.preview}` : ""}`);
+      } else {
+        const message = result.diagnostic?.message || "未返回错误";
+        setProbeResults((value) => ({ ...value, [target]: { ok: false, message } }));
+        setProbeMsg(`连接失败 · ${result.diagnostic?.category || "unknown"} · ${message}`);
+      }
     } catch (error) {
+      setProbeResults((value) => ({ ...value, [target]: { ok: false, message: error.message } }));
       setProbeMsg(`连接测试请求失败 · ${error.message}`);
     } finally {
-      setBusy("");
+      setProbingKey("");
     }
   };
 
@@ -563,11 +671,31 @@ export default function 模型设置页({
     if (!newModel.id.trim()) { setMessage("请填写模型 ID"); return; }
     setDraft((value) => value ? {
       ...value,
-      models: [...value.models, { id: newModel.id.trim(), name: newModel.name.trim(), contextWindow: newModel.contextWindow.trim(), reasoning: true, vision: false, enabled: true }],
+      models: [...value.models, { id: newModel.id.trim(), name: newModel.name.trim(), contextWindow: newModel.contextWindow.trim(), reasoning: newModel.reasoning !== false, vision: newModel.vision === true, enabled: true }],
     } : value);
-    setNewModel({ id: "", name: "", contextWindow: "" });
+    setNewModel({ id: "", name: "", contextWindow: "", vision: false, reasoning: true });
     setAddModelOpen(false);
   };
+
+  // 2026-11-11-002 D1：从零新建自定义供应商（不依赖内置目录）。
+  // 后端 POST /api/agent/model-configs 已支持任意 provider；这里只负责给出空白草稿入口。
+  const startBlankProvider = async () => {
+    if (busy) return;
+    if (hasUnsavedDraft() && !(await askConfirm("当前供应商有未保存的修改，切换后丢弃？"))) return;
+    setDraft({ provider: "", name: "", api: "openai-completions", baseUrl: "", key: "", enabled: true, models: [] });
+    setSelection({ type: "new", id: "" });
+    setModelQuery("");
+    setProbeMsg("");
+    setAddModelOpen(true);
+        setMessage("填写供应商信息，并至少添加一个模型后保存。");
+  };
+
+  // 从模型选择浮层跳转过来时预选“新建供应商”（intent 由 App 传入，at 保证重复点击也生效）。
+  useEffect(() => {
+    if (!intent?.at) return;
+    if (intent.mode === "new") startBlankProvider();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [intent?.at]);
 
   const renderNavItem = (type, id, label, sublabel, state = {}) => {
     const identity = providerIdentity(id);
@@ -595,29 +723,13 @@ export default function 模型设置页({
     );
   };
 
-  const renderGroup = (key, title, rows) => {
-    if (!rows.length) return null;
-    const isExpanded = expanded[key] === true;
-    const visible = isExpanded ? rows : rows.slice(0, GROUP_LIMIT);
-    return (
-      <div className="model-nav-group" key={key}>
-        <div className="model-nav-title">{title}<span>{rows.length}</span></div>
-        {visible}
-        {rows.length > GROUP_LIMIT && (
-          <button type="button" className="model-nav-more" onClick={() => setExpanded((value) => ({ ...value, [key]: !isExpanded }))}>
-            {isExpanded ? "收起" : `展开全部 ${rows.length} 个`}
-          </button>
-        )}
-      </div>
-    );
-  };
-
   const renderDetail = () => {
     if (selection.type === "library") {
       return (
         <div className="model-detail">
           <div className="model-detail-head">
             <div className="model-detail-title"><h4>全部供应商</h4><p>Pi 内置目录 + models.dev 合并结果；添加时自动带出协议、地址与模型能力。</p></div>
+            <button type="button" className="btn-sm primary" onClick={startBlankProvider}><Icon name="plus" size={12} /> 自定义供应商</button>
             <button type="button" className="btn-sm" onClick={() => select("", "")}>返回精选</button>
           </div>
           <供应商库
@@ -763,6 +875,7 @@ export default function 模型设置页({
       const identity = providerIdentity(draft.provider);
       const enabledModels = draft.models.filter((model) => model.enabled !== false && String(model.id || "").trim());
       const firstModel = enabledModels[0]?.id || "";
+      const firstProbeKey = firstModel ? `${draft.provider}/${firstModel}` : "";
       const masked = auth[draft.provider]?.masked;
       const filteredModels = draft.models
         .map((model, index) => ({ model, index }))
@@ -786,13 +899,13 @@ export default function 模型设置页({
               </div>
             </div>
             <div className="model-detail-actions">
-              <button type="button" className="btn-sm" onClick={() => probe(draft.provider, firstModel)} disabled={!firstModel || busy === "probe"}>
-                <Icon name="flow" size={12} /> {busy === "probe" ? "测试中…" : "测试连接"}
+              <button type="button" className="btn-sm" onClick={() => probe(draft.provider, firstModel)} disabled={!firstModel || Boolean(probingKey)}>
+                <Icon name="flow" size={12} /> {probingKey === firstProbeKey ? "测试中…" : "测试连接"}
               </button>
               <button type="button" className="btn-sm" onClick={() => setAsDefault(draft.provider, firstModel)} disabled={!firstModel || busy === "default"}>
                 {busy === "default" ? "设置中…" : "设为默认"}
               </button>
-              {!isNew && <button type="button" className="btn-sm danger" onClick={() => removeConfig(draft.provider)} disabled={Boolean(busy)}>删除</button>}
+              {!isNew && <button type="button" className="btn-icon danger" onClick={() => removeConfig(draft.provider)} disabled={Boolean(busy)} aria-label="删除供应商" title="删除供应商"><Icon name="trash" size={14} /></button>}
             </div>
           </div>
           {probeMsg && <div className={`model-detail-banner${probeMsg.startsWith("连接成功") ? " ok" : " warn"}`}>{probeMsg}</div>}
@@ -825,24 +938,47 @@ export default function 模型设置页({
                 <input className="sp-input" value={newModel.id} onChange={(event) => setNewModel((value) => ({ ...value, id: event.target.value }))} placeholder="模型 ID" aria-label="模型 ID" />
                 <input className="sp-input" value={newModel.name} onChange={(event) => setNewModel((value) => ({ ...value, name: event.target.value }))} placeholder="显示名称（可选）" aria-label="模型显示名称" />
                 <input className="sp-input" type="number" min="1" value={newModel.contextWindow} onChange={(event) => setNewModel((value) => ({ ...value, contextWindow: event.target.value }))} placeholder="上下文 tokens" aria-label="上下文 tokens" />
+                <label className="model-check-row model-check-row-inline"><input type="checkbox" checked={newModel.vision === true} onChange={(event) => setNewModel((value) => ({ ...value, vision: event.target.checked }))} /><span className="model-check-name">支持图片</span></label>
+                <label className="model-check-row model-check-row-inline"><input type="checkbox" checked={newModel.reasoning !== false} onChange={(event) => setNewModel((value) => ({ ...value, reasoning: event.target.checked }))} /><span className="model-check-name">支持推理</span></label>
                 <button type="button" className="btn-sm primary" onClick={addDraftModel}>添加</button>
               </div>
             )}
             <div className="model-check-list">
-              {filteredModels.map(({ model, index }) => (
-                <div key={`${model.id}:${index}`} className="model-check-row">
-                  <input type="checkbox" checked={model.enabled !== false} onChange={(event) => updateDraftModel(index, { enabled: event.target.checked })} aria-label={`启用 ${model.id || "模型"}`} />
-                  <span className="model-check-name">{model.name || model.id || "未命名模型"}</span>
-                  <code>{model.id || "—"}</code>
-                  {model.contextWindow ? <small>{formatContext(model.contextWindow)}</small> : null}
-                  {model.vision && <span className="sp-badge">图片</span>}
-                  {model.reasoning !== false && <span className="sp-badge">思考</span>}
-                  <button type="button" className="btn-xs danger" onClick={() => setDraft((value) => value ? { ...value, models: value.models.filter((_, modelIndex) => modelIndex !== index) } : value)} disabled={draft.models.length <= 1}>移除</button>
-                </div>
-              ))}
+              {filteredModels.map(({ model, index }) => {
+                const modelKey = model.id ? `${draft.provider}/${model.id}` : "";
+                const modelProbe = modelKey ? probeResults[modelKey] : null;
+                return (
+                  <div key={`${model.id}:${index}`} className="model-check-row">
+                    <input type="checkbox" checked={model.enabled !== false} onChange={(event) => updateDraftModel(index, { enabled: event.target.checked })} aria-label={`启用 ${model.id || "模型"}`} />
+                    <span className="model-check-name">{model.name || model.id || "未命名模型"}</span>
+                    <code>{model.id || "—"}</code>
+                    {model.contextWindow ? <small>{formatContext(model.contextWindow)}</small> : null}
+                    {model.vision && <span className="sp-badge">图片</span>}
+                    {model.reasoning !== false && <span className="sp-badge">思考</span>}
+                    <button type="button" className="btn-xs" onClick={() => probe(draft.provider, model.id)} disabled={!model.id || Boolean(probingKey)}>{probingKey === modelKey ? "测试中…" : "测连接"}</button>
+                    {modelProbe && <small className={`model-probe-inline ${modelProbe.running ? "" : modelProbe.ok ? "ok" : "warn"}`} title={modelProbe.running ? "正在测试" : modelProbe.ok ? `连接成功 · ${modelProbe.latencyMs}ms` : (modelProbe.message || "连接失败")}>{modelProbe.running ? "测试中…" : modelProbe.ok ? `✅ ${modelProbe.latencyMs}ms` : "⚠ 失败"}</small>}
+                    <button type="button" className="btn-xs" onClick={() => setParamIndex(index)}>参数</button>
+                    <button type="button" className="btn-icon danger" onClick={() => setDraft((value) => value ? { ...value, models: value.models.filter((_, modelIndex) => modelIndex !== index) } : value)} disabled={draft.models.length <= 1} aria-label={`移除 ${model.id || "模型"}`} title="移除模型"><Icon name="trash" size={12} /></button>
+                  </div>
+                );
+              })}
               {!filteredModels.length && <div className="model-detail-hint">{draft.models.length ? "没有匹配的模型" : "还没有模型：可以从 URL 拉取，或手动添加。"}</div>}
             </div>
           </section>
+          {paramIndex >= 0 && draft.models[paramIndex] && (
+            <模型参数抽屉
+              model={draft.models[paramIndex]}
+              provider={draft.provider}
+              onClose={() => setParamIndex(-1)}
+              onSave={async (next) => {
+                const nextModels = draft.models.map((model, index) => (index === paramIndex ? { ...model, ...next } : model));
+                const nextDraft = { ...draft, models: nextModels };
+                setDraft(nextDraft);
+                setParamIndex(-1);
+                await saveConfig(nextDraft);
+              }}
+            />
+          )}
         </div>
       );
     }
@@ -852,73 +988,147 @@ export default function 模型设置页({
         <Icon name="robot" size={22} />
         <strong>选择或添加一个供应商</strong>
         <span>左栏按「已接入 / 套餐 / 国内 / 国际 / 自定义」分组；也可以浏览全部供应商。</span>
+        <button type="button" className="btn-sm primary" onClick={startBlankProvider}><Icon name="plus" size={12} /> 自定义供应商</button>
       </div>
     );
   };
 
-  const navBody = (
-    <>
-      <label className="model-search">
-        <Icon name="search" size={13} />
-        <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="搜索供应商 / 模型 / 套餐" aria-label="搜索供应商" />
-      </label>
-      {searchResults ? (
-        <div className="model-nav-group">
-          <div className="model-nav-title">搜索结果<span>{searchResults.length}</span></div>
-          {searchResults.map((row) => renderNavItem(row.type, row.id, row.label, row.type === "plan" ? "套餐" : row.type === "catalog" ? "未接入" : "已接入", {
-            connected: row.type === "config",
-            plan: row.type === "plan",
-            error: Boolean(authErrors[row.id]),
-          }))}
-          {!searchResults.length && <div className="model-detail-hint">没有匹配项</div>}
-        </div>
-      ) : (
-        <>
-          {loading && <div className="model-detail-hint">正在读取供应商…</div>}
-          {renderGroup("plans", "套餐", plans.map((plan) => renderNavItem("plan", plan.planId, plan.name, plan.connected ? `${plan.modelCount} 个模型` : "未接入", { connected: plan.connected, plan: true })))}
-          {renderGroup("connected", "已接入", groups.connected.map((config) => renderNavItem("config", config.provider, config.name || config.provider, `${config.models?.length || 0} 个模型`, { connected: true, error: Boolean(config.authError) })))}
-          {renderGroup("domestic", "国内", groups.domestic.map((provider) => renderNavItem("catalog", provider.id, provider.name || provider.id, providerDescription(provider), { configured: Boolean(auth[provider.id]) })))}
-          {renderGroup("international", "国际", groups.international.map((provider) => renderNavItem("catalog", provider.id, provider.name || provider.id, providerDescription(provider), { configured: Boolean(auth[provider.id]) })))}
-          {renderGroup("custom", "自定义", groups.custom.map((config) => renderNavItem("config", config.provider, config.name || config.provider, `${config.models?.length || 0} 个模型`, { connected: true, error: Boolean(config.authError) })))}
-          {renderGroup("other", "其他", groups.other.map((provider) => renderNavItem("catalog", provider.id, provider.name || provider.id, providerDescription(provider), { configured: Boolean(auth[provider.id]) })))}
-        </>
-      )}
-      <div className="model-nav-footer">
-        <button type="button" className="btn-sm" onClick={() => select("library", "all")}><Icon name="grid" size={12} /> 全部供应商 {catalog?.providers?.length ? `(${catalog.providers.length})` : ""}</button>
-        <button type="button" className="btn-sm" onClick={openMaintenance}><Icon name="download" size={12} /> 导入与凭据</button>
-      </div>
-    </>
+  // 线框图：Pi 内置供应商库只列「Pi 内置 + API Key 登录 + 尚未添加」的供应商。
+  const unconfiguredProviders = useMemo(
+    () => (catalog?.providers || []).filter((provider) => provider.source === "builtin" && provider.auth?.apiKey && !configuredIds.has(provider.id)),
+    [catalog, configuredIds],
   );
+  const defaultProviderId = String(defaultModel || "").split("/")[0];
+  const lastProbeText = diagState.result
+    ? `${diagState.result.provider} ${diagState.result.ok ? "✅" : "⚠"} ${diagState.result.totalMs}ms`
+    : (probeMsg || "尚未体检");
+
+  // 线框图 Board B：左侧供应商 master 列表（复用既有 .model-page-nav / .model-nav-item 样式）。
+  const renderMasterList = () => {
+    const text = query.trim().toLowerCase();
+    const matched = (...parts) => !text || parts.join(" ").toLowerCase().includes(text);
+    const visibleConfigs = configs.filter((config) => matched(config.name, config.provider));
+    const visiblePlans = plans.filter((plan) => !configuredIds.has(plan.providerId) && matched(plan.name, plan.vendor, plan.planId));
+    const showLibrary = matched("pi 内置供应商库", "目录", "全部供应商", "library");
+    const showDiagnostics = matched("连接诊断", "体检", "诊断", "代理", "dns");
+    return (
+      <aside className="model-page-nav" aria-label="供应商列表">
+        <label className="model-search">
+          <Icon name="search" size={13} />
+          <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="搜索供应商 / 模型 / 套餐" aria-label="搜索供应商" />
+        </label>
+        <div className="model-nav-group">
+          <div className="model-nav-title">已接入<span>{visibleConfigs.length}</span></div>
+          {visibleConfigs.map((config) => {
+            const isDefault = Boolean(defaultProviderId && config.provider === defaultProviderId);
+            const sameGateway = gatewayCounts.get(gatewayHost(config.baseUrl)) > 1;
+            const sub = `${isDefault ? "默认 · " : ""}${config.provider} · ${config.keyConfigured === false ? "未配置 Key" : protocolLabel(config, catalogById.get(config.provider))} · ${(config.models || []).length} 模型${sameGateway ? " · 同网关" : ""}`;
+            return renderNavItem("config", config.provider, config.name || config.provider, sub, {
+              connected: config.keyConfigured !== false,
+              error: Boolean(config.authError || authErrors[config.provider]),
+            });
+          })}
+          {!visibleConfigs.length && <div className="model-detail-hint">没有匹配的已接入供应商</div>}
+        </div>
+        {visiblePlans.length > 0 && (
+          <div className="model-nav-group">
+            <div className="model-nav-title">套餐<span>{visiblePlans.length}</span></div>
+            {visiblePlans.map((plan) => renderNavItem("plan", plan.planId, plan.name, plan.connected ? `${plan.modelCount}/${plan.totalModels} 模型` : (plan.hasKey ? "未启用模型" : "未接入"), { plan: true, connected: plan.connected }))}
+          </div>
+        )}
+        <div className="model-nav-group">
+          <div className="model-nav-title">目录</div>
+          {showLibrary && renderNavItem("library", "all", "Pi 内置供应商库", `${unconfiguredProviders.length} 个可添加`)}
+          {showDiagnostics && renderNavItem("diagnostics", "all", "连接诊断", lastProbeText)}
+          <button type="button" className={`model-nav-item${selection.type === "new" ? " active" : ""}`} onClick={startBlankProvider}>
+            <span className="prov-mark"><Icon name="plus" size={15} /></span>
+            <span className="model-nav-main"><strong>自定义供应商</strong><small>Base URL / 协议 / Key</small></span>
+          </button>
+        </div>
+        <div className="model-nav-footer">
+          <button type="button" className="btn-sm primary" onClick={startBlankProvider}><Icon name="plus" size={12} /> 添加供应商</button>
+        </div>
+      </aside>
+    );
+  };
+
+  // 线框图 Board B：右侧常驻详情；连接诊断也作为右侧详情的一种，不再弹抽屉。
+  const renderDiagnosticsDetail = () => {
+    const config = configs.find((item) => item.provider === defaultProviderId) || configs[0] || null;
+    return (
+      <div className="model-detail">
+        <div className="model-detail-head">
+          <div className="model-detail-title">
+            <h4>连接诊断</h4>
+            <p>最近一次探测：{lastProbeText} ｜ 代理：{networkModeLabel(networkMode)}</p>
+          </div>
+          <div className="model-detail-actions">
+            <button type="button" className="btn-sm primary" onClick={() => runDiagnostics(config)} disabled={!config || diagState.running}>{diagState.running ? "体检中…" : "一键体检"}</button>
+          </div>
+        </div>
+        <section className="model-detail-card">
+          <div className="model-detail-card-head"><strong>体检项目</strong><span>默认供应商：{config ? config.provider : "未配置"}</span></div>
+          <div className="model-detail-hint">依次探测：DNS → 代理 → Base URL → 首个模型 → 记入下方时间线。</div>
+          {diagState.error && <div className="model-detail-hint warn">{diagState.error}</div>}
+          {diagState.result && (
+            <div className="model-wire-timeline">
+              {diagState.result.steps.map((step) => (
+                <div key={step.id} className={`model-wire-step ${step.ok ? "ok" : "warn"}`}>
+                  <span>{step.ok ? "✅" : "❌"}</span>
+                  <strong>{step.label}</strong>
+                  <small>{typeof step.ms === "number" ? `${step.ms}ms` : ""}</small>
+                  <span>{step.detail}</span>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+      </div>
+    );
+  };
 
   return (
     <div className="model-page" id="settings-providers">
       <div className="model-page-head">
         <div>
-          <h3>模型</h3>
-          <p>供应商、凭据与模型目录；切换模型只影响当前会话，不会改动历史会话。</p>
+          <h3>模型与推理</h3>
+          <p>供应商、默认模型与推理设置。{duplicateGatewayCount > 0 ? ` 检测到 ${duplicateGatewayCount} 组同网关配置，聊天模型列表已按模型 ID 去重。` : ""}</p>
         </div>
         <div className="model-page-current">
-          <span className="model-page-current-label">当前 Agent 模型</span>
-          <select className="sp-select" value={activeModel || ""} onChange={(event) => onModelChange?.(event.target.value)} aria-label="当前 Agent 模型">
-            <option value="">跟随系统默认 · {defaultModel || "未设置"}</option>
-            {availableModels.map((item) => (
-              <option key={`${item.provider || "model"}/${item.id}`} value={item.id} disabled={item.available === false}>
-                {item.provider ? `${providerIdentity(item.provider).label} / ` : ""}{item.name || item.id}{item.authError ? "（凭据失效）" : item.available === false ? "（不可用）" : ""}
-              </option>
-            ))}
-          </select>
-          <span className={`sp-badge ${selectedModelInfo?.authError ? "warn" : selectedModelInfo?.available === false ? "warn" : selectedModelInfo ? "ok" : "warn"}`}>
-            {selectedModelInfo?.authError ? "凭据失效" : selectedModelInfo?.available === false ? "不可用" : selectedModelInfo ? "目录可用" : "待配置"}
-          </span>
-          <button type="button" className="btn-sm" onClick={refreshModelCatalog}><Icon name="refresh" size={12} /> 刷新目录</button>
+          {(
+            <>
+              <div className="model-wire-add">
+                <button type="button" className="btn-sm primary" onClick={(event) => { event.stopPropagation(); setAddMenuOpen((value) => !value); }} aria-expanded={addMenuOpen}><Icon name="plus" size={12} /> 添加供应商</button>
+                {addMenuOpen && (
+                  <div className="model-wire-menu model-wire-add-menu" role="menu" onClick={(event) => event.stopPropagation()}>
+                    <button type="button" role="menuitem" onClick={() => { setAddMenuOpen(false); select("library", "all"); }}>从 Pi 内置库选择</button>
+                    <button type="button" role="menuitem" onClick={() => { setAddMenuOpen(false); startBlankProvider(); }}>手动填写自定义供应商</button>
+                  </div>
+                )}
+              </div>
+              <button type="button" className="btn-sm" onClick={refreshCatalog} disabled={catalogLoading}><Icon name="refresh" size={12} /> {catalogLoading ? "刷新中…" : "刷新目录"}</button>
+            </>
+          )}
+          <button type="button" className="btn-sm" onClick={refreshModelCatalog}><Icon name="refresh" size={12} /> 刷新模型</button>
         </div>
       </div>
       {message && <div className="model-page-message" role="status">{message}</div>}
       <div className="model-page-body">
-        <aside className="model-page-nav" aria-label="模型供应商">
-          {navBody}
-        </aside>
-        <section className="model-page-detail">{renderDetail()}</section>
+        {renderMasterList()}
+        <section className="model-page-detail" aria-label="供应商详情">
+          {selection.type === "diagnostics"
+            ? renderDiagnosticsDetail()
+            : selection.type
+              ? renderDetail()
+              : (
+                <div className="model-detail-empty">
+                  <Icon name="robot" size={22} />
+                  <strong>选择一个供应商</strong>
+                  <span>左侧选择已接入供应商、套餐或 Pi 内置供应商库；右侧直接显示详情。</span>
+                  <button type="button" className="btn-sm primary" onClick={startBlankProvider}><Icon name="plus" size={12} /> 自定义供应商</button>
+                </div>
+              )}
+        </section>
       </div>
 
       {fetchOpen && (
@@ -980,7 +1190,7 @@ export default function 模型设置页({
                   <span className="prov-mark"><ProviderIcon provider={providerIdentity(provider).icon} size={14} /></span>
                   <span className="model-credential-main"><strong>{providerIdentity(provider).label}</strong><small>{value?.masked || "已保存"}</small></span>
                   {authErrors[provider] && <span className="sp-badge warn">凭据失效</span>}
-                  <button type="button" className="btn-xs" onClick={() => removeCredential(provider)}>删除</button>
+                  <button type="button" className="btn-icon danger" onClick={() => removeCredential(provider)} aria-label={`删除 ${provider} 凭据`} title="删除凭据"><Icon name="trash" size={12} /></button>
                 </div>
               ))}
             </section>

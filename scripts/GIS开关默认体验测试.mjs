@@ -5,7 +5,7 @@
  * 1. 未设置环境变量时，五个 GIS 交付开关默认 true；
  * 2. 显式 OAW_MAP_*=0 时关闭；
  * 3. 显式 =1 时开启；
- * 4. 外部数据适配与 MCP 桥仍默认关闭。
+ * 4. 外部数据适配与 MCP 桥默认开启（2026-11-19 用户拍板全部默认开；显式 0 仍可关闭）。
  *
  * 运行开关在模块加载时求值，因此用子进程分别取快照。
  */
@@ -79,9 +79,9 @@ check("显式 OAW_MAP_*=1 保持开启", () => {
   for (const key of DEFAULT_ON) assert.equal(flags[key], true, `${key} 应保持开启`);
 });
 
-check("外部数据适配与 MCP 桥仍默认关闭", () => {
+check("外部数据适配与 MCP 桥默认开启（2026-11-19 用户拍板：新功能全部默认打开；仍可显式关闭）", () => {
   const flags = snapshot();
-  for (const key of DEFAULT_OFF) assert.equal(flags[key], false, `${key} 应保持默认关闭`);
+  for (const key of DEFAULT_OFF) assert.equal(flags[key], true, `${key} 应默认开启`);
 });
 
 check("运行开关源码使用 readFlagDefault 且保留显式关闭语义", () => {

@@ -33,17 +33,19 @@ const styles = read("client/src/styles.css");
 
 console.log("\n▶ 输入栏收敛");
 
-test("消息流上方不再有独立横带（上下文/审批并入输入栏）", () => {
+test("消息流上方不再有独立横带（审批与上下文在工具条、用量在状态栏）", () => {
   assert.doesNotMatch(chatPanel, /className="chat-topbar"/, "不应再有 .chat-topbar");
   assert.doesNotMatch(chatPanel, /chat-top-controls/, "不应再有 .chat-top-controls");
   assert.doesNotMatch(styles, /^\.chat-topbar \{/m, "不应再有 .chat-topbar 样式");
-  // 上下文用量与审批模式都出现在输入框下方的工具条里
+  // 2026-12-04-001：审批与上下文仍在工具条，发送/停止移到工具条最右，用量单独一行状态栏。
   const toolbarStart = chatPanel.indexOf('<div className="chat-toolbar">');
-  const toolbarEnd = chatPanel.indexOf("</div>", chatPanel.indexOf("toolbar-session-group"));
+  const toolbarEnd = chatPanel.indexOf("<ComposerStatusBar", toolbarStart);
   assert.ok(toolbarStart > 0, "应存在输入栏工具条");
-  const toolbar = chatPanel.slice(toolbarStart, toolbarEnd > 0 ? toolbarEnd : toolbarStart + 4000);
-  assert.match(toolbar, /<ContextUsageRing/, "上下文用量应移入输入栏工具条");
-  assert.match(toolbar, /<ApprovalModeControl/, "审批模式应移入输入栏工具条");
+  const toolbar = chatPanel.slice(toolbarStart, toolbarEnd > 0 ? toolbarEnd : toolbarStart + 6000);
+  assert.match(toolbar, /<ContextUsageRing/, "上下文用量应保留在输入栏工具条");
+  assert.match(toolbar, /<ApprovalModeControl/, "审批模式仍在输入栏工具条");
+  assert.match(toolbar, /className="input-send"/, "发送/停止三态应在工具条内");
+  assert.match(chatPanel, /<ComposerStatusBar/, "输入卡下方应有用量状态栏");
 });
 
 test("「+」聚合菜单：图片、文件、地图视图合并为一个入口", () => {
@@ -77,10 +79,12 @@ test("对话区内容列在对话区内居中，并随右侧画布宽度自适�
   // 右侧画布开/关时中心列自动重新居中（不是相对整个窗口贴左或贴中）。
   assert.match(styles, /\.center-chat-slot \.chat-body > \.msg,[\s\S]{0,220}?margin-left: auto;/, "消息列应在对话区内居中");
   assert.doesNotMatch(styles, /\.center-chat-slot \.chat-body > \.msg,[\s\S]{0,220}?margin-left: 0;/, "消息列不应贴左");
-  assert.match(styles, /\.center-chat-slot \.chat-body \{[\s\S]{0,200}?padding: 34px var\(--chat-gutter\) 28px;/, "消息区左右内边距对称，居中不受滚动条预留影响");
-  assert.match(styles, /\.center-chat-slot \.chat-compose \{[\s\S]{0,300}?margin: 0 auto 18px;/, "输入区外壳应在对话区内居中");
-  assert.match(styles, /\.center-chat-slot \.chat-input \{[\s\S]{0,220}?margin: 0 auto 18px;/, "输入框应在对话区内居中");
-  assert.match(styles, /width: min\(var\(--msg-content-max\), calc\(100% - var\(--chat-gutter\) \* 2 - var\(--scrollbar-w\)\)\)/, "宽度随对话区可用宽度收缩（右侧画布开/关自适应）");
+  // 2026-11-18：上下留白随 v3 收紧（34/28 → 24/18），断言改守「左右对称 + 用 gutter 令牌」而不是写死数值。
+  assert.match(styles, /\.center-chat-slot \.chat-body \{[\s\S]{0,200}?padding: \d+px var\(--chat-gutter\) \d+px;/, "消息区左右内边距对称，居中不受滚动条预留影响");
+  // 2026-12-08：输入区外壳与消息列共用 900px 上限（窄屏 calc(100% - 16px) 兜底），底部 10px；
+  // 旧的 780px/18px 规则保留为兜底，但生效的是 :not(.map-mode) 覆盖。
+  assert.match(styles, /\.center-chat-slot:not\(\.map-mode\) \.chat-compose \{[\s\S]{0,220}?width: min\(var\(--msg-content-max\), calc\(100% - 16px\)\);[\s\S]{0,80}?margin: 0 auto 10px;/, "输入区外壳应使用 900px 上限并收紧底部间距");
+  assert.match(styles, /\.center-chat-slot \.chat-compose \.chat-input \{[^}]*width: 100%;/, "输入框本体占满外壳");
   assert.doesNotMatch(styles, /\.center-chat-slot \.msg > \.avatar/, "消息头像应移除");
   assert.doesNotMatch(chatPanel, /className=\{`avatar /, "消息组件不应再渲染头像容器");
   assert.match(chatPanel, /!hideHeader && !isUser/, "消息头只保留助手侧");
@@ -122,36 +126,38 @@ test("模型弹层：供应商条 + 渐变滑轨 + 星标保留", () => {
   assert.match(styles, /linear-gradient\(90deg, var\(--success\), var\(--accent\)\)/, "思考深度滑轨应为渐变轨道");
   assert.match(styles, /\.model-thinking-control input\[type="range"\]::-webkit-slider-thumb \{/, "滑杆应有白色圆钮");
   assert.match(chatPanel, /onToggleFavorite=\{toggleFavoriteModel\}/, "收藏星标必须保留");
-  assert.match(chatPanel, /<small>\{selectedProviderMeta\.label\} · \{selectedEffort\.shortLabel\}<\/small>/, "触发器第二行应显示供应商与思考档位");
+  // 2026-11-18：第二行允许被 modelMsg 临时提示覆盖（模型诊断信息优先），基础口径仍在。
+  assert.match(chatPanel, /<small>\{modelMsg \|\| `\$\{selectedProviderMeta\.label\} · \$\{selectedEffort\.shortLabel\}`\}<\/small>/, "触发器第二行应显示供应商与思考档位");
 });
 
-console.log("\n▶ 顶栏工作区面板");
+console.log("\n▶ 顶栏工作区入口");
 
-test("顶栏入口是面板而不是下拉菜单", () => {
-  assert.match(app, /topbar-tools-panel/, "应有工作区面板");
-  assert.match(app, /role="dialog" aria-label="工作区"/, "面板应是 dialog 语义");
+// 2026-11-12（用户确认）：顶栏「工作区」不再是弹窗卡片面板，改为直接打开开始页；
+// 原面板里的能力全部搬进开始页，避免两套入口并存。
+test("顶栏入口直接打开工作区开始页，不再弹面板", () => {
+  assert.match(app, /aria-label="工作区"/, "入口按钮要有可读标签");
+  assert.match(app, /onClick=\{\(\) => \{ setTopbarMenuOpen\(false\); ensureStartPage\(\); \}\}/, "入口应打开开始页");
+  assert.doesNotMatch(app, /topbar-tools-panel/, "不应再有旧的工作区弹窗面板");
+  assert.doesNotMatch(app, /role="dialog" aria-label="工作区"/, "面板 dialog 语义应已移除");
   assert.doesNotMatch(app, /className="topbar-tools-menu"/, "不应再有下拉菜单");
   assert.doesNotMatch(styles, /\.topbar-tools-menu \{/, "不应再有下拉菜单样式");
-  assert.match(styles, /\.topbar-tools-panel \{/, "应有面板样式");
-  assert.match(app, /aria-label="工作区"/, "入口按钮要有可读标签");
 });
 
-test("面板只放现有能力，不新增终端或诊断页", () => {
+test("开始页承接原面板能力，且不新增终端或诊断页", () => {
   assert.doesNotMatch(app, /新建终端/, "不应新增终端入口");
   assert.doesNotMatch(app, /会话数据诊断/, "不应新增会话数据诊断入口");
-  // 五张主卡片
-  for (const label of ["工作区文件", "工作产物", "本轮改动", "内置浏览器", "任务中心"]) {
-    assert.ok(app.includes(`<strong>${label}</strong>`), `面板应包含「${label}」卡片`);
+  // 原面板五张主卡片的能力改为开始页入口卡片
+  for (const title of ["工作区文件", "任务摘要", "代码审查和变更", "浏览器", "运行记录"]) {
+    assert.ok(app.includes(`title: "${title}"`), `开始页应包含「${title}」入口`);
   }
 });
 
-test("每张卡片仍调用既有打开逻辑（不新增页面类型）", () => {
+test("开始页入口仍调用既有打开逻辑（不新增页面类型）", () => {
   assert.match(app, /setCanvasSideOpen\(true\)/, "工作区文件应复用文件树抽屉");
-  assert.match(app, /openCanvasView\("artifacts"\)/, "工作产物应复用画布页签");
-  assert.match(app, /openCanvasView\("changes"\)/, "本轮改动应复用画布页签");
-  assert.match(app, /openCanvasView\("browser"\)/, "内置浏览器应复用画布页签");
-  assert.match(app, /taskCenterRef\.current\?\.open\(\)/, "任务中心应复用既有打开入口");
-  assert.match(app, /handleNewSession\(undefined, \{ agentId: currentSession\?\.agentId \|\| "" \}\)/, "新建对话应复用既有逻辑");
+  assert.match(app, /openCanvasView\("artifacts"\)/, "任务摘要应复用画布页签");
+  assert.match(app, /openCanvasView\("changes"\)/, "代码审查和变更应复用画布页签");
+  assert.match(app, /openCanvasView\("browser"\)/, "浏览器应复用画布页签");
+  assert.match(app, /taskCenterRef\.current\?\.open\(\)/, "运行记录应复用既有任务中心入口");
 });
 
 console.log(failed ? "\n工作区面板与输入栏收敛测试：存在失败\n" : "\n工作区面板与输入栏收敛测试：全部通过\n");

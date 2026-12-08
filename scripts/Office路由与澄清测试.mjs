@@ -76,6 +76,23 @@ test("把第三段改短一点（有文件）→ edit", () => assert.equal(route
 test("看看这份文档 → read", () => assert.equal(route("看看这份文档").route, "read"));
 test("这份材料有什么问题 → read", () => assert.equal(route("这份材料有什么问题").route, "read"));
 test("帮我整理一下会议纪要 → generate", () => assert.equal(route("帮我整理一下会议纪要").route, "generate"));
+// 2026-11-29（A）：实测「帮我先给我生成第一章内容」被判 read，导致 officecli 写被拒。
+console.log("\n▶ 写作跟进与路由继承（5 例）");
+test("生成第一章内容（无文档字样）→ generate", () => assert.equal(route("帮我先给我生成第一章内容").route, "generate"));
+test("上一轮写作 + 生成第X章 → 继承上一轮", () => {
+  const r = routeTaskIntent({ text: "帮我先给我生成第一章内容", task: { mode: "agent" }, previousRoute: "generate" });
+  assert.equal(r.route, "generate");
+  assert.match(r.reason, /延续上一轮/);
+});
+test("上一轮写作 + 把图插进去 → 继承（断线续跑不会被判只读）", () => {
+  const r = routeTaskIntent({ text: "把两张官方图插进去", task: { mode: "agent" }, previousRoute: "generate" });
+  assert.equal(r.route, "generate");
+});
+test("无关闲聊不继承写作路由", () => {
+  const r = routeTaskIntent({ text: "你好，今天天气如何", task: { mode: "agent" }, previousRoute: "generate" });
+  assert.equal(r.route, "read");
+});
+test("生成一张风景图片 → 不误判为文档", () => assert.equal(route("生成一张风景图片").route, "read"));
 
 console.log("\n▶ 四路由判定（12 例）");
 test("显式 @模板 优先", () => {

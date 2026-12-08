@@ -14,6 +14,8 @@
  *   - MCP 服务端 annotations 不可信；MCP 工具统一用保守默认值。
  */
 
+import { RUNTIME_FLAGS } from "./运行开关.mjs";
+
 const KB = 1024;
 
 function budget(maxInlineBytes, direction = "head", strategy = "artifact") {
@@ -25,6 +27,60 @@ function budget(maxInlineBytes, direction = "head", strategy = "artifact") {
   };
 }
 
+// ---- 展示元数据（verb/icon）----
+// 会话流工具卡的"动词 + 图标"以前由前端两处各维护一份：ChatPanel.jsx 的 toolPhrase
+// 与 事件展示.js 的 toolIdentity，新增工具会退化成「调用 xxx」或通用图标。
+// 2026-11-06 收敛到本表：能力事实与展示用同一张登记，前端经 /api/harness/tools 取用，
+// 取不到时才回落到前端的内置映射（离线/历史会话）。
+const PRESENTATION_OVERRIDES = new Map([
+  ["read", { verb: "读取文件", icon: "file" }],
+  ["context_read", { verb: "读取上下文", icon: "file" }],
+  ["write", { verb: "写入文件", icon: "edit" }],
+  ["edit", { verb: "编辑文件", icon: "edit" }],
+  ["bash", { verb: "执行命令", icon: "terminal" }],
+  ["officecli", { verb: "操作 Office 文档", icon: "doc" }],
+  ["grep", { verb: "搜索内容", icon: "search" }],
+  ["find", { verb: "查找文件", icon: "search" }],
+  ["ls", { verb: "查看文件列表", icon: "search" }],
+  ["glob", { verb: "查找文件", icon: "search" }],
+  ["kb_search", { verb: "搜索知识库", icon: "book" }],
+  ["kb_read", { verb: "读取知识库", icon: "book" }],
+  ["skills_search", { verb: "搜索 Skills", icon: "book" }],
+  ["skills_read", { verb: "读取 Skill 说明", icon: "book" }],
+  ["skill_draft", { verb: "生成技能草稿", icon: "book" }],
+  ["todo", { verb: "更新任务清单", icon: "list" }],
+  ["run_subagent", { verb: "子代理", icon: "flow" }],
+  ["editorial_pipeline", { verb: "编辑流水线", icon: "flow" }],
+  ["ask_user", { verb: "向你提问", icon: "comment" }],
+  ["memory_update", { verb: "更新记忆", icon: "book" }],
+  ["web_search", { verb: "联网搜索", icon: "search" }],
+  ["web_fetch", { verb: "抓取网页", icon: "search" }],
+  ["cad_read", { verb: "读取 CAD 图纸", icon: "doc" }],
+  ["cad_edit", { verb: "修改 CAD 图纸", icon: "edit" }],
+]);
+
+const PRESENTATION_RULES = [
+  [/^map_/, { verb: "地图操作", icon: "map" }],
+  [/^(chart_|board_|data_)/, { verb: "图表工作台", icon: "tool" }],
+  [/^browser_/, { verb: "浏览器操作", icon: "globe" }],
+  [/^(job_|background_)/, { verb: "后台任务", icon: "history" }],
+  [/^(team_|teamTask)/, { verb: "团队协作", icon: "flow" }],
+  [/^(memory_|goal_)/, { verb: "记忆与目标", icon: "book" }],
+  [/^(review_|reviewCopy)/, { verb: "规范审查", icon: "shield" }],
+  [/^(terminal|shell)/, { verb: "执行命令", icon: "terminal" }],
+];
+
+/** 工具名 → { verb, icon }；未知工具给通用图标、verb 留空（前端回落「调用 <name>」）。 */
+function presentationFor(name) {
+  const key = String(name || "").trim();
+  const override = PRESENTATION_OVERRIDES.get(key);
+  if (override) return Object.freeze({ ...override });
+  for (const [pattern, value] of PRESENTATION_RULES) {
+    if (pattern.test(key)) return Object.freeze({ ...value });
+  }
+  return Object.freeze({ verb: null, icon: "tool" });
+}
+
 function meta(name, options = {}) {
   return Object.freeze({
     name,
@@ -34,11 +90,14 @@ function meta(name, options = {}) {
     sideEffectScope: options.sideEffectScope || (options.readOnly ? "none" : "workspace"),
     riskLevel: options.riskLevel || (options.readOnly ? "low" : "medium"),
     needsApproval: options.needsApproval === true,
+    // 强制确认：即使审批模式为 auto，也不得自动提升为 allow（正式写/破坏性操作）。
+    forceConfirm: options.forceConfirm === true,
     permission: {
       patternSource: options.patternSource || (options.needsApproval ? "input" : "none"),
       denyPriority: Number(options.denyPriority || 0),
     },
     resultBudget: options.resultBudget || budget(30 * KB, "head", options.readOnly ? "truncate" : "artifact"),
+    presentation: options.presentation || presentationFor(name),
     notes: options.notes || "",
   });
 }
@@ -77,6 +136,13 @@ add([
   meta("kb_search", { ...READ }),
   meta("kb_read", { ...READ }),
   meta("context_read", { ...READ }),
+  // 2026-11-19-001 A：环境探针——只读、无副作用、不发起网络请求。
+  meta("env_probe", {
+    ...READ,
+    resultBudget: budget(8 * KB, "head", "truncate"),
+    presentation: { verb: "环境探测", icon: "info" },
+    notes: "返回时间/时区、工作区可写性、bash 与 Office 可用性、本轮能力开关；不写文件、不联网。",
+  }),
   meta("skills_search", { ...READ }),
   meta("skills_read", {
     ...READ,
@@ -113,6 +179,35 @@ add([
   meta("map_datasets", { ...READ }),
   // 图层工程信息：只读（读图层注册表与工程元数据）。
   meta("map_layer_info", { ...READ, resultBudget: budget(30 * KB, "head", "artifact") }),
+  // 状态回读（2026-11-18-002 G）：只读核对地图真实状态，消除"agent 报成功但地图空白"。
+  meta("map_read_state", { ...READ, resultBudget: budget(30 * KB, "head", "artifact") }),
+
+  // ---- 地图草稿层（2026-11-07 新流程）----
+  // 草稿不进入正式库（layers/style/tiles/config），可随项目草稿目录丢弃，免审批。
+  meta("map_draft_layer", {
+    readOnly: false,
+    destructive: false,
+    sideEffectScope: "session",
+    riskLevel: "low",
+    needsApproval: false,
+    forceConfirm: false,
+    patternSource: "input",
+    resultBudget: budget(8 * KB, "head", "truncate"),
+    notes: "生成/更新/删除草稿图层；只写 agent/drafts，不落正式库；正式固化需 map_fixate_layer",
+  }),
+  // 固化：草稿转正式图层（写 layers/tiles/config/style + 日志），必须逐次确认。
+  meta("map_fixate_layer", {
+    readOnly: false,
+    destructive: false,
+    sideEffectScope: "workspace",
+    riskLevel: "high",
+    needsApproval: true,
+    forceConfirm: true,
+    patternSource: "input",
+    denyPriority: 90,
+    resultBudget: budget(8 * KB, "head", "truncate"),
+    notes: "草稿固化为正式图层；auto 模式不得自动批准；共享数据集禁止写入",
+  }),
 
   // ---- CAD（cadAgent 开关，默认关；关闭时不在任何模式白名单中）----
   meta("cad_read", { ...READ, resultBudget: budget(30 * KB, "head", "truncate") }),
@@ -196,7 +291,17 @@ add([
     notes: "无沙箱；删除/破坏类命令默认 ask",
   }),
 
-  meta("map_template", { readOnly: false, destructive: false, sideEffectScope: "session", riskLevel: "low", resultBudget: budget(16 * KB, "head", "truncate") }),
+  meta("map_template", {
+    readOnly: false,
+    destructive: false,
+    sideEffectScope: "workspace",
+    riskLevel: "medium",
+    needsApproval: true,
+    forceConfirm: true,
+    patternSource: "input",
+    resultBudget: budget(16 * KB, "head", "truncate"),
+    notes: "生成 Word 报告并落盘，与 officecli create 同级需确认",
+  }),
 
   // ---- 地图写入 ----
   meta("map_edit", {
@@ -205,9 +310,11 @@ add([
     sideEffectScope: "workspace",
     riskLevel: "medium",
     needsApproval: true,
+    forceConfirm: true,
     patternSource: "input",
     denyPriority: 80,
     resultBudget: budget(8 * KB, "head", "truncate"),
+    notes: "共享数据集改样式需确认；auto 模式不自动批准共享写入",
   }),
   meta("map_import", {
     readOnly: false,
@@ -215,6 +322,7 @@ add([
     sideEffectScope: "workspace",
     riskLevel: "high",
     needsApproval: true,
+    forceConfirm: true,
     patternSource: "path",
     denyPriority: 90,
     resultBudget: budget(8 * KB, "head", "truncate"),
@@ -225,9 +333,11 @@ add([
     sideEffectScope: "workspace",
     riskLevel: "high",
     needsApproval: true,
+    forceConfirm: true,
     patternSource: "input",
     denyPriority: 90,
     resultBudget: budget(8 * KB, "head", "truncate"),
+    notes: "兼容工具：保存分析为正式图层；新流程推荐 map_fixate_layer",
   }),
   // 重置图层树：level=baseline 会把基线后新增的正式层移入回收站，属破坏性写操作。
   meta("map_reset", {
@@ -236,6 +346,7 @@ add([
     sideEffectScope: "workspace",
     riskLevel: "high",
     needsApproval: true,
+    forceConfirm: true,
     patternSource: "input",
     denyPriority: 90,
     resultBudget: budget(8 * KB, "head", "truncate"),
@@ -247,6 +358,19 @@ add([
     sideEffectScope: "workspace",
     riskLevel: "medium",
     needsApproval: true,
+    forceConfirm: true,
+    patternSource: "input",
+    denyPriority: 70,
+    resultBudget: budget(8 * KB, "head", "truncate"),
+  }),
+  // 地图截图导出（2026-11-11-004）：写 agent/exports 产物文件，需用户审批；非破坏性。
+  meta("map_export", {
+    readOnly: false,
+    destructive: false,
+    sideEffectScope: "workspace",
+    riskLevel: "medium",
+    needsApproval: true,
+    forceConfirm: false,
     patternSource: "input",
     denyPriority: 70,
     resultBudget: budget(8 * KB, "head", "truncate"),
@@ -349,6 +473,186 @@ add([
     resultBudget: budget(16 * KB, "head", "truncate"),
   }),
 
+  // ---- 创作画布（2026-11-09，仅 Work；开关 OAW_CREATIVE_CANVAS，默认关）----
+  // 开关关闭时工具不进任何白名单，元数据也不登记（与反向覆盖测试一致）；
+  // 开启后能力事实可追溯。cad_read/cad_edit 采用同样的门控约定。
+  ...(RUNTIME_FLAGS.creativeCanvas
+    ? [
+      meta("canvas_read", {
+        readOnly: true,
+        sideEffectScope: "none",
+        riskLevel: "low",
+        resultBudget: budget(30 * KB, "head", "truncate"),
+        notes: "只读画布索引/板/列表，不写工作区",
+      }),
+      meta("canvas_write", {
+        readOnly: false,
+        destructive: false,
+        sideEffectScope: "workspace",
+        riskLevel: "medium",
+        needsApproval: false,
+        resultBudget: budget(16 * KB, "head", "truncate"),
+        notes: "写 designs/<slug> 画布文件（与 write 同类，受工作区边界与写锁约束）",
+      }),
+      meta("canvas_delete", {
+        readOnly: false,
+        destructive: true,
+        sideEffectScope: "workspace",
+        riskLevel: "high",
+        needsApproval: true,
+        forceConfirm: true,
+        patternSource: "input",
+        denyPriority: 90,
+        resultBudget: budget(8 * KB, "head", "truncate"),
+        notes: "软删除画布/画板到 .trash；auto 模式不得自动批准",
+      }),
+      meta("canvas_import", {
+        readOnly: false,
+        destructive: false,
+        sideEffectScope: "workspace",
+        riskLevel: "medium",
+        needsApproval: true,
+        patternSource: "path",
+        denyPriority: 70,
+        resultBudget: budget(8 * KB, "head", "truncate"),
+        notes: "从工作区内已有 .dc.html 画布目录复制导入",
+      }),
+      meta("canvas_export", {
+        readOnly: false,
+        destructive: false,
+        sideEffectScope: "workspace",
+        riskLevel: "medium",
+        needsApproval: true,
+        patternSource: "input",
+        denyPriority: 60,
+        resultBudget: budget(8 * KB, "head", "truncate"),
+        notes: "导出 SVG/PNG/PDF/PPTX 到 designs/<slug>/exports",
+      }),
+    ]
+    : []),
+
+  // ---- 图表工作台（2026-11-19，ADR 0041；开关 OAW_CHART_WORKBENCH，默认开）----
+  // 开关关闭时工具不进任何白名单，元数据也不登记（与画布/cad 同一门控约定）。
+  ...(RUNTIME_FLAGS.chartWorkbench
+    ? [
+      meta("chart_read", {
+        readOnly: true,
+        sideEffectScope: "none",
+        riskLevel: "low",
+        resultBudget: budget(30 * KB, "head", "truncate"),
+        notes: "只读图表清单/option/数据绑定，不写工作区",
+      }),
+      meta("chart_write", {
+        readOnly: false,
+        destructive: false,
+        sideEffectScope: "workspace",
+        riskLevel: "medium",
+        needsApproval: false,
+        resultBudget: budget(16 * KB, "head", "truncate"),
+        notes: "写 charts/<slug> 图表文件（与 write 同类，受工作区边界与写锁约束）",
+      }),
+      meta("chart_set_data", {
+        readOnly: false,
+        destructive: false,
+        sideEffectScope: "workspace",
+        riskLevel: "medium",
+        needsApproval: false,
+        resultBudget: budget(8 * KB, "head", "truncate"),
+        notes: "仅更新图表数据绑定/内联数据，不改 option",
+      }),
+      meta("chart_delete", {
+        readOnly: false,
+        destructive: true,
+        sideEffectScope: "workspace",
+        riskLevel: "high",
+        needsApproval: true,
+        forceConfirm: true,
+        patternSource: "input",
+        denyPriority: 90,
+        resultBudget: budget(8 * KB, "head", "truncate"),
+        notes: "软删除图表到 .trash；auto 模式不得自动批准",
+      }),
+      meta("chart_export", {
+        readOnly: false,
+        destructive: false,
+        sideEffectScope: "workspace",
+        riskLevel: "medium",
+        needsApproval: true,
+        patternSource: "input",
+        denyPriority: 60,
+        resultBudget: budget(8 * KB, "head", "truncate"),
+        notes: "导出 SVG/PNG 到 charts/<slug>/exports（阶段 1a 落地渲染）",
+      }),
+      meta("board_read", {
+        readOnly: true,
+        sideEffectScope: "none",
+        riskLevel: "low",
+        resultBudget: budget(16 * KB, "head", "truncate"),
+        notes: "只读展板清单/布局视图（含 missing 标记）",
+      }),
+      meta("board_write", {
+        readOnly: false,
+        destructive: false,
+        sideEffectScope: "workspace",
+        riskLevel: "medium",
+        needsApproval: false,
+        resultBudget: budget(16 * KB, "head", "truncate"),
+        notes: "写 charts/<slug>/boards 展板布局（引用缺失图表不拒绝，渲染时 missing）",
+      }),
+      meta("board_delete", {
+        readOnly: false,
+        destructive: true,
+        sideEffectScope: "workspace",
+        riskLevel: "high",
+        needsApproval: true,
+        forceConfirm: true,
+        patternSource: "input",
+        denyPriority: 90,
+        resultBudget: budget(8 * KB, "head", "truncate"),
+        notes: "软删除展板到 .trash；auto 模式不得自动批准",
+      }),
+      meta("board_export", {
+        readOnly: false,
+        destructive: false,
+        sideEffectScope: "workspace",
+        riskLevel: "medium",
+        needsApproval: true,
+        patternSource: "input",
+        denyPriority: 60,
+        resultBudget: budget(8 * KB, "head", "truncate"),
+        notes: "导出 PNG/HTML 到 charts/<slug>/exports（阶段 2 落地渲染）",
+      }),
+      meta("data_read", {
+        readOnly: true,
+        sideEffectScope: "none",
+        riskLevel: "low",
+        resultBudget: budget(30 * KB, "head", "truncate"),
+        notes: "只读数据表清单/字段/行（大表按限额截断）",
+      }),
+      meta("data_write", {
+        readOnly: false,
+        destructive: false,
+        sideEffectScope: "workspace",
+        riskLevel: "medium",
+        needsApproval: false,
+        resultBudget: budget(8 * KB, "head", "truncate"),
+        notes: "全量写数据表（fields+rows，行数/行宽/类型校验）——agent 改记录的主通道",
+      }),
+      meta("data_delete", {
+        readOnly: false,
+        destructive: true,
+        sideEffectScope: "workspace",
+        riskLevel: "high",
+        needsApproval: true,
+        forceConfirm: true,
+        patternSource: "input",
+        denyPriority: 90,
+        resultBudget: budget(8 * KB, "head", "truncate"),
+        notes: "软删除数据表到 .trash，绑定图表渲染时 missing；auto 模式不得自动批准",
+      }),
+    ]
+    : []),
+
   // ---- 内置浏览器 ----
   meta("browser_open", { readOnly: false, destructive: false, sideEffectScope: "network", riskLevel: "medium", resultBudget: budget(16 * KB, "head", "truncate") }),
   meta("browser_snapshot", { readOnly: true, sideEffectScope: "none", riskLevel: "low", resultBudget: budget(30 * KB, "head", "artifact") }),
@@ -369,6 +673,32 @@ add([
   meta("browser_extract", { readOnly: true, sideEffectScope: "none", riskLevel: "low", resultBudget: budget(16 * KB, "head", "truncate") }),
   // browser_select_option：操作原生 select，与 browser_click 同语义。
   meta("browser_select_option", { readOnly: false, destructive: false, sideEffectScope: "network", riskLevel: "medium" }),
+
+  // ---- 聚焦预览 / UI 自操作（2026-11-29 P0，ADR 0049 / ADR 0050）----
+  // preview_read：只读当前聚焦预览的 HTML/Markdown/文本正文；路径双重校验，不写文件。
+  meta("preview_read", {
+    ...READ,
+    resultBudget: budget(16 * KB, "head", "truncate"),
+    presentation: { verb: "读取预览", icon: "file" },
+    notes: "读取 entry.task.focusedPreview.path 指向的 HTML/MD/TXT；拒绝运行时目录与工作区外路径；不写事件正文。",
+  }),
+  // ui_state：L0 只读观察当前模块/标签/侧栏状态。
+  meta("ui_state", {
+    ...READ,
+    resultBudget: budget(8 * KB, "head", "truncate"),
+    presentation: { verb: "观察界面", icon: "layers" },
+    notes: "返回当前 UI 状态；需 uiSelfOperation 开启，否则 UI_SELF_OPERATION_DISABLED。",
+  }),
+  // ui_action：L1 白名单视图动作；审计 + 限流，默认关闭。
+  meta("ui_action", {
+    readOnly: false,
+    destructive: false,
+    sideEffectScope: "userInteraction",
+    riskLevel: "low",
+    resultBudget: budget(8 * KB, "head", "truncate"),
+    presentation: { verb: "操作界面", icon: "cursor" },
+    notes: "动作白名单（module/settings/canvas/sidebar/highlight/toast）；默认关闭；审计 .oaw/ui-actions.jsonl；3s 超时。",
+  }),
 ]);
 
 const UNKNOWN = Object.freeze({

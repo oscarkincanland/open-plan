@@ -116,11 +116,17 @@ test("内置工具清单全部映射到确定图标（无遗漏、无异常）",
     job_status: "history", job_cancel: "history",
     map_read: "map", map_datasets: "map", map_edit: "map", map_import: "map", map_analyze: "map", map_template: "map", map_save_analysis: "map", map_clear_analysis: "map",
     map_layer_info: "map", map_reset: "map", map_project_create: "map",
+    map_draft_layer: "map", map_fixate_layer: "map", map_read_state: "map", map_export: "map",
     review_copy: "shield", ask_user: "comment", todo: "list", run_subagent: "flow",
     // 团队协作与子代理同属编排类
     team_list: "flow", team_spawn: "flow", team_send: "flow", team_wait: "flow", team_task: "flow",
     // P2-A：编辑流水线与子代理同属编排类
     editorial_pipeline: "flow",
+    // 2026-11-11 地图导出与创作画布：前端回落表暂无 map_export/canvas_* 规则，
+    // 确定类别为通用 tool（服务端 presentation 亦未配置语义图标；若要补
+    // 读写/删除/导入/导出语义图标，需改 server/工具元数据.mjs 与前端回落表，见报告）。
+    map_export: "tool", canvas_read: "tool", canvas_write: "tool",
+    canvas_delete: "tool", canvas_import: "tool", canvas_export: "tool",
   };
   const unmapped = [];
   for (const name of names) {
@@ -139,7 +145,11 @@ test("语义图标与状态徽记是两套：语义文件独立、工具卡同�
   assert.match(对话面板, /import ToolIdentityIcon from "\.\/工具语义图标\.jsx"/);
   assert.match(对话面板, /<ToolIdentityIcon name=\{name\} size=\{12\}/);
   // 状态徽记（运行/成功/失败）仍然保留
-  assert.match(对话面板, /className=\{`tool-icon \$\{done \? \(isError \? "err" : "ok"\) : "run"\}`\}/);
+  // 2026-11-18：完成态不再显示对勾（勾色在过程流里过于抢眼），状态徽记拆为
+  // 失败 err / 运行 run / 未结转 unknown 三种，且与语义图标 ToolIdentityIcon 并列渲染。
+  assert.match(对话面板, /className="tool-icon err"/, "失败态应保留状态徽记");
+  assert.match(对话面板, /className=\{`tool-icon \$\{pendingUnknown \? "unknown" : "run"\}`\}/, "运行/未结转态应有状态徽记");
+  assert.match(对话面板, /<ToolIdentityIcon name=\{name\} size=\{12\}/, "语义图标与状态徽记应并列");
   // 思维图标与工具图标都由映射表驱动，颜色之外保留文字
   assert.match(事件展示, /export function toolIdentity\(/);
   assert.match(图标, /\n  brain: IconBrain,/);
@@ -278,8 +288,11 @@ test("run_finished 携带 finalText 与 finalMessageId", () => {
   assert.match(index源, /getRun\(run\.id\)\?\.finalMessageId \|\| null/);
 });
 test("结论详细度：提示词允许结构化成果摘要，Run 摘要优先用结论", () => {
-  // 生成端：不再强制「1-3 句、禁止 Markdown」，有成果时允许结构化 Markdown
-  assert.match(agent源, /当本轮产生了文件、报告、数据、代码改动等成果时，用简洁但完整的 Markdown 把成果讲清楚/);
+  // 生成端（2026-11-08 方案 C）：最终答复 = 人话开场 + 五项必答信息 + 结构自由，研究型轮次另存结论文档。
+  assert.match(agent源, /最终答复（重要）[\s\S]{0,80}1-2 句人话/);
+  assert.match(agent源, /必答项/);
+  assert.match(agent源, /结构自由/);
+  assert.match(agent源, /结论文档（仅研究型轮次）/);
   // 落盘端：Run 摘要优先采用结论，历史列表/结果卡标题才能显示真实结论
   assert.match(runs源, /if \(run\.completion\?\.summary\) run\.summary = String\(run\.completion\.summary\)\.slice\(0, 4000\)/);
 });

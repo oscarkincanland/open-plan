@@ -21,6 +21,11 @@ import {
   noteTurn,
 } from "../运行预算.mjs";
 import { RUNTIME_FLAGS } from "../运行开关.mjs";
+import { getToolMetadata } from "../工具元数据.mjs";
+import { analyzeCompactionPlan, rememberCompactionPlan } from "../上下文诊断.mjs";
+
+// 压缩保留的最近轮次（仅用于诊断标注，实际保留量由 Pi 的 keepRecentTokens 决定）。
+const PI_KEEP_RECENT_TURNS = 6;
 
 const GATE_MARKER = "[工具门禁]";
 
@@ -31,7 +36,11 @@ export function isToolGateRejection(text) {
 
 export default function workbenchGateExtension(pi) {
   // 会话级预算状态（扩展实例每会话一份；runId 在扩展层不可见，置空）。
-  const budget = createRunBudget({ runId: null, unlimited: RUNTIME_FLAGS.runBudgetUnlimited });
+  const budget = createRunBudget({
+    runId: null,
+    unlimited: RUNTIME_FLAGS.runBudgetUnlimited,
+    limits: { failureLimit: RUNTIME_FLAGS.toolFailureLimit },
+  });
   const toolArgsById = new Map();
 
   pi.on("turn_start", () => {
@@ -44,7 +53,9 @@ export default function workbenchGateExtension(pi) {
     const toolCallId = event?.toolCallId ?? null;
     if (toolCallId && toolArgsById.size > 400) toolArgsById.clear();
     if (toolCallId) toolArgsById.set(String(toolCallId), args);
-    const gate = evaluateToolGate(budget, { toolName, args });
+    // 2026-11-19-010 P1：破坏性工具保持更严阈值（默认 2 次即停手）。
+    const destructive = Boolean(getToolMetadata(toolName)?.destructive);
+    const gate = evaluateToolGate(budget, { toolName, args, destructive });
     if (gate.level === "soft") {
       // 软预算不拦截：回合级软提醒由 agent.mjs E02 事件层承担（steer 通道），
       // 扩展层避免重复提醒；此处仅记录，保持"扩展=硬拦截、E02=软提醒"分层。
@@ -68,9 +79,19 @@ export default function workbenchGateExtension(pi) {
     });
   });
 
-  // session_before_compact 指令注入暂缓：SessionBeforeCompactResult.compaction 的
-  // 内部形状未实证（评审纪律：未实证不接线），保留 SDK 默认压缩指令。
-  pi.on("session_before_compact", () => undefined);
+  // 2026-11-19-010 P3.3：session_before_compact 的形状已实证（CompactionPreparation 提供
+  // messagesToSummarize / tokensBefore / firstKeptEntryId / fileOps）。这里只做**诊断**：
+  // 算出"这次压缩将丢掉多少工具结果/图片"，交给 agent.mjs 发 context_compaction_plan；
+  // 不返回 compaction，压缩本身仍由 Pi 内核完成（不改写私有消息数组）。
+  pi.on("session_before_compact", (event) => {
+    try {
+      const plan = analyzeCompactionPlan(event?.preparation || {}, {
+        keepRecentTurns: PI_KEEP_RECENT_TURNS,
+      });
+      rememberCompactionPlan(plan);
+    } catch { /* 诊断失败绝不影响压缩 */ }
+    return undefined;
+  });
 
   pi.on("session_compact_failed", (event) => {
     const message = `上下文压缩失败（${event?.reason || "unknown"}${event?.aborted ? "，已中止" : ""}）：${String(event?.errorMessage || "").slice(0, 200)}`;

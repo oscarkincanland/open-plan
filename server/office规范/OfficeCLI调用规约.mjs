@@ -15,6 +15,19 @@ export const MUTATING_OFFICECLI = Object.freeze(new Set([
   "create", "add", "set", "batch", "import", "remove", "move", "swap", "delete", "save", "close",
 ]));
 
+/**
+ * 真正改内容的命令（2026-11-29，B）：用于判断是否需要向用户申请"本轮写入权限"。
+ * `open`/`close`/`save` 属于会话与落盘动作，不算内容编辑，不触发申请（close 还用于释放 resident）。
+ */
+export const CONTENT_WRITE_OFFICECLI = Object.freeze(new Set([
+  "create", "add", "set", "batch", "import", "remove", "move", "swap", "delete", "raw-set", "add-part", "merge", "refresh",
+]));
+
+export function isContentWriteOfficecli(args) {
+  const command = officecliCommand(args);
+  return CONTENT_WRITE_OFFICECLI.has(command);
+}
+
 export function officecliCommand(args) {
   const text = String(args || "").trim();
   if (!text) return "";
@@ -32,7 +45,7 @@ export function isMarkdownImport(args) {
   return /\badd\b[\s\S]*--type\s+markdown\b/i.test(String(args || ""));
 }
 
-function decision({ visible = true, preflight = "none", command = "", allowed = true, code = null, reason = "", suggestion = "" } = {}) {
+function decision({ visible = true, preflight = "none", command = "", allowed = true, code = null, reason = "", suggestion = "", writeUnlock = false } = {}) {
   const readOnly = Boolean(command) && READONLY_OFFICECLI.has(command);
   const mutating = Boolean(command) && !readOnly;
   return {
@@ -45,6 +58,8 @@ function decision({ visible = true, preflight = "none", command = "", allowed = 
     code,
     reason,
     suggestion,
+    // 2026-11-29（B）：本次放行是否来自用户授予的写入解锁（便于诊断/测试）。
+    writeUnlock: Boolean(writeUnlock),
   };
 }
 
@@ -71,6 +86,7 @@ export function officeCliPolicy({
   pipelineProduced = false,
   clarificationPending = null,
   manualAllowed = false,
+  writeUnlock = false,
 } = {}) {
   const normalizedMode = String(mode || "agent").trim();
   const normalizedRoute = String(route || "read").trim();
@@ -131,8 +147,14 @@ export function officeCliPolicy({
   }
 
   // read / 未知路由：只读放行，写拒绝。未知路由按 read 处理，避免无约束写入。
+  // 2026-11-29（B）：用户在本次运行中通过一次性审批显式解锁写入时放行（Chat/Review 已在上方拦截）。
   if (isMutatingOfficecli(args) || isMutatingOfficecli(cmd)) {
-    return block("OFFICE_READONLY_ONLY", "当前是只读查看；写命令需要明确的编辑意图和既有 Office 文件。", "要修改请明确说“修改/编辑/替换/删除/批注”，系统会切到 edit 路由。", {
+    // `close` 只释放 resident，不改内容：即使只读也不该拦（拦了会留下文件占用）。
+    if (cmd === "close") return decision({ visible: true, preflight: "none", command: cmd });
+    if (writeUnlock && normalizedMode !== "chat" && normalizedMode !== "review") {
+      return decision({ visible: true, preflight: "none", command: cmd, writeUnlock: true });
+    }
+    return block("OFFICE_READONLY_ONLY", "当前是只读查看；写命令需要明确的编辑意图和既有 Office 文件。", "要修改请明确说“修改/编辑/替换/删除/批注”，系统会切到 edit 路由；或同意一次写入授权。", {
       visible: true,
       preflight: "none",
       command: cmd,

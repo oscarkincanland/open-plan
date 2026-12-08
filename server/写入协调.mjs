@@ -534,11 +534,16 @@ export function listStagedFiles(runId) {
 
 export function listStagedFilesForValidation(runId) {
   const { info, manifest } = loadManifest(runId);
-  return (manifest.files || []).map((entry) => ({
-    ...entry,
-    file: path.resolve(info.runDir, entry.stagedPath || ""),
-    root: info.stagingDir,
-  }));
+  // 临时工作文件不参与产物校验：它们不是交付物，空文件也不该把整轮判成失败。
+  // 与 publishStagedRun 的 tempSkipped 同口径（2026-12-02 run_36314e4f：
+  // `.work/perf.html` 空文件在 staged 校验阶段被判 failed，而 4 个交付物全部 passed）。
+  return (manifest.files || [])
+    .filter((entry) => !isTempWorkPath(entry?.path))
+    .map((entry) => ({
+      ...entry,
+      file: path.resolve(info.runDir, entry.stagedPath || ""),
+      root: info.stagingDir,
+    }));
 }
 
 /**

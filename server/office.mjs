@@ -1,10 +1,10 @@
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import os from "node:os";
-import { OFFICECLI, WORKSPACE_DIR } from "./workspace.mjs";
+import { WORKSPACE_DIR } from "./workspace.mjs";
 import { officeLimiter } from "./Pi运行时管理.mjs";
 import { runNativeOfficeCommand } from "./文档引擎.mjs";
+import { officecliRuntime, createOfficeTempDir } from "./平台/外部二进制.mjs";
 
 const FILE_ARGUMENT_COMMANDS = new Set([
   "view", "get", "set", "batch", "query", "watch", "open", "close", "save", "validate", "refresh", "dump",
@@ -48,11 +48,12 @@ export function validateOfficecliArgs(args, cwd = WORKSPACE_DIR) {
   return { command, file, path: target, absolute: false };
 }
 
-/** Office CLI 子进程环境：默认放宽大工作簿的元素上限（供应商默认 300 万会拒开大表）。 */
+/**
+ * Office CLI 子进程环境：统一走 officecliRuntime()，包含专用 TEMP/TMP 与
+ * OFFICECLI_MAX_DOM_ELEMENTS（供应商默认 300 万会拒开大表）。
+ */
 function officecliEnv() {
-  const env = { ...process.env };
-  if (!env.OFFICECLI_MAX_DOM_ELEMENTS) env.OFFICECLI_MAX_DOM_ELEMENTS = "8000000";
-  return env;
+  return officecliRuntime().env;
 }
 
 /** 是否"文件被其他进程占用"（OfficeCLI 会以 io_error + being used by another process 报出）。 */
@@ -75,16 +76,17 @@ function officeCliAbortError(command) {
  * `signal` 是 Run 级中断信号：CLI 子进程收到 abort 即 SIGTERM；原生路径（纯 JS）
  * 无法杀进程，但用 Promise.race 让工具调用立刻返回 OFFICECLI_ABORTED。
  */
-export function runOfficecli(args, { cwd = WORKSPACE_DIR, timeoutMs = 120000, executable = OFFICECLI, signal } = {}) {
+export function runOfficecli(args, { cwd = WORKSPACE_DIR, timeoutMs = 120000, executable = null, signal } = {}) {
   const command = Array.isArray(args) ? args.map(String) : [];
   if (signal?.aborted) return Promise.reject(officeCliAbortError(command));
-  const viaCli = () => runOfficecliOnce(command, { cwd, timeoutMs, executable, signal }).then(async (result) => {
+  const bin = executable || officecliRuntime().executable;
+  const viaCli = () => runOfficecliOnce(command, { cwd, timeoutMs, executable: bin, signal }).then(async (result) => {
     // 文件被 WPS/Word/Excel 打开时写入会失败：自动 close 释放句柄后重试一次，
     // 仍失败则标记 lockBlocked，由上层提示用户关闭文档（而不是让模型反复重试）。
     const file = MUTATING_COMMANDS.has(command[0]?.toLowerCase()) ? command[1] : "";
     if (result.code === 0 || !file || !isOfficeSharingViolation(result)) return result;
-    try { await runOfficecliOnce(["close", file], { cwd, timeoutMs: 20000, executable }); } catch {}
-    const retry = await runOfficecliOnce(command, { cwd, timeoutMs, executable });
+    try { await runOfficecliOnce(["close", file], { cwd, timeoutMs: 20000, executable: bin }); } catch {}
+    const retry = await runOfficecliOnce(command, { cwd, timeoutMs, executable: bin });
     retry.lockRecoveryAttempted = true;
     if (!isOfficeSharingViolation(retry)) return retry;
     retry.lockBlocked = true;
@@ -103,7 +105,10 @@ export function runOfficecli(args, { cwd = WORKSPACE_DIR, timeoutMs = 120000, ex
     .then((native) => native || viaCli());
 }
 
-function runOfficecliOnce(command, { cwd = WORKSPACE_DIR, timeoutMs = 120000, executable = OFFICECLI, signal } = {}) {
+function runOfficecliOnce(command, { cwd = WORKSPACE_DIR, timeoutMs = 120000, executable = null, signal, env = null } = {}) {
+  const runtime = officecliRuntime();
+  const bin = executable || runtime.executable;
+  const childEnv = env || runtime.env;
   return officeLimiter.run(() => new Promise((resolve, reject) => {
     if (signal?.aborted) {
       reject(officeCliAbortError(command));
@@ -111,9 +116,9 @@ function runOfficecliOnce(command, { cwd = WORKSPACE_DIR, timeoutMs = 120000, ex
     }
     let child;
     try {
-      child = spawn(executable, command, { cwd, windowsHide: true, env: officecliEnv() });
+      child = spawn(bin, command, { cwd, windowsHide: true, env: childEnv });
     } catch (error) {
-      reject(createOfficeCliError(`Office CLI 启动失败：${error?.message || error}`, "OFFICECLI_START_FAILED", { executable, cwd, args: command }));
+      reject(createOfficeCliError(`Office CLI 启动失败（${bin}）：${error?.message || error}`, "OFFICECLI_START_FAILED", { executable: bin, cwd, args: command }));
       return;
     }
     let out = "";
@@ -144,14 +149,14 @@ function runOfficecliOnce(command, { cwd = WORKSPACE_DIR, timeoutMs = 120000, ex
       if (!settled) {
         settled = true;
         if (signal && onAbort) signal.removeEventListener("abort", onAbort);
-        reject(createOfficeCliError(`Office CLI 超时（${timeoutMs}ms）：${command.join(" ")}`, "OFFICECLI_TIMEOUT", { executable, cwd, args: command, timeoutMs }));
+        reject(createOfficeCliError(`Office CLI 超时（${timeoutMs}ms）：${command.join(" ")}`, "OFFICECLI_TIMEOUT", { executable: bin, cwd, args: command, timeoutMs }));
       }
     }, timeoutMs);
     child.stdout.on("data", (d) => (out += d));
     child.stderr.on("data", (d) => (err += d));
     child.on("error", (e) => {
       const detail = e?.code === "ENOENT" ? `officecli not found: ${e.message}` : e.message;
-      settle(reject)(createOfficeCliError(`Office CLI 启动失败（${executable}）：${detail}`, "OFFICECLI_START_FAILED", { executable, cwd, args: command }));
+      settle(reject)(createOfficeCliError(`Office CLI 启动失败（${bin}）：${detail}`, "OFFICECLI_START_FAILED", { executable: bin, cwd, args: command }));
     });
     child.on("close", (code) => {
       let json = null;
@@ -163,52 +168,149 @@ function runOfficecliOnce(command, { cwd = WORKSPACE_DIR, timeoutMs = 120000, ex
           json = null;
         }
       }
-      settle(resolve)({ code, stdout: out, stderr: err, text, json, command, executable, cwd, timedOut });
+      settle(resolve)({ code, stdout: out, stderr: err, text, json, command, executable: bin, cwd, timedOut });
     });
   }), { cwd, args: Array.isArray(command) ? command.slice(0, 8) : [] });
 }
 
 // Office CLI 探测缓存：成功 60 秒内复用，失败 15 秒内复用。
 // 每次 prompt admission 都可能触发 checkOfficecli()，避免反复 spawn officecli.exe。
-// 缓存按可执行文件路径区分，显式注入其他路径（如测试里的缺失 CLI）不会命中缓存。
+// 缓存按「可执行文件 + 临时目录」区分，显式注入其他路径（如测试里的缺失 CLI）不会命中缓存。
 const OFFICECLI_PROBE_CACHE_TTL_MS = 60000;
 const OFFICECLI_PROBE_FAIL_TTL_MS = 15000;
+const OFFICECLI_ENV_PROBE_TTL_MS = 10 * 60 * 1000;
+const OFFICECLI_TEMP_DENIED = /Access to the path .*(?:[\\/]Temp[\\/]|officecli-temp[\\/]).*is denied/i;
 let officecliProbeCache = null; // { key, result, expiresAt }
+let officecliEnvProbeCache = null; // { key, result, expiresAt }
 
-export async function checkOfficecli(timeoutMs = 8000, executable = OFFICECLI) {
+/** 只读探测缓存（不 spawn 进程）。供只读模式（如 Chat 的 env_probe）使用。 */
+export function peekOfficecliProbe(executable = null) {
+  const runtime = officecliRuntime();
+  const key = `${String(executable || runtime.executable || "")}|${runtime.tempDir}`;
   const now = Date.now();
-  const key = String(executable || "");
   if (officecliProbeCache && officecliProbeCache.key === key && now < officecliProbeCache.expiresAt) {
     return officecliProbeCache.result;
   }
+  // 主探测缓存只有 60s，但临时目录探测有 10min；期间 /api/status 仍展示最近一次环境结论。
+  if (officecliEnvProbeCache && officecliEnvProbeCache.key === key && now < officecliEnvProbeCache.expiresAt) {
+    const env = officecliEnvProbeCache.result;
+    return {
+      available: true,
+      environment: env.environment ?? null,
+      environmentMessage: env.message || "",
+      path: runtime.executable,
+      source: runtime.source,
+      tempDir: runtime.tempDir,
+      code: null,
+      version: null,
+      message: env.message || "",
+    };
+  }
+  return null;
+}
+
+/**
+ * 临时目录功能探测：用原生引擎造一个极小 docx，再让 CLI validate。
+ * - 成功 → environment=true
+ * - Temp/officecli-temp 拒绝 → environment=false
+ * - 原生关闭/生成失败/超时/其它错误 → environment=null（未知，不误判）
+ */
+async function probeOfficecliEnvironment(bin, runtime, timeoutMs = 8000, probeOverride = null) {
+  if (typeof probeOverride === "function") {
+    return probeOverride({ executable: bin, tempDir: runtime.tempDir, timeoutMs });
+  }
+  const fixture = path.join(runtime.tempDir, `oaw-officecli-probe-${process.pid}-${Date.now()}.docx`);
+  try {
+    fs.mkdirSync(runtime.tempDir, { recursive: true });
+    const created = await runNativeOfficeCommand(["create", fixture], { cwd: runtime.tempDir });
+    if (!created || created.code !== 0 || !fs.existsSync(fixture)) {
+      return { environment: null, message: "原生引擎未启用或探测文档生成失败，跳过临时目录探测" };
+    }
+    const result = await runOfficecli(["validate", fixture, "--json"], {
+      cwd: runtime.tempDir,
+      timeoutMs: Math.max(1000, Math.min(Number(timeoutMs) || 5000, 5000)),
+      executable: bin,
+    });
+    const text = `${result?.stderr || ""}\n${result?.stdout || ""}\n${result?.text || ""}`;
+    if (Number(result?.code) === 0) return { environment: true, message: "临时目录可写" };
+    if (OFFICECLI_TEMP_DENIED.test(text)) return { environment: false, message: "临时目录不可写（低完整性/沙箱）" };
+    return { environment: null, message: `临时目录探测未结论：${text.trim().slice(0, 160)}` };
+  } catch (error) {
+    return { environment: null, message: `临时目录探测失败：${String(error?.message || error).slice(0, 160)}` };
+  } finally {
+    try { await runOfficecli(["close", fixture, "--json"], { cwd: runtime.tempDir, timeoutMs: 5000, executable: bin }); } catch {}
+    try { fs.rmSync(fixture, { force: true }); } catch {}
+  }
+}
+
+async function probeEnvironmentCached(bin, runtime, timeoutMs, probeOverride) {
+  if (typeof probeOverride === "function") return probeOfficecliEnvironment(bin, runtime, timeoutMs, probeOverride);
+  const key = `${bin}|${runtime.tempDir}`;
+  const now = Date.now();
+  if (officecliEnvProbeCache && officecliEnvProbeCache.key === key && now < officecliEnvProbeCache.expiresAt) {
+    return officecliEnvProbeCache.result;
+  }
+  const result = await probeOfficecliEnvironment(bin, runtime, timeoutMs);
+  officecliEnvProbeCache = { key, result, expiresAt: now + OFFICECLI_ENV_PROBE_TTL_MS };
+  return result;
+}
+
+export async function checkOfficecli(timeoutMs = 8000, executable = null, options = {}) {
+  const runtime = officecliRuntime();
+  const bin = executable || runtime.executable;
+  const now = Date.now();
+  const key = `${String(bin || "")}|${runtime.tempDir}`;
+  const bypassCache = typeof options.probeEnvironment === "function";
+  if (!bypassCache && officecliProbeCache && officecliProbeCache.key === key && now < officecliProbeCache.expiresAt) {
+    return officecliProbeCache.result;
+  }
   const probe = async () => {
-    if (path.isAbsolute(executable) && !fs.existsSync(executable)) {
-      return { available: false, path: executable, code: null, message: `Office CLI 文件不存在：${executable}` };
+    if (path.isAbsolute(bin) && !fs.existsSync(bin)) {
+      return { available: false, environment: null, path: bin, code: null, source: runtime.source, tempDir: runtime.tempDir, message: `Office CLI 文件不存在：${bin}` };
     }
     try {
-      let result = await runOfficecli(["--version"], { timeoutMs, executable });
+      let result = await runOfficecli(["--version"], { timeoutMs, executable: bin });
       // 兼容较早版本：如果没有 --version，但 --help 可用，仍应允许只读/编辑链路启动。
       if (result.code !== 0) {
-        const fallback = await runOfficecli(["--help"], { timeoutMs, executable });
+        const fallback = await runOfficecli(["--help"], { timeoutMs, executable: bin });
         if (fallback.code === 0) result = { ...fallback, version: null };
       }
       const version = Object.prototype.hasOwnProperty.call(result, "version")
         ? result.version
         : (result.code === 0 ? (result.stdout || result.text || "").trim().split(/\r?\n/)[0].slice(0, 120) : null);
+      const available = result.code === 0;
+      const envProbe = available
+        ? await probeEnvironmentCached(bin, runtime, timeoutMs, options.probeEnvironment)
+        : { environment: null, message: "Office CLI 不可启动，跳过临时目录探测" };
+      const baseMessage = available ? "Office CLI 可用" : (result.stderr || result.text || "Office CLI 返回异常").trim().slice(0, 500);
       return {
-        available: result.code === 0,
-        path: executable,
+        available,
+        environment: envProbe.environment ?? null,
+        environmentMessage: envProbe.message || "",
+        path: bin,
+        source: runtime.source,
+        tempDir: runtime.tempDir,
         code: result.code,
         version: version || null,
-        message: result.code === 0 ? "Office CLI 可用" : (result.stderr || result.text || "Office CLI 返回异常").trim().slice(0, 500),
+        message: envProbe.environment === false ? `${baseMessage}；但临时目录不可写：批注/回读/验收不可用` : baseMessage,
       };
     } catch (error) {
-      return { available: false, path: executable, code: null, message: String(error?.message || error || "Office CLI 不可用").slice(0, 500) };
+      return {
+        available: false,
+        environment: null,
+        path: bin,
+        source: runtime.source,
+        tempDir: runtime.tempDir,
+        code: null,
+        message: String(error?.message || error || "Office CLI 不可用").slice(0, 500),
+      };
     }
   };
   const result = await probe();
-  const ttl = result.available ? OFFICECLI_PROBE_CACHE_TTL_MS : OFFICECLI_PROBE_FAIL_TTL_MS;
-  officecliProbeCache = { key, result, expiresAt: now + ttl };
+  if (!bypassCache) {
+    const ttl = result.available ? OFFICECLI_PROBE_CACHE_TTL_MS : OFFICECLI_PROBE_FAIL_TTL_MS;
+    officecliProbeCache = { key, result, expiresAt: now + ttl };
+  }
   return result;
 }
 
@@ -240,7 +342,7 @@ export async function batch(file, commands) {
  * 预览统一操作临时副本，避免和 Agent 的 set/add/批注写入争用正式文档。
  */
 async function withPreviewCopy(file, operation) {
-  const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), "规聚预览-"));
+  const dir = createOfficeTempDir("规聚预览-");
   const previewFile = path.join(dir, path.basename(file));
   try {
     await fs.promises.copyFile(file, previewFile);
@@ -302,7 +404,7 @@ export function startWatch(file) {
   if (port > PORT_RANGE.end) port = PORT_RANGE.start;
   // watch 进程常驻，不能直接持有正式文档；用临时副本承载预览，并把后续
   // 修改同步过去。这样预览关闭/重启不会阻塞 Agent 的 OfficeCLI 写入。
-  const previewDir = fs.mkdtempSync(path.join(os.tmpdir(), "规聚预览-"));
+  const previewDir = createOfficeTempDir("规聚预览-");
   const previewFile = path.join(previewDir, path.basename(file));
   try {
     fs.copyFileSync(file, previewFile);
@@ -310,9 +412,11 @@ export function startWatch(file) {
     try { fs.rmSync(previewDir, { recursive: true, force: true }); } catch {}
     throw error;
   }
-  const child = spawn(OFFICECLI, ["watch", previewFile, "--port", String(port)], {
+  const runtime = officecliRuntime();
+  const child = spawn(runtime.executable, ["watch", previewFile, "--port", String(port)], {
     cwd: previewDir,
     windowsHide: true,
+    env: runtime.env,
   });
   const entry = { child, port, file, previewFile, previewDir, ready: false };
   watchProcs.set(file, entry);

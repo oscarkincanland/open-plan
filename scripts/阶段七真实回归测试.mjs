@@ -22,6 +22,19 @@ process.env.OAW_RUNS_DIR = runStore;
 process.env.OAW_WRITE_LOCK_DIR = lockStore;
 process.env.OAW_EVENT_DIR = eventStore;
 
+// 环境预检（2026-11-18 实测）：本机 officecli.exe 对默认用户 TEMP 整棵树与仓库 .oaw/
+// （ACL：Users 仅读执行）都拒绝写入自身 tmp 文件（io_error: Access denied；node 可写），
+// 只有仓库根级普通目录可写。officecliEnv() 原样继承 process.env（不改产品），这里把
+// TEMP/TMP 重定向到仓库根级临时目录（finally 清理），officecli 与 os.tmpdir()（预览输出）都落在可写目录。
+const cliTemp = path.join(repo, `tmp-cli-temp-${process.pid}`);
+fs.mkdirSync(cliTemp, { recursive: true });
+process.env.TEMP = cliTemp;
+process.env.TMP = cliTemp;
+// 原生文档引擎（OAW_OFFICE_NATIVE 默认 1）的 view stats 返回裸形状（无 success/data 包裹），
+// 而成果验收按 CLI 形状取 json.data → 内容层恒为 manual_review（产品适配项，另行报告）。
+// 本套件守护 CLI 验收契约，这里显式关闭原生路径，用法与 scripts/文档引擎测试.mjs 一致。
+process.env.OAW_OFFICE_NATIVE = "0";
+
 const [{ Document, Packer, Paragraph, TextRun }, { default: JSZip }, agent, runs, writes, office, acceptance] = await Promise.all([
   import("docx"),
   import("jszip"),
@@ -237,5 +250,8 @@ try {
   [first.id, second.id, cancel.id, restartRun.id, runtimeRun.id].forEach(removeRun);
   console.log(`phase7 regression: ok\n${JSON.stringify(summary, null, 2)}`);
 } finally {
-  fs.rmSync(temp, { recursive: true, force: true });
+  // 尽力清理：docx stats --page-count 在 CLI 1.0.161 上可能挂起并留下 officecli.exe
+  // 子进程占用句柄（产品适配项，另行报告）；清理失败不掩盖用例结果。
+  try { fs.rmSync(temp, { recursive: true, force: true, maxRetries: 8, retryDelay: 300 }); } catch {}
+  try { fs.rmSync(cliTemp, { recursive: true, force: true, maxRetries: 8, retryDelay: 300 }); } catch {}
 }

@@ -5,6 +5,8 @@ import { browserClose, browserFullpage, browserInput, browserOpen, browserPdf, b
 import { acquireStream, waitForStreamSlot } from "../长连接预算.js";
 import { flag } from "../运行开关.js";
 import { setBrowserStreamState } from "../浏览器联动.js";
+import { BROWSER_STEP_VERBS, browserStepHost, formatClock } from "../浏览器动作.js";
+import { 是内嵌浏览器视图, 浏览器会话键, 上报视图边界, 设置视图可见 } from "../平台/内嵌浏览器.js";
 
 // 只有「启动 / profile 锁 / CDP 归属」这类异常才值得重置浏览器；
 // 导航失败、URL 无效、用户接管都不应销毁标签与登录态。
@@ -42,7 +44,7 @@ function resolveTarget(draft) {
 }
 
 export default function BrowserPanel({ clientId, threadId, visible = true, fullscreen = false, onToggleFullscreen }) {
-  const [state, setState] = useState({ active: false, url: "", title: "", loading: false, viewport: { width: 1280, height: 800 }, hasFrame: false, ownership: null });
+  const [state, setState] = useState({ active: false, url: "", title: "", loading: false, viewport: { width: 1280, height: 800 }, hasFrame: false, ownership: null, actions: [], actionTotal: 0, actionSites: [] });
   const [tabs, setTabs] = useState([]);
   const [frame, setFrame] = useState(null);
   const [frameSize, setFrameSize] = useState({ width: 0, height: 0 });
@@ -50,6 +52,7 @@ export default function BrowserPanel({ clientId, threadId, visible = true, fulls
   const [openDraft, setOpenDraft] = useState("");
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("");
+  const [actionsOpen, setActionsOpen] = useState(false);
   const [connected, setConnected] = useState(false);
   const imgRef = useRef(null);
   const viewRef = useRef(null);
@@ -59,6 +62,10 @@ export default function BrowserPanel({ clientId, threadId, visible = true, fulls
   // 画面是否已出现：img 元素只在有帧后渲染，监听器必须等它挂载后再绑定；
   // 用布尔值而不是 frame 字符串做依赖，避免每 100ms 一帧导致监听器反复重建、拖拽状态被重置。
   const hasFrame = Boolean(frame);
+  // 操作记录：只展示数据（站点 chip + 逐条动作），收起态不写摘要。
+  const actions = Array.isArray(state.actions) ? state.actions : [];
+  const actionSites = Array.isArray(state.actionSites) ? state.actionSites : [];
+  const actionTotal = Number(state.actionTotal) || 0;
 
   // T3：帧改走 Blob URL。data URL 每帧 200–330KB 字符串解析并整块替换；
   // Blob URL 让浏览器走同源 blob 加载路径，旧对象在保留 3 帧（防闪白）后回收。
@@ -83,6 +90,61 @@ export default function BrowserPanel({ clientId, threadId, visible = true, fulls
     return undefined;
   }, [frame]);
   const frameSrc = frameUrl || (frame ? `data:image/jpeg;base64,${frame}` : null);
+
+  // 桌面宿主：页面由 Electron WebContentsView 原生渲染（ADR 0024 §6）。
+  // 前端不再接收帧，改为把面板矩形与可见性上报给主进程；web 形态下全部为 no-op。
+  const 内嵌视图 = useMemo(() => 是内嵌浏览器视图(), []);
+  const 会话键 = useMemo(() => 浏览器会话键(clientId, threadId), [clientId, threadId]);
+  useEffect(() => {
+    if (!内嵌视图) return undefined;
+    const node = viewRef.current;
+    if (!node) return undefined;
+    let last = "";
+    let timer = null;
+    const report = () => {
+      const rect = node.getBoundingClientRect();
+      const payload = {
+        x: Math.round(rect.left),
+        y: Math.round(rect.top),
+        width: Math.round(rect.width),
+        height: Math.round(rect.height),
+      };
+      const signature = `${payload.x},${payload.y},${payload.width},${payload.height}`;
+      if (signature === last) return;
+      last = signature;
+      void 上报视图边界(会话键, payload);
+    };
+    const schedule = () => {
+      if (timer) window.clearTimeout(timer);
+      timer = window.setTimeout(report, 80);
+    };
+    report();
+    const observer = typeof ResizeObserver !== "undefined" ? new ResizeObserver(schedule) : null;
+    if (observer) observer.observe(node);
+    window.addEventListener("resize", schedule);
+    window.addEventListener("scroll", schedule, true);
+    return () => {
+      if (timer) window.clearTimeout(timer);
+      if (observer) observer.disconnect();
+      window.removeEventListener("resize", schedule);
+      window.removeEventListener("scroll", schedule, true);
+    };
+  }, [内嵌视图, 会话键, state.active, fullscreen]);
+
+  // 可见性同步：面板切走/页面隐藏时把原生视图一起藏起来，避免浮在其他页签之上
+  useEffect(() => {
+    if (!内嵌视图) return undefined;
+    const sync = () => {
+      const hidden = typeof document !== "undefined" && document.hidden;
+      void 设置视图可见(会话键, visible && !hidden && state.active);
+    };
+    sync();
+    document.addEventListener("visibilitychange", sync);
+    return () => {
+      document.removeEventListener("visibilitychange", sync);
+      void 设置视图可见(会话键, false);
+    };
+  }, [内嵌视图, 会话键, visible, state.active]);
   // 卸载时兜底回收：帧流仍活跃时卸载组件，[frame] effect 的提前 return 不会触发清理
   useEffect(() => () => {
     for (const url of frameUrlBacklogRef.current) URL.revokeObjectURL(url);
@@ -93,9 +155,29 @@ export default function BrowserPanel({ clientId, threadId, visible = true, fulls
   const [agentAction, setAgentAction] = useState(null);
   const [agentPoint, setAgentPoint] = useState({ nx: 0.5, ny: 0.5 });
   const [agentVisible, setAgentVisible] = useState(false);
+  // B1（2026-11-29 P0）：Agent 写操作期间面板呼吸光；只依赖 agent-action，1.2s 无新动作熄灭。
+  const [agentOperating, setAgentOperating] = useState(false);
+  const agentOperatingTimerRef = useRef(null);
   const [imgBox, setImgBox] = useState(null); // 帧画面相对 .browser-view 的像素位置，用于叠加定位
   const agentSeqRef = useRef(0);
   const agentHideTimerRef = useRef(null);
+
+  // B2（2026-11-29 P0）：缩放按标签记忆（仅客户端画面，不改服务端页面 zoom）。
+  const [zoomByTab, setZoomByTab] = useState({});
+  const activeTabId = useMemo(() => String((tabs || []).find((tab) => tab.active)?.id || "__single__"), [tabs]);
+  const zoomKey = activeTabId;
+  const zoom = Math.min(2, Math.max(0.5, Number(zoomByTab[zoomKey]) || 1));
+  const setZoom = useCallback((next) => {
+    setZoomByTab((value) => {
+      const clamped = Math.min(2, Math.max(0.5, Math.round(Number(next) * 100) / 100));
+      if (clamped === 1) {
+        const copy = { ...value };
+        delete copy[zoomKey];
+        return copy;
+      }
+      return { ...value, [zoomKey]: clamped };
+    });
+  }, [zoomKey]);
 
   const addressEditingRef = useRef(false);
   const inputQueueRef = useRef(Promise.resolve());
@@ -145,6 +227,14 @@ export default function BrowserPanel({ clientId, threadId, visible = true, fulls
           if (payload.type === "state") {
             setState((previous) => ({ ...previous, ...(payload.data || {}) }));
             if (payload.data?.frameSize) setFrameSize(payload.data.frameSize);
+          } else if (payload.type === "actions") {
+            // 操作记录只推数据，不拼摘要句。
+            setState((previous) => ({
+              ...previous,
+              actions: Array.isArray(payload.data?.actions) ? payload.data.actions : [],
+              actionTotal: Number(payload.data?.total) || 0,
+              actionSites: Array.isArray(payload.data?.sites) ? payload.data.sites : [],
+            }));
           } else if (payload.type === "tabs") {
             setTabs(Array.isArray(payload.data?.tabs) ? payload.data.tabs : []);
           } else if (payload.type === "frame" && payload.data?.data) {
@@ -155,13 +245,30 @@ export default function BrowserPanel({ clientId, threadId, visible = true, fulls
             if (Number.isFinite(data.nx) && Number.isFinite(data.ny)) setAgentPoint({ nx: data.nx, ny: data.ny });
             setAgentAction({ ...data, seq: ++agentSeqRef.current });
             setAgentVisible(true);
+            setAgentOperating(true);
             if (agentHideTimerRef.current) clearTimeout(agentHideTimerRef.current);
             agentHideTimerRef.current = setTimeout(() => setAgentVisible(false), 6000);
+            // B1：1.2s 无新动作 → 熄灭呼吸光；用户空闲时把焦点还给输入框（不抢正在输入/选中文本）。
+            if (agentOperatingTimerRef.current) clearTimeout(agentOperatingTimerRef.current);
+            agentOperatingTimerRef.current = setTimeout(() => {
+              setAgentOperating(false);
+              try {
+                const active = document.activeElement;
+                const tag = String(active?.tagName || "").toLowerCase();
+                const inInput = ["input", "textarea", "select"].includes(tag) || active?.isContentEditable === true;
+                const hasSelection = String(window.getSelection?.()?.toString?.() || "").trim().length > 0;
+                const floating = document.querySelector(".pending-modal-mask, .fb-confirm-mask, .composer-panel, .mention-menu");
+                if (!inInput && !hasSelection && !floating) {
+                  window.dispatchEvent(new CustomEvent("oaw:focus-composer", { detail: { source: "browser" } }));
+                }
+              } catch {}
+            }, 1200);
           } else if (payload.type === "closed") {
             setFrame(null);
             setFrameSize({ width: 0, height: 0 });
             setTabs([]);
-            setState((previous) => ({ ...previous, active: false, hasFrame: false }));
+            setAgentOperating(false);
+            setState((previous) => ({ ...previous, active: false, hasFrame: false, actions: [], actionTotal: 0, actionSites: [] }));
           }
         } catch {}
       };
@@ -191,6 +298,7 @@ export default function BrowserPanel({ clientId, threadId, visible = true, fulls
       try { source?.close(); } catch {}
       if (retryTimer) clearTimeout(retryTimer);
       if (agentHideTimerRef.current) clearTimeout(agentHideTimerRef.current);
+      if (agentOperatingTimerRef.current) clearTimeout(agentOperatingTimerRef.current);
       cancelWaiting?.();
       sourceRef.current = null;
       slot?.release();
@@ -374,6 +482,11 @@ export default function BrowserPanel({ clientId, threadId, visible = true, fulls
     // 用 hasFrame 布尔值：只在「第一帧出现/画面消失」时重新绑定一次。
   }, [state.active, hasFrame, normalizedPoint, sendPointer]);
 
+  // 浏览器关闭 / 状态切到未启动时熄灭呼吸光（不依赖 browser_step_end）。
+  useEffect(() => {
+    if (!state.active) setAgentOperating(false);
+  }, [state.active]);
+
   // 滚轮接管：把面板滚轮转发为页面滚动（节流合并，避免刷屏）
   const wheelRef = useRef({ deltaX: 0, deltaY: 0, timer: null, point: null });
   useEffect(() => {
@@ -389,6 +502,12 @@ export default function BrowserPanel({ clientId, threadId, visible = true, fulls
       queueBrowserInput({ action: "wheel", nx: point.nx, ny: point.ny, deltaX, deltaY }).catch(() => {});
     };
     const onWheel = (event) => {
+      // B2：Ctrl/Cmd + 滚轮 / 触控板捏合 = 面板缩放，不转发给页面。
+      if (event.ctrlKey || event.metaKey) {
+        event.preventDefault();
+        setZoom(zoom + (event.deltaY < 0 ? 0.1 : -0.1));
+        return;
+      }
       event.preventDefault();
       const point = normalizedPoint(event);
       if (!point) return;
@@ -403,7 +522,7 @@ export default function BrowserPanel({ clientId, threadId, visible = true, fulls
       img.removeEventListener("wheel", onWheel);
       if (wheelRef.current.timer) window.clearTimeout(wheelRef.current.timer);
     };
-  }, [state.active, hasFrame, queueBrowserInput, normalizedPoint]);
+  }, [state.active, hasFrame, queueBrowserInput, normalizedPoint, setZoom, zoom]);
 
   // 测量帧画面在面板中的实际位置，供 Agent 虚拟鼠标叠加定位（标题栏显隐、面板缩放时自动更新）
   useLayoutEffect(() => {
@@ -468,6 +587,18 @@ export default function BrowserPanel({ clientId, threadId, visible = true, fulls
       sendQuiet({ action: "key", key });
     }
   }, [state.active, sendQuiet]);
+
+  useEffect(() => {
+    if (!state.active) return undefined;
+    const onKey = (event) => {
+      if ((event.ctrlKey || event.metaKey) && (event.key === "0" || event.code === "Digit0")) {
+        event.preventDefault();
+        setZoom(1);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [state.active, setZoom]);
 
   const handleClose = useCallback(async () => {
     setBusy(true);
@@ -589,7 +720,7 @@ export default function BrowserPanel({ clientId, threadId, visible = true, fulls
   }
 
   return (
-    <div className="browser-panel">
+    <div className={`browser-panel ${agentOperating && !userOwns ? "agent-active" : ""}`}>
       <div className="browser-tabs" role="tablist">
         {tabs.map((tab) => (
           <div
@@ -601,6 +732,7 @@ export default function BrowserPanel({ clientId, threadId, visible = true, fulls
             title={tab.url || tab.title}
           >
             <span className="browser-tab-title">{tab.title || "新标签页"}</span>
+            {tab.openerId && <span className="browser-tab-newbadge" title="由页面弹窗/新窗口打开">新</span>}
             <button
               type="button"
               className="browser-tab-close"
@@ -634,6 +766,9 @@ export default function BrowserPanel({ clientId, threadId, visible = true, fulls
         <span className={`browser-status ${state.loading ? "loading" : state.active ? "active" : ""}`} title={state.error || "浏览器连接状态"}>
           <i /> {statusText}
         </span>
+        {agentOperating && !userOwns && (
+          <span className="browser-agent-pill" title="Agent 正在操作浏览器"><i />Agent 操作中 · 点击 / 输入 / 读取</span>
+        )}
         <span className={`browser-connection ${connected ? "online" : "offline"}`}><i />{connected ? "同步中" : "重连中"}</span>
         <span className={`browser-takeover ${userOwns ? "is-user" : "is-agent"}`} title={userOwns ? `${ownership.reason || "你正在操作"}；Agent 写操作已暂停，交还或等待 ${secondsRemainingLocal}s 后自动恢复` : "Agent 可继续使用此浏览器"}>
           <i />{userOwns ? `你在操作${secondsRemainingLocal ? ` · ${secondsRemainingLocal}s` : ""}` : "Agent 可用"}
@@ -653,20 +788,56 @@ export default function BrowserPanel({ clientId, threadId, visible = true, fulls
             <提示气泡 label="导出整页 PDF"><button type="button" className="btn-icon" onClick={exportPdf} disabled={busy || !state.active} aria-label="导出整页 PDF"><Icon name="download" size={14} /></button></提示气泡>
           </>
         )}
-        <提示气泡 label={fullscreen ? "退出浏览器全屏" : "浏览器铺满工作区"}>
-          <button
-            type="button"
-            className="browser-fullscreen-toggle"
-            onClick={onToggleFullscreen}
-            aria-label={fullscreen ? "退出浏览器全屏" : "浏览器铺满工作区"}
-          >
-            <Icon name={fullscreen ? "minimize" : "maximize"} size={14} />
-          </button>
-        </提示气泡>
-        <提示气泡 label="关闭浏览器"><button className="btn-icon" onClick={handleClose} disabled={busy} aria-label="关闭浏览器"><Icon name="close" size={14} /></button></提示气泡>
+        {/* 2026-11-25：全屏 + 关闭收进一组并贴右，窄画布换行时两颗按钮不再被拆成单独一行 */}
+        <div className="browser-toolbar-tail">
+          <提示气泡 label={fullscreen ? "退出浏览器全屏" : "浏览器铺满工作区"}>
+            <button
+              type="button"
+              className="browser-fullscreen-toggle"
+              onClick={onToggleFullscreen}
+              aria-label={fullscreen ? "退出浏览器全屏" : "浏览器铺满工作区"}
+            >
+              <Icon name={fullscreen ? "minimize" : "maximize"} size={14} />
+            </button>
+          </提示气泡>
+          <提示气泡 label="关闭浏览器"><button className="btn-icon" onClick={handleClose} disabled={busy} aria-label="关闭浏览器"><Icon name="close" size={14} /></button></提示气泡>
+        </div>
       </div>
+      {actions.length > 0 && (
+        <details
+          className="browser-actions-log"
+          open={actionsOpen}
+          onToggle={(event) => setActionsOpen(event.currentTarget.open)}
+        >
+          <summary>
+            <Icon name="history" size={12} /> 操作记录
+            {actionTotal > 0 && <span className="bal-count">{actionTotal}</span>}
+          </summary>
+          {actionSites.length > 0 && (
+            <div className="bal-sites">
+              {actionSites.map((site) => (
+                <span key={site.host} className="bal-site" title={`${site.host} · 访问 ${site.count} 次`}>
+                  {site.host}{Number(site.count) > 1 ? ` ×${site.count}` : ""}
+                </span>
+              ))}
+            </div>
+          )}
+          <ol className="bal-list">
+            {actions.map((row, index) => (
+              <li key={row.toolCallId || `${row.at}-${index}`} className={row.status === "error" ? "err" : ""}>
+                <span className="bal-time">{formatClock(row.at)}</span>
+                <span className="bal-verb">{BROWSER_STEP_VERBS[row.kind] || String(row.kind || "操作")}</span>
+                <span className="bal-host" title={row.url || ""}>{browserStepHost(row.url)}</span>
+                {row.status === "running" && <span className="bal-live" aria-label="进行中" />}
+                {row.note && <span className="bal-note">{row.note}</span>}
+              </li>
+            ))}
+          </ol>
+        </details>
+      )}
       {state.title && <div className="browser-title" title={state.title}>{state.title}</div>}
-      <div ref={viewRef} className="browser-view" title="滚轮滚动 · 单击接管 · 按住拖动可操作滑块">
+      <div ref={viewRef} className="browser-view" title="滚轮滚动 · Ctrl/Cmd+滚轮缩放 · 单击接管 · 按住拖动可操作滑块">
+        {zoom !== 1 && <span className="browser-zoom-badge" title="Ctrl/Cmd+0 重置缩放">{Math.round(zoom * 100)}%</span>}
         <textarea
           ref={keyboardRef}
           className="browser-keyboard-capture"
@@ -680,13 +851,22 @@ export default function BrowserPanel({ clientId, threadId, visible = true, fulls
           }}
           onKeyDown={handleKeyboardKeyDown}
         />
-        {frame ? (
+        {内嵌视图 ? (
+          // 桌面宿主（ADR 0024 §6）：页面由 Electron WebContentsView 原生绘制在这个矩形里，
+          // 前端不再接收帧，只上报矩形与可见性。下面的占位块保证布局高度正确。
+          <div className="browser-embedded-host" aria-label="内嵌浏览器视图">
+            <span>页面由原生视图渲染（无帧流）</span>
+          </div>
+        ) : frame ? (
           <img
             ref={imgRef}
             src={frameSrc || undefined}
             alt="浏览器画面"
             draggable={false}
-            style={frameSize.width && frameSize.height ? { aspectRatio: `${frameSize.width} / ${frameSize.height}` } : undefined}
+            style={{
+              ...(frameSize.width && frameSize.height ? { aspectRatio: `${frameSize.width} / ${frameSize.height}` } : {}),
+              ...(zoom !== 1 ? { transform: `scale(${zoom})`, transformOrigin: "center center" } : {}),
+            }}
           />
         ) : (
           <div className="browser-placeholder"><span>{state.loading ? "正在加载网页…" : "正在获取画面…"}</span><button className="btn-sm" onClick={() => send({ action: "reload" })} disabled={busy}>重新连接</button></div>
@@ -707,7 +887,14 @@ export default function BrowserPanel({ clientId, threadId, visible = true, fulls
         )}
       </div>
       <div className="browser-hint"><Icon name="cursor" size={12} /> {userOwns ? "你正在接管：Agent 写操作已暂停，点击「交还 Agent」后恢复" : "点击网页控件后直接键盘输入 · 滚轮滚动 · 按住拖动滑块/验证码 · 回车提交"}</div>
-      {state.error && <div className="browser-msg">{state.error}</div>}
+      {state.error && (
+        <div className="browser-msg browser-msg-error">
+          <span>{state.error}</span>
+          {state.navigation?.failed && (
+            <button type="button" className="btn-sm" onClick={() => send({ action: "reload" })} disabled={busy}>重试</button>
+          )}
+        </div>
+      )}
       {message && <div className="browser-msg">{message}</div>}
     </div>
   );

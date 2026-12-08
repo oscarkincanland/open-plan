@@ -13,6 +13,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { shouldContinueAfterError, shouldDowngradeCompletionForTodos } from "../server/运行收尾判定.mjs";
 import { runSummaryView } from "../server/runs.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -86,8 +87,10 @@ test("completion.summary 优先且不因 final 隐藏", () => {
 });
 
 test("产物卡使用扁平文件图标", () => {
-  assert.match(chat, /import 文件类型图标 from "\.\/文件类型图标\.jsx"/);
-  assert.match(chat, /<文件类型图标 file=\{item\.path\} size=\{15\} \/>/);
+  // 产物卡已从 ChatPanel 抽成 会话流/ArtifactCard.jsx，扁平图标接线随组件迁移。
+  const card = read("client/src/components/会话流/ArtifactCard.jsx");
+  assert.match(card, /import 文件类型图标 from "\.\.\/文件类型图标\.jsx"/);
+  assert.match(card, /<文件类型图标 file=\{item\.path\} size=\{18\} \/>/);
 });
 
 test("投影尊重摘要里的 deliverable 标记", () => {
@@ -102,6 +105,46 @@ test("runSummaryView 保留紧凑 artifacts 与来源字段", () => {
   assert.match(server, /stepCount/);
   assert.match(server, /artifactCount/);
   assert.match(server, /artifacts: artifacts\.slice\(0, 50\)\.map/);
+});
+
+console.log("\n▶ 收尾判定（2026-12-01：终稿后不续跑 / 待办不误降级）");
+
+test("终稿已交付 → 不再断线续跑", () => {
+  assert.equal(shouldContinueAfterError({
+    retryable: true, toolStarted: true, turnStarted: true,
+    lastAssistantText: "已交付", lastFinalText: "已交付",
+  }), false);
+  // 中途断流（没有终稿）仍应续跑
+  assert.equal(shouldContinueAfterError({
+    retryable: true, toolStarted: true, lastAssistantText: "",
+  }), true);
+  // 已续跑过一次 → 不再续
+  assert.equal(shouldContinueAfterError({
+    retryable: true, toolStarted: true, continuationAttempted: true,
+  }), false);
+  // 不可重试 / 工具仍在跑 → 不续
+  assert.equal(shouldContinueAfterError({ retryable: false, toolStarted: true }), false);
+  assert.equal(shouldContinueAfterError({ retryable: true, toolStarted: true, activeToolCount: 1 }), false);
+});
+
+test("未勾待办：有终稿且校验通过不降级，无终稿/校验失败仍降级", () => {
+  assert.equal(shouldDowngradeCompletionForTodos({
+    finalText: "两份文件都已交付", validations: [{ status: "passed" }], unfinished: 3,
+  }), false);
+  assert.equal(shouldDowngradeCompletionForTodos({ finalText: "", validations: [], unfinished: 3 }), true);
+  assert.equal(shouldDowngradeCompletionForTodos({
+    finalText: "已交付", validations: [{ status: "failed" }], unfinished: 1,
+  }), true);
+  assert.equal(shouldDowngradeCompletionForTodos({ finalText: "", validations: [], unfinished: 0 }), false);
+});
+
+test("接线：agent.mjs 用续跑判定且保留 final-delivered 收尾；runs.mjs 用降级判定", () => {
+  const agent = read("server/agent.mjs");
+  assert.match(agent, /shouldContinueAfterError\(\{/, "agent.mjs 必须走统一续跑判定");
+  assert.match(agent, /source: "final-delivered"/, "终稿后的连接错误必须按已交付收尾");
+  assert.match(agent, /settledFinal: Boolean\(String\(entry\?\.lastFinalText/, "agent_end 必须带终稿 settle 信号（Phase B）");
+  const runs = read("server/runs.mjs");
+  assert.match(runs, /shouldDowngradeCompletionForTodos\(\{/, "runs.mjs 必须走统一降级判定");
 });
 
 console.log(failed ? "\n✗ 运行流摘要测试存在失败" : "\n✓ 运行流摘要测试全部通过");

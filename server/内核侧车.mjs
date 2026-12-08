@@ -1,27 +1,33 @@
 /**
- * U5：内核侧车（bash 进程隔离执行管理器）。
+ * U5：内核侧车（bash 并发门 + 统计）。
  *
- * 评审 R6 后的收敛定位：
- *   - SDK `RpcCommand` 全集不含 customTools 注册，"会话整体迁入常驻子进程"静态 No-Go；
- *   - 本模块交付**可用的最小隔离层**：bash 命令经由统一管理器 spawn 到独立进程执行
- *     （与 createLocalBashOperations 同构的进程模型），叠加并发上限、执行统计与
- *     崩溃计数——为第二阶段 DSH sidecar（C1 内核侧车）提供同构的生命周期/统计基建；
- *   - 常驻 RPC 子进程形态留待 SDK RPC 扩展 customTools 命令后升级（见《优化方案》U5）。
+ * 2026-11-20（计划 2026-11-20-002 / v2）修订：
+ *   - 旧实现自己 spawn 子进程并返回 `{ code, stdout, stderr }`，不符合 Pi SDK
+ *     `BashOperations.exec` 契约（`onData(Buffer)` + `{ exitCode }`），默认开启后
+ *     所有 bash 结果都变成 "(no output) / Command exited with code undefined"。
+ *   - 新实现**不再自己执行进程**，只保留并发门、排队/abort 出队、执行统计（含字节数）；
+ *     真正的 spawn / 超时（秒）/ AbortSignal / 进程树终止 / cwd / env 全部委托给
+ *     调用方注入的 executor（agent.mjs 注入 SDK 的 createLocalBashOperations），
+ *     从而与 SDK bash 工具契约逐字兼容。
+ *   - 侧车不缓冲输出（模型可见截断由 SDK 工具层负责），只统计通过 onData 的字节数。
  *
- * flag：OAW_PI_SIDECAR=on 时 agent.mjs 的 bash operations 改经本管理器执行；
- * off（默认）时走 createLocalBashOperations 原路径，行为与基线一致。
+ * flag：OAW_PI_SIDECAR=on 时 agent.mjs 的 bash operations 改经本管理器执行。
  */
-import { spawn } from "node:child_process";
-import { resolveBashShell } from "./环境能力.mjs";
-
-const DEFAULT_TIMEOUT_MS = 120000;
 const MAX_CONCURRENCY = 4;
 
 export class BashSidecarManager {
-  constructor({ maxConcurrency = MAX_CONCURRENCY, defaultTimeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
+  constructor({ maxConcurrency = MAX_CONCURRENCY } = {}) {
     this.maxConcurrency = Math.max(1, Number(maxConcurrency) || MAX_CONCURRENCY);
-    this.defaultTimeoutMs = Number(defaultTimeoutMs) || DEFAULT_TIMEOUT_MS;
-    this.stats = { total: 0, failed: 0, timeout: 0, active: 0, lastMs: null, totalMs: 0 };
+    this.stats = {
+      total: 0,
+      failed: 0,
+      timeout: 0,
+      aborted: 0,
+      active: 0,
+      lastMs: null,
+      totalMs: 0,
+      bytes: 0,
+    };
     this.waiting = [];
   }
 
@@ -33,72 +39,108 @@ export class BashSidecarManager {
     };
   }
 
-  _acquire() {
+  /** 占一个并发槽；满额时排队。排队中 abort 会移出队列并以 "aborted" 拒绝。 */
+  _acquire(signal) {
+    if (signal?.aborted) return Promise.reject(new Error("aborted"));
     if (this.stats.active < this.maxConcurrency) {
       this.stats.active += 1;
       return Promise.resolve();
     }
-    return new Promise((resolve) => this.waiting.push(resolve));
+    return new Promise((resolve, reject) => {
+      const waiter = { resolve, reject, onAbort: null, cleanup: null };
+      waiter.cleanup = () => {
+        if (!waiter.onAbort) return;
+        try { signal?.removeEventListener("abort", waiter.onAbort); } catch {}
+        waiter.onAbort = null;
+      };
+      waiter.onAbort = () => {
+        const index = this.waiting.indexOf(waiter);
+        if (index >= 0) this.waiting.splice(index, 1);
+        waiter.cleanup();
+        reject(new Error("aborted"));
+      };
+      if (signal) signal.addEventListener("abort", waiter.onAbort, { once: true });
+      this.waiting.push(waiter);
+    });
   }
 
+  /** 释放槽位；若有排队者，把槽位直接转交给下一个（active 不回落，避免被新调用插队）。 */
   _release() {
-    this.stats.active = Math.max(0, this.stats.active - 1);
     const next = this.waiting.shift();
     if (next) {
-      this.stats.active += 1;
-      next(true);
+      next.cleanup?.();
+      // 槽位直接转交：active 保持占用，不再 +1（否则每次转交都会虚增）。
+      next.resolve();
+      return;
     }
+    this.stats.active = Math.max(0, this.stats.active - 1);
   }
 
   /**
-   * 在独立进程内执行一条 shell 命令（Windows: cmd /c；类 Unix: sh -c）。
-   * 返回 { code, stdout, stderr, ms, killed }；超时强杀并计入 timeout 统计。
+   * 并发门 + 统计包装：所有执行语义由 executor 负责。
+   * @param {string} command
+   * @param {string} cwd
+   * @param {{ onData?: (chunk: Buffer) => void, signal?: AbortSignal, timeout?: number, env?: Record<string,string> }} options
+   *   timeout 单位与 SDK BashOperations 契约一致：秒。
+   * @param {(command: string, cwd: string, options: object) => Promise<{ exitCode: number|null }>} executor
    */
-  execute(command, { cwd, timeoutMs, env } = {}) {
-    const commandText = String(command || "");
-    if (!commandText.trim()) return Promise.resolve({ code: 1, stdout: "", stderr: "empty command", ms: 0, killed: false });
+  async run(command, cwd = "", options = {}, executor) {
+    if (typeof executor !== "function") throw new Error("bash sidecar executor required");
+    this.stats.total += 1;
+    if (options.signal?.aborted) {
+      this.stats.aborted += 1;
+      throw new Error("aborted");
+    }
+    try {
+      await this._acquire(options.signal);
+    } catch (error) {
+      this.stats.aborted += 1;
+      throw error;
+    }
+
     const started = Date.now();
-    return this._acquire().then(() => new Promise((resolve) => {
-      // 与探测端共用同一个 shell：Windows 上走 Git Bash（已解析），不再用 cmd.exe。
-      // 否则会出现「探测说 Git Bash 可用、实际却是 cmd 语义」的错位（ls/sed -i 行为不同）。
-      const shell = resolveBashShell();
-      const isWindows = process.platform === "win32";
-      const command = shell.shell
-        ? [isWindows && shell.kind === "wsl" ? "-s" : "-c", commandText]
-        : (isWindows ? ["/d", "/s", "/c", commandText] : ["-c", commandText]);
-      const child = spawn(shell.shell || (isWindows ? "cmd.exe" : "sh"), command, {
-        cwd: cwd || process.cwd(),
-        env: { ...process.env, ...env },
-        windowsHide: true,
-      });
-      let stdout = "";
-      let stderr = "";
-      let killed = false;
-      let settled = false;
-      const timer = setTimeout(() => {
-        killed = true;
-        try { child.kill("SIGKILL"); } catch {}
-      }, Number(timeoutMs) || this.defaultTimeoutMs);
-      child.stdout?.on("data", (chunk) => { stdout += chunk; });
-      child.stderr?.on("data", (chunk) => { stderr += chunk; });
-      const finish = (code) => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        const ms = Date.now() - started;
-        this.stats.total += 1;
-        this.stats.totalMs += ms;
-        this.stats.lastMs = ms;
-        if (killed) this.stats.timeout += 1;
-        if (code !== 0) this.stats.failed += 1;
-        this._release();
-        // 输出裁剪与 truncateHead 语义对齐（防长输出洪水）。
-        resolve({ code, stdout: stdout.slice(-200000), stderr: stderr.slice(-60000), ms, killed });
-      };
-      child.on("error", (error) => finish(1) || void (stderr += String(error?.message || error)));
-      child.on("close", (code) => finish(Number(code ?? (killed ? 124 : 1))));
-    }));
+    let bytes = 0;
+    const forwarded = {};
+    const externalOnData = typeof options.onData === "function" ? options.onData : null;
+    // SDK 契约要求 onData 必传；调用方没给时也要提供一个只计数的 no-op，否则 local ops 会崩。
+    forwarded.onData = (chunk) => {
+      try { bytes += Buffer.isBuffer(chunk) ? chunk.length : Buffer.byteLength(String(chunk)); } catch {}
+      // 输出只在 SDK 工具层组装/截断；这里原样透传 Buffer。
+      if (externalOnData) return externalOnData(chunk);
+    };
+    if (options.signal) forwarded.signal = options.signal;
+    if (options.timeout !== undefined && options.timeout !== null) forwarded.timeout = options.timeout;
+    if (options.env) forwarded.env = options.env;
+
+    try {
+      if (options.signal?.aborted) throw new Error("aborted");
+      const result = await executor(command, cwd, forwarded);
+      // 非零退出不是异常（SDK 契约以 exitCode 表达），但侧车统计里记为 failed。
+      if (!result || result.exitCode === null || result.exitCode !== 0) this.stats.failed += 1;
+      return result;
+    } catch (error) {
+      const message = String(error?.message || error);
+      if (/timeout/i.test(message)) this.stats.timeout += 1;
+      else if (/aborted/i.test(message)) this.stats.aborted += 1;
+      else this.stats.failed += 1;
+      throw error;
+    } finally {
+      const ms = Date.now() - started;
+      this.stats.lastMs = ms;
+      this.stats.totalMs += ms;
+      this.stats.bytes += bytes;
+      this._release();
+    }
   }
+}
+
+/** 把侧车包装成 SDK `BashOperations`：executor 由 agent.mjs 注入（localBash.exec）。 */
+export function createSidecarBashOperations(manager, executor) {
+  if (!manager || typeof manager.run !== "function") throw new Error("bash sidecar manager required");
+  if (typeof executor !== "function") throw new Error("bash sidecar executor required");
+  return {
+    exec: (command, cwd, options = {}) => manager.run(command, cwd, options, executor),
+  };
 }
 
 let sharedManager = null;

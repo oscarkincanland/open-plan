@@ -21,6 +21,39 @@ const 跑马灯 = read("../client/src/components/跑马灯文本.jsx");
 const 界面外观 = read("../client/src/界面外观.js");
 const 入口页 = read("../client/index.html");
 
+// ============================ 0. 动效令牌作用域 ============================
+// 2026-11-18-005：--dur-* / --ease-out / --pulse-* 必须在全局 :root 定义。
+// 它们曾只存在于 :root[data-oaw-style="qoder"]，而该皮肤默认关闭；按 CSS 规范，
+// var() 未定义且无 fallback 会让整条 transition / animation 声明在计算值阶段失效，
+// 会话流 12 条过渡与脉冲实际没有运行，而当时的测试只比对动画名、全绿。
+{
+  const 根块结束 = 样式.indexOf("\n}", 样式.indexOf(":root {"));
+  assert.ok(根块结束 > 0, "样式表应存在全局 :root 块");
+  const 全局根 = 样式.slice(0, 根块结束);
+  for (const 令牌 of [
+    "--dur-fast",
+    "--dur-base",
+    "--dur-slow",
+    "--ease-out",
+    "--pulse-fast",
+    "--pulse-base",
+    "--pulse-slow",
+  ]) {
+    assert.match(
+      全局根,
+      new RegExp(`\\n\\s*${令牌}:`),
+      `动效令牌 ${令牌} 必须在全局 :root 定义，不能只放在皮肤作用域（否则默认主题下整条声明失效）`,
+    );
+  }
+  // 脉冲只允许三档：新增脉冲必须引用令牌，不能写裸时间
+  const 裸时间脉冲 = [...样式.matchAll(/animation:\s*(?:pulse|brain-pulse|dot-breathe-soft|pulse-status|pulse-status-soft|session-pulse|streaming-label-breathe)\s+([\d.]+s)/g)];
+  assert.deepEqual(
+    裸时间脉冲.map((m) => m[0]),
+    [],
+    "脉冲动画必须使用 --pulse-fast/base/slow 令牌，不能写裸时间值",
+  );
+}
+
 // ============================ 1. 跑马灯：层次分离 ============================
 // 组件必须渲染两个层次：滚动层（.marquee-inner）+ 灯效层（.marquee-text）
 assert.match(
@@ -103,7 +136,10 @@ for (const 名称 of 全部关键帧) {
 const 期望持续动画 = [
   "activity-marquee-sweep", "blink", "brain-pulse", "dot-breathe-soft",
   "marquee-neon", "marquee-scroll", "marquee-shine",
-  "mp-spin", "pulse", "pulse-status", "pulse-status-soft", "session-pulse", "spin", "streaming-label-breathe", "thinking-caret-blink",
+  "mp-spin", "oaw-agent-glow", "oaw-agent-pulse", "oaw-agent-tab-glow", "oaw-strip-shimmer",
+  "oaw-boot-flow", "oaw-boot-glow", "oaw-boot-orbit",
+  "oaw-browser-breathe", "oaw-browser-dot",
+  "pulse", "pulse-status", "pulse-status-soft", "session-pulse", "spin", "streaming-label-breathe", "thinking-caret-blink", "task-orb-spin", "tl-shimmer-flow",
 ];
 assert.deepEqual(
   [...无限动画].sort(),
@@ -115,8 +151,8 @@ assert.deepEqual(
 const 持续动画宿主 = {
   spin: [".loading-spinner", ".icon-loading"],
   blink: [".typing", ".run-summary-dot.running"],
-  "dot-breathe-soft": [".efp-pulse", ".execution-flow-item.running .execution-flow-dot", ".streaming-dot"],
-  pulse: [".tool-icon.run", ".tl-state.run"],
+  "dot-breathe-soft": [".efp-pulse", ".tl-state.run", ".streaming-dot"],
+  pulse: [".tool-icon.run"],
   "brain-pulse": [".brain-core.running .brain-core-dot", ".browser-status.loading i"],
   "pulse-status": [".conversation-status.working i", ".browser-connection.offline i", ".execution-flow-live i"],
   "pulse-status-soft": [".execution-flow-live i", ".streaming-dot .open-plan-logo-petal"],
@@ -128,6 +164,17 @@ const 持续动画宿主 = {
   "activity-marquee-sweep": [".message-process-fold.run-activity-fold.is-live > summary::after"],
   "thinking-caret-blink": [".thinking-process-inline.is-streaming .thinking-text::after"],
   "mp-spin": [".mp-spin"],
+  "oaw-agent-pulse": [".canvas-tab-agent", ".oaw-canvas-deck-agent", ".map-canvas-activity-dot"],
+  "oaw-agent-glow": [".oaw-canvas-board.agent-editing .oaw-canvas-board-scale", ".oaw-canvas-status.agent-live"],
+  "oaw-agent-tab-glow": [".canvas-tab.agent-editing"],
+  "oaw-strip-shimmer": [".oaw-canvas-strip-skeleton"],
+  "oaw-boot-orbit": [".oaw-boot-ring"],
+  "oaw-browser-breathe": [".browser-panel.agent-active"],
+  "oaw-browser-dot": [".browser-agent-pill i"],
+  "oaw-boot-glow": [".oaw-boot-glow"],
+  "oaw-boot-flow": [".oaw-boot-bar-flow"],
+  "task-orb-spin": [".task-orb.running .task-orb-ring"],
+  "tl-shimmer-flow": [".tl-shimmer"],
 };
 const 宿主清单 = new Set();
 for (const 宿主们 of Object.values(持续动画宿主)) for (const 宿主 of 宿主们) 宿主清单.add(宿主);
@@ -147,10 +194,16 @@ assert.match(闸门块, /\.marquee\.is-active::after \{\s*animation: none !impor
 assert.match(闸门块, /\.chat-body \{ scroll-behavior: auto; \}/, "闸门应取消平滑滚动");
 assert.match(闸门块, /:active \{\s*transform: none !important;/, "闸门应取消按钮按压缩放");
 // 不误杀地图/浏览器模块的交互过渡。
-// 判定要按"规则"而不是整块文本：闸门块里允许出现与动效无关的地图布局规则
-// （例如画布小地图的 flex 尺寸），禁止的是对地图模块施加 animation/transition 覆盖。
+// 判定要按"选择器 token"而不是整条规则文本：闸门的持续动画清单是若干类名组成的
+// 一条 :is(...) 规则，整块文本匹配会把无关类名一起卷进来。2026-11-11-011：
+// 闸门必须纳管应用层活动指示点 .map-canvas-activity-dot（关闭其呼吸脉冲），
+// 它挂在地图模块浮层上但不是地图库内部过渡，按 token 精确豁免；其余
+// .map-* / leaflet / maplibregl token 仍一律拦截。
 const 闸门规则块 = 闸门块.split("}").filter((rule) => /animation|transition/i.test(rule));
-const 误伤地图规则 = 闸门规则块.filter((rule) => /leaflet|maplibregl|\.map-[a-z]/i.test(rule));
+const 误伤地图规则 = 闸门规则块.filter((rule) => {
+  const tokens = rule.trim().split("{")[0].trim().split(/[\s,]+/).filter(Boolean);
+  return tokens.some((t) => /leaflet|maplibregl|\.map-[a-z]/i.test(t) && t !== ".map-canvas-activity-dot");
+});
 assert.deepEqual(
   误伤地图规则.map((rule) => rule.trim().split("{")[0].trim()),
   [],
@@ -213,5 +266,24 @@ for (const 列 of ["触发条件", "持续时间", "可中断", "静态回退", 
 for (const 场景 of ["跑马灯", "首屏加载", "发送消息", "阶段变化", "工具审批", "文件改动", "运行结束", "面板", "模型 / 模式切换"]) {
   assert.ok(清单.includes(场景), `动效清单应覆盖「${场景}」场景`);
 }
+
+// ============================ 6. 启动页（计划 2026-11-30-002） ============================
+// 启动层必须是 #root 的兄弟且在其后；脚本 A/B 有稳定标记；不设 webdriver 旁路。
+const rootIdx = 入口页.indexOf('<div id="root"');
+const bootIdx = 入口页.indexOf('id="oaw-boot"');
+const moduleIdx = 入口页.indexOf('<script type="module"');
+assert.ok(rootIdx >= 0 && bootIdx > rootIdx, "启动层 #oaw-boot 必须位于 #root 之后（兄弟节点）");
+assert.ok(moduleIdx > bootIdx, "启动层必须位于入口模块之前，确保首帧可见");
+assert.match(入口页, /OAW_BOOT_HEAD_START[\s\S]*OAW_BOOT_HEAD_END/, "index.html 应有首帧脚本 A 标记");
+assert.match(入口页, /OAW_BOOT_CONTROLLER_START[\s\S]*OAW_BOOT_CONTROLLER_END/, "index.html 应有控制器 B 标记");
+assert.doesNotMatch(入口页, /navigator\.webdriver/, "启动层不得设 webdriver 旁路（否则 Playwright 测不到）");
+assert.match(入口页, /data-boot-desktop/, "启动层应支持桌面标题栏条判定");
+assert.match(入口页, /role="status"/, "启动层应可被读屏播报");
+assert.match(入口页, /role="progressbar"/, "活动条应有 progressbar 语义");
+assert.match(样式, /@keyframes oaw-boot-orbit/, "启动层轨道关键帧应落在 styles.css");
+assert.match(样式, /@keyframes oaw-boot-glow/, "启动层光晕关键帧应落在 styles.css");
+assert.match(样式, /@keyframes oaw-boot-flow/, "启动层流光关键帧应落在 styles.css");
+assert.match(样式, /\[data-motion-level="calm"\][\s\S]{0,240}\.oaw-boot-ring/, "克制档应关闭启动层轨道动画");
+assert.match(样式, /:root\[data-visual-effects="off"\][\s\S]{0,240}\.oaw-boot-ring/, "视觉特效降级应只关启动层，不改全局规则");
 
 console.log("动效治理回归：通过");

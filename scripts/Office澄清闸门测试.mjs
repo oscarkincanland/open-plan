@@ -74,10 +74,12 @@ console.log("\n▶ 编辑追问与流水线回传（6 例）");
 await test("编辑意图 + 有文件 → edit", () => {
   assert.equal(routeTaskIntent({ text: "改一下", task: { mode: "agent", currentFile: "a.docx" } }).route, "edit");
 });
-await test("提示词包含“改哪一段/改成什么/是否保留原格式”", () => {
-  assert.ok(AGENT_SOURCE.includes("改哪一段"));
-  assert.ok(AGENT_SOURCE.includes("改成什么"));
-  assert.ok(AGENT_SOURCE.includes("是否保留原格式"));
+await test("提示词包含写作提问预算（只问阻塞项、非阻塞项默认并标注）", () => {
+  // 2026-11-08 提问预算（计划 2026-11-08-001 §10；D4 一次成稿沿用）：不再要求“改哪一段/改成什么”
+  // 这类编辑追问，只保留阻塞项（文档类型/产物格式/必须包含的数据/覆盖范围）并禁止收尾确认提问。
+  assert.ok(AGENT_SOURCE.includes("文档类型/产物格式/必须包含的数据/覆盖范围"));
+  assert.ok(AGENT_SOURCE.includes("禁止提问"));
+  assert.ok(AGENT_SOURCE.includes("篇幅、受众、风格"));
 });
 await test("流水线缺信息 → needs_clarification，不产成品", async () => {
   const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "oaw-clarify-"));
@@ -139,9 +141,9 @@ console.log("\n▶ 单槽位与超时（6 例）");
 await test("ask_user 有单槽位保护", () => assert.ok(AGENT_SOURCE.includes("单槽位保护（O-26）")));
 await test("已有待回答时拒绝第二个", () => assert.ok(AGENT_SOURCE.includes("this.pendingAsks.has(clientId)")));
 await test("拒绝文案明确", () => assert.ok(AGENT_SOURCE.includes("同一会话同时只能有一个问题")));
-await test("保留 30 分钟超时（可配置）", () => {
+await test("保留 24 小时超时（可配置，2026-11-23 用户拍板一直等待）", () => {
   assert.ok(AGENT_SOURCE.includes("OAW_ASK_TIMEOUT_MS"));
-  assert.ok(AGENT_SOURCE.includes('"1800000"'));
+  assert.ok(AGENT_SOURCE.includes('"86400000"'));
 });
 await test("超时后按专业判断继续并注明假设", () => assert.ok(AGENT_SOURCE.includes("按专业判断继续")));
 await test("取消时回填已取消提醒", () => assert.ok(AGENT_SOURCE.includes("本轮任务已被用户取消")));

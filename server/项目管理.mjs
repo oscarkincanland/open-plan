@@ -31,6 +31,16 @@ const DEFAULT_PROJECT_SETTINGS = Object.freeze({
 
 function now() { return new Date().toISOString(); }
 
+/** 只读探测项目目录是否仍存在（不校验可写）：前端据此显示"目录缺失"并拦截静默切换。 */
+function rootPathMissing(rootPath) {
+  try {
+    const value = String(rootPath || "");
+    return !value || !fs.existsSync(value);
+  } catch {
+    return true;
+  }
+}
+
 function readProjects() {
   try {
     const value = JSON.parse(fs.readFileSync(PROJECTS_FILE, "utf8"));
@@ -174,7 +184,7 @@ export function listProjects({ type = "", status = "", pinned = null, sort = "re
     ? [...projects, defaultProject]
     : projects;
   const filtered = all
-    .map((project) => ({ ...project, settings: normalizeSettings(project.settings) }))
+    .map((project) => ({ ...project, settings: normalizeSettings(project.settings), rootMissing: rootPathMissing(project.rootPath) }))
     .filter((project) => !type || project.type === type)
     .filter((project) => !status || project.status === status)
     .filter((project) => pinned === null || Boolean(project.pinned) === Boolean(pinned));
@@ -252,4 +262,18 @@ export function updateProjectSettings(id, patch = {}) {
 
 export function archiveProject(id, archived = true) {
   return updateProject(id, { status: archived ? "已归档" : "进行中" });
+}
+
+/**
+ * 只删除项目记录：不删除 rootPath、会话或产物。
+ * 当前/默认工作区的保护在 HTTP 路由层做（避免被 ensureProjectForWorkspace 立刻重建）。
+ */
+export function deleteProject(id) {
+  const key = String(id || "");
+  const projects = readProjects();
+  const index = projects.findIndex((project) => project.id === key);
+  if (index < 0) return { ok: false, error: "项目不存在" };
+  const [project] = projects.splice(index, 1);
+  saveProjects(projects);
+  return { ok: true, project };
 }

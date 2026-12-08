@@ -28,6 +28,7 @@ const panel = read("client/src/components/工作产物面板.jsx");
 const docViewer = read("client/src/components/DocViewer.jsx");
 const docxViewer = read("client/src/components/DocxViewer.jsx");
 const excelGrid = read("client/src/components/ExcelGrid.jsx");
+const browserPanel = read("client/src/components/内置浏览器面板.jsx");
 const styles = read("client/src/styles.css");
 const pkg = JSON.parse(read("package.json"));
 
@@ -70,13 +71,33 @@ test("单画布外壳：一个容器、一个宽度、一个主拖拽条，无�
     "不应再保留四个独立画布开关");
 });
 
+test("新建会话重置预览区并默认收起（2026-11-25）", () => {
+  const start = app.indexOf("const handleNewSession = useCallback(");
+  assert.ok(start > 0, "缺少 handleNewSession");
+  const body = app.slice(start, app.indexOf("// 不把 refreshFiles", start));
+  assert.match(body, /const tabsAtStart = canvasTabsRef\.current/, "应快照进入流程时的标签（await 期间新开的不清）");
+  assert.match(body, /const keepDirty = options\?\.keepDirty !== false/, "默认保留 dirty 标签，切换工作区可显式关闭");
+  assert.match(body, /tabsAtStart\.filter\(\(tab\) => !\(keepDirty && tab\?\.dirty\)\)/, "dirty 标签默认必须保留");
+  assert.match(app, /handleNewSession\(r\.workspace, \{ keepDirty: false \}\)/, "切换工作区必须清掉旧工作区全部标签");
+  assert.match(body, /setCanvasCollapsed\(nextTabs\.length === 0\)/, "没有剩余标签时收起画布");
+  assert.doesNotMatch(body, /setCanvasCollapsed\(false\)|ensureStartPage\(\)|openCanvasView\(/, "新建会话不应重新展开画布或打开视图");
+  assert.match(body, /setCanvasMaximized\(false\)/, "最大化状态也要复位");
+  assert.match(body, /setBrowserFullscreen\(false\)/, "浏览器全屏也要复位（否则槽位卸载后空白屏）");
+  // 浏览器全屏跟随画布开关：收起画布（⌄）时必须退出全屏
+  assert.match(app, /if \(!browserOpen \|\| !canvasOpen\) setBrowserFullscreen\(false\)/, "画布收起/浏览器标签消失都应退出全屏");
+  // 空画布/刷新也不强行注入开始页，否则「默认收起」会在刷新后被重新打开
+  assert.doesNotMatch(app, /if \(!allowed\.length\) \{[\s\S]{0,160}?createViewTab\("start"\)/, "刷新时不应再自动注入开始页");
+});
+
 test("浏览器式标签栏：关闭、收起、最大化、+ 菜单", () => {
   assert.match(tabbar, /className="canvas-tabbar"/);
   assert.match(tabbar, /onClose\?\.\(tab\.id\)/, "标签可关闭");
   assert.match(tabbar, /onCollapse/, "有收起画布动作");
   assert.match(tabbar, /onToggleMaximize/, "有最大化动作");
-  assert.match(tabbar, /浏览器铺满工作区/, "浏览器标签有全屏动作");
-  assert.match(app, /onToggleBrowserFullscreen=\{\(\) => setBrowserFullscreen/);
+  // 2026-11-25：浏览器全屏只保留浏览器工具条内一颗；标签栏不再重复同语义 ⛶
+  assert.doesNotMatch(tabbar, /浏览器铺满工作区/, "标签栏不应再有第二个浏览器全屏入口");
+  assert.match(browserPanel, /浏览器铺满工作区/, "浏览器全屏入口收敛到浏览器工具条");
+  assert.match(app, /onToggleFullscreen=\{\(\) => setBrowserFullscreen/, "浏览器工具条接上全屏回调");
   assert.match(tabbar, /任务摘要/);
   assert.match(tabbar, /代码变更/);
   assert.match(tabbar, /新建对话/);
@@ -167,5 +188,5 @@ test("新建对话是菜单动作，不是画布标签", () => {
   assert.equal(pkg.scripts["test:ava-dualpane"], undefined, "双面板测试脚本应移除");
 });
 
-console.log(failed ? "\n工作区画布测试：存在失败项" : "\n工作区画布测试：全部通过（11 例）");
+console.log(failed ? "\n工作区画布测试：存在失败项" : "\n工作区画布测试：全部通过（12 例）");
 process.exit(failed ? 1 : 0);

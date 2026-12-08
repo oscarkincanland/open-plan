@@ -4,16 +4,47 @@ import crypto from "node:crypto";
 import { PROJECT_DIR } from "./workspace.mjs";
 import { atomicWriteJson } from "./持久化工具.mjs";
 import { RUNTIME_FLAGS } from "./运行开关.mjs";
+import { getToolMetadata } from "./工具元数据.mjs";
 
 // 工具级审批策略：参考 opencode 的 permission 模型（allow / ask / deny 三值，
 // 通配符匹配、最后匹配生效）。规则可持久化到 .oaw/permissions.json，
 // 用户在前端选择"总是允许"后会追加一条 allow 规则覆盖默认 ask。
 
-const PERMISSIONS_FILE = path.join(PROJECT_DIR, ".oaw", "permissions.json");
-const PENDING_APPROVALS_FILE = path.join(PROJECT_DIR, ".oaw", "pending-approvals.json");
+const PERMISSIONS_FILE = process.env.OAW_PERMISSIONS_FILE
+  ? path.resolve(process.env.OAW_PERMISSIONS_FILE)
+  : path.join(PROJECT_DIR, ".oaw", "permissions.json");
+const PENDING_APPROVALS_FILE = process.env.OAW_PENDING_APPROVALS_FILE
+  ? path.resolve(process.env.OAW_PENDING_APPROVALS_FILE)
+  : path.join(PROJECT_DIR, ".oaw", "pending-approvals.json");
 const APPROVAL_TIMEOUT_MS = 300000; // 5 分钟，超时视为拒绝（比 ask_user 更保守）
 
 export const APPROVAL_ACTIONS = Object.freeze(["allow", "ask", "deny"]);
+
+/**
+ * 审批边界：这些工具即使用户开启"自动批准"也必须逐次确认
+ * （正式写/破坏性/项目生命周期）。事实来源是工具元数据 forceConfirm，
+ * 这里保留一个兜底集合，避免元数据缺失时 auto 模式静默放行。
+ */
+const AUTO_APPROVE_BLOCKED_FALLBACK = Object.freeze(new Set([
+  "map_fixate_layer",
+  "map_save_analysis",
+  "map_import",
+  "map_reset",
+  "map_project_create",
+  "map_template",
+  "map_edit",
+  "editorial_pipeline",
+  "canvas_delete",
+]));
+
+/** 该工具是否禁止被 auto 模式自动批准。 */
+function mustConfirmExplicitly(toolName) {
+  const name = String(toolName || "").trim().toLowerCase();
+  if (!name) return false;
+  if (AUTO_APPROVE_BLOCKED_FALLBACK.has(name)) return true;
+  const meta = getToolMetadata(name);
+  return Boolean(meta?.forceConfirm || meta?.destructive);
+}
 
 // 默认规则：catch-all allow 在前，具体 ask/deny 在后（最后匹配生效）。
 const DEFAULT_RULES = [
@@ -45,9 +76,38 @@ const DEFAULT_RULES = [
   // 地图样式/数据修改默认先问
   { tool: "map_edit", pattern: "*", action: "ask" },
   { tool: "map_import", pattern: "*", action: "ask" },
+  // 草稿层：不落正式库、可丢弃，免审批；固化是正式写入，必须审批。
+  { tool: "map_draft_layer", pattern: "*", action: "allow" },
+  { tool: "map_fixate_layer", pattern: "*", action: "ask" },
+  { tool: "map_save_analysis", pattern: "*", action: "ask" },
+  // 场景化模板会写 Word 报告落盘，与 officecli create 同级先问
+  { tool: "map_template", pattern: "*", action: "ask" },
   // 工程级写操作（重置 / 新建项目）会改变整个图层树，同样逐次确认
   { tool: "map_reset", pattern: "*", action: "ask" },
   { tool: "map_project_create", pattern: "*", action: "ask" },
+  // 地图截图导出（2026-11-11-004）：写工作区产物文件，与导入/模板同级逐次确认
+  { tool: "map_export", pattern: "*", action: "ask" },
+  // 创作画布（2026-11-09）：写画布文件与 write 同类（默认 allow，受工作区边界）；
+  // 删除/导入/导出属交付或破坏性动作，逐次确认。
+  { tool: "canvas_read", pattern: "*", action: "allow" },
+  { tool: "canvas_write", pattern: "*", action: "allow" },
+  { tool: "canvas_delete", pattern: "*", action: "ask" },
+  { tool: "canvas_import", pattern: "*", action: "ask" },
+  { tool: "canvas_export", pattern: "*", action: "ask" },
+  // 图表工作台（2026-11-19，ADR 0041）：读写/改数据与 write 同类（默认 allow）；
+  // 删除（软删 .trash）与导出（交付产物）逐次确认，对齐 canvas_* 边界。
+  { tool: "chart_read", pattern: "*", action: "allow" },
+  { tool: "chart_write", pattern: "*", action: "allow" },
+  { tool: "chart_set_data", pattern: "*", action: "allow" },
+  { tool: "chart_delete", pattern: "*", action: "ask" },
+  { tool: "chart_export", pattern: "*", action: "ask" },
+  { tool: "board_read", pattern: "*", action: "allow" },
+  { tool: "board_write", pattern: "*", action: "allow" },
+  { tool: "board_delete", pattern: "*", action: "ask" },
+  { tool: "board_export", pattern: "*", action: "ask" },
+  { tool: "data_read", pattern: "*", action: "allow" },
+  { tool: "data_write", pattern: "*", action: "allow" },
+  { tool: "data_delete", pattern: "*", action: "ask" },
   // 地图图层按归属细分（最后匹配生效，故置于上面的 catch-all 之后）：
   //   shared/*    —— 共享数据集（高速公路、国省道等公共图层）只读，改样式需逐次授权，
   //                  不允许往里新增文件（避免污染所有人共用的数据）。
@@ -55,6 +115,7 @@ const DEFAULT_RULES = [
   // target 前缀由图层仓库 resolveLayer() 生成（阶段 1 落地）。
   { tool: "map_import", pattern: "shared/*", action: "deny" },
   { tool: "map_save_analysis", pattern: "shared/*", action: "deny" },
+  { tool: "map_fixate_layer", pattern: "shared/*", action: "deny" },
   { tool: "map_edit", pattern: "shared/*", action: "ask" },
   { tool: "map_edit", pattern: "workspace/*", action: "allow" },
   // 敏感文件禁止写入
@@ -150,7 +211,9 @@ export function matchToolDecision(tool, input) {
     }
   }
   // 自动批准只放行默认的 ask；显式 deny 永远不能被自动批准绕过。
-  if (config.mode === "auto" && matched.action === "ask") {
+  // 2026-11-07 审批边界（ADR-0025）：固化 / 导入 / 保存分析 / 模板 / 重置 / 项目变更等
+  // 正式写与破坏性操作即使 auto 模式也必须由用户显式确认，不能自动提升为 allow。
+  if (config.mode === "auto" && matched.action === "ask" && !mustConfirmExplicitly(toolName)) {
     return {
       ...matched,
       action: "allow",
@@ -249,9 +312,25 @@ export function normalizeOwner(owner) {
  * `owner`（可选，Qoder P1-4）：这条交互由谁发起——`turn`（本轮）/ `subagent`（子代理）/
  * `session`（会话）。仅在传入且合法时进入 `tool_approval_request` 载荷。
  */
-export function requireToolApproval({ entry, tool, input, runId, threadId, workspace, emit, owner = null }) {
+/**
+ * 计算最终审批动作（2026-11-29）。
+ *
+ * `forcePrompt` 用于"read 路由下 agent 申请一次性写入权限"：即使审批模式是 auto，
+ * 也必须真的问用户一次；但用户此前点过"总是允许"产生的**显式 allow 规则**直接放行，
+ * 避免同一授权每轮重复弹窗。deny 永远不能被绕过。
+ */
+export function resolveApprovalAction(decision = {}, forcePrompt = false) {
+  if (decision.action === "deny") return "deny";
+  if (!forcePrompt) return decision.action;
+  if (decision.action === "allow" && decision.ruleSource === "user") return "allow";
+  return "ask";
+}
+
+export function requireToolApproval({ entry, tool, input, runId, threadId, workspace, emit, owner = null, forcePrompt = false }) {
+  // 2026-11-23-001：登记结算事件发射器，供 resolveToolApproval（无 emit 作用域）复用。
+  registerApprovalEmitter(emit);
   const decision = matchToolDecision(tool, input);
-  const action = decision.action;
+  const action = resolveApprovalAction(decision, forcePrompt);
   const audit = (payload) => {
     if (!RUNTIME_FLAGS.permissionAudit) return;
     // allow 默认不逐次记录（高频）；显式打开 permissionAuditAllow 才记。
@@ -287,6 +366,12 @@ export function requireToolApproval({ entry, tool, input, runId, threadId, works
     const timer = setTimeout(() => {
       pendingApprovals.delete(approvalId);
       updatePersistedApproval(approvalId, { status: "expired", decision: "expired" });
+      // 2026-11-23-001：超时原本**不发** tool_approval_resolved，前端拿不到结算信号，
+      // 审批卡因 block.decision 一直为空而永久停留在对话栏（用户：「卡片一直留着」）。
+      // 结算事件是前端收起卡片的唯一信号，超时与拒绝同属"已结算"，必须发。
+      try {
+        emit?.("tool_approval_resolved", { id: approvalId, tool, input: item.input, runId: item.runId, decision: "expired" });
+      } catch {}
       const error = new Error(`工具审批等待超过 ${Math.round(APPROVAL_TIMEOUT_MS / 60000)} 分钟未获批准，已取消本次操作`);
       error.code = "APPROVAL_TIMEOUT";
       error.ruleId = decision.ruleId;
@@ -337,9 +422,36 @@ export function requireToolApproval({ entry, tool, input, runId, threadId, works
   });
 }
 
-/** 前端提交审批决定。decision: allow（允许一次）/ always（总是允许）/ deny（拒绝）。 */
+/**
+ * 审批结算事件的兜底发射器（2026-11-23-001）。
+ *
+ * `requireToolApproval` 自带 `emit`，但 `resolveToolApproval` 是同步 HTTP 路由
+ * （`POST /api/agent/approval`）调用的，作用域里没有 emit。恢复/超时两条路径若不发
+ * `tool_approval_resolved`，前端审批卡永远收不到结算信号而卡在对话栏。
+ * 由第一个带 emit 的审批请求登记，后续结算复用（同一进程内事件总线一致）。
+ */
+let approvalEmitter = null;
+export function registerApprovalEmitter(emit) {
+  if (typeof emit === "function") approvalEmitter = emit;
+}
+
+/**
+ * 前端提交审批决定。decision: allow（允许一次）/ always（总是允许）/ deny（拒绝）。
+ *
+ * 返回三态（2026-11-23-002 v2，方案 docs/plans/2026-11-23-002）：
+ *   - { ok:true, via:"local" }            本进程持有 Promise，已真正唤醒 agent。
+ *   - { ok:true, via:"idempotent" }       该审批早已结算（重复点击），不改写终态。
+ *   - { ok:false, code:"APPROVAL_LOST" }  磁盘有 pending 但无人持有 Promise，
+ *                                         即「无法确认送达」——不假装成功。
+ *
+ * 为什么不假装成功：`pendingApprovals` 是进程内存 Map，持有进程若不是收到点击的
+ * 进程（多实例/中途重启），改 JSON + 发事件只会让前端收起卡片，而 agent 端的
+ * `await requireToolApproval(...)` 无从被唤醒，最终等满 APPROVAL_TIMEOUT 才失败。
+ * 用户看到「已批准」却没有任何执行，属于误导。
+ */
 export function resolveToolApproval(id, decision = "allow") {
-  const pending = pendingApprovals.get(String(id || ""));
+  const approvalId = String(id || "");
+  const pending = pendingApprovals.get(approvalId);
   const decisionNorm = String(decision || "allow").toLowerCase();
   const allow = decisionNorm === "allow" || decisionNorm === "always";
   if (decisionNorm === "always" && pending?.item) {
@@ -349,18 +461,38 @@ export function resolveToolApproval(id, decision = "allow") {
   }
   if (!pending) {
     const items = readPendingApprovals();
-    const item = items.find((x) => x.id === id && x.status === "pending");
-    if (item) {
-      item.status = allow ? "approved" : "rejected";
-      item.decision = allow ? "allow" : "deny";
-      item.resolvedAt = new Date().toISOString();
-      savePendingApprovals(items);
-      return { ok: true, recovered: true, id, decision: allow ? "allow" : "deny" };
+    const item = items.find((x) => x.id === approvalId);
+    // 幂等：已有终态就不再改写（并发点击/重复提交不得互相覆盖，PRD REQUIREMENTS.md:115）。
+    if (item && item.status !== "pending") {
+      try {
+        approvalEmitter?.("tool_approval_resolved", {
+          id: approvalId,
+          tool: item.tool,
+          input: item.input,
+          runId: item.runId || null,
+          decision: item.decision || (item.status === "approved" ? "allow" : "deny"),
+          idempotent: true,
+        });
+      } catch {}
+      return { ok: true, via: "idempotent", id: approvalId, decision: item.decision || null, status: item.status };
     }
-    return { ok: false, error: "approval not found or already resolved" };
+    if (item) {
+      // 磁盘仍是 pending，但本进程没有对应 Promise：无法确认谁在等待，也绝不代为宣布结果。
+      // 不改写 item.status —— 若持有实例仍在跑，它随时可能被真正唤醒（事件循环阻塞时
+      // 广播/判定都可能失真，误写 expired 会诱导用户重发而产生重复副作用）。
+      return {
+        ok: false,
+        code: "APPROVAL_LOST",
+        id: approvalId,
+        tool: item.tool,
+        runId: item.runId || null,
+        error: "approval_not_held_by_this_process",
+      };
+    }
+    return { ok: false, code: "APPROVAL_NOT_FOUND", id: approvalId, error: "approval not found" };
   }
   pending.resolve(allow ? "allow" : "deny");
-  return { ok: true, id, decision: allow ? "allow" : "deny", always: decisionNorm === "always" };
+  return { ok: true, via: "local", id: approvalId, decision: allow ? "allow" : "deny", always: decisionNorm === "always" };
 }
 
 export function listPendingApprovals() {

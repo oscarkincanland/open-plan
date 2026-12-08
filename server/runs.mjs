@@ -9,6 +9,8 @@ import { recordRunFinished as recordGoalRunFinished } from "./goal.mjs";
 import { atomicWriteFile, atomicWriteJson, ensureDirectory } from "./持久化工具.mjs";
 import { attachRunTimingSpans } from "./首字延迟.mjs";
 import { RUNTIME_FLAGS } from "./运行开关.mjs";
+// 2026-12-01：未勾待办是否降级 completion（终稿已交付且校验通过时不降级，只记提示）
+import { shouldDowngradeCompletionForTodos } from "./运行收尾判定.mjs";
 import {
   discardStagedRun,
   ensureRunStaging,
@@ -22,9 +24,34 @@ import {
 import { validateArtifactFile } from "./产物验证.mjs";
 import { applyObjectiveDowngrade } from "./运行轨迹.mjs";
 import { appendJournal } from "./工作流日志.mjs";
+// 2026-12-01（方案 2026-12-01-004）：终稿落盘前剥离思考块，与客户端共用同一实现。
+import { cleanThinkBlocks } from "../shared/文本清理.mjs";
 
 const PROJECT_DIR = path.resolve(fileURLToPath(new URL("..", import.meta.url)));
 const RUNS_DIR = process.env.OAW_RUNS_DIR || path.join(PROJECT_DIR, ".oaw", "runs");
+// Run 事件流上限：单个 Run 的事件记录超过上限时静默丢弃会让回放"少事件但无提示"，
+// 因此超限一律走 pushRunEvent 留痕（eventsTruncated / eventsDropped）。
+// 生命周期关键事件（run_finished / artifacts_validated / step_updated / todo_updated 等）
+// 仍按原逻辑直接 push，保证终态与验收事实不被丢弃。
+const RUN_EVENT_LIMIT = 800;
+
+/** 追加一条 Run 事件；超过上限时滚出最早的事件并留痕，避免回放静默缺事件。 */
+function pushRunEvent(run, event) {
+  if (!Array.isArray(run.events)) run.events = [];
+  if (run.events.length < RUN_EVENT_LIMIT) {
+    run.events.push(event);
+    return true;
+  }
+  // 2026-11-06：超限后保留「最近」而不是「最早」的事件。
+  // 旧实现直接丢弃新事件，导致长 Run 的 Run 记录永远停在早期（实测：运行中
+  // 70+ 次工具的一轮，记录里最后一条事件还停在 50 分钟前），刷新后的对账/
+  // 恢复拿不到"当前在做什么"，界面看起来卡死。
+  run.events.shift();
+  run.events.push(event);
+  run.eventsTruncated = true;
+  run.eventsDropped = Number(run.eventsDropped || 0) + 1;
+  return true;
+}
 // 工作区快照上限：工作区可能很大（本项目实测 11GB / 7.5 万文件）。快照用于回滚与
 // 变更检测，但绝不能因为"只看了前 1200 个文件"就报告"没有变更"。触顶时标记 truncated，
 // 并由运行窗口内的 mtime 扫描补齐产物检测（见 detectRecentWorkspaceFiles）。
@@ -501,6 +528,8 @@ function runSearchText(run) {
 }
 
 function buildRunMeta(run) {
+  const events = Array.isArray(run.events) ? run.events : [];
+  const lastEventAt = String(events[events.length - 1]?.at || "") || null;
   return {
     id: run.id,
     threadId: run.threadId,
@@ -511,9 +540,93 @@ function buildRunMeta(run) {
     mode: run.task?.mode,
     startedAt: run.startedAt,
     finishedAt: run.finishedAt,
+    // 2026-11-16-008 B：列表/巡检只需要「多久没动静」，不必为此加载整份 Run。
+    // lastEventAt 是事件级空闲判据，updatedAt 是写入级兜底（无事件时用）。
+    lastEventAt,
+    updatedAt: run.updatedAt || lastEventAt || run.startedAt || null,
     artifactCount: Array.isArray(run.artifacts) ? run.artifacts.length : 0,
     search: runSearchText(run),
   };
+}
+
+/**
+ * 静默 Run 回收用的轻量候选查询（2026-11-16-008 B）。
+ *
+ * 旧实现用 `listRuns({ limit: 50, includeEvents: "latest" })` 再逐个 `getRun()`：
+ * 50 条 Run 的完整视图 + 事件克隆实测同步阻塞约 **1976ms**；冷启动首轮更差
+ * （要先把几百条 Run 索引建立起来，实测 3.5s）。而它每 30 秒跑一次，与导出/快照
+ * 等重活撞上就会让 `/api/status` 连续超时、被监督器误判卡死并重启服务。
+ *
+ * 现在只做两件便宜事：
+ *   1. `statSync` 按 mtime 先筛掉「最近还在写」的文件（活跃 Run 必然刚写过）；
+ *   2. 对剩下的少量文件，只读**头 4KB + 尾 16KB** 提取 `status` 与最后一个 `at`，
+ *      完全不 JSON.parse 整份 Run。
+ * 只有真正判定停滞的候选才由调用方 `getRun()` 复核。
+ */
+export async function listRunStallCandidates({ limit = 200, olderThanMs = 0, chunkSize = 40 } = {}) {
+  ensureDir(RUNS_DIR);
+  const now = Date.now();
+  const stallFloor = Math.max(0, Number(olderThanMs) || 0);
+  const out = [];
+  let names = [];
+  try { names = fs.readdirSync(RUNS_DIR).filter((n) => n.endsWith(".json")); } catch { return out; }
+  const yieldEvery = Math.max(1, Math.min(200, Number(chunkSize) || 40));
+  let scanned = 0;
+  for (const name of names) {
+    // 每 N 个文件让出一次事件循环：几百条 Run 的头尾读在 USB 盘上也要几百毫秒，
+    // 一口气做完仍会拖住 /api/status；分批让出把单次占用压到毫秒级。
+    if (scanned > 0 && scanned % yieldEvery === 0) await new Promise((resolve) => setImmediate(resolve));
+    scanned += 1;
+    const id = path.basename(name, ".json");
+    const file = path.join(RUNS_DIR, name);
+    let stat;
+    try { stat = fs.statSync(file); } catch { continue; }
+    // 最近还在写的 Run 不可能是「静默停滞」，直接跳过（这是最省的预筛）。
+    if (stallFloor > 0 && now - stat.mtimeMs < stallFloor) continue;
+    const peek = peekRunFile(file, stat);
+    if (!peek || !STALL_ACTIVE_STATUSES.has(String(peek.status || ""))) continue;
+    out.push({
+      id,
+      status: peek.status,
+      lastEventAt: peek.lastEventAt,
+      updatedAt: new Date(stat.mtimeMs).toISOString(),
+      startedAt: null,
+    });
+    if (out.length >= Math.max(1, Math.min(500, limit))) break;
+  }
+  return out;
+}
+
+const STALL_ACTIVE_STATUSES = new Set(["running", "queued", "recovering"]);
+
+/** 读 Run 文件头尾各一小段，取 status 与最后一个事件时间（不解析整份 JSON）。 */
+function peekRunFile(file, stat) {
+  let fd;
+  try {
+    fd = fs.openSync(file, "r");
+    const size = stat.size;
+    const headLen = Math.min(4096, size);
+    const tailLen = Math.min(16384, size);
+    const head = Buffer.alloc(headLen);
+    if (headLen > 0) fs.readSync(fd, head, 0, headLen, 0);
+    const tail = Buffer.alloc(tailLen);
+    if (tailLen > 0) fs.readSync(fd, tail, 0, tailLen, Math.max(0, size - tailLen));
+    const headText = head.toString("utf8");
+    const tailText = tail.toString("utf8");
+    const statusMatch = /"status"\s*:\s*"([a-z_]+)"/.exec(headText) || /"status"\s*:\s*"([a-z_]+)"/.exec(tailText);
+    let lastEventAt = null;
+    const idx = tailText.lastIndexOf('"at":"');
+    if (idx >= 0) {
+      const raw = tailText.slice(idx + 6, idx + 30);
+      const m = /^\d{4}-\d{2}-\d{2}T[\d:.]+Z$/.exec(raw);
+      if (m) lastEventAt = m[0];
+    }
+    return { status: statusMatch ? statusMatch[1] : null, lastEventAt };
+  } catch {
+    return null;
+  } finally {
+    if (fd !== undefined) { try { fs.closeSync(fd); } catch {} }
+  }
 }
 
 function runIndexEntry(id) {
@@ -604,6 +717,19 @@ function stepTitleForTool(name) {
     context_read: "读取上下文",
     memory_update: "整理记忆建议",
     todo: "更新任务清单",
+    env_probe: "探测环境",
+    chart_read: "读取图表工作台",
+    chart_write: "编辑图表",
+    chart_set_data: "更新图表数据",
+    chart_export: "导出图表",
+    chart_delete: "删除图表",
+    board_read: "读取展板",
+    board_write: "编辑展板",
+    board_export: "导出展板",
+    board_delete: "删除展板",
+    data_read: "读取数据表",
+    data_write: "编辑数据表",
+    data_delete: "删除数据表",
   };
   return labels[name] || (name ? `执行 ${name}` : "执行 Agent 任务");
 }
@@ -753,6 +879,29 @@ export function isNoiseArtifactPath(relativePath) {
   if (SCRATCH_DIRECTORY_SEGMENT.test(value)) return true;
   const basename = value.split("/").pop() || "";
   return SCRATCH_SCRIPT_BASENAME.test(basename);
+}
+
+/**
+ * 创作画布内部文件判定（2026-11-11-010）：`designs/<slug>/project/**` 与 operations.jsonl
+ * 是画布的结构/审计文件，不是交付物（交付物是导出文件与数据产物）。从产物展示与
+ * 送检清单中隐藏；“改动”面板与版本时间线仍能看到它们。
+ */
+export function isCanvasInternalArtifactPath(relativePath) {
+  const value = String(relativePath || "").replace(/\\/g, "/").trim();
+  if (!value.startsWith("designs/")) return false;
+  if (/^designs\/[^/]+\/operations\.jsonl$/i.test(value)) return true;
+  return /^designs\/[^/]+\/project\//i.test(value);
+}
+
+/**
+ * 图表工作台内部文件判定（2026-11-19-001，ADR 0041）：`charts/<slug>/project/**` 与
+ * operations.jsonl 同画布口径——不是交付物（交付物是 exports/ 导出文件）。
+ */
+export function isChartInternalArtifactPath(relativePath) {
+  const value = String(relativePath || "").replace(/\\/g, "/").trim();
+  if (!value.startsWith("charts/")) return false;
+  if (/^charts\/[^/]+\/operations\.jsonl$/i.test(value)) return true;
+  return /^charts\/[^/]+\/project\//i.test(value);
 }
 
 function trackedPathMatches(tracked, candidate) {
@@ -920,7 +1069,11 @@ export function recordRunFinalText(id, text, { source = "agent", messageId = nul
     }
     return { changed: false, event: null, run };
   }
-  const value = String(text || "").trim();
+  // 2026-12-01（方案 2026-12-01-004 第 3 层 3a）：落盘前剥离 <think> 思考块。
+  // 与服务端无关的排版纠偏（编号、分节、句长）一律不做——那是提示词与渲染层的职责；
+  // 这里只清「思考块混进答复」这种内容错误，清完历史会话重开也干净。
+  // 与客户端共用 shared/文本清理.mjs 的同一条规则，避免两端各写一份正则。
+  const value = cleanThinkBlocks(text);
   run.events = Array.isArray(run.events) ? run.events : [];
   const stableMessageId = messageId || run.finalMessageId || `final_${run.id}`;
   if (!value) return { changed: false, event: null, run: getRun(id) };
@@ -942,7 +1095,7 @@ export function recordRunFinalText(id, text, { source = "agent", messageId = nul
   run.eventSeq = seq;
   const data = { text: value, source, messageId: stableMessageId, version: 1, at: new Date().toISOString() };
   const event = { seq, type: "assistant_final", data, at: data.at };
-  if (run.events.length < 800) run.events.push(event);
+  pushRunEvent(run, event);
   run.finalText = value;
   run.finalMessageId = stableMessageId;
   run.finalTextVersion = 1;
@@ -996,7 +1149,7 @@ export function recordRunEvent(id, type, data = {}) {
   }
   const seq = Number(run.eventSeq || run.events[run.events.length - 1]?.seq || run.events.length || 0) + 1;
   run.eventSeq = seq;
-  if (run.events.length < 800) run.events.push({ seq, type, data, at: new Date().toISOString() });
+  pushRunEvent(run, { seq, type, data, at: new Date().toISOString() });
   // P2：事件写盘合并到 200ms；getRun/listRuns 读合并队列里的最新对象，
   // beginRun/finishRun/step/todo/终稿等生命周期仍走 saveRun 立即落盘。
   installRunSaveExitHook();
@@ -1180,6 +1333,18 @@ export function listRunArtifacts(run, root = "") {
   return filterRunChanges(run, changedFiles(run.before, after, { runId: run.id }));
 }
 
+/**
+ * 送检/产物清单（2026-11-11-010）：listRunArtifacts 的可呈现口径——
+ * ① 跳过 `deleted`：重新导出覆盖会把旧文件标记删除，已删除的文件不该再送检
+ *    （否则"产物文件不存在"把整轮误降级为失败，实测 run_59da1789）；
+ * ② 跳过画布内部文件（project/**、operations.jsonl）：非交付物，无需结构校验。
+ */
+export function validatableRunArtifacts(run, root = "") {
+  return listRunArtifacts(run, root)
+    .filter((item) => item?.status !== "deleted" && !isCanvasInternalArtifactPath(item?.path) && !isChartInternalArtifactPath(item?.path))
+    .map((item) => item.path);
+}
+
 /** Run 明确触碰过的具体文件（"." 代表只知道"写过但不知道写到哪"，不参与精确过滤）。 */
 function concreteTouchedPaths(run) {
   return [...new Set((run.touchedPaths || []).map((value) => normalizeTrackedPath(run, value)).filter((value) => value && value !== "."))];
@@ -1239,14 +1404,21 @@ export function mergeChangeLists(snapshotChanges = [], recentChanges = []) {
 
 function copyAfterBlobs(run, artifacts, after) {
   const dir = ensureDir(path.join(RUNS_DIR, run.id, "after"));
+  // 2026-11-16-008 B：此前只有单文件 4MB 上限，没有总量上限——一次 100+ 产物的 Run
+  // 会在 finishRun 里连续 `copyFileSync` 几百 MB（USB 工作区更慢），把事件循环钉住。
+  // 这里加总量预算（与 before 快照的 MAX_BLOB_TOTAL 同口径），超出部分放弃回滚副本，
+  // 只影响「可回滚」，不影响产物本身与 Run 记录。
+  let remaining = MAX_BLOB_TOTAL;
   for (const artifact of artifacts) {
     if (!artifact.after || artifact.after.size > MAX_BLOB_BYTES) continue;
+    if (remaining <= 0) break;
     const source = path.join(after.root, artifact.path);
     const target = path.join(dir, artifact.path);
     try {
       ensureDir(path.dirname(target));
       fs.copyFileSync(source, target);
       artifact.after.reversible = true;
+      remaining -= artifact.after.size;
     } catch {}
   }
 }
@@ -1425,6 +1597,10 @@ export function finishRun(id, { status = "completed", error = null, summary = ""
     if (run.completion?.summary) run.summary = String(run.completion.summary).slice(0, 4000);
     // 计划漂移收口：收尾时仍有未完成待办时，写进 completion.incomplete 并如实降级，
     // 避免"计划没做完"却报告 success。
+    // 2026-12-01：待办由模型自己维护，常在交付后忘记回写状态。终稿已交付且没有校验失败的产物时，
+    // 未勾待办只记提示（todoNote + incomplete），不再把整轮判成 partial——
+    // 实测 run_a318a782 两份 docx 均已交付并 validate 通过，却因 3 项 todo 停在 in_progress/planned
+    // 而显示"未完成"。无终稿或存在校验失败时仍按原口径降级。
     const unfinishedTodos = (Array.isArray(run.todos) ? run.todos : [])
       .filter((todo) => !["completed", "skipped"].includes(String(todo?.status || "")));
     if (unfinishedTodos.length && run.completion && typeof run.completion === "object") {
@@ -1432,11 +1608,18 @@ export function finishRun(id, { status = "completed", error = null, summary = ""
         .map((todo) => String(todo?.title || todo?.id || "").trim())
         .filter(Boolean)
         .slice(0, 10);
+      const downgrade = shouldDowngradeCompletionForTodos({
+        finalText: run.finalText || run.completion.summary || "",
+        validations: Array.isArray(run.validations) ? run.validations : [],
+        unfinished: unfinishedTodos.length,
+      });
       run.completion = {
         ...run.completion,
-        status: run.completion.status === "success" ? "partial" : run.completion.status,
+        ...(downgrade ? { status: run.completion.status === "success" ? "partial" : run.completion.status } : {}),
         incomplete: [...new Set([...(Array.isArray(run.completion.incomplete) ? run.completion.incomplete : []), ...titles])].slice(0, 12),
-        todoNote: `收尾时仍有 ${unfinishedTodos.length} 项待办未完成`,
+        todoNote: downgrade
+          ? `收尾时仍有 ${unfinishedTodos.length} 项待办未完成`
+          : `收尾时仍有 ${unfinishedTodos.length} 项待办未勾选；终稿已交付且产物校验通过，按完成处理`,
       };
     }
     // 客观结果降级：取消/运行失败/验收失败可下调声明结论；模型 success 不可上调客观失败。
@@ -1457,7 +1640,40 @@ export function finishRun(id, { status = "completed", error = null, summary = ""
     }
     const seq = Number(run.eventSeq || run.events[run.events.length - 1]?.seq || run.events.length || 0) + 1;
     run.eventSeq = seq;
-    const finishedData = { status: finalStatus, artifacts: artifacts.length, verificationStatus: run.verificationStatus, completion: run.completion || null, finalText: run.finalText || null, finalMessageId: run.finalMessageId || null, snapshotTruncated: Boolean(run.snapshotTruncated) };
+    // 计划 007 块 B：staging 后被再次修改而跳过落盘的文件（artifact_materialize_skipped）
+    // 过去只写事件、界面完全看不到，用户会以为产物凭空消失。这里随终态一并下发，供会话卡告警。
+    const materializeSkipped = (Array.isArray(run.events) ? run.events : [])
+      .filter((event) => event?.type === "artifact_materialize_skipped")
+      .map((event) => ({
+        path: String(event?.data?.path || "").replace(/\\/g, "/"),
+        reason: String(event?.data?.reason || ""),
+      }))
+      .filter((item) => item.path)
+      .filter((item, index, list) => list.findIndex((other) => other.path === item.path) === index);
+    // run_finished 的 artifacts 与 SSE / 客户端投影同形状（数组），此前写的是数量，
+    // 与事件注册表 schema（array）以及前端 run 总结卡（读 .path）不一致。
+    // 2026-11-11-010：会话结果卡同口径隐藏画布内部文件（交付物才进结果卡）。
+    const finishedData = {
+      status: finalStatus,
+      artifacts: artifacts.slice(0, 50)
+        .filter((item) => !isCanvasInternalArtifactPath(item?.path) && !isChartInternalArtifactPath(item?.path))
+        .map((item) => ({
+        artifactId: item?.artifactId || null,
+        path: String(item?.path || "").replace(/\\/g, "/"),
+        type: item?.type || null,
+        status: item?.status || null,
+        deliverable: item?.deliverable === true,
+        size: Number.isFinite(item?.size) ? item.size : null,
+      })),
+      artifactCount: artifacts.filter((item) => !isCanvasInternalArtifactPath(item?.path) && !isChartInternalArtifactPath(item?.path)).length,
+      materializeSkipped,
+      verificationStatus: run.verificationStatus,
+      completion: run.completion || null,
+      finalText: run.finalText || null,
+      finalMessageId: run.finalMessageId || null,
+      snapshotTruncated: Boolean(run.snapshotTruncated),
+      eventsTruncated: Boolean(run.eventsTruncated),
+    };
     run.events.push({ seq, type: "run_finished", data: finishedData, at: run.finishedAt });
     const saved = saveRun(run);
     appendEvent({ clientId: run.clientId, threadId: run.threadId, runId: run.id, type: "run_finished", data: finishedData });
@@ -1687,8 +1903,10 @@ function publicRunView(run, { includeEvents = true, eventByteBudget = 0 } = {}) 
   // 工作产物视图：不展示过程脚本/中间数据（touchedPaths 与磁盘记录仍保留原始清单，
   // 便于审计与回滚定位）。历史上已固化的噪音条目（如 `_gh_search/*`）也因此不再出现在
   // 产物面板与会话总结里，无需改写 Run 记录。
+  // 2026-11-11-010：画布内部文件（project/**、operations.jsonl）同样不进产物视图——
+  // 交付物是导出文件与数据产物；画布本体经画布模块与版本时间线呈现。
   if (Array.isArray(publicRun.artifacts)) {
-    publicRun.artifacts = publicRun.artifacts.filter((item) => !isNoiseArtifactPath(item?.path));
+    publicRun.artifacts = publicRun.artifacts.filter((item) => !isNoiseArtifactPath(item?.path) && !isCanvasInternalArtifactPath(item?.path) && !isChartInternalArtifactPath(item?.path));
   }
   if (Array.isArray(publicRun.events) && !includeEvents) {
     publicRun.eventCount = publicRun.events.length;
@@ -1712,9 +1930,10 @@ function publicRunView(run, { includeEvents = true, eventByteBudget = 0 } = {}) 
   const completed = steps.filter((step) => ["completed", "skipped"].includes(step.status)).length;
   const todos = Array.isArray(publicRun.todos) ? publicRun.todos : [];
   const todoCompleted = todos.filter((item) => ["completed", "skipped"].includes(item.status)).length;
-  // O-P1（OAW_STAGED_VISIBLE，默认关）：运行中的 Run 把已暂存（尚未物化）的写入路径
+  // O-P1（OAW_STAGED_VISIBLE，默认开）：运行中的 Run 把已暂存（尚未物化）的写入路径
   // 以「暂存」临时产物投影出来，让长任务执行期间产物面板就能看到进展；
   // 非运行态 / flag 关闭时保持基线（artifacts 仅在 run 结束时由 finalizeFileChanges 装配）。
+  // 注：默认值以 运行开关.mjs readFlagDefault("OAW_STAGED_VISIBLE", true) 为准（2026-11-20 修正本行旧注释「默认关」漂移）。
   if (RUNTIME_FLAGS.stagedVisible && ["running", "queued", "waiting_user", "finishing"].includes(publicRun.status)) {
     const existing = new Set((publicRun.artifacts || []).map((item) => String(item?.path || "").replace(/\\/g, "/")));
     const staged = (publicRun.touchedPaths || [])
@@ -1790,18 +2009,39 @@ export function classifyRunInterruption(view = {}) {
 
 // 任务中心列表、徽标计数只需要状态摘要：完整 Run 视图（步骤/待办/事件/引用）
 // 单条可达数十 KB，列表一次 50 条就是 1MB 级响应，而明细点击时另有单条加载。
+/**
+ * 计划 007 块 B：从 Run 的 `artifact_materialize_skipped` 事件提取“暂存后被改、未落盘”的文件。
+ * 详情接口/列表接口/终态事件三处共用同一口径（去重、路径统一正斜杠）。
+ */
+export function materializeSkippedOf(view) {
+  const events = Array.isArray(view?.events) ? view.events : [];
+  return events
+    .filter((event) => event?.type === "artifact_materialize_skipped")
+    .map((event) => ({
+      path: String(event?.data?.path || "").replace(/\\/g, "/"),
+      reason: String(event?.data?.reason || ""),
+    }))
+    .filter((item) => item.path)
+    .filter((item, index, list) => list.findIndex((other) => other.path === item.path) === index);
+}
+
 export function runSummaryView(view) {
   if (!view) return null;
   const startedAt = Date.parse(String(view.startedAt || "")) || 0;
   const endedAt = Date.parse(String(view.finishedAt || view.updatedAt || "")) || 0;
   const durationMs = startedAt && endedAt && endedAt >= startedAt ? endedAt - startedAt : 0;
   const artifacts = Array.isArray(view.artifacts) ? view.artifacts : [];
+  // 计划 007 块 B：与 run_finished 同口径，把“暂存后目标被改、未落盘”的文件带到摘要里。
+  const materializeSkipped = materializeSkippedOf(view);
   return {
     id: view.id,
     status: view.status,
     mode: view.mode || "",
+    model: view.model || "",
     task: view.task ? { goal: view.task.goal || "", title: view.task.title || "" } : null,
     summary: view.summary || "",
+    // 失败卡需要真实错误（401/400/模型不兼容），不能只显示泛化的“任务执行失败”。
+    error: view.error || "",
     finalText: view.finalText || "",
     summarySource: view.completion?.summary ? "completion" : view.summary ? "run" : view.finalText ? "final" : "none",
     completion: view.completion || null,
@@ -1834,6 +2074,7 @@ export function runSummaryView(view) {
     })),
     acceptanceStatus: view.acceptanceStatus || null,
     verificationStatus: view.verificationStatus || null,
+    materializeSkipped,
     progress: view.progress || null,
     todoProgress: view.todoProgress || null,
     actions: view.actions || null,
@@ -1852,13 +2093,18 @@ function sameRunWorkspace(a, b) {
 
 // 只读 Run 元数据索引，供会话列表/项目统计等只依赖状态字段的场景使用：
 // 这些接口过去为了几个状态字段也要解析全部 Run（含 events/快照），是首屏慢的主因。
-export function listRunSummaries({ limit = 200 } = {}) {
+export function listRunSummaries({ limit = 200, sessionId = "", threadId = "" } = {}) {
   ensureDir(RUNS_DIR);
   const ids = fs.readdirSync(RUNS_DIR).filter((n) => n.endsWith(".json")).map((n) => path.basename(n, ".json"));
   pruneRunIndex(ids);
+  // 2026-11-19-010 P2：目标自动推进需要"某会话最近一条 Run"，
+  // 走索引元数据即可（含 status/sessionId/finishedAt），不必构造完整 Run 视图。
+  const wantedSession = String(sessionId || "");
+  const wantedThread = String(threadId || "");
   return ids
     .map((id) => runIndexEntry(id))
     .filter(Boolean)
+    .filter((meta) => (!wantedSession || meta.sessionId === wantedSession) && (!wantedThread || meta.threadId === wantedThread))
     .sort((a, b) => String(b.startedAt).localeCompare(String(a.startedAt)))
     .slice(0, Math.max(1, Math.min(500, limit)));
 }

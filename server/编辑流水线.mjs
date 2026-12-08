@@ -27,6 +27,7 @@ import { matchTemplate } from "./office规范/模板匹配.mjs";
 import { parseTemplateStructure, assertCoverage } from "./office规范/模板结构.mjs";
 import { runDocxQa } from "./office规范/验收规则.mjs";
 import { collectOfficeCliIssues } from "./office规范/officecli检查.mjs";
+import { RUNTIME_FLAGS } from "./运行开关.mjs";
 
 export const PIPELINE_STAGES = Object.freeze(["planner", "writer", "formatter", "evaluator"]);
 
@@ -122,6 +123,46 @@ function markdownBlocksToSlides(blocks, fallbackTitle = "汇报材料") {
 }
 
 /**
+ * 验收判定纯函数（供后端测试直接 import）：
+ * - structural（产物坏了）→ fail
+ * - reviseFailed（自动修订不可解析）→ revise（由调用方标记首稿未修订）
+ * - 其余：确定性检查与 QA 都过 → pass，否则 revise
+ * qaEnvironment 只影响 qaStatus 文案，不改变通过与否。
+ */
+export function decidePipelineVerdict({ deterministic = {}, qaPassed = true, qaEnvironment = false, reviseFailed = false } = {}) {
+  if (deterministic.structural) return "fail";
+  if (reviseFailed) return "revise";
+  if (deterministic.ok && qaPassed) return "pass";
+  return "revise";
+}
+
+/** 收尾性标题不算"缺失章节"（汇报完毕/谢谢/致谢等）。 */
+export function shouldIgnoreHeading(title) {
+  return /^(?:汇报完毕|谢谢|致谢|请批评指正|以上)/.test(String(title || "").trim());
+}
+
+/** 模型复核用的章节摘要：按内容 JSON 生成，避免只截取产物前 6000 字符。 */
+export function buildReviewDigest(content, format = "docx") {
+  if (format === "pptx") {
+    const slides = Array.isArray(content?.slides) ? content.slides : [];
+    return slides.slice(0, 30).map((slide, index) => {
+      const bullets = Array.isArray(slide?.bullets) ? slide.bullets.slice(0, 6).map((b) => `- ${String(b).slice(0, 200)}`) : [];
+      return `第${index + 1}页：${String(slide?.title || "")}\n${bullets.join("\n")}`;
+    }).join("\n\n").slice(0, 8000);
+  }
+  const sections = Array.isArray(content?.sections) ? content.sections : [];
+  return sections.slice(0, 30).map((section, index) => {
+    const blocks = Array.isArray(section?.blocks) ? section.blocks : [];
+    const lines = blocks
+      .map((block) => String(block?.text || "").trim())
+      .filter(Boolean)
+      .slice(0, 6)
+      .map((text) => `- ${text.slice(0, 200)}`);
+    return `第${index + 1}章：${String(section?.title || "")}\n${lines.join("\n")}`;
+  }).join("\n\n").slice(0, 8000);
+}
+
+/**
  * Evaluator 的确定性检查（§5.2：内容覆盖、格式合规、文件可打开、结构完整）。
  * @returns {{ok: boolean, structural: boolean, checks: string[], issues: string[]}}
  *   structural=true 表示产物本身坏了（不可修复，直接 fail）；
@@ -172,6 +213,7 @@ export async function evaluateGeneratedFile(file, { format, outline }) {
     : (Array.isArray(outline?.sections) ? outline.sections : []).map((s) => String(s?.title || s || "")).filter(Boolean);
   let covered = 0;
   for (const title of headings) {
+    if (shouldIgnoreHeading(title)) { covered += 1; continue; }
     if (produced.includes(String(title).trim().slice(0, 40))) covered += 1;
     else issues.push(`大纲章节未覆盖：${String(title).slice(0, 60)}`);
   }
@@ -193,6 +235,7 @@ export async function evaluateGeneratedFile(file, { format, outline }) {
  *        模型内容生产器（Planner/Writer/Evaluator 复核；调用方接 worker 子代理或主会话）
  * @param {boolean} [input.modelReview=true] Evaluator 是否做模型语义复核
  * @param {boolean} [input.autoClarify=false] 生成前是否执行澄清闸门（缺 ≥2 项时返回 needs_clarification）
+ *        写作一次成稿（writingOneShot）开启时该参数被忽略：默认不澄清，直接成稿。
  * @param {string[]} [input.clarificationAnswers] 已获得的澄清答案（有值则跳过闸门）
  * @param {string} [input.scene] 场景 ID（缺省自动选择）
  * @param {object} [input.template] 模板信息（matchTemplate 的返回值）
@@ -227,6 +270,12 @@ export async function runEditorialPipeline({
 }) {
   const normalizedFormat = format === "pptx" ? "pptx" : "docx";
   const pipelineId = `pipeline_${Date.now().toString(36)}`;
+  // 写作一次成稿（2026-11-08 D4 / ADR-0028）：开关打开时不再执行澄清闸门——
+  // 缺的信息按默认假设补齐并在交付说明中标注，写作直接一次成稿。
+  // 已有 Markdown（sourceMarkdown）时跳过 Planner/Writer 的既有直通路径是默认推荐路径，
+  // 这里不额外改 API，只保证开关打开后不会被 autoClarify 拉回多轮确认。
+  const oneShot = Boolean(RUNTIME_FLAGS.writingOneShot);
+  const effectiveAutoClarify = autoClarify && !oneShot;
   const fileBase = safePipelineName(outputPath ? path.basename(outputPath, path.extname(outputPath)) : goal);
   const deliverableRelative = outputPath || `${fileBase}.${normalizedFormat}`;
   const deliverablePath = path.resolve(workspace, deliverableRelative);
@@ -246,7 +295,8 @@ export async function runEditorialPipeline({
     : null;
 
   // ---- 澄清闸门（O-23 / O-25）：缺 ≥2 项时不产成品，交回父会话提问 ----
-  if (autoClarify && !(Array.isArray(clarificationAnswers) && clarificationAnswers.length)) {
+  // D4：一次成稿开启时 effectiveAutoClarify 恒为 false（见上方 oneShot 说明）。
+  if (effectiveAutoClarify && !(Array.isArray(clarificationAnswers) && clarificationAnswers.length)) {
     const clarification = assessClarification({
       text: `${goal} ${requirements}`,
       route: templateInfo ? "template" : "generate",
@@ -365,7 +415,15 @@ export async function runEditorialPipeline({
           : '只输出 JSON：{"title":"文档标题","sections":[{"title":"章节标题","summary":"本章要点"}]}；章节 3–9 个，按【已确认信息】执行；不要输出其它内容。',
       ].filter(Boolean).join("\n");
       const raw = runModelTask ? await runModelTask(prompt, { stage: "planner" }) : "";
-      const parsed = parseLooseJson(raw);
+      let parsed = parseLooseJson(raw);
+      if (!parsed && runModelTask) {
+        const retryRaw = await runModelTask(
+          `${prompt}\n上次返回不可解析。请只输出完整 JSON，不要解释；如接近输出上限请精简章节数。`,
+          { stage: "planner", retry: true },
+        );
+        parsed = parseLooseJson(retryRaw);
+        if (!parsed) throw new Error(`Planner 未返回可解析的大纲 JSON（${diagnoseUnparsable(retryRaw, { intermediateDir, fileBase, stage: "planner", workspace })}）`);
+      }
       if (!parsed) throw new Error(`Planner 未返回可解析的大纲 JSON（${diagnoseUnparsable(raw, { intermediateDir, fileBase, stage: "planner", workspace })}）`);
       const outlinePath = path.join(intermediateDir, `${fileBase}.outline.json`);
       fs.writeFileSync(outlinePath, JSON.stringify(parsed, null, 2), "utf8");
@@ -383,6 +441,64 @@ export async function runEditorialPipeline({
     content = await runStage("writer", async () => {
       if (signal?.aborted) throw new Error("流水线已取消");
       const outlineText = JSON.stringify(outline.outline, null, 1);
+      // 2026-11-19-001 批次 C：分章写盘。单次 Writer 输出有上限（约 2 万字符），
+      // 长文档会被截断。默认章节 ≥5 时分章；单次写入失败/疑似截断时自适应改走分章。
+      const outlineSections = Array.isArray(outline.outline?.sections) ? outline.outline.sections : [];
+      const chapteredEnabled = normalizedFormat !== "pptx"
+        && typeof runModelTask === "function"
+        && String(process.env.OAW_PIPELINE_CHAPTERED_WRITER || "1") !== "0";
+
+      const writeChaptered = async () => {
+        const collected = [];
+        const issues = [];
+        for (let index = 0; index < outlineSections.length; index += 1) {
+          if (signal?.aborted) throw new Error("流水线已取消");
+          const section = outlineSections[index];
+          const prompt = [
+            `请只撰写第 ${index + 1}/${outlineSections.length} 章（直接可用的正文，不要元话语，不要写其它章节）：`,
+            `【目标】${goal}`,
+            requirements ? `【要求】${requirements}` : "",
+            answersText,
+            `【本章标题】${String(section?.title || "")}`,
+            section?.summary ? `【本章要点】${String(section.summary)}` : "",
+            `【全文章节顺序】${outlineSections.map((item) => String(item?.title || "")).join("、")}`,
+            '只输出 JSON：{"blocks":[{"type":"heading|paragraph|table","text":"…","rows":[[...]]}]}，不要输出其它内容。',
+          ].filter(Boolean).join("\n");
+          const raw = await runModelTask(prompt, { stage: "writer", chapterIndex: index + 1, chapterTitle: String(section?.title || "") });
+          let parsed = parseLooseJson(raw);
+          if (!parsed) {
+            const retryRaw = await runModelTask(
+              `${prompt}\n上次返回不可解析或可能被截断。请只输出完整 JSON，不要解释；如接近输出上限请精简本章。`,
+              { stage: "writer", chapterIndex: index + 1, chapterTitle: String(section?.title || ""), retry: true },
+            );
+            parsed = parseLooseJson(retryRaw);
+          }
+          if (!parsed) {
+            issues.push(`第 ${index + 1} 章未返回可解析 JSON，已跳过：${String(section?.title || "").slice(0, 40)}`);
+            continue;
+          }
+          // 兼容两种返回：{"blocks":[…]} 或 {"sections":[{"blocks":[…]}]}
+          const blocks = Array.isArray(parsed.blocks)
+            ? parsed.blocks
+            : (Array.isArray(parsed.sections?.[0]?.blocks) ? parsed.sections[0].blocks : []);
+          const chapterPath = path.join(intermediateDir, `${fileBase}.writer.ch-${index + 1}.json`);
+          fs.writeFileSync(chapterPath, JSON.stringify({ title: String(section?.title || ""), blocks }, null, 2), "utf8");
+          collected.push({ title: String(section?.title || ""), blocks });
+        }
+        const assembled = { sections: collected };
+        const contentPath = path.join(intermediateDir, `${fileBase}.content.json`);
+        fs.writeFileSync(contentPath, JSON.stringify(assembled, null, 2), "utf8");
+        return {
+          artifact: path.relative(workspace, contentPath).replace(/\\/g, "/"),
+          content: assembled,
+          checks: [`分章撰写 ${collected.length}/${outlineSections.length} 章（每章独立写盘，避免单次输出上限截断）`],
+          issues,
+        };
+      };
+
+      const chapteredWriter = chapteredEnabled && outlineSections.length >= 5;
+      if (chapteredWriter) return writeChaptered();
+
       const prompt = normalizedFormat === "pptx"
         ? [
             `请把大纲扩写为 PPT 页面内容（每页要点完整、可直接上稿）：`,
@@ -401,7 +517,16 @@ export async function runEditorialPipeline({
             '只输出 JSON：{"sections":[{"title":"章节标题","blocks":[{"type":"heading|paragraph|table","text":"…","rows":[[...]]}]}]}，不要输出其它内容。',
           ].filter(Boolean).join("\n");
       const raw = runModelTask ? await runModelTask(prompt, { stage: "writer" }) : "";
-      const parsed = parseLooseJson(raw);
+      let parsed = parseLooseJson(raw);
+      if (!parsed && runModelTask) {
+        const retryRaw = await runModelTask(
+          `${prompt}\n上次返回不可解析或可能被截断。请只输出完整 JSON，不要解释；如接近输出上限请精简内容。`,
+          { stage: "writer", retry: true },
+        );
+        parsed = parseLooseJson(retryRaw);
+        if (!parsed && chapteredEnabled && outlineSections.length > 1) return writeChaptered();
+        if (!parsed) throw new Error(`Writer 未返回可解析的内容 JSON（${diagnoseUnparsable(retryRaw, { intermediateDir, fileBase, stage: "writer", workspace })}）`);
+      }
       if (!parsed) throw new Error(`Writer 未返回可解析的内容 JSON（${diagnoseUnparsable(raw, { intermediateDir, fileBase, stage: "writer", workspace })}）`);
       const contentPath = path.join(intermediateDir, `${fileBase}.content.json`);
       fs.writeFileSync(contentPath, JSON.stringify(parsed, null, 2), "utf8");
@@ -416,6 +541,7 @@ export async function runEditorialPipeline({
     // ---- Stage 3 Formatter（原生直写）+ Evaluator 回环（≤1 轮 revise）----
     let formatterResult = null;
     let evaluation = null;
+    let reviseFailed = false;
     for (let round = 0; round <= (sourceBlocks ? 0 : 1); round += 1) {
       formatterResult = await runStage("formatter", async () => {
         if (signal?.aborted) throw new Error("流水线已取消");
@@ -448,7 +574,12 @@ export async function runEditorialPipeline({
         if (!blocks.length) throw new Error("没有可排版的内容块");
         const useStyle = Boolean(scene || style || effectiveCover || toc || pageNumbers);
         const built = await buildDocxFromBlocks(deliverablePath, blocks, useStyle ? { scene: sceneId, style, cover: effectiveCover, toc, pageNumbers } : {});
-        return { artifact: deliverableRelative, checks: [`原生生成 ${built.blocks} 个内容块`, ...(built.styled ? [`版式：${sceneId}`] : []), ...(built.postProcess || [])], built };
+        // 2026-11-29：模板用没用上必须写在阶段检查里——此前 template=null 但卡片上看不出来，
+        // 用户只能从成稿反推"是不是按模板生成的"。
+        const templateCheck = templateInfo
+          ? `模板：${templateInfo.title || templateInfo.file}（${templateInfo.relPath}）`
+          : "模板：未匹配（使用通用 report 版式）";
+        return { artifact: deliverableRelative, checks: [`原生生成 ${built.blocks} 个内容块`, ...(built.styled ? [`版式：${sceneId}`] : []), templateCheck, ...(built.postProcess || [])], built };
       });
 
       // ---- Stage 4 Evaluator：确定性检查（+ 可选模型语义复核）----
@@ -461,6 +592,7 @@ export async function runEditorialPipeline({
         issues.push(...deterministic.issues);
         // 规则闸门（O-20）+ 模板覆盖率（O-15）+ OfficeCLI 自带检查（P0）。
         let qaPassed = true;
+        let qaEnvironment = false;
         if (qa) {
           if (normalizedFormat === "docx") {
             const qaResult = await runDocxQa(deliverablePath, { structure: templateStructure, coverageMode });
@@ -470,39 +602,55 @@ export async function runEditorialPipeline({
               issues.push(...qaResult.issues.map((item) => `[${item.rule}] ${item.message}`));
             }
           }
-          // OfficeCLI 自带：view issues（17 类）+ validate（OpenXML schema）；不可用时跳过。
+          // OfficeCLI 自带：view issues（17 类）+ validate（OpenXML schema）；
+          // 临时目录不可写时 environment=true：validate 跳过，不当作文档错误触发 revise。
           const cliResult = await collectOfficeCliIssues(deliverablePath, { cwd: workspace });
           checks.push(...cliResult.checks);
-          if (cliResult.issues.some((item) => item.severity === "error")) qaPassed = false;
-          issues.push(...cliResult.issues.map((item) => `[${item.rule}] ${item.message}`));
+          // blocked=产物被 Word/WPS 占用：与临时目录不可写同属"环境不可用"，不能据此 revise；
+          // checks 里已带明确提示（qa_skipped_busy_artifact）。
+          qaEnvironment = Boolean(cliResult.environment || cliResult.blocked);
+          const cliErrors = cliResult.issues.filter((item) => item.severity === "error");
+          const cliWarnings = cliResult.issues.filter((item) => item.severity !== "error");
+          if (cliErrors.length) qaPassed = false;
+          issues.push(...cliErrors.map((item) => `[${item.rule}] ${item.message}`));
+          // 告警（如原生样式的 dangling basedOn）不塞进“待改进”，避免每次交付都列 20 条噪声。
+          if (cliWarnings.length) checks.push(`officecli 告警 ${cliWarnings.length} 条（不阻塞）`);
         }
-        // pass=全过；structural（产物本身坏了）→ fail；内容/版式缺漏 → revise（可回环补写）
-        let verdict = deterministic.ok && qaPassed ? "pass" : deterministic.structural ? "fail" : "revise";
+        let verdict = decidePipelineVerdict({ deterministic, qaPassed, qaEnvironment });
         if (modelReview && !sourceBlocks && deterministic.ok && runModelTask) {
           try {
-            const view = await runNativeOfficeCommand(["view", deliverableRelative, "text"], { cwd: workspace });
+            const digest = buildReviewDigest(content.content, normalizedFormat);
             const reviewPrompt = [
-              "你是独立的交付验收者。请核查以下文档内容是否覆盖了大纲、是否有明显缺漏或空话：",
+              "你是独立的交付验收者。请核查以下文档是否覆盖大纲、是否有明显缺漏或空话：",
               `【目标】${goal}`,
               `【大纲】${JSON.stringify(outline.outline).slice(0, 2000)}`,
-              `【产物文本】${String(view?.text || "").slice(0, 6000)}`,
-              "最后一行必须输出判定：判定：pass 或 判定：revise 或 判定：fail。",
+              `【产物摘要】${digest}`,
+              '只输出 JSON：{"verdict":"pass|revise|fail","issues":["…"]}，不要输出其它内容。',
             ].join("\n");
             const review = await runModelTask(reviewPrompt, { stage: "evaluator" });
+            const parsedReview = parseLooseJson(review);
             const match = String(review || "").match(/判定[：:]\s*(pass|revise|fail|通过|需修订|不通过)/i);
-            if (match) {
-              const raw = match[1].toLowerCase();
-              verdict = raw === "pass" || raw === "通过" ? "pass" : raw === "revise" || raw === "需修订" ? "revise" : "fail";
-              checks.push("模型语义复核完成");
-              if (verdict !== "pass") issues.push("模型复核未通过（详见阶段事件）");
+            const reviewedRaw = parsedReview?.verdict || (match ? match[1] : "");
+            const reviewed = /^(pass|通过)$/i.test(reviewedRaw) ? "pass" : /^(revise|需修订)$/i.test(reviewedRaw) ? "revise" : /^(fail|不通过)$/i.test(reviewedRaw) ? "fail" : "";
+            if (reviewed) {
+              // 复核只能把 pass 拉低，不能把已发现的 revise/fail 抬回 pass。
+              if (verdict === "pass" && reviewed !== "pass") {
+                verdict = reviewed;
+                issues.push("模型复核未通过（详见阶段事件）");
+              }
+              if (Array.isArray(parsedReview?.issues)) {
+                issues.push(...parsedReview.issues.map((item) => `模型复核：${String(item)}`).slice(0, 6));
+              }
+              checks.push(`模型语义复核：${reviewed}`);
             } else {
-              checks.push("模型复核未给出判定（按通过处理）");
+              checks.push("模型复核未给出判定（跳过，不按通过处理）");
             }
           } catch (error) {
             checks.push(`模型复核失败（按确定性检查结论）：${String(error?.message || error).slice(0, 120)}`);
           }
         }
-        return { status: verdict === "pass" ? "done" : verdict, checks, issues, verdict };
+        const qaStatus = !qa ? "skipped" : qaEnvironment ? "skipped_environment" : qaPassed ? "passed" : "failed";
+        return { status: verdict === "pass" ? "done" : verdict, checks, issues, verdict, qaStatus };
       });
 
       if (evaluation.verdict === "pass" || evaluation.verdict === "fail" || round >= 1 || sourceBlocks) break;
@@ -519,20 +667,36 @@ export async function runEditorialPipeline({
       const revised = parseLooseJson(revisedRaw);
       if (revised) content.content = revised;
       else {
-        // 修订不可解析时不再静默：落盘原始返回并留一条阶段事件，避免"看起来改过了"却仍是旧稿。
+        // 修订不可解析时不再静默：落盘原始返回、标记 reviseFailed，并保留首稿。
+        reviseFailed = true;
+        evaluation.verdict = "revise";
+        evaluation.reviseFailed = true;
+        evaluation.issues = [...(evaluation.issues || []), "自动修订未返回可解析 JSON，已保留首稿"];
         emit("pipeline_stage_finished", {
           pipelineId, stage: "writer", label: STAGE_LABELS.writer, status: "revise_failed",
           error: `修订未返回可解析的内容 JSON（${diagnoseUnparsable(revisedRaw, { intermediateDir, fileBase, stage: `writer-revise-${round + 1}`, workspace })}）`.slice(0, 400),
         });
+        break;
       }
     }
 
     finalStatus = evaluation?.verdict === "fail" ? "failed" : "completed";
+    const finalVerdict = evaluation?.verdict || null;
+    const verdictLabel = finalVerdict === "fail"
+      ? "未通过验收"
+      : reviseFailed
+        ? "已生成首稿，自动修订未完成"
+        : finalVerdict === "revise"
+          ? "已生成，验收有未通过项"
+          : "完成";
+    const qaStatus = evaluation?.qaStatus || (qa ? "failed" : "skipped");
     emit("pipeline_finished", {
       pipelineId,
       status: finalStatus,
       deliverable: deliverableRelative,
-      verdict: evaluation?.verdict || null,
+      verdict: finalVerdict,
+      verdictLabel,
+      reviseFailed,
       checks: evaluation?.checks || [],
       issues: evaluation?.issues || [],
     });
@@ -542,6 +706,10 @@ export async function runEditorialPipeline({
       stages: stageResults,
       checks: evaluation?.checks || [],
       issues: evaluation?.issues || [],
+      verdict: finalVerdict,
+      verdictLabel,
+      reviseFailed,
+      qaStatus,
       outline: outline.outline,
       scene: { id: sceneId, label: sceneInfo?.label || sceneId },
       template: templateInfo ? { relPath: templateInfo.relPath, title: templateInfo.title } : null,

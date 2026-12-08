@@ -269,3 +269,55 @@ export function recordRunFinished({ sessionId, threadId = "", runId = "", status
   emitGoalEvent("goal_updated", next, { threadId: threadId || key, action: "run_finished" });
   return next;
 }
+
+/**
+ * 列出全部 Goal（2026-11-19-010 P2）。
+ *
+ * 自动推进的定时器需要枚举目标；这里让 goal 目录的布局仍然只由本模块解释，
+ * 避免续轮模块自己读 .oaw/goals 形成第二事实源（对抗审查 M2）。
+ * 单条 Goal 损坏时跳过，不阻断其余目标。
+ */
+export function listGoals() {
+  let names = [];
+  try {
+    ensureDirectory(GOAL_DIR);
+    names = fs.readdirSync(GOAL_DIR).filter((name) => name.endsWith(".json"));
+  } catch {
+    return [];
+  }
+  const goals = [];
+  for (const name of names) {
+    const sessionId = name.slice(0, -".json".length);
+    const goal = readGoal(sessionId);
+    if (goal) goals.push(goal);
+  }
+  return goals;
+}
+
+/**
+ * 由服务端（自动推进器）直接改写 Goal 状态（2026-11-19-010 P2）。
+ *
+ * 只允许服务端把目标置为 max_turns / budget_limited / blocked 这类"被动终止"状态；
+ * active/paused/complete 仍走用户动作（actOnGoal），避免自动推进悄悄把用户暂停的目标拉起来。
+ */
+export function markGoalStatus(sessionId, status, extra = {}, context = {}) {
+  const key = String(sessionId || "").trim();
+  if (!key) return null;
+  if (!["max_turns", "budget_limited", "blocked"].includes(String(status || ""))) return null;
+  const current = readGoal(key);
+  if (!current || current.status !== "active") return current;
+  const next = {
+    ...current,
+    ...extra,
+    status: String(status),
+    updatedAt: new Date().toISOString(),
+  };
+  try {
+    writeGoal(next);
+  } catch (error) {
+    console.warn("[goal] 状态写入失败：", error?.message || error);
+    return current;
+  }
+  emitGoalEvent("goal_updated", next, { ...context, action: String(status) });
+  return next;
+}

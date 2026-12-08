@@ -26,10 +26,11 @@ export default function 画布标签栏({
   showObjects = false,
   showWorkflows = false,
   browserActivityPing = 0,
-  browserFullscreen = false,
-  onToggleBrowserFullscreen,
   mapSessions = [],
   onOpenMapSession,
+  showMapPreview = false,
+  showDesignCanvas = false,
+  showChartWorkbench = false,
 }) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [overflowOpen, setOverflowOpen] = useState(false);
@@ -105,7 +106,7 @@ export default function 画布标签栏({
           return (
             <div
               key={tab.id}
-              className={`canvas-tab ${active ? "active" : ""}`}
+              className={`canvas-tab ${active ? "active" : ""} ${tab.agentEditing ? "agent-editing" : ""}`}
               draggable
               onDragStart={(event) => {
                 event.dataTransfer.effectAllowed = "move";
@@ -123,6 +124,7 @@ export default function 画布标签栏({
                 role="tab"
                 aria-selected={active}
                 className="canvas-tab-main"
+                data-ui-id={`canvas-tab-${tab.id}`}
                 onClick={() => onActivate?.(tab.id)}
                 onAuxClick={(event) => { if (event.button === 1) { event.preventDefault(); onClose?.(tab.id); } }}
                 title={tab.title}
@@ -132,6 +134,7 @@ export default function 画布标签栏({
                 {tab.badge !== undefined && tab.badge !== null && tab.badge !== "" && (
                   <span className="canvas-tab-badge" title={tab.badgeTitle || `活跃 ${tab.badge}`}>{tab.badge}</span>
                 )}
+                {tab.agentEditing && <i className="canvas-tab-agent" title={`Agent 正在编辑${tab.agentBoard ? `《${tab.agentBoard}》` : "此画布"}`} aria-label="Agent 正在编辑此画布" />}
                 {tab.alert && <i className="canvas-tab-alert" title="团队需要关注" aria-label="团队需要关注" />}
                 {tab.dirty && <i className="canvas-tab-dirty" title="有未保存修改" aria-label="有未保存修改" />}
                 {isBrowser && browserActivityPing > 0 && !active && <i className="canvas-tab-dot" aria-hidden="true" />}
@@ -205,10 +208,22 @@ export default function 画布标签栏({
               <kbd>Ctrl P</kbd>
             </button>
             <div className="canvas-plus-sep" role="separator" />
+            <button type="button" role="menuitem" onClick={() => run("start")}><Icon name="grid" size={13} /> 开始页</button>
             <button type="button" role="menuitem" onClick={() => run("artifacts")}><Icon name="package" size={13} /> 任务摘要</button>
             <button type="button" role="menuitem" onClick={() => run("files")}><Icon name="folder" size={13} /> 文件</button>
             <button type="button" role="menuitem" onClick={() => run("browser")}><Icon name="globe" size={13} /> 浏览器</button>
             <button type="button" role="menuitem" onClick={() => run("changes")}><Icon name="history" size={13} /> 代码变更</button>
+            <button
+              type="button"
+              role="menuitem"
+              disabled={!showMapPreview}
+              title={showMapPreview ? "打开当前会话的地图预览" : "当前会话未绑定地图项目"}
+              onClick={() => run("mapPreview")}
+            >
+              <Icon name="map" size={13} /> 地图预览
+            </button>
+            {showDesignCanvas && <button type="button" role="menuitem" onClick={() => run("design")}><Icon name="grid" size={13} /> 创作画布</button>}
+            {showChartWorkbench && <button type="button" role="menuitem" onClick={() => run("chartWorkbench")}><Icon name="chart" size={13} /> 图表工作台</button>}
             {showObjects && <button type="button" role="menuitem" onClick={() => run("objects")}><Icon name="layers" size={13} /> 对象栏</button>}
             {showWorkflows && <button type="button" role="menuitem" onClick={() => run("workflows")}><Icon name="flow" size={13} /> 领域工作流</button>}
             {mapSessions.length > 0 && (
@@ -233,18 +248,8 @@ export default function 画布标签栏({
             <button type="button" role="menuitem" onClick={() => { setMenuOpen(false); onNewChat?.(); }}><Icon name="chatPlus" size={13} /> 新建对话</button>
           </div>
         )}
-        {activeTab?.kind === "browser" && (
-          <button
-            type="button"
-            className={`canvas-action ${browserFullscreen ? "active" : ""}`}
-            onClick={onToggleBrowserFullscreen}
-            aria-pressed={browserFullscreen}
-            aria-label={browserFullscreen ? "退出浏览器全屏" : "浏览器铺满工作区"}
-            title={browserFullscreen ? "退出浏览器全屏" : "浏览器铺满工作区"}
-          >
-            <Icon name={browserFullscreen ? "minimize" : "maximize"} size={14} />
-          </button>
-        )}
+        {/* 2026-11-25：浏览器全屏只保留浏览器工具条内一颗（原此处与工具条各一颗，
+            同为 ⛶ 且语义相同，用户反馈重复）。这里只保留「最大化画布」。 */}
         <button
           type="button"
           className={`canvas-action ${filesOpen ? "active" : ""}`}
@@ -258,6 +263,7 @@ export default function 画布标签栏({
         <button
           type="button"
           className={`canvas-action ${maximized ? "active" : ""}`}
+          data-ui-id="canvas-maximize"
           onClick={onToggleMaximize}
           aria-pressed={maximized}
           aria-label={maximized ? "恢复画布宽度" : "最大化画布"}
@@ -268,6 +274,7 @@ export default function 画布标签栏({
         <button
           type="button"
           className="canvas-action"
+          data-ui-id="canvas-collapse"
           onClick={onCollapse}
           aria-label="收起画布"
           title="收起画布（保留标签）"

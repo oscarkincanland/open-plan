@@ -42,14 +42,19 @@ function section(id, content = "", overrides = {}) {
   const budget = Math.max(0, Number(overrides.budgetChars ?? spec.budgetChars) || 0);
   const raw = String(content || "");
   const text = budget > 0 ? previewText(raw, budget, "head") : raw;
+  const originalBytes = Buffer.byteLength(raw, "utf8");
+  const keptBytes = Buffer.byteLength(text, "utf8");
   return {
     id,
     label: spec.label,
     target: overrides.target || spec.target,
     cacheHint: overrides.cacheHint || spec.cacheHint,
     budgetChars: budget,
+    originalBytes,
+    keptBytes,
+    droppedBytes: Math.max(0, originalBytes - keptBytes),
     content: text.trim(),
-    truncated: Boolean(budget > 0 && Buffer.byteLength(raw, "utf8") > Buffer.byteLength(text, "utf8")),
+    truncated: Boolean(budget > 0 && originalBytes > keptBytes),
   };
 }
 
@@ -118,6 +123,9 @@ export function sectionSummary(sections = []) {
     cacheHint: item.cacheHint,
     budgetChars: item.budgetChars,
     bytes: Buffer.byteLength(String(item.content || ""), "utf8"),
+    originalBytes: Number(item.originalBytes) || 0,
+    keptBytes: Number(item.keptBytes) || 0,
+    droppedBytes: Number(item.droppedBytes) || 0,
     truncated: Boolean(item.truncated),
   }));
 }

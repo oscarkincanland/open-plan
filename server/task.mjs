@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import { RUNTIME_FLAGS, officeGateActiveFor } from "./运行开关.mjs";
 import { estimateTaskComplexity, resolveSkillsRouting, resolveSkillDraftRouting } from "./任务复杂度.mjs";
+import { shouldSuggestTeam } from "./团队建议.mjs";
 import { matchTemplate } from "./office规范/模板匹配.mjs";
 import { selectScene, sceneLabels, defaultScene } from "./office规范/场景选择.mjs";
 
@@ -15,17 +16,15 @@ const CAD_EXTENSIONS = /\.(?:dxf|dwg)$/i;
 export const TASK_MODES = Object.freeze(["chat", "office", "agent", "review"]);
 
 // Chat 只读能力：只做查询、读取、分析总结，不落盘。
-// 地图的只读四件套也在此列——查询数据集、生成临时可视化、清除临时结果、
-// 列出可用数据。写操作（map_edit / map_import / map_save_analysis）只在 Work，
-// 用户明确要求"新增图层"时切到 Work 模式执行。
+// 地图能力已收敛到 Work（用户决策 2026-11-07）：Chat 不再持有任何地图工具，
+// 地图编辑/草稿/固化只在 Work 完成（模块入口也只在 Work 开放）。
 const READ_ONLY_TOOLS = Object.freeze([
   "read", "grep", "find", "ls", "ask_user", "kb_search", "kb_read", "context_read", "skills_search", "skills_read",
+  // 2026-11-19-001 A：环境探针只读、不联网，三种模式都可用来确认真实能力边界。
+  "env_probe",
   "web_search", "web_fetch",
-  "map_read", "map_analyze", "map_clear_analysis", "map_datasets", "map_layer_info",
-  // CAD 读取（cadAgent 开关，默认关）：Chat/Office 只读查看图纸，不声明修改工具。
-  ...(RUNTIME_FLAGS.cadAgent ? ["cad_read"] : []),
 ]);
-// Office 模式专注文档处理，不暴露地图工具（地图能力只在 Chat 与 Work 出现）。
+// Office 模式专注文档处理，不暴露地图工具（地图能力只在 Work 出现）。
 const OFFICE_TOOLS = Object.freeze([
   ...READ_ONLY_TOOLS.filter((name) => !name.startsWith("map_")), "officecli",
 ]);
@@ -33,6 +32,7 @@ const OFFICE_TOOLS = Object.freeze([
 // 暴露联网搜索能力；否则审查依据不可追溯，也会产生无关事件。
 const REVIEW_TOOLS = Object.freeze([
   "read", "grep", "find", "ls", "ask_user", "kb_search", "kb_read", "context_read", "skills_search", "skills_read",
+  "env_probe",
   "officecli", "write", "edit", "review_copy", "review_source_apply", "todo",
   // 2026-11-04：Review 可创建只读专家团队（worker 由团队编排器降级为 scout，不会越权写文件）。
   "team_spawn", "team_send", "team_wait", "team_list", "team_task",
@@ -40,9 +40,13 @@ const REVIEW_TOOLS = Object.freeze([
 const AGENT_TOOLS = Object.freeze([
   ...OFFICE_TOOLS,
   "bash", "write", "edit",
-  // Work 模式持有全部地图工具（含只读四件套与写工具）。
-  "map_read", "map_analyze", "map_clear_analysis", "map_datasets", "map_layer_info",
+  // Work 模式持有全部地图工具：只读查询 + 草稿层 + 正式写。
+  // 草稿层（map_draft_layer）不落正式库、免审批；固化/导入/改样式/删除/重置需审批。
+  // map_export（2026-11-11-004）：截图导出 PNG/PDF，受 OAW_MAP_EXPORT 开关；审批 ask。
+  "map_read", "map_read_state", "map_analyze", "map_clear_analysis", "map_datasets", "map_layer_info",
+  "map_draft_layer", "map_fixate_layer",
   "map_edit", "map_import", "map_save_analysis", "map_reset", "map_project_create",
+  "map_export",
   "memory_update", "todo",
   // 2026-11-04：后台任务（转后台的工具结果用 job_status 等待/读取，job_cancel 取消）
   "job_status", "job_cancel",
@@ -54,10 +58,11 @@ const AGENT_TOOLS = Object.freeze([
   "team_spawn", "team_send", "team_wait", "team_list", "team_task",
   // 场景化分析模板（确定性编排，产出图层统计 + Word 报告；由 OAW_MAP_TEMPLATES 控制启用）
   "map_template",
-  // CAD 白名单修改（cadAgent 开关，默认关）：仅 Work；落盘走统一审批与写入通道。
-  ...(RUNTIME_FLAGS.cadAgent ? ["cad_edit"] : []),
   "browser_open", "browser_snapshot", "browser_click", "browser_type", "browser_press", "browser_scroll", "browser_screenshot", "browser_tabs", "browser_back", "browser_close",
   "browser_wait_for", "browser_act", "browser_extract", "browser_select_option",
+  // 2026-11-29 P0（ADR 0049 / 0050）：聚焦预览只读 + UI 自操作 L0/L1。
+  // ui_* 默认关闭：工具可见但执行直接拒绝，避免动态白名单分叉。
+  "preview_read", "ui_state", "ui_action",
 ]);
 
 /** Office/写作意图词（O-01）：覆盖中文最自然的说法，避免"写个文档"完全空转。 */
@@ -75,6 +80,11 @@ const EDIT_WORDS = Object.freeze([
   "修改", "编辑", "调整", "润色", "替换", "删除", "批注", "标注", "补充",
   "改一下", "改成", "改为", "改短", "改长", "改写", "改错",
 ]);
+/**
+ * 文档结构词（2026-11-29，A+B 落地）：识别「第X章 / 正文 / 段落 / 图表位」这类写作跟进。
+ * 这些词出现且带写作动作时，即使没提“文档/Word”，也应视为 Office 写作而不是只读问答。
+ */
+const DOC_STRUCTURE_WORDS = /第[一二三四五六七八九十0-9百]+[章节篇部]|章节|正文|段落|目录|封面|参考文献|页眉|页脚|字数|排版|图表位|插图|附图/;
 /** 模板意图词：显式要求按模板写。 */
 const TEMPLATE_INTENT_WORDS = Object.freeze(["按模板", "照着模板", "参考模板", "套模板", "模板写"]);
 
@@ -85,6 +95,21 @@ const MIN_INFO_FIELDS = Object.freeze([
     label: "文档类型",
     question: "这份文档要写成哪种类型？",
     options: () => sceneLabels().map((item) => item.label),
+  },
+  // 2026-11-08 D4（ADR-0028）：一次成稿只保留“真正阻塞写作”的信息。
+  // 产物格式与覆盖范围仅在一次成稿（writingOneShot）下计入缺失集；
+  // 关闭时不会出现在 missing 里，问题顺序与基线逐字一致。
+  {
+    id: "format",
+    label: "产物格式",
+    question: "要输出成什么格式？",
+    options: () => ["Word（.docx）", "PPT（.pptx）", "Markdown（.md）"],
+  },
+  {
+    id: "scope",
+    label: "覆盖范围",
+    question: "文档需要覆盖哪些范围或章节？",
+    options: () => ["按模板骨架", "覆盖全部工作内容", "只写核心结论", "由你按经验决定"],
   },
   {
     id: "length",
@@ -137,18 +162,39 @@ export function modeDescription(mode) {
 
 export function toolPolicyForMode(mode) {
   const normalized = normalizeTaskMode(mode);
-  const tools = normalized === "chat"
+  const base = normalized === "chat"
     ? READ_ONLY_TOOLS
     : normalized === "office"
       ? OFFICE_TOOLS
       : normalized === "review"
         ? REVIEW_TOOLS
       : AGENT_TOOLS;
+  // flag 门控工具在调用期求值（2026-11-19-002 阶段1）：运行开关热更后，新任务创建
+  // 即拿到新白名单；集合成员与原「模块加载期展开」逐字一致，仅求值时机变化。
+  // 静态基座（上面四个常量）不再内嵌条件展开，避免模块加载期固化开关值。
+  const tools = [
+    ...base,
+    // CAD 读取（cadAgent 开关）：Chat/Office/Work 只读查看图纸；Review 只读不提供。
+    ...((normalized !== "review") && RUNTIME_FLAGS.cadAgent ? ["cad_read"] : []),
+    // CAD 白名单修改（cadAgent 开关）：仅 Work；落盘走统一审批与写入通道。
+    ...(normalized === "agent" && RUNTIME_FLAGS.cadAgent ? ["cad_edit"] : []),
+    // 创作画布（creativeCanvas 开关）：仅 Work；写 designs/<slug>，删除/导入/导出走审批。
+    ...(normalized === "agent" && RUNTIME_FLAGS.creativeCanvas
+      ? ["canvas_read", "canvas_write", "canvas_delete", "canvas_import", "canvas_export"]
+      : []),
+    // 图表工作台（chartWorkbench 开关，ADR 0043 起默认开）：仅 Work；写 charts/<slug>，
+    // 读/写/改数据默认 allow，删除/导出走审批（对齐 canvas_* 审批边界）。
+    ...(normalized === "agent" && RUNTIME_FLAGS.chartWorkbench
+      ? ["chart_read", "chart_write", "chart_set_data", "chart_export", "chart_delete",
+         "board_read", "board_write", "board_export", "board_delete",
+         "data_read", "data_write", "data_delete"]
+      : []),
+  ];
   return {
     mode: normalized,
     label: modeLabel(normalized),
     description: modeDescription(normalized),
-    tools: [...tools],
+    tools,
   };
 }
 
@@ -243,8 +289,14 @@ export function routeTaskIntent({ text = "", task = {}, references = [], attachm
 
   // 短句延续：当前文件是 Office、上一轮是写作路由时，“继续/继续修改”沿用上一轮，
   // 不再重新按文件名匹配模板。服务重启后 previousRoute 可由最近 Run 恢复。
-  const followUp = /^(继续|接着|往下|继续修改|继续完成|接着改|继续做完|继续处理)/.test(String(text || "").trim());
-  if (followUp && ctx.officeRefExists && ["edit", "template", "generate"].includes(String(previousRoute || ""))) {
+  //
+  // 2026-11-29（A+B 落地）：实测「帮我先给我生成第一章内容」被判 read → officecli 写被拒。
+  // 断线续跑与“接着写某章 / 把图插进去”这类跟进指令不以「继续」开头，却显然属于写作；
+  // 这里扩成：上一轮是写作路由 +（续跑/跟进措辞 或 文档结构词 + 写作动作）即继承。
+  const followUp = /^(继续|接着|往下|继续修改|继续完成|接着改|继续做完|继续处理|再试|重新试|再来|然后|下一步|现在把|把)/.test(String(text || "").trim());
+  const docStructure = DOC_STRUCTURE_WORDS.test(String(text || ""));
+  const inheritable = ["edit", "template", "generate"].includes(String(previousRoute || ""));
+  if (inheritable && (followUp || (docStructure && (ctx.output || ctx.editIntent)))) {
     return {
       route: previousRoute,
       reason: `延续上一轮写作路由（${previousRoute}）`,
@@ -283,7 +335,7 @@ export function routeTaskIntent({ text = "", task = {}, references = [], attachm
   if (ctx.editIntent && !ctx.officeRefExists) {
     return { route: "read", reason: "编辑意图但未指定文件：先向用户确认目标文件", template: null, scene, needsFile: true };
   }
-  if (ctx.output && (ctx.office || template)) {
+  if (ctx.output && (ctx.office || template || docStructure)) {
     return { route: "generate", reason: "生成意图且无模板/既有文件：走原生生成", template: null, scene, needsFile: false };
   }
   return { route: "read", reason: "未命中写入意图：按只读处理", template: null, scene, needsFile: false };
@@ -296,6 +348,14 @@ export function missingInfoFields({ text = "", route = "read", template = null, 
   const missing = [];
   const hasType = Boolean(template) || Number(scene?.confidence) > 0 || /(文档|报告|汇报|方案|公文|合同|论文|简历|试卷|文案|纪要|通知)/.test(source);
   if (!hasType) missing.push("type");
+  // 写作一次成稿（2026-11-08 D4 / ADR-0028）：只有“文档类型 / 产物格式 / 必须包含的数据 /
+  // 覆盖范围”缺失才算阻塞；篇幅、受众、风格一律给默认假设并在产物中标注，不再进入缺失集。
+  if (RUNTIME_FLAGS.writingOneShot) {
+    if (!template && !/(docx|word|pptx|ppt|excel|xlsx|pdf|markdown|md|html|网页|演示文稿|幻灯片|表格)/i.test(source)) missing.push("format");
+    if (!/(数据|资料|素材|附件|引用|调研|统计|问卷|已有|工作区)/.test(source)) missing.push("source");
+    if (!/(覆盖|范围|章节|目录|结构|包含|包括|不少于|不超过|控制在|大纲|框架|全文|要点)/.test(source)) missing.push("scope");
+    return missing;
+  }
   if (!/(\d+\s*(页|字|章|节)|篇幅|字数|不少于|不超过|控制在)/.test(source)) missing.push("length");
   if (!/(受众|读者|给|面向|领导|专家|群众|客户|投资人|主管部门)/.test(source)) missing.push("audience");
   if (!/(数据|资料|素材|附件|引用|调研|统计|问卷|已有|工作区)/.test(source)) missing.push("source");
@@ -328,6 +388,31 @@ export function assessClarification({ text = "", route = "read", template = null
     question: { field: field.id, label: field.label, text: field.question, options: field.options() },
     assumption: "",
   };
+}
+
+/**
+ * 是否写作路由（D4 / ADR-0028）：template/generate/edit 属于写作；Chat/Review 只读不适用。
+ * 与 agent.mjs 的回合预算、思考档位共用同一判定，避免两处口径分叉。
+ */
+export function isWritingRoute(route = "", mode = "agent") {
+  const r = String(route || "").trim();
+  const m = String(mode || "agent").trim();
+  if (m === "chat" || m === "review") return false;
+  return r === "template" || r === "generate" || r === "edit";
+}
+
+/**
+ * 写作路由推理档位（D4 / ADR-0028 §4 第 7 条）。
+ *
+ * 规则：用户显式指定的档位（非空且非 "default"）原样返回，不覆盖；
+ * 一次成稿开启且是写作路由时默认 medium；其余情况维持基线 "default"（跟随模型/运行时默认）。
+ * 开关关闭时返回 `effort || "default"`，与改动前逐字一致。
+ */
+export function resolveWritingThinkingLevel({ effort, route = "", mode = "agent", oneShot = RUNTIME_FLAGS.writingOneShot } = {}) {
+  const explicit = String(effort == null ? "" : effort).trim();
+  if (explicit && explicit !== "default") return explicit;
+  if (oneShot && isWritingRoute(route, mode)) return "medium";
+  return explicit || "default";
 }
 
 /** 根据输入和引用生成可解释的本轮能力计划，供 Run、前端和 Pi prompt 共用。 */
@@ -408,23 +493,47 @@ export function planTaskCapabilities({ text = "", task = {}, references = [], at
   // 避免"声明了却调不到"（Office / Review 不暴露 run_subagent）。
   if (mode === "chat" || mode === "agent") capabilities.push({ id: "subagent", label: "子代理", status: "available", required: false, provider: "pi", reason: "可派发隔离的只读子 Agent 并行处理资料阅读/审阅" });
   // Agent Teams：Work / Review 可创建（Review 只读），Chat 只能查看历史团队，不能创建。
+  // 2026-11-09：支持 teamIntent=required（/team）与服务端建议（teamSuggestion，≥2 信号）。
   if (mode === "agent" || mode === "review") {
+    const requestedTeam = String(task.teamIntent || "").toLowerCase() === "required";
+    const teamIntent = requestedTeam ? "required" : "auto";
+    const teamSuggestion = (!requestedTeam && RUNTIME_FLAGS.teamSuggest)
+      ? shouldSuggestTeam({
+          text: `${text || ""} ${task.goal || ""}`.trim(),
+          mode,
+          route: intent.route,
+          references,
+          attachments,
+          complexity,
+          hasCurrentFile: Boolean(task.currentFile || document),
+        })
+      : { suggested: false, score: 0, reasons: [], signals: [], minTasks: 2, negative: "" };
+    const teamReasons = requestedTeam
+      ? ["用户通过 /team 指定本轮必须使用专家团队"]
+      : teamSuggestion.reasons;
     capabilities.push({
       id: "team",
       label: "专家团队",
-      status: "available",
-      required: false,
+      status: requestedTeam ? "required" : (teamSuggestion.suggested ? "suggested" : "available"),
+      required: requestedTeam,
       provider: "pi",
-      reason: mode === "review"
-        ? "可创建只读审阅团队（Lead + 最多 2 名队友），共享任务板；不越权写文件"
-        : "可创建 Lead + 最多 2 名队友的专家小组，共享任务板与消息；写操作仍逐次审批",
+      reason: requestedTeam
+        ? "用户指定本轮必须使用专家团队（/team），需先建 ≥2 个可认领任务"
+        : teamSuggestion.suggested
+          ? `系统建议使用专家团队：${teamSuggestion.reasons.join("；")}`
+          : mode === "review"
+            ? "可创建只读审阅团队（Lead + 最多 2 名队友），共享任务板；不越权写文件"
+            : "可创建 Lead + 最多 2 名队友的专家小组，共享任务板与消息；写操作仍逐次审批",
+      teamIntent,
+      minTasks: teamSuggestion.minTasks || 2,
+      ...(teamSuggestion.suggested ? { reasons: teamSuggestion.reasons, signals: teamSuggestion.signals, score: teamSuggestion.score } : {}),
     });
   }
-  // 地图能力只在 Chat（只读）与 Work（可写）声明；Office 专注文档、Review 依赖本地材料，
-  // 两者的工具白名单里都没有地图工具，声明了就成了"说得到做不到"（X1 的同类问题）。
-  const mapAvailable = map && (mode === "chat" || mode === "agent");
+  // 地图能力只在 Work 声明（用户决策 2026-11-07：地图模块不保留 Chat）。
+  // Chat/Office/Review 的工具白名单里都没有地图工具，声明了就成了"说得到做不到"。
+  const mapAvailable = map && mode === "agent";
   if (mapAvailable) {
-    const mapWritable = mode !== "chat" && mode !== "review";
+    const mapWritable = mode === "agent";
     capabilities.push({
       id: "map",
       label: "地图工具",
@@ -432,17 +541,60 @@ export function planTaskCapabilities({ text = "", task = {}, references = [], at
       required: false,
       provider: "native",
       reason: mapWritable
-        ? "地图查询、分析与图层写入（写操作需审批）"
-        : "地图只读查询与临时可视化（不落盘；保存图层需切到 Work 模式）",
+        ? "地图草稿层生成、查询、分析、截图导出与用户确认后固化（正式写需审批）"
+        : "地图仅在 Work 模式可用",
     });
   }
-  // CAD 能力（cadAgent 开关，默认关）：关闭时不声明，编排/遥测与基线一致。
-  // cad 恒 preferred（解析内置于工作台，无外部二进制）；cad_dwg 的实际可用性取决于
+  // 创作画布能力（creativeCanvas 开关）：仅 Work 声明；关闭时工具白名单里也没有。
+  if (RUNTIME_FLAGS.creativeCanvas && mode === "agent") {
+    capabilities.push({
+      id: "canvas",
+      label: "创作画布",
+      status: "available",
+      required: false,
+      provider: "native",
+      reason: "可编辑设计画布：画板/文本/形状/SVG 对象，支持 SVG/PNG/PDF/PPTX 导出",
+    });
+  }
+  // 图表工作台能力（chartWorkbench 开关，ADR 0041）：仅 Work 声明；关闭时工具白名单里也没有。
+  if (RUNTIME_FLAGS.chartWorkbench && mode === "agent") {
+    capabilities.push({
+      id: "chartWorkbench",
+      label: "图表工作台",
+      status: "available",
+      required: false,
+      provider: "native",
+      reason: "数据表 + ECharts 交互图表 + 展板：agent 可读写数据/建图/改图，导出与上画布分阶段交付",
+    });
+  }
+  // CAD 能力（cadAgent 开关，默认关）：关闭时不声明，编排/遥测与基线一致。  // cad 恒 preferred（解析内置于工作台，无外部二进制）；cad_dwg 的实际可用性取决于
   // 外部转换工具（ODA/LibreDWG），计划期不做同步探测，以 cad_read/cad_edit 返回为准。
   if (RUNTIME_FLAGS.cadAgent && cad && (mode === "chat" || mode === "agent")) {
     capabilities.push({ id: "cad", label: "CAD 读取", status: "ready", required: false, provider: "native", reason: "DXF/DWG 结构化读取（cad_read/context_read），解析内置于工作台" });
     capabilities.push({ id: "cad_edit", label: "CAD 白名单修改", status: mode === "agent" ? "ready" : "not_available", required: false, provider: "native", reason: mode === "agent" ? "DXF 实体级白名单修改（cad_edit，写入走审批）；DWG 经 DXF 往返" : "Chat 只读，不声明修改能力" });
     capabilities.push({ id: "cad_dwg", label: "CAD DWG 转换", status: "planned", required: false, provider: "external", reason: "DWG 依赖外部转换工具（ODA/LibreDWG），未装时自动降级 DXF 另存" });
+  }
+  // 聚焦预览只读（ADR 0050）：仅 Work 且任务信封带 focusedPreview.path 时声明。
+  if (mode === "agent" && task.focusedPreview?.path) {
+    capabilities.push({
+      id: "preview",
+      label: "聚焦预览",
+      status: "available",
+      required: false,
+      provider: "native",
+      reason: `当前聚焦预览：${task.focusedPreview.kind || "preview"} · ${task.focusedPreview.title || task.focusedPreview.path}（preview_read 只读正文）`,
+    });
+  }
+  // UI 自操作（ADR 0049）：仅 Work 且开关开启时声明；关闭时工具可见但执行拒绝。
+  if (mode === "agent" && RUNTIME_FLAGS.uiSelfOperation) {
+    capabilities.push({
+      id: "uiSelfOperation",
+      label: "UI 自操作",
+      status: "available",
+      required: false,
+      provider: "native",
+      reason: "可观察界面并执行 L1 视图动作（打开模块/设置、切画布标签、收起侧栏、高亮、toast）",
+    });
   }
   if (workflow) capabilities.push({ id: "skills", label: "Skills / 工作流", status: "planned", required: Boolean(task.workflowId), provider: "native", reason: task.workflowId ? `工作流 ${task.workflowId} 声明了技能依赖` : "本轮出现工作流或技能意图" });
   else if (skillsRouting === "preflight" || skillsRouting === "catalog") capabilities.push({ id: "skills", label: "Skills 目录", status: "available", required: false, provider: "native", reason: "每轮注入技能目录，模型按任务匹配读取" });
@@ -473,7 +625,7 @@ export function planTaskCapabilities({ text = "", task = {}, references = [], at
       knowledge: knowledge ? "enabled" : "not_needed",
       // read_only / read_write：让前端与提示词都能区分"能不能落盘"。
       // 仅当上面真的声明了地图能力时才启用（与 capabilities 严格一致）。
-      map: mapAvailable ? (mode === "chat" ? "read_only" : "read_write") : "not_needed",
+      map: mapAvailable ? "read_write" : "not_needed",
       skills: skillsRouting,
       skillDrafts: skillDraftsRouting,
     },
@@ -498,14 +650,21 @@ export function createTaskEnvelope(input = {}) {
     recoveryAction: input.recoveryAction || null,
     projectId: input.projectId || null,
     mapProject: input.mapProject || null,
+    // 2026-11-21-001：当前创作画布 slug（与 mapProject 同款会话绑定）。
+    // 事故背景：agent 侧只有 canvas_read 列全部画布、靠标题猜 slug，「画布理解出入」由此而来。
+    creativeCanvas: input.creativeCanvas || null,
     agentProfile: input.agentProfile || "通用 Agent",
     projectSettings: input.projectSettings || null,
     profilePolicy: input.profilePolicy || input.projectSettings?.profilePolicy || null,
     workspaceId: input.workspaceId || null,
     threadId: input.threadId || null,
     currentFile: input.currentFile || null,
+    // 2026-11-29 P0（ADR 0050）：当前聚焦预览元数据；信封是白名单，必须显式放行。
+    focusedPreview: input.focusedPreview || null,
     references: references.map((r) => ({ id: r.id, kind: r.kind, target: r.target, status: r.status })),
     capabilityPlan: input.capabilityPlan || null,
+    // 2026-11-09：/team 显式入口；缺省 auto（模型判断）。
+    teamIntent: input.teamIntent === "required" ? "required" : "auto",
     constraints: Array.isArray(input.constraints) ? input.constraints : [],
     output: {
       format: input.output?.format || "markdown",
@@ -527,29 +686,52 @@ export function taskSummary(task) {
     `模式：${task.modeLabel || modeLabel(task.mode)}`,
     task.workflowId ? `工作流：${task.workflowId}` : "",
     task.currentFile ? `当前文件：${task.currentFile}` : "",
+    task.focusedPreview?.path ? `当前聚焦预览：${task.focusedPreview.title || task.focusedPreview.path}（${task.focusedPreview.kind || "preview"}；需要正文时用 preview_read）` : "",
     task.mapProject ? `当前地图项目：${task.mapProject}` : "",
+    task.creativeCanvas ? `当前创作画布：${task.creativeCanvas}（canvas_* 工具的缺省 slug；用户已显式指定时以其为准）` : "",
     mapCapabilityHint(task),
+    canvasCapabilityHint(task),
     officeWritingHint(task),
     task.references?.length ? `引用：${task.references.length} 项` : "",
+    task.teamIntent === "required" ? "团队：本轮必须使用专家团队（/team）" : "",
     task.mode === "chat" ? "边界：只读检索，不修改文件。" : "边界：按任务执行工具，面向用户直接给出结论；过程与产物详情留在任务记录中，按需说明。",
   ].filter(Boolean).join("\n");
 }
 
 /**
- * 地图能力边界（阶段 3）：只在"本轮确实涉及地图"时注入，避免每轮都占用上下文。
- * 目的是让模型知道当前模式能做什么、不能做什么——而不是等到失败后才发现权限不足。
+ * 创作画布能力提示（2026-11-21-001）。
+ *
+ * 只在 Work 且开关打开、且本轮能力计划声明了 canvas 时注入——和 mapCapabilityHint 同一口径。
+ * 目的：让 agent 知道「画布 slug 必须来自 canvas_read 或任务信封的当前创作画布」，
+ * 而不是拿标题自己拼一个（历史缺陷：拼出来的 slug 与 server 规则不同，会另建一张画布）。
+ */
+function canvasCapabilityHint(task = {}) {
+  const plan = task.capabilityPlan;
+  const declared = Array.isArray(plan?.capabilities)
+    ? plan.capabilities.some((item) => item?.id === "canvas")
+    : String(plan?.routing?.canvas || "") === "read_write";
+  if (!declared) return "";
+  return [
+    "创作画布能力（Work）：可读写 designs/<slug>/project/ 下的画布；canvas_read 读、canvas_write 写、canvas_delete/import/export 需审批。",
+    "slug 一律以 canvas_read 的返回或任务信封「当前创作画布」为准；**不要**用标题自己拼 slug。",
+    "新增板块用 add_board，服务端会自动避开已有板的重叠（layout 只当意图坐标）。",
+  ].join("\n");
+}
+
+/**
+ * 地图能力边界（2026-11-07 修订）：地图只在 Work 模式可用。
+ * 目的是让模型知道草稿层与固化的边界——而不是等到失败后才发现权限不足。
  */
 function mapCapabilityHint(task = {}) {
   const plan = task.capabilityPlan;
   const routing = plan?.routing?.map;
-  if (routing !== "read_only" && routing !== "read_write") return "";
-  if (routing === "read_write") {
-    return "地图能力：可查询数据集与图层、生成临时可视化，并可将结果保存为正式图层（写操作需用户审批）。";
-  }
+  if (routing !== "read_write") return "";
   return [
-    "地图能力（只读）：可查询数据集与图层、生成临时可视化（如热力图 / OD 流向 / 等时圈）、清除临时结果。",
-    "不可执行：新增、修改、删除图层，或把分析结果保存为正式图层——这些需要用户切换到 Work 模式。",
-    "当用户要求写操作时，明确说明需要切到 Work 模式，不要尝试绕过，也不要假装已完成。",
+    "地图能力（Work）：可查询数据集与图层、生成点/线/面草稿层（不落正式库、免审批）、分析出图、截图导出 PNG/PDF（map_export，需审批）。",
+    "草稿层由 map_draft_layer 生成，用户在地图面板确认后才固化；固走 map_fixate_layer（需用户审批）。",
+    "正式写入（固化 / 导入 / 改样式 / 删除 / 重置 / 新建项目）都需要审批；共享数据集只读，锁定图层禁止写入。",
+    "演示数据必须在结果中明确标注，不得静默写成正式图层。",
+    "OD/客流 demo 工作流：map_project_create 新建空白 AI 画布（或沿用当前绑定项目）→ map_draft_layer 生成草稿（demo:true + expectedCount 校验，WGS84 中国范围）→ map_export 截图交付 → 提示用户可在地图预览查看、进地图模块固化精修。",
   ].join("\n");
 }
 
@@ -561,6 +743,9 @@ function mapCapabilityHint(task = {}) {
  * "预设流程"直接讲清楚，让模型走既定主链而不是自由发挥。
  */
 function officeWritingPlaybook() {
+  // 写作一次成稿（2026-11-08 D4 / ADR-0028）：开关打开时用“一次成稿”替换固定六步；
+  // 关闭时逐字返回基线六步流程，行为与改动前一致。
+  if (RUNTIME_FLAGS.writingOneShot) return officeWritingPlaybookOneShot();
   return [
     "写作流程（按序执行）:",
     "1) 先 read 模板与配套规范，确认章节骨架、必备图表清单和格式规则；",
@@ -583,6 +768,31 @@ function officeWritingPlaybook() {
 }
 
 /**
+ * 一次成稿工具书（D4 / ADR-0028）：直接出终稿，Markdown 直通排版，批处理样式，一次验收。
+ * 只由 officeWritingPlaybook() 在 writingOneShot 开启时调用。
+ */
+function officeWritingPlaybookOneShot() {
+  return [
+    "写作流程（一次成稿，默认路径）:",
+    "1) 预检：read 模板/素材/项目偏好，确定文档类型与产物格式；只在“文档类型/产物格式/必须包含的数据/覆盖范围”缺失时问一次，篇幅/受众/风格一律默认并在交付说明中标注；",
+    "2) 一次成稿：直接写完整 Markdown 正文（不先出独立大纲；仅用户明确要求先看大纲、或预计正文 >8000 字时，才在正文前附可选大纲）；每 500 字至少 3 个可核验事实，无来源写“待核实”；",
+    "3) Markdown 直通：同一份 Markdown 用 editorial_pipeline 的 sourceMarkdown 直通排版（docx/pptx），跳过 Planner/Writer；pptx 按标题分页、段落作要点；",
+    "4) 样式批处理：需要 officecli 精修时，create 已预置 Normal/Heading1-4/Title/TOC/页眉页脚（不要手写 styles.xml）；全部样式用一次 batch 批量下发，禁止逐属性 set；batch 不覆盖的属性按每批 ≤5 条合并；",
+    "5) 预览即终稿：产物生成后直接让用户预览（预览即确认入口）；用户改了就重排一次，不重走流程；",
+    "6) 一次验收：validate <file> + view <file> issues + 规则闸门，只跑一遍；失败自动修一次再交付，不要多轮 revise；",
+    "7) 收尾：直接给用户最终答复（做了什么/产物路径/关键假设与未完成项）；不要问“是否继续/下一步/是否写回”这类收尾确认。",
+    "禁止：不要用 bash 写生成脚本；不要手写 styles.xml；不要把 JSON 塞进命令行参数。",
+    "常用命令速查（覆盖绝大多数文档操作，不要再跑 help / --help 去探索）：",
+    "  create <f>.docx            新建文档（已预置样式）；create <f>.docx --force 覆盖已有文件",
+    "  batch <f> --commands '<JSON 数组>'   一次下发多条样式/结构操作（样式精修优先用它；原子回滚）",
+    "  set <f> /body/p[N] --prop style=Heading2         仅用于 batch 覆盖不到的个别属性",
+    "  view <f> text|outline|stats|issues               回读校验",
+    "  validate <f>                                     一次版式/结构验收",
+    "命令失败时：读错误信息、改同一命令再试一次——不要用 help 代替调整（这最浪费回合）。",
+  ].join("\n");
+}
+
+/**
  * 写作路由提示（O-05）：只从能力计划读取，避免提示词另写一份路由事实。
  * 仅在 template/edit/generate 路由下注入，read 不占上下文。
  */
@@ -592,14 +802,21 @@ function officeWritingHint(task = {}) {
   if (!route || route === "read") return "";
   const scene = plan?.scene?.label || plan?.scene?.id || "";
   const template = plan?.template?.relPath || "";
+  const oneShot = RUNTIME_FLAGS.writingOneShot;
   if (route === "template") {
-    return `写作路由：模板优先（${template}${scene ? `；场景：${scene}` : ""}）。先读取模板，按其章节骨架、必备图表与格式规则写作。\n` + officeWritingPlaybook();
+    const head = oneShot
+      ? `写作路由：模板优先（${template}${scene ? `；场景：${scene}` : ""}）。先读取模板/素材，然后一次成稿：直接写完整 Markdown 正文，不先出独立大纲。`
+      : `写作路由：模板优先（${template}${scene ? `；场景：${scene}` : ""}）。先读取模板，按其章节骨架、必备图表与格式规则写作。`;
+    return `${head}\n${officeWritingPlaybook()}`;
   }
   if (route === "edit") {
     return "写作路由：编辑既有文档。先 view 确认内容，再 get 取真实路径，最后 set/add；保留未触及的格式。";
   }
   if (route === "generate") {
-    return `写作路由：生成新文档（场景：${scene || "report"}）。按场景参数生成，完成后走规则闸门。\n` + officeWritingPlaybook();
+    const head = oneShot
+      ? `写作路由：生成新文档（场景：${scene || "report"}）。一次成稿：直接写完整 Markdown 正文，再 sourceMarkdown 直通排版并一次验收。`
+      : `写作路由：生成新文档（场景：${scene || "report"}）。按场景参数生成，完成后走规则闸门。`;
+    return `${head}\n${officeWritingPlaybook()}`;
   }
   return "";
 }

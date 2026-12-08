@@ -106,6 +106,25 @@ await test("样式集配置：Normal 存在且基于 Normal 链不悬空", () =>
   assert.ok(normal, "缺少 Normal");
   assert.ok(normal.run?.font, "Normal 必须带字体定义");
   assert.ok(normal.paragraph?.spacing, "Normal 必须带行距定义");
+  // 2026-11-29：Normal 自引用会让 OfficeCLI 报 "basedOn cycle: Normal -> Normal"（实测 15 条）
+  assert.notEqual(normal.basedOn, "Normal", "Normal 不得 basedOn 自己");
+});
+
+await test("样式引用链闭合：补 DefaultParagraphFont，不让字符样式悬空", async () => {
+  // docx 默认的 Hyperlink / Footnote* / Endnote* 都以 DefaultParagraphFont 为基；
+  // 自定义 styles 时若不显式补它，OfficeCLI 报 5 条 "Dangling basedOn reference"。
+  const styles = buildStandardDocxStyles({ scene: "report" });
+  const ids = (styles.characterStyles || []).map((s) => s.id);
+  assert.ok(ids.includes("DefaultParagraphFont"), `characterStyles 缺 DefaultParagraphFont：${ids.join(",")}`);
+
+  const dir = path.join(tmp, "styles-chain");
+  fs.mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, "链.docx");
+  await buildDocxFromBlocks(file, [{ type: "paragraph", text: "正文" }], { scene: "report" });
+  const zip = await JSZip.loadAsync(await fs.promises.readFile(file));
+  const xml = await zip.file("word/styles.xml").async("string");
+  assert.match(xml, /w:styleId="DefaultParagraphFont"/, "styles.xml 必须定义 DefaultParagraphFont");
+  assert.doesNotMatch(xml, /w:styleId="Normal"[\s\S]{0,240}?w:basedOn w:val="Normal"/, "styles.xml 里 Normal 不得自引用");
 });
 
 await test("内置样式不与 docx 默认集重复（重复会让 OfficeCLI 读文档直接报错）", () => {

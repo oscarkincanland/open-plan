@@ -93,7 +93,7 @@ test("工具次数达硬预算时停止新工具", () => {
   assert.equal(gate.code, "TOOL_BUDGET_HARD");
   assert.equal(gate.level, "hard");
 });
-test("同一操作连续失败两次后停止该操作", () => {
+test("同一操作连续失败：第 2 次只提醒（放行），第 3 次才停手（2026-11-19-010 P1）", () => {
   const s = createRunBudget();
   const args = { path: "/x/a.docx", command: "view" };
   noteToolResult(s, { toolName: "bash", args, ok: false, error: "boom" });
@@ -101,8 +101,59 @@ test("同一操作连续失败两次后停止该操作", () => {
   assert.equal(gate1.allow, true, "第一次失败后仍允许（给一次修正机会）");
   noteToolResult(s, { toolName: "bash", args, ok: false, error: "boom" });
   const gate2 = evaluateToolGate(s, { toolName: "bash", args });
-  assert.equal(gate2.allow, false);
-  assert.equal(gate2.code, "REPEAT_FAILURE");
+  assert.equal(gate2.allow, true, "第二次失败应放行一次，只给提醒");
+  assert.equal(gate2.level, "soft");
+  assert.equal(gate2.code, "REPEAT_FAILURE_WARN");
+  noteToolResult(s, { toolName: "bash", args, ok: false, error: "boom" });
+  const gate3 = evaluateToolGate(s, { toolName: "bash", args });
+  assert.equal(gate3.allow, false, "第三次同类失败才真正停手");
+  assert.equal(gate3.code, "REPEAT_FAILURE");
+  assert.equal(gate3.level, "hard");
+});
+test("破坏性工具保持更严阈值：连续失败 2 次即停手", () => {
+  const args = { path: "/x/a.docx", content: "same" };
+  const strict = createRunBudget();
+  noteToolResult(strict, { toolName: "write", args, ok: false, error: "EACCES" });
+  noteToolResult(strict, { toolName: "write", args, ok: false, error: "EACCES" });
+  const blocked = evaluateToolGate(strict, { toolName: "write", args, destructive: true });
+  assert.equal(blocked.allow, false, "破坏性工具第二次失败即停手");
+  assert.equal(blocked.code, "REPEAT_FAILURE");
+  const lenient = createRunBudget();
+  noteToolResult(lenient, { toolName: "write", args, ok: false, error: "EACCES" });
+  noteToolResult(lenient, { toolName: "write", args, ok: false, error: "EACCES" });
+  assert.equal(evaluateToolGate(lenient, { toolName: "write", args }).allow, true, "普通工具同样状态下仍放行");
+});
+test("不同错误签名不合并计数（网络抖动 vs 参数错误）", () => {
+  const s = createRunBudget();
+  const args = { cmd: "officecli get a.docx" };
+  noteToolResult(s, { toolName: "bash", args, ok: false, error: "ECONNRESET socket hang up" });
+  noteToolResult(s, { toolName: "bash", args, ok: false, error: "invalid argument: --depth" });
+  assert.equal(s.lastCall.failCount, 1, "错误不同应重置为 1，而不是累加到 2");
+  const gate = evaluateToolGate(s, { toolName: "bash", args });
+  assert.equal(gate.allow, true, "两次不同原因不应算作同类连续失败");
+});
+test("read 默认允许轮询 8 次，第 9 次才提醒", () => {
+  const s = createRunBudget();
+  const args = { path: "/x/a.md", version: "v1" };
+  for (let i = 0; i < 8; i += 1) {
+    assert.equal(evaluateToolGate(s, { toolName: "read", args }).allow, true, `第 ${i + 1} 次轮询应允许`);
+    noteToolResult(s, { toolName: "read", args, ok: true });
+  }
+  const blocked = evaluateToolGate(s, { toolName: "read", args });
+  assert.equal(blocked.allow, false, "第 9 次应提醒");
+  assert.equal(blocked.code, "REPEAT_NO_PROGRESS");
+  assert.equal(blocked.level, "soft");
+});
+test("非 read 同参默认阈值 3：第 4 次才提醒", () => {
+  const s = createRunBudget();
+  const args = { path: "/x", content: "same" };
+  for (let i = 0; i < 3; i += 1) {
+    assert.equal(evaluateToolGate(s, { toolName: "write", args }).allow, true, `第 ${i + 1} 次应允许`);
+    noteToolResult(s, { toolName: "write", args, ok: true });
+  }
+  const gate = evaluateToolGate(s, { toolName: "write", args });
+  assert.equal(gate.allow, false);
+  assert.equal(gate.code, "REPEAT_NO_PROGRESS");
 });
 test("非 read 的重复无进展在阈值后拦截", () => {
   const s = createRunBudget({ limits: { repeatLimit: 2 } });
@@ -168,8 +219,10 @@ test("无上限仍保留同一操作连续失败护栏", () => {
   const args = { path: "/x/a.docx", command: "view" };
   noteToolResult(s, { toolName: "bash", args, ok: false, error: "boom" });
   noteToolResult(s, { toolName: "bash", args, ok: false, error: "boom" });
+  assert.equal(evaluateToolGate(s, { toolName: "bash", args }).allow, true, "第二次仍放行（只提醒）");
+  noteToolResult(s, { toolName: "bash", args, ok: false, error: "boom" });
   const gate = evaluateToolGate(s, { toolName: "bash", args });
-  assert.equal(gate.allow, false, "无上限不等于允许死循环");
+  assert.equal(gate.allow, false, "无上限不等于允许死循环（第 3 次停手）");
   assert.equal(gate.code, "REPEAT_FAILURE");
 });
 test("无上限不进入受限收尾", () => {

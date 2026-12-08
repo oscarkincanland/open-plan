@@ -32,47 +32,58 @@ function check(name, fn) {
   }
 }
 
+const app = read("client/src/App.jsx");
+
 console.log("▶ 设置导航");
-check("导航按基础设置 / Agent 能力 / 高级分组", () => {
-  for (const label of ["基础设置", "Agent 能力", "高级"]) {
-    assert.match(panel, new RegExp(`label: "${label}"`), `缺少分组 ${label}`);
+check("全窗口 + 左侧竖向分组导航（2026-11-27 低保真）", () => {
+  assert.match(panel, /settings-window/);
+  assert.match(panel, /SETTINGS_NAV_GROUPS/);
+  assert.match(panel, /settings-titlebar-search/);
+  assert.match(panel, /settings-nav-item/);
+  for (const label of ["通用", "外观与交互", "模型与推理", "对话与权限", "记忆与上下文", "项目与工作区", "归档历史", "网络与搜索", "地图与底图", "Office 与运行环境", "功能开关", "诊断与日志", "关于与更新"]) {
+    assert.match(panel, new RegExp(`label: "${label}"`), `缺少导航页 ${label}`);
   }
+  assert.doesNotMatch(panel, /SETTINGS_TABS/, "不应再使用横向标签数组");
+  assert.doesNotMatch(panel, /className="settings-tabs"/, "不应再渲染横向标签");
 });
-check("模型与网络合并为单页入口", () => {
-  assert.match(panel, /\["providers", "模型", "robot"\]/);
-  assert.match(panel, /\["network", "网络与搜索", "globe"\]/);
-  assert.match(panel, /\["advanced", "重置与诊断", "tool"\]/);
-  assert.doesNotMatch(panel, /"模型套餐"\]/, "套餐不再作为独立 tab");
+check("模型套餐并入模型与推理 master 列表", () => {
+  assert.match(panel, /id: "providers", label: "模型与推理"/);
+  assert.match(page, /visiblePlans/);
+  assert.match(page, /renderNavItem\("plan"/);
+  assert.match(panel, /id === "model" \|\| id === "plans"/);
 });
-check("顶部状态大卡已移除，宪法提示仍在", () => {
-  assert.doesNotMatch(panel, /settings-status-grid/);
-  assert.doesNotMatch(panel, /settings-overview/);
-  assert.match(panel, /settings-constitution-note/);
+check("设置 module 覆盖应用左栏并自带完成按钮", () => {
+  assert.match(app, /module-view settings-module/);
+  assert.match(app, /onClose=\{closeExternalModules\}/);
+  assert.match(panel, /settings-nav-foot/);
+  assert.match(panel, /settings-window-body/);
 });
-check("旧入口 model / plans 映射到模型页", () => {
-  assert.match(panel, /initialSection === "model" \? "providers" : initialSection === "plans" \? "providers" : initialSection/);
-  assert.match(panel, /\["appearance", "model", "plans", "providers"/);
+check("旧入口 model / plans / services 映射到新页", () => {
+  assert.match(panel, /initialSection === "model" \|\| initialSection === "plans"/);
+  assert.match(panel, /initialSection === "services" \? "office" : initialSection/);
 });
 check("设置外壳把模型页作为独立组件装载", () => {
   assert.match(panel, /<模型设置页/);
-  assert.match(panel, /settingsSection === "providers" &&/);
+  assert.doesNotMatch(panel, /view=\{modelView\}/, "旧 view 分支应已移除");
   assert.match(panel, /id="settings-network"/);
 });
 
 console.log("▶ 模型页");
-check("左供应商列表 + 右详情结构", () => {
+check("模型页为左侧 master + 右侧常驻详情", () => {
   assert.match(page, /model-page-body/);
+  assert.match(page, /renderMasterList/);
   assert.match(page, /model-page-nav/);
   assert.match(page, /model-page-detail/);
-  assert.match(page, /model-nav-group/);
-  assert.match(page, /model-detail-card/);
+  assert.match(page, /renderDiagnosticsDetail/);
+  assert.match(page, /Pi 内置供应商库/);
+  assert.match(page, /连接诊断/);
+  assert.doesNotMatch(page, /renderDetailDrawer\(\)/, "不应再调用右侧抽屉");
 });
-check("国内 / 国际 / 自定义分组", () => {
-  assert.match(page, /DOMESTIC_PROVIDER_IDS/);
-  assert.match(page, /INTERNATIONAL_PROVIDER_IDS/);
-  assert.match(page, /renderGroup\("domestic"/);
-  assert.match(page, /renderGroup\("international"/);
-  assert.match(page, /renderGroup\("custom"/);
+check("已接入 / 套餐 / 目录分组数据仍保留", () => {
+  assert.match(page, /visibleConfigs/);
+  assert.match(page, /visiblePlans/);
+  assert.match(page, /unconfiguredProviders/);
+  assert.match(page, /visiblePlans\.map/);
 });
 check("供应商、套餐与 URL 拉取入口", () => {
   for (const token of ["agentProviderImport", "agentProviderDetail", "agentPlanApply", "agentPlanDisconnect", "probeAgentModel", "agentSetDefaultModel", "fetchAgentModels"]) {
@@ -81,7 +92,7 @@ check("供应商、套餐与 URL 拉取入口", () => {
   assert.match(page, /从 URL 拉取/);
   assert.match(page, /url: fetchUrl\.trim\(\)/);
   assert.match(page, /账号登录（订阅制）/);
-  assert.match(page, /测试连接/);
+  assert.match(page, /测试/);
   assert.match(page, /设为默认/);
 });
 check("模型页不写死颜色", () => {
@@ -98,9 +109,10 @@ check("支持显式 url 与多形态响应", () => {
 });
 
 console.log("▶ 样式");
-check("两栏布局与窄屏折叠", () => {
+check("竖向窗口与模型 master-detail 样式", () => {
+  assert.match(css, /\.settings-window \{/);
+  assert.match(css, /\.settings-window-body \{[^}]*grid-template-columns/);
   assert.match(css, /\.settings-nav \{/);
-  assert.match(css, /\.settings-content \{/);
   assert.match(css, /\.model-page-body \{[^}]*grid-template-columns/);
   assert.match(css, /@media \(max-width: 900px\)/);
 });

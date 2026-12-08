@@ -24,6 +24,23 @@ const MAX_LOG_BYTES = 2 * 1024 * 1024;
 const MAX_RESULT_CHARS = 64 * 1024;
 const JOBS_ROOT = path.resolve(process.env.OAW_JOBS_DIR || path.join(process.cwd(), ".oaw", "jobs"));
 
+/**
+ * 工具转后台时写回主输出流的提示文本（2026-11-08 D0-5）。
+ *
+ * SDK 的 BashOperations.exec 约定 `onData: (data: Buffer) => void`；
+ * 旧实现直接传字符串，触发 `The "input" argument must be an instance of
+ * ArrayBuffer or ArrayBufferView`，模型拿不到 jobId 只能重复执行。
+ * 统一由此函数返回 Buffer，避免再次传错类型。
+ */
+export function backgroundNotice(jobId = "") {
+  const id = String(jobId || "").trim();
+  return Buffer.from(
+    `\n[BACKGROUNDED] jobId=${id || "(unknown)"} 命令已转后台执行；`
+    + "需要结果时调用 job_status（用上面的 jobId），或继续不依赖它的步骤。\n",
+    "utf8",
+  );
+}
+
 const jobs = new Map(); // jobId -> job
 
 function jobDir(runId) {
@@ -47,8 +64,7 @@ function persist(job) {
 }
 
 /** 对外的稳定快照（不暴露 controller / promise）。 */
-export function publicJob(job) {
-  if (!job) return null;
+export function publicJob(job) {  if (!job) return null;
   return {
     jobId: job.jobId,
     runId: job.runId,
@@ -229,6 +245,61 @@ export function markInterruptedJobs() {
       }
     }
   } catch {}
+  return count;
+}
+
+/**
+ * 启动恢复的异步版（2026-12-04 启动性能）。
+ *
+ * 与 markInterruptedJobs 语义一致，但读盘/解析改为异步，并每处理 yieldEvery 个
+ * 元数据让出一次事件循环：jobs 目录可积累上千个 JSON，同步扫描会在服务就绪后
+ * 长时间占住主线程，把 /api/status 与首屏静态资源一起拖慢。
+ */
+export async function markInterruptedJobsAsync({ yieldEvery = 50 } = {}) {
+  const fsp = fs.promises;
+  const batch = Math.max(1, Number(yieldEvery) || 50);
+  let count = 0;
+  let seen = 0;
+  let runDirs = [];
+  try {
+    if (!fs.existsSync(JOBS_ROOT)) return 0;
+    runDirs = await fsp.readdir(JOBS_ROOT);
+  } catch {
+    return 0;
+  }
+  const yieldToLoop = () => new Promise((resolve) => setImmediate(resolve));
+  for (const runDir of runDirs) {
+    const dir = path.join(JOBS_ROOT, runDir);
+    let stat;
+    try {
+      stat = await fsp.stat(dir);
+    } catch {
+      continue;
+    }
+    if (!stat.isDirectory()) continue;
+    let files = [];
+    try {
+      files = await fsp.readdir(dir);
+    } catch {
+      continue;
+    }
+    for (const file of files) {
+      if (!file.endsWith(".json")) continue;
+      const full = path.join(dir, file);
+      try {
+        const meta = JSON.parse(await fsp.readFile(full, "utf8"));
+        if (meta.status === "running") {
+          meta.status = "interrupted";
+          meta.endedAt = new Date().toISOString();
+          meta.error = "服务重启，后台任务已中断（不会自动重跑）";
+          await fsp.writeFile(full, JSON.stringify(meta, null, 2), "utf8");
+          count += 1;
+        }
+      } catch {}
+      seen += 1;
+      if (seen % batch === 0) await yieldToLoop();
+    }
+  }
   return count;
 }
 

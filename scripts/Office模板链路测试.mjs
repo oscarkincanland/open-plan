@@ -13,6 +13,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   templateCatalog, matchTemplate, templateForScene, sceneTemplateMap, TEMPLATE_DIR,
+  resolveTemplateTarget, templateTargets,
 } from "../server/office规范/模板匹配.mjs";
 import { parseTemplateStructure, assertCoverage } from "../server/office规范/模板结构.mjs";
 
@@ -75,13 +76,23 @@ test("结构化模板引用优先", () => {
   assert.equal(hit.source, "explicit");
   assert.match(hit.file, /08_/);
 });
+test("工具入参 template：按名称/相对路径解析，未知名称返回 null", () => {
+  // 2026-11-29：editorial_pipeline 新增显式 template，解析口径与 @模板[] 一致。
+  const byFile = resolveTemplateTarget("10_规划研究报告模板.md");
+  assert.equal(byFile?.source, "explicit");
+  assert.match(byFile.relPath, /10_规划研究报告模板\.md$/);
+  const byRel = resolveTemplateTarget("templates/traffic-material/08_汇报材料模板.md");
+  assert.match(byRel?.relPath || "", /08_/);
+  assert.equal(resolveTemplateTarget("不存在的模板.md"), null);
+  assert.ok(templateTargets().length >= 10, "候选清单应可枚举");
+});
 for (const text of ["写个方案", "做个网页", "写个通知", "随便聊聊", "分析一下数据", "翻译这段文字"]) {
   test(`反例不误命中：${text}`, () => assert.equal(matchTemplate({ text }), null));
 }
 
 console.log("\n▶ 结构抽取（8 例）");
 test("工可十章", () => assert.equal(structure.chapters.length, 10));
-test("必备图 11 张", () => assert.equal(structure.figures.length, 11));
+test("必备图 10 张", () => assert.equal(structure.figures.length, 10)); // 04 的 4.1 改为引用 图 1-1，删去重复的 图 4-1
 test("必备表 8 张", () => assert.equal(structure.tables.length, 8));
 test("必备小节 ≥ 30", () => assert.ok(structure.requiredSections.length >= 30));
 test("可选小节 ≥ 3", () => assert.ok(structure.optionalSections.length >= 3));
@@ -96,12 +107,20 @@ test("完整文本覆盖率 100%", () => {
   assert.equal(coverage.ok, true);
   assert.equal(coverage.coverage, 1);
 });
-test("漏一章 → 报错并定位", () => {
+test("漏一章（连同其下小节）→ 报错并定位", () => {
+  // 2026-11-19-001：章标题与必备小节常是同一批内容的两种写法（「第一章 概述」vs「1.1 项目概况」）。
+  // 只删章标题、其下小节仍在时不再报缺（否则真实产物会出现"全写了还报缺章"的假阴性）；
+  // 所以这里的"漏一章"要连同该章下的必备小节一起删。
   const missingChapter = structure.chapters[0];
-  const text = fullText.replace(missingChapter, "");
+  const 章号 = (String(missingChapter).match(/^第([一二三四五六七八九十]+)章/) || [])[1] || "";
+  const 数字 = { 一: "1", 二: "2", 三: "3", 四: "4", 五: "5", 六: "6", 七: "7", 八: "8", 九: "9", 十: "10" }[章号] || "";
+  let text = fullText.split(missingChapter).join("");
+  for (const section of structure.requiredSections) {
+    if (数字 && String(section).startsWith(数字 + ".")) text = text.split(section).join("");
+  }
   const coverage = assertCoverage(structure, text);
   assert.equal(coverage.ok, false);
-  assert.ok(coverage.missing.includes(missingChapter));
+  assert.ok(coverage.missing.includes(missingChapter), "应点名缺失的章");
 });
 test("缺一张必备表 → 报错", () => {
   const table = structure.tables[0];

@@ -82,13 +82,20 @@ test("归一化忽略空白与标点差异", () => {
 console.log("\n▶ 服务端接入点");
 
 const agentSource = fs.readFileSync(path.join(ROOT, "server", "agent.mjs"), "utf8");
+const 执行句柄Source = fs.readFileSync(path.join(ROOT, "server", "执行句柄.mjs"), "utf8");
 test("memory_update 调用前执行准入检查", () => {
   assert.match(agentSource, /evaluateMemoryCandidate\(/);
   assert.match(agentSource, /memory_proposal_rejected/);
+  assert.match(agentSource, /contentHash:/);
+  assert.ok(!/memory_proposal_rejected[\s\S]{0,240}content: String\(params\.content/.test(agentSource), "拒绝事件不得回显原文");
 });
 
-test("manual 策略禁用自动沉淀", () => {
+test("manual 策略同时禁用工具与自动抽取", () => {
   assert.match(agentSource, /memoryPolicy === "manual"/);
+  // 2026-11-23：自动抽取链路（执行句柄）也必须检查 manual + 准入，不能只拦工具入口。
+  assert.match(执行句柄Source, /memoryPolicy === "manual"/);
+  assert.match(执行句柄Source, /evaluateMemoryCandidate\(/);
+  assert.match(执行句柄Source, /memory_extraction_skipped/);
 });
 
 console.log(failed ? "\n记忆准入治理：失败" : "\n记忆准入治理：通过");

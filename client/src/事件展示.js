@@ -8,6 +8,7 @@
  * 约定：新增事件先在 EVENT_UI 登记（未登记的类型按兜底文案渲染），
  * 阶段推进由 phaseForEvent 驱动，ExecutionFlow 按阶段变化插入分组标题。
  */
+import { toolPresentationOf } from "./工具展示.js";
 
 /** 任务阶段：与 运行轨迹.js 的 trace.phase 保持一致 */
 export const PHASE_LABELS = Object.freeze({
@@ -126,8 +127,23 @@ export const EVENT_UI = Object.freeze({
   memory_proposal_rejected: {},
   memory_proposal_merged: {},
   memory_proposal_failed: {},
+  memory_proposal_expired: {},
+  memory_proposals_archived: {},
+  memory_verified: {},
+  memory_revoked: {},
+  memory_layout_migrated: {},
+  user_input_truncated: {},
   memory_written: {},
   memory_file_edited: {},
+  // 记忆召回（回合开始）与自动抽取（Run 成功后异步）——2026-11-20 记忆归位：
+  // 登记展示映射使其能进 C1/C2 时间线行（复用既有行，零新通道）；
+  // 事件事实源仍在服务端注册表（事件注册表.mjs:224-229），此处只补展示层。
+  memory_recall_started: {},
+  memory_recall_selected: {},
+  memory_recall_skipped: {},
+  memory_extraction_started: {},
+  memory_extraction_finished: {},
+  memory_extraction_skipped: {},
   // 收尾
   agent_turn_end: { phase: "done" },
   agent_summary: { phase: "done" },
@@ -267,8 +283,27 @@ export function flowEventLabel(event) {
     case "memory_proposal_rejected": return "记忆建议已拒绝";
     case "memory_proposal_merged": return "记忆建议已合并";
     case "memory_proposal_failed": return "记忆建议处理失败";
+    case "memory_proposal_expired": return "记忆建议已过期（未审核）";
+    case "memory_proposals_archived": return `候选库归档 ${data.count || 0} 条旧终态建议`;
+    case "memory_verified": return "记忆条目已复核";
+    case "memory_revoked": return "记忆条目已撤回";
+    case "memory_layout_migrated": return `记忆布局已迁移${data.migrated != null ? `（${data.migrated} 条）` : ""}`;
+    case "user_input_truncated": return `用户输入过长：尾部约 ${data.droppedBytes || 0} 字节未发送`;
     case "memory_written": return "已写入长期记忆";
     case "memory_file_edited": return "记忆文件已更新";
+    case "memory_recall_started": return "正在召回相关记忆";
+    case "memory_recall_selected": {
+      const items = Array.isArray(data.items) ? data.items : [];
+      if (items.length) {
+        const head = items.slice(0, 3).map((item) => String(item.content || "").slice(0, 24)).filter(Boolean).join("；");
+        return `本轮记忆：${head}${items.length > 3 ? ` 等 ${items.length} 条` : ""}`;
+      }
+      return Array.isArray(data.selected) && data.selected.length ? `已召回 ${data.selected.length} 条相关记忆` : "本轮无匹配记忆";
+    }
+    case "memory_recall_skipped": return "记忆召回已跳过";
+    case "memory_extraction_started": return "正在沉淀本轮记忆";
+    case "memory_extraction_finished": return Array.isArray(data.proposalId) || data.proposalId ? "本轮记忆已沉淀为建议" : "本轮无新记忆";
+    case "memory_extraction_skipped": return data.reason === "error" ? "记忆沉淀失败" : "本轮无需沉淀记忆";
     case "write_rejected": return data.message || "工具操作被拦截";
     case "file_changed": return `文件已更新${data.files?.length ? `（${data.files.length}）` : ""}`;
     case "agent_summary": return "生成任务总结";
@@ -308,11 +343,13 @@ function completionLabelSafe(status) {
 /** 事件 → 语气（error / success / running），用于执行流配色 */
 export function flowEventTone(event) {
   const type = String(event?.type || "");
-  if (["agent_error", "agent_model_fallback_failed", "write_rejected", "officecli_failed", "review_write_blocked", "review_confirmation_rejected", "stream_resync", "runtime_error", "memory_proposal_failed"].includes(type) || event?.data?.isError || (type === "subagent_end" && ["failed", "cancelled"].includes(event?.data?.status)) || (type === "subagent_tool" && event?.data?.isError === true) || (type === "pipeline_stage_finished" && ["failed", "revise"].includes(event?.data?.status)) || (type === "pipeline_finished" && event?.data?.status === "failed")) return "error";
+  if (type === "pipeline_stage_finished" && event?.data?.status === "revise") return "warning";
+  if (["agent_error", "agent_model_fallback_failed", "write_rejected", "officecli_failed", "review_write_blocked", "review_confirmation_rejected", "stream_resync", "runtime_error", "memory_proposal_failed"].includes(type) || event?.data?.isError || (type === "subagent_end" && ["failed", "cancelled"].includes(event?.data?.status)) || (type === "subagent_tool" && event?.data?.isError === true) || (type === "pipeline_stage_finished" && event?.data?.status === "failed") || (type === "pipeline_finished" && event?.data?.status === "failed")) return "error";
   if (type === "artifacts_validated") return event?.data?.status === "failed" ? "error" : "success";
   if (type === "run_finished") return runConclusion(event).tone;
   if (type === "task_completed") return event?.data?.status === "failed" ? "error" : event?.data?.status === "success" ? "success" : "warning";
-  if (["agent_end", "assistant_final", "tool_end", "agent_retry_end", "context_compacted", "review_source_read", "review_source_applied", "review_confirmed", "memory_written", "memory_proposal_approved", "run_recovered"].includes(type)) return "success";
+  if (["agent_end", "assistant_final", "tool_end", "agent_retry_end", "context_compacted", "review_source_read", "review_source_applied", "review_confirmed", "memory_written", "memory_proposal_approved", "memory_verified", "memory_revoked", "memory_layout_migrated", "run_recovered"].includes(type)) return "success";
+  if (["memory_proposal_expired", "memory_proposals_archived", "user_input_truncated"].includes(type)) return "warning";
   return "running";
 }
 
@@ -348,7 +385,7 @@ const TOOL_IDENTITY_RULES = [
   [/^(grep|find|ls|glob)$/i, "search"],
   [/^(kb_search|kb_read|memory_update|skills_search|skills_read|skill_draft)$/i, "book"],
   [/^(read|context_read)$/i, "file"],
-  [/^(map_read|map_datasets|map_edit|map_import|map_analyze|map_template|map_save_analysis|map_clear_analysis|map_layer_info|map_reset|map_project_create)$/i, "map"],
+  [/^(map_read|map_read_state|map_datasets|map_edit|map_import|map_analyze|map_template|map_save_analysis|map_clear_analysis|map_layer_info|map_reset|map_project_create|map_draft_layer|map_fixate_layer|map_export)$/i, "map"],
   [/^(write|edit|review_source_apply)$/i, "edit"],
   [/^officecli$/i, "doc"],
   [/^(bash|terminal|shell)$/i, "terminal"],
@@ -362,11 +399,14 @@ const TOOL_IDENTITY_RULES = [
   [/^(complete_task)$/i, "check"],
 ];
 
-/** 工具名 → { icon, category }；category 仅用于说明与测试，渲染用 icon。 */
+/** 工具名 → { icon, category }；icon 优先取服务端工具元数据的 presentation，
+ *  未下发时回落到本文件的规则表（离线/旧服务端/历史会话）。category 仅用于说明与测试。 */
 export function toolIdentity(name) {
   const value = String(name || "").trim();
   if (!value) return { icon: "tool", category: "generic" };
   if (value === "__thinking__") return { icon: "brain", category: "thinking" };
+  const serverPresentation = toolPresentationOf(value);
+  if (serverPresentation?.icon) return { icon: serverPresentation.icon, category: "server" };
   for (const [pattern, icon] of TOOL_IDENTITY_RULES) {
     if (pattern.test(value)) return { icon, category: icon };
   }

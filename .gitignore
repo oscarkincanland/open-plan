@@ -5,6 +5,8 @@ client/node_modules/
 # 构建产物
 client/dist/
 dist/
+# GuiJu 桌面目录包交付产物（2026-11-22，ADR 0044 P5；win-unpacked 复制件约 1GB 不入库）
+/release/
 
 # 运行日志
 server_out.log
@@ -12,6 +14,12 @@ server_err.log
 *.log
 # 本机环境诊断产物（PATH 备份等），不入库
 运行日志/
+# 服务监督器运行日志（logs-supervisor.out / logs-supervisor.err）
+/logs-supervisor.*
+# 根目录一次性临时文件与截图（2026-11-16 清理）
+/_arc.txt
+/_w2.txt
+/*.jpg
 
 # 工作区文档（用户文件，不入库）；地图数据（maps/）纳入版本控制
 office-workspace/*
@@ -143,3 +151,41 @@ server/models-dev-目录.json
 /规聚项目完整介绍汇报-25页口播稿.docx
 # 运行时状态（程序写入项目根）
 /.file-roots.json
+# 桌面端构建产物（ADR 0024）
+desktop/node_modules/
+desktop/release/
+desktop/release2/
+desktop/dist-app/
+desktop/dist-app2/
+
+# ===== 仓库整理（2026-11-06）：非运行时代码从版本库剔除，本地保留 =====
+# 本地 Agent 技能包（不属于应用运行时；模板库走 templates/）
+/.claude/skills/
+!/.claude/skills/
+/.claude/skills/*
+!/.claude/skills/echarts-canvas-chart/
+# 工作区运行时产物（地图回收站/临时项目/Agent 输出/测试截图）
+/.screenshots/
+/gui-test-screenshots/
+/office-workspace/maps/.trash/
+/office-workspace/maps/*/.trash/
+/office-workspace/maps/123/
+/office-workspace/maps/map-project/
+/office-workspace/maps/*/agent/
+/office-workspace/maps/*/operations.jsonl
+/office-workspace/maps/*/map.baseline.json
+# 当前地图会话生成、但未纳入版本库的演示图层（本地保留）
+/office-workspace/maps/zhejiang-map/layers/traffic_flow_assigned.geojson
+/office-workspace/maps/zhejiang-map/layers/yiwu_heat_demo.geojson
+desktop/.cache-builder/
+desktop/.cache-electron/
+desktop/.nsis-tmp/
+
+# ===== 本地临时目录与一次性抓取产物（2026-11-29）=====
+# .work/：构建/打包/验证的本地工作目录（约数百 MB）
+/.work/
+# ZCode 逆向抓取的临时脚本与文本（根目录，一次性）
+/_zcode_*
+/_asar_read.cjs
+/_t2.cjs
+/_tool.cjs

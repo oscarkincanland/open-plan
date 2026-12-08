@@ -165,7 +165,7 @@ export default function CommandPalette({ open, onClose, onOpenFile, onKb, onTpl,
         title: p.name || p.project,
         subtitle: p.project ? `项目 · ${p.project}` : "",
         icon: ICONS.map,
-        action: () => onMap?.(),
+        action: () => onMap?.(p.project || p.name),
       }));
     if (mapItems.length) out.push({ id: "map", title: "地图", items: mapItems });
 
