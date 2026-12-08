@@ -81,9 +81,10 @@ test("对话区内容列在对话区内居中，并随右侧画布宽度自适�
   assert.doesNotMatch(styles, /\.center-chat-slot \.chat-body > \.msg,[\s\S]{0,220}?margin-left: 0;/, "消息列不应贴左");
   // 2026-11-18：上下留白随 v3 收紧（34/28 → 24/18），断言改守「左右对称 + 用 gutter 令牌」而不是写死数值。
   assert.match(styles, /\.center-chat-slot \.chat-body \{[\s\S]{0,200}?padding: \d+px var\(--chat-gutter\) \d+px;/, "消息区左右内边距对称，居中不受滚动条预留影响");
-  assert.match(styles, /\.center-chat-slot \.chat-compose \{[\s\S]{0,300}?margin: 0 auto 18px;/, "输入区外壳应在对话区内居中");
-  assert.match(styles, /\.center-chat-slot \.chat-input \{[\s\S]{0,220}?margin: 0 auto 18px;/, "输入框应在对话区内居中");
-  assert.match(styles, /width: min\(var\(--msg-content-max\), calc\(100% - var\(--chat-gutter\) \* 2 - var\(--scrollbar-w\)\)\)/, "宽度随对话区可用宽度收缩（右侧画布开/关自适应）");
+  // 2026-12-08：输入区外壳与消息列共用 900px 上限（窄屏 calc(100% - 16px) 兜底），底部 10px；
+  // 旧的 780px/18px 规则保留为兜底，但生效的是 :not(.map-mode) 覆盖。
+  assert.match(styles, /\.center-chat-slot:not\(\.map-mode\) \.chat-compose \{[\s\S]{0,220}?width: min\(var\(--msg-content-max\), calc\(100% - 16px\)\);[\s\S]{0,80}?margin: 0 auto 10px;/, "输入区外壳应使用 900px 上限并收紧底部间距");
+  assert.match(styles, /\.center-chat-slot \.chat-compose \.chat-input \{[^}]*width: 100%;/, "输入框本体占满外壳");
   assert.doesNotMatch(styles, /\.center-chat-slot \.msg > \.avatar/, "消息头像应移除");
   assert.doesNotMatch(chatPanel, /className=\{`avatar /, "消息组件不应再渲染头像容器");
   assert.match(chatPanel, /!hideHeader && !isUser/, "消息头只保留助手侧");

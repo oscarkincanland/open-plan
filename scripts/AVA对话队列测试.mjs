@@ -39,8 +39,12 @@ test("QueueDock 存在 200 字预览上限", () => {
 });
 
 test("QueueDock 默认折叠并提供计数头/展开", () => {
-  assert.match(queueDock, /items\.length > 1\)/);
+  assert.match(queueDock, /useState\(true\)/, "默认应折叠（1 条也不自动展开）");
+  assert.match(queueDock, /const expanded = !collapsed \|\| Boolean\(editingId\)/, "只有手动展开/编辑才展开");
+  assert.doesNotMatch(queueDock, /items\.length <= 1/, "不得再按单条强制展开");
+  assert.match(queueDock, /setCollapsed\(true\)/, "清空后应回到默认折叠");
   assert.match(queueDock, /条排队消息/);
+  assert.match(queueDock, /chat-queue-peek/, "折叠头应带首条预览");
   assert.match(queueDock, /aria-expanded=\{expanded\}/);
 });
 

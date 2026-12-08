@@ -16,6 +16,7 @@ import { teamMetricsSnapshot } from "./团队指标.mjs";
 import { ACTIVE_SESSION_STATUSES, archiveHeaderPatch, shouldIncludeArchived, sortArchivedSessions } from "./会话归档.mjs";
 import { initializeWorkspace } from "./工作区初始化.mjs";
 import { RUNTIME_CONSTITUTION_VERSION } from "./智能体运行宪法.mjs";
+import { voiceRecognitionStatus, transcribeVoice } from "./语音识别.mjs";
 import { runOfficecli, checkOfficecli, peekOfficecliProbe, view, get, set, batch, renderHtml, queryComments, startWatch, stopWatch, stopAllWatches } from "./office.mjs";
 import { officecliRuntime } from "./平台/外部二进制.mjs";
 import { previewCache } from "./预览缓存.mjs";
@@ -430,6 +431,32 @@ app.get("/api/status", (req, res) => {
       sandboxIdentity: IS_SANDBOX_IDENTITY,
     },
   });
+});
+
+// ---------- 本地语音识别（2026-12-08） ----------
+// 仅回环请求可用：不在远程页面上暴露服务器所在机器的麦克风。
+function isLoopbackRequest(req) {
+  const address = String(req.socket?.remoteAddress || "");
+  return address === "127.0.0.1"
+    || address === "::1"
+    || address === "::ffff:127.0.0.1";
+}
+
+app.get("/api/voice/status", async (req, res) => {
+  if (!isLoopbackRequest(req)) return res.status(403).json({ ok: false, error: "loopback-only" });
+  const status = await voiceRecognitionStatus();
+  res.json({ ok: Boolean(status.available), ...status });
+});
+
+app.post("/api/voice/transcribe", async (req, res) => {
+  if (!isLoopbackRequest(req)) return res.status(403).json({ ok: false, error: "loopback-only" });
+  const status = await voiceRecognitionStatus();
+  if (!status.available) {
+    return res.json({ ok: false, error: status.reason || "voice-unavailable", status });
+  }
+  const timeoutSeconds = Number(req.query?.timeoutSeconds) || 8;
+  const result = await transcribeVoice({ timeoutSeconds });
+  res.json(result);
 });
 
 // ---------- 运行开关设置页（2026-11-19-002 阶段2） ----------

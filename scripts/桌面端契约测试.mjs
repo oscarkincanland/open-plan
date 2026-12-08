@@ -55,7 +55,7 @@ await test("桌面服务入口：随机端口 + token + SPA 可访问 + 强制�
 console.log("\n▶ 2. 外壳接线");
 await test("main.cjs：起服务 → 建窗口 → 注入浏览器宿主 → 退出清理", () => {
   const main = read("desktop/src/main.cjs");
-  assert.match(main, /const \{ app, BrowserWindow, shell, dialog, ipcMain \} = require\("electron"\)/, "应使用 CJS 外壳（Electron 33 ESM 主进程不兼容）");
+  assert.match(main, /const \{ app, BrowserWindow, shell, dialog, ipcMain, screen \} = require\("electron"\)/, "应使用 CJS 外壳并引入 screen（Electron 33 ESM 主进程不兼容）");
   assert.match(main, /requestSingleInstanceLock/, "应做单实例锁");
   assert.match(main, /bootService\(\)/, "应在本进程内启动服务");
   assert.match(main, /state\.browserHost = createEmbeddedBrowserHost\(\{ getWindow: \(\) => state\.window \}\)/, "应注入内嵌浏览器宿主");
@@ -72,6 +72,24 @@ await test("安全基线：nodeIntegration=false / contextIsolation=true / 不�
   assert.match(preload, /contextBridge\.exposeInMainWorld\("__OAW_HOST__"/, "应只暴露白名单桥");
   assert.doesNotMatch(preload, /exposeInMainWorld\([^)]*ipcRenderer\b/, "不得把 ipcRenderer 本体暴露给渲染进程");
   assert.match(preload, /browser:\s*\{/, "应暴露内嵌浏览器视图通道");
+});
+
+await test("页面尺寸桥（2026-12-07-008）：独立 windowSize 命名空间 + 主进程持久化", () => {
+  const main = read("desktop/src/main.cjs");
+  const preload = read("desktop/src/preload.cjs");
+  assert.match(preload, /windowSize:\s*\{/, "preload 应暴露独立 windowSize 命名空间");
+  assert.match(preload, /window:getContentSize/, "缺少 window:getContentSize invoke");
+  assert.match(preload, /window:setContentSize/, "缺少 window:setContentSize invoke");
+  assert.doesNotMatch(preload, /window:\s*\{\s*\n\s*async (minimize|toggleMaximize|close)/, "不得给自研壳补 window.minimize/toggleMaximize/close（会触发假标题栏）");
+  assert.match(main, /useContentSize:\s*true/, "BrowserWindow 应使用内容尺寸语义");
+  assert.match(main, /window-state\.json/, "应有 userData/window-state.json");
+  assert.match(main, /readWindowState\(\)/, "启动应读取窗口尺寸");
+  assert.match(main, /writeWindowState\(/, "设置后应持久化窗口尺寸");
+  assert.match(main, /ipcMain\.handle\("window:getContentSize"/, "缺少 getContentSize handler");
+  assert.match(main, /ipcMain\.handle\("window:setContentSize"/, "缺少 setContentSize handler");
+  assert.match(main, /win\.isMaximized\(\)/, "最大化时应分支等待 unmaximize");
+  assert.match(main, /once\("unmaximize"/, "必须先注册 unmaximize 监听");
+  assert.match(main, /getContentBounds\(\)/, "clamp 应按外框与内容区差计算");
 });
 
 await test("壳文件扩展名与模块格式一致：desktop/src 只允许 CJS（v0.13.26 安装即崩回归）", () => {

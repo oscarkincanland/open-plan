@@ -9,6 +9,7 @@ import MemoryTab from "./MemoryTab.jsx";
 import SettingsPanel from "./SettingsPanel.jsx";
 import 跑马灯文本 from "./跑马灯文本.jsx";
 import 提示气泡 from "./提示气泡.jsx";
+import 对话模式切换 from "./对话模式切换.jsx";
 import { notifyError, notifySuccess, askConfirm, askText } from "./Feedback.jsx";
 import { hostBridge } from "../平台/宿主.js";
 
@@ -409,7 +410,7 @@ export function SessionList({ sessions, unreadByThread = {}, onSelect, onDelete,
   );
 }
 
-export default function SessionSidebar({ files, currentName, onOpenFile, onRefreshFiles, onUploaded, projects = [], currentProjectId = "", onProjectChange, onProjectUpdated, models = [], clientId = "", threadId = "", activeModel = "", onModelChange, workspaces = [], currentWorkspace = "", onWorkspaceChange, currentDir = "", onDirChange, onAtMention, sessions = [], unreadByThread = {}, onSelectSession, onRefreshSessions, onDeleteSession, onBatchDeleteSession, onArchiveSession, onBatchArchiveSession, onRestoredSession, onRenameSession, onForkSession, onPinSession, onFreezeSession, onOpenSkills, onOpenAgents, onOpenKnowledgeBase, onOpenTemplates, onOpenMap, onOpenTasks, onOpenMcp, onOpenPiPlugins, onOpenSettings, onOpenArtifacts, onBeforeOpenModal, onOpenCommandPalette, onToggleTheme, onCollapseSidebar, onCreateTask, theme = "dark", loadStatus = {}, changedFiles = NO_CHANGED_FILES }) {
+export default function SessionSidebar({ files, currentName, onOpenFile, onRefreshFiles, onUploaded, projects = [], currentProjectId = "", onProjectChange, onProjectUpdated, models = [], clientId = "", threadId = "", activeModel = "", onModelChange, workspaces = [], currentWorkspace = "", onWorkspaceChange, currentDir = "", onDirChange, onAtMention, sessions = [], unreadByThread = {}, onSelectSession, onRefreshSessions, onDeleteSession, onBatchDeleteSession, onArchiveSession, onBatchArchiveSession, onRestoredSession, onRenameSession, onForkSession, onPinSession, onFreezeSession, onOpenSkills, onOpenAgents, onOpenKnowledgeBase, onOpenTemplates, onOpenMap, onOpenTasks, onOpenMcp, onOpenPiPlugins, onOpenSettings, onOpenArtifacts, onBeforeOpenModal, onOpenCommandPalette, onToggleTheme, onCollapseSidebar, onCreateTask, conversationMode = "chat", onConversationModeChange, theme = "dark", loadStatus = {}, changedFiles = NO_CHANGED_FILES }) {
   const fileRef = useRef(null);
   const [bottomTab, setBottomTab] = useState("artifacts"); // 底部 tab：产物/记忆/设置
   // v0.13.8：项目卡片工作区菜单（创建新任务 / 在资源管理器打开 / 归档）
@@ -885,6 +886,14 @@ export default function SessionSidebar({ files, currentName, onOpenFile, onRefre
             </提示气泡>
           )}
         </div>
+      </div>
+      {/* 2026-12-08：对话模式（Chat / Work / Review）放在品牌行下方整行，保留完整文字。 */}
+      <div className="sidebar-mode-row">
+        <对话模式切换
+          mode={conversationMode}
+          onChange={onConversationModeChange}
+          className="sidebar-mode-switch"
+        />
       </div>
       {/* 侧栏顶部整行「新建任务」（方案 2026-12-04-001 §1.1）：
           与项目卡「+」同一动作 onCreateTask，不新增第二套新建入口；

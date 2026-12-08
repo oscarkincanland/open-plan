@@ -15,7 +15,7 @@
  * 业务代码一律不在本目录：client/ 与 server/ 是唯一事实源（平台边界检查守护）。
  */
 
-const { app, BrowserWindow, shell, dialog, ipcMain } = require("electron");
+const { app, BrowserWindow, shell, dialog, ipcMain, screen } = require("electron");
 const path = require("node:path");
 const fs = require("node:fs");
 const { pathToFileURL } = require("node:url");
@@ -37,6 +37,112 @@ function resolveUserDataDir() {
 function resolveClientDist() {
   if (isPackaged) return path.join(PROJECT_DIR, "client", "dist");
   return path.join(DEV_PROJECT_DIR, "client", "dist");
+}
+
+/**
+ * 窗口内容尺寸持久化（2026-12-07-008）。
+ * 不写渲染进程 localStorage：桌面服务每次启动用随机端口，localStorage 按 origin 隔离。
+ * 文件只存两个正整数；非法/损坏内容直接忽略，回落到默认 1440×920。
+ */
+function windowStatePath() {
+  return path.join(resolveUserDataDir(), "window-state.json");
+}
+
+function readWindowState() {
+  try {
+    const raw = JSON.parse(fs.readFileSync(windowStatePath(), "utf8"));
+    const width = Number(raw?.width);
+    const height = Number(raw?.height);
+    if (!Number.isInteger(width) || !Number.isInteger(height)) return null;
+    if (width < 1024 || width > 3840 || height < 640 || height > 2160) return null;
+    return { width, height };
+  } catch {
+    return null;
+  }
+}
+
+function writeWindowState(width, height) {
+  const payload = JSON.stringify({ width, height, updatedAt: new Date().toISOString() });
+  const target = windowStatePath();
+  const tmp = `${target}.tmp-${process.pid}`;
+  try {
+    fs.writeFileSync(tmp, payload, "utf8");
+    fs.renameSync(tmp, target);
+  } catch {
+    try { fs.unlinkSync(tmp); } catch {}
+    try { fs.writeFileSync(target, payload, "utf8"); } catch {}
+  }
+}
+
+/** 边框差：BrowserWindow 构造/尺寸参数与内容区之间的外框开销。 */
+function windowFrameSize(win) {
+  try {
+    const bounds = win.getBounds();
+    const content = win.getContentBounds();
+    return {
+      width: Math.max(0, bounds.width - content.width),
+      height: Math.max(0, bounds.height - content.height),
+    };
+  } catch {
+    return { width: 16, height: 39 };
+  }
+}
+
+/** 把内容尺寸夹到当前显示器工作区（减去外框），保证外窗不越屏。 */
+function clampContentSize(win, width, height) {
+  const frame = windowFrameSize(win);
+  let display = screen.getPrimaryDisplay();
+  try {
+    const bounds = win.getBounds();
+    if (bounds && Number.isFinite(bounds.x) && Number.isFinite(bounds.y)) {
+      display = screen.getDisplayMatching(bounds);
+    }
+  } catch {}
+  const workArea = display?.workAreaSize || display?.workArea || { width: 1920, height: 1080 };
+  const maxWidth = Math.max(1024, Number(workArea.width) - frame.width - 8);
+  const maxHeight = Math.max(640, Number(workArea.height) - frame.height - 8);
+  return {
+    width: Math.min(width, maxWidth),
+    height: Math.min(height, maxHeight),
+    display,
+  };
+}
+
+/** 在当前显示器 workArea 内居中（不调用可能跳回主屏的 win.center()）。 */
+function centerInDisplay(win, display) {
+  try {
+    if (!display?.workArea) return;
+    const bounds = win.getBounds();
+    const x = Math.round(display.workArea.x + (display.workArea.width - bounds.width) / 2);
+    const y = Math.round(display.workArea.y + (display.workArea.height - bounds.height) / 2);
+    win.setPosition(x, y);
+  } catch {}
+}
+
+/** 窗口从最小化/全屏/最大化回到可设置尺寸的状态；只在需要时等待事件。 */
+async function restoreForResize(win) {
+  if (win.isFullScreen()) {
+    await new Promise((resolve) => {
+      let done = false;
+      const finish = () => { if (done) return; done = true; resolve(); };
+      win.once("leave-full-screen", finish);
+      win.setFullScreen(false);
+      setTimeout(finish, 500);
+    });
+  }
+  if (win.isMinimized()) {
+    win.restore();
+    await new Promise((resolve) => setTimeout(resolve, 80));
+  }
+  if (win.isMaximized()) {
+    await new Promise((resolve) => {
+      let done = false;
+      const finish = () => { if (done) return; done = true; resolve(); };
+      win.once("unmaximize", finish);
+      win.unmaximize();
+      setTimeout(finish, 500);
+    });
+  }
 }
 
 /**
@@ -89,9 +195,14 @@ function closeSplash() {
 }
 
 function createWindow(service) {
+  const saved = readWindowState();
+  const initialWidth = saved?.width || 1440;
+  const initialHeight = saved?.height || 920;
   const win = new BrowserWindow({
-    width: 1440,
-    height: 920,
+    width: initialWidth,
+    height: initialHeight,
+    // 构造参数与设置预设都表示内容尺寸（否则首启实际约 1424×881，设置页显示“自定义”）。
+    useContentSize: true,
     minWidth: 1080,
     minHeight: 720,
     show: false,
@@ -107,6 +218,15 @@ function createWindow(service) {
       spellcheck: false,
     },
   });
+
+  // 启动尺寸夹取：窗口尚隐藏，先按当前屏幕工作区收紧，避免首帧超出屏幕。
+  try {
+    const clamped = clampContentSize(win, initialWidth, initialHeight);
+    if (clamped.width !== initialWidth || clamped.height !== initialHeight) {
+      win.setContentSize(clamped.width, clamped.height);
+    }
+    centerInDisplay(win, clamped.display);
+  } catch {}
 
   win.once("ready-to-show", () => {
     closeSplash();
@@ -195,6 +315,36 @@ function registerNativeBridges() {
     if (!state.browserHost) return { ok: false };
     try {
       return { ok: await state.browserHost.setVisible(payload.key || "", payload.visible !== false) };
+    } catch (error) {
+      return { ok: false, error: String((error && error.message) || error) };
+    }
+  });
+  // 窗口内容尺寸（2026-12-07-008）：与既有 window:* 标题栏通道分开，避免自研壳被误判为可自绘标题栏。
+  ipcMain.handle("window:getContentSize", async () => {
+    const win = state.window;
+    if (!win || win.isDestroyed()) return { ok: false, error: "window not ready" };
+    try {
+      const [width, height] = win.getContentSize();
+      return { ok: true, width, height };
+    } catch (error) {
+      return { ok: false, error: String((error && error.message) || error) };
+    }
+  });
+  ipcMain.handle("window:setContentSize", async (_event, payload = {}) => {
+    const win = state.window;
+    if (!win || win.isDestroyed()) return { ok: false, error: "window not ready" };
+    const width = Number(payload?.width);
+    const height = Number(payload?.height);
+    if (!Number.isInteger(width) || !Number.isInteger(height)) return { ok: false, error: "invalid-size" };
+    if (width < 1024 || width > 3840 || height < 640 || height > 2160) return { ok: false, error: "out-of-range" };
+    try {
+      await restoreForResize(win);
+      const clamped = clampContentSize(win, width, height);
+      win.setContentSize(clamped.width, clamped.height);
+      centerInDisplay(win, clamped.display);
+      const [actualWidth, actualHeight] = win.getContentSize();
+      writeWindowState(actualWidth, actualHeight);
+      return { ok: true, width: actualWidth, height: actualHeight };
     } catch (error) {
       return { ok: false, error: String((error && error.message) || error) };
     }

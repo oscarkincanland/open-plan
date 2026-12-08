@@ -9,7 +9,8 @@ import { detectMentionTrigger, filterAgentsForMention, buildMentionPrefix } from
 // 关闭时以下模块不参与任何渲染/请求，旧四触发器路径与基线完全一致。
 import { lintReferenceMarkers, parseAgentMentions, parseReferenceMarkers as parseUnifiedReferenceMarkers, REFERENCE_KIND_META, referenceChipLabel, referenceStatusTone, removeReferenceMarker, stripReferenceMarkers } from "../引用标记.js";
 import Composer from "./输入区/Composer.jsx";
-import ComposerTokenBar from "./输入区/ComposerTokenBar.jsx";
+import ComposerTokenBar, { BusyDeliveryControl, busyDeliveryMeta } from "./输入区/ComposerTokenBar.jsx";
+import 语音输入按钮 from "./输入区/语音输入按钮.jsx";
 import ComposerStatusBar from "./输入区/ComposerStatusBar.jsx";
 import { applyComposerPick, removeComposerTrigger, resolveComposerKey, useComposerState } from "./输入区/useComposerState.js";
 import 欢迎卡片 from "./欢迎卡片.jsx";
@@ -29,6 +30,7 @@ import { FLOW_EVENT_TYPES, toolIdentity } from "../事件展示.js";
 import { buildArtifactIndex } from "../产物类型.js";
 import { SessionList } from "./SessionSidebar.jsx";
 import { loadSettings } from "./SettingsPanel.jsx";
+import { MODE_META } from "../对话模式.js";
 import { isStaleChunkError, recoverFromStaleChunk } from "../分包恢复.js";
 import { isMotionReduced, motionScrollBehavior, useAppearance, useAppearanceSetter } from "../界面外观.js";
 import { startLatencyProbe, markLatency, patchLatencyMeta, markFirstDomText, finalizeLatencyProbe, getActiveProbe } from "../首字延迟埋点.js";
@@ -307,33 +309,6 @@ function ModelOptionRow({ model, current, favorite, onPick, onToggleFavorite }) 
     </div>
   );
 }
-
-const MODE_META = {
-  chat: {
-    label: "Chat",
-    shortLabel: "Chat",
-    icon: "search",
-    title: "Chat：只读检索知识库、Skills 和工作区资料，不修改文件",
-    hint: "只读检索",
-    prefix: "[模式: Chat] 只进行知识库、Skills 和工作区资料检索；不要修改文件、执行脚本或生成产物。若用户要求修改，请转为 Agent 任务。\n",
-  },
-  agent: {
-    label: "Work",
-    shortLabel: "Work",
-    icon: "tool",
-    title: "Work：调用工具执行分析、编辑并生成工作产物，实际权限由运行环境决定",
-    hint: "执行与产出",
-    prefix: "[模式: Work] 可以调用完整 skills 和工具执行分析、修改并生成新文件（文档/HTML/PPT 等），Office CLI 会按任务需要自动选择；实际写入和联网能力以运行环境预检结果为准。\n",
-  },
-  review: {
-    label: "Review",
-    shortLabel: "Review",
-    icon: "shield",
-    title: "Review：依据实际读取的规范生成审查报告与批注副本，确认后才写回原文",
-    hint: "审查与副本",
-    prefix: "[模式: Review] 先识别材料并读取规范库中的实际依据，生成审查报告和批注副本；用户明确确认前不得修改原文件。\n",
-  },
-};
 
 // 空白态按模式给可执行示例：Chat 是只读检索，不能把"改文件"当默认引导，
 // 否则用户会在只读模式下发一条注定要转 Agent 的指令。Work/Review 才给出
@@ -5876,7 +5851,7 @@ case "runtime_connecting":
     if (!textarea) return;
     const maxHeight = 190;
     textarea.style.height = "0px";
-    const nextHeight = Math.min(maxHeight, Math.max(70, textarea.scrollHeight));
+    const nextHeight = Math.min(maxHeight, Math.max(54, textarea.scrollHeight));
     textarea.style.height = `${nextHeight}px`;
     textarea.style.overflowY = textarea.scrollHeight > maxHeight ? "auto" : "hidden";
   }, [input]);
@@ -5885,6 +5860,8 @@ case "runtime_connecting":
   const emptyExample = EMPTY_EXAMPLES[normalizeUiMode(editMode)] || EMPTY_EXAMPLES.chat;
   // 目标上下文标签：只显示会随本轮发送的范围信息，且明确“引用≠授权写入”。
   const targetContextFile = contextFileDismissed ? "" : (currentDoc || "");
+  // 2026-12-08：当前预览从独立一行并入目标 meta 行，没有内容时整行不渲染。
+  const showPreviewChip = Boolean(focusedPreview && !previewChipHidden && (focusedPreview.path || focusedPreview.title));
   // 2026-11-11-005：图片 / 附件 / 引用统一为卡内只读 token（图标 + 短名 + ×，完整信息走 title）。
   // 引用不再在界面上展示完整路径；路径交给 title 与发送时的结构化 references。
   const composerTokens = useMemo(() => {
@@ -6067,6 +6044,8 @@ case "runtime_connecting":
     return label ? `下一步：${label}` : "";
   }, [pendingApproval, runState.status, taskOrbItems]);
   const hasDraft = Boolean(input.trim() || images.length || attachments.length || references.length);
+  // 2026-12-07-008：投递方式文案与图标统一从 BUSY_DELIVERY_MODES 取，工具条控件与发送按钮不再各写一份。
+  const busyMeta = busyDeliveryMeta(busyInputMode);
   const planExecuteBlocked = busy || Boolean(forcedMode && normalizeUiMode(forcedMode) !== "agent");
   const visibleStart = Math.max(0, messages.length - messageWindowSize);
   const visibleMessages = useMemo(
@@ -6510,36 +6489,40 @@ case "runtime_connecting":
           )}
           {taskOrbItems.length > 0 && <TaskProgressCard tasks={taskOrbItems} running={busy} />}
           <div className="chat-input">
-          {/* 本轮随输入发送的材料：图片 / 附件 / 引用统一为卡内只读 token（在输入卡边界内）；
-              忙碌时同一行右侧是「新输入投递方式」控件（原「当前任务中新输入」三按钮条已合并进来）。 */}
-          <ComposerTokenBar
-            tokens={composerTokens}
-            busy={busy}
-            busyMode={busyInputMode}
-            onBusyModeChange={setBusyInputMode}
-          />
-          {/* 目标范围：发送前可检查这轮用哪个工作区、带上哪个文件、会不会写盘 */}
-          <div className="chat-target-bar" aria-label="本轮目标范围">
-            <span className="chat-target-label">本轮目标</span>
-            {workspace ? (
-              <span className="chat-target-chip scope" title={`会话工作区（跨轮生效，在左侧会话栏切换）：${workspace}`}>
-                <Icon name="folder" size={12} /> 工作区 {pathBaseName(workspace)}
-              </span>
-            ) : (
-              <span className="chat-target-chip muted" title="尚未选择工作区，Agent 只能处理引用/上传的材料">未选择工作区</span>
-            )}
-            {targetContextFile && (
-              <span className="chat-target-chip file" title={`本轮会带上当前打开文件：${targetContextFile}`}>
-                <Icon name="file" size={12} /> {pathBaseName(targetContextFile)}
-                <button
-                  type="button"
-                  onClick={() => setContextFileDismissed(true)}
-                  aria-label={`本轮不再带上当前文件 ${pathBaseName(targetContextFile)}`}
-                  title="本轮不带当前文件（不改变已打开的文件）"
-                >×</button>
-              </span>
-            )}
-          </div>
+          {/* 本轮随输入发送的材料：图片 / 附件 / 引用统一为卡内只读 token。
+              忙碌态投递方式已移到工具条，无 token 时不再占一整行。 */}
+          <ComposerTokenBar tokens={composerTokens} />
+          {/* 目标范围：发送前可检查这轮用哪个工作区、带上哪个文件、会不会写盘。
+              2026-12-07-008：与“当前预览”合并为一行紧凑 meta；保留 chat-target-bar 锚点。 */}
+          {(workspace || targetContextFile || showPreviewChip) && (
+            <div className="chat-target-bar" data-composer-meta="true" aria-label="本轮目标范围">
+              {workspace ? (
+                <span className="chat-target-chip scope" title={`会话工作区（跨轮生效，在左侧会话栏切换）：${workspace}`}>
+                  <Icon name="folder" size={12} /> 工作区 {pathBaseName(workspace)}
+                </span>
+              ) : null}
+              {targetContextFile && (
+                <span className="chat-target-chip file" title={`本轮会带上当前打开文件：${targetContextFile}`}>
+                  <Icon name="file" size={12} /> {pathBaseName(targetContextFile)}
+                  <button
+                    type="button"
+                    onClick={() => setContextFileDismissed(true)}
+                    aria-label={`本轮不再带上当前文件 ${pathBaseName(targetContextFile)}`}
+                    title="本轮不带当前文件（不改变已打开的文件）"
+                  >×</button>
+                </span>
+              )}
+              {showPreviewChip && (
+                <span className="composer-preview-chip" role="status" title="Agent 已知你当前查看的预览；需要正文时会用 preview_read 只读读取">
+                  <Icon name="file" size={12} />
+                  <span>当前预览：</span>
+                  <strong>{focusedPreview.title || focusedPreview.path}</strong>
+                  {focusedPreview.selection?.text ? <span>· 已选 {focusedPreview.selection.text.length} 字</span> : null}
+                  <button type="button" onClick={() => setPreviewChipHidden(true)} aria-label="关闭当前预览提示">×</button>
+                </span>
+              )}
+            </div>
+          )}
           {connectionNotice && (
             <div className={`conn-status ${connectionNotice.state}`} role="status" aria-live="polite">
               <i /> {connectionNotice.message || (connectionNotice.state === "retrying" ? "模型正在重试…" : "连接已恢复")}
@@ -6648,15 +6631,6 @@ case "runtime_connecting":
               <span className="pending-action-buttons">
                 <button type="button" className="btn-xs" onClick={() => setEditMode("agent")}>切到 Work</button>
               </span>
-            </div>
-          )}
-          {focusedPreview && !previewChipHidden && (focusedPreview.path || focusedPreview.title) && (
-            <div className="composer-preview-chip" role="status" title="Agent 已知你当前查看的预览；需要正文时会用 preview_read 只读读取">
-              <Icon name="file" size={12} />
-              <span>当前预览：</span>
-              <strong>{focusedPreview.title || focusedPreview.path}</strong>
-              {focusedPreview.selection?.text ? <span>· 已选 {focusedPreview.selection.text.length} 字</span> : null}
-              <button type="button" onClick={() => setPreviewChipHidden(true)} aria-label="关闭当前预览提示">×</button>
             </div>
           )}
           {/* 统一输入区（D3，flag 开）：未识别标记提示 + 引用 chip 条 + 唯一候选面板。
@@ -6847,32 +6821,20 @@ case "runtime_connecting":
             </div>
             {/* 左：工具审批模式（每次询问 / 自动批准） */}
             <ApprovalModeControl mode={approvalMode} saving={approvalModeSaving} onChange={changeApprovalMode} />
-            {/* 对话工作模式：从顶栏搬进输入栏，和审批、模型放在同一视线高度。
-                嵌入面板与地图紧凑模式已有各自的模式入口，这里不重复渲染。 */}
-            {!forcedMode && !embedded && !compact && (
-              <div className="conversation-mode-switch composer-mode-switch" role="group" aria-label="对话工作模式">
-                {["chat", "agent", "review"].map((mode) => {
-                  const meta = MODE_META[mode];
-                  const active = normalizeUiMode(editMode) === mode;
-                  return (
-                    <button
-                      key={mode}
-                      type="button"
-                      className={`conversation-mode-option ${mode === "agent" ? "work" : mode === "review" ? "review" : ""} ${active ? "active" : ""}`}
-                      aria-pressed={active}
-                      title={meta.title}
-                      onClick={() => {
-                        setEditMode(mode);
-                        setRunState((state) => ({ ...state, mode }));
-                      }}
-                    >
-                      <Icon name={meta.icon} size={12} />
-                      <span>{meta.label}</span>
-                    </button>
-                  );
-                })}
-              </div>
-            )}
+            {/* 2026-12-08：语音输入（本机 System.Speech 优先，Web Speech 兜底）；结果追加到草稿。 */}
+            <语音输入按钮
+              disabled={frozen || !agentReady}
+              onTranscript={(text) => {
+                updateInput((previous) => {
+                  const base = String(previous || "");
+                  const separator = base && !/\s$/.test(base) ? " " : "";
+                  return `${base}${separator}${text}`;
+                });
+                requestAnimationFrame(() => textareaRef.current?.focus());
+              }}
+              onError={(message) => notifyError(message)}
+            />
+            {/* 2026-12-08：对话工作模式已上移到侧栏品牌行（侧栏收起时顶栏兜底），工具条不再重复渲染。 */}
             <span className="chat-toolbar-spacer" />
             {/* 右：上下文用量（含压缩入口）、模型与思考程度。
                 2026-12-04 用户反馈：上下文必须保留原来的圆环入口，不能只留状态栏文字。 */}
@@ -7055,15 +7017,23 @@ case "runtime_connecting":
                 )}
               </div>
             </div>
+            {/* 2026-12-07-008：忙碌态投递方式从 token 行移到工具条，紧邻发送/停止，空闲不占位。 */}
+            {busy && (
+              <BusyDeliveryControl
+                mode={busyInputMode}
+                onChange={setBusyInputMode}
+                disabled={compacting || frozen || !agentReady}
+              />
+            )}
             {/* 发送/停止三态：2026-12-04-001 起从文本框右侧移到工具条最右，
                 与模式切换、模型同一行；窄宽度靠容器查询把手写按钮收成图标，
                 避免被 .chat-toolbar 的 overflow-x: clip 裁掉。 */}
             <div className="input-send">
               {busy ? (
                 <>
-                  {hasDraft && <button className="btn primary pending-send-btn" onClick={() => send()} disabled={compacting || !agentReady} title={!agentReady ? "正在恢复会话" : compacting ? "正在压缩上下文，请稍候" : busyInputMode === "steer" ? "打断当前回合立即执行（Enter）" : busyInputMode === "queue" ? "排队执行（Enter）" : "注入上下文（Enter）"}>
-                    <Icon name={busyInputMode === "steer" ? "send" : busyInputMode === "queue" ? "list" : "layers"} size={14} />
-                    <span>{busyInputMode === "steer" ? "立即" : busyInputMode === "queue" ? "排队" : "注入"}</span>
+                  {hasDraft && <button className="btn primary pending-send-btn" onClick={() => send()} disabled={compacting || !agentReady} title={!agentReady ? "正在恢复会话" : compacting ? "正在压缩上下文，请稍候" : `${busyMeta.hint}（Enter）`}>
+                    <Icon name={busyMeta.icon} size={14} />
+                    <span>{busyMeta.short}</span>
                   </button>}
                   <提示气泡 label={stopping ? "正在终止当前回复" : "终止当前回复"}>
                     <button className="btn danger stop-btn" onClick={stop} disabled={stopping} title={stopping ? "正在终止当前回复" : "终止当前回复"} aria-label={stopping ? "正在终止当前回复" : "终止当前回复"}>

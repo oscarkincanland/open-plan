@@ -9,6 +9,8 @@ import { agentDiagnostics, agentNetworkSettings, agentNetworkSettingsSave, agent
 import { useRuntimeFlagsVersion } from "../运行开关.js";
 import { notifyError, askConfirm } from "./Feedback.jsx";
 import { providerIdentity } from "../供应商标识.js";
+import { 平台能力 } from "../平台/宿主.js";
+import { WINDOW_SIZE_PRESETS, applyWindowSizePreset, matchWindowSizePreset, readWindowSize } from "../平台/窗口尺寸.js";
 
 /**
  * 设置面板（左侧栏底部 tab）
@@ -686,6 +688,27 @@ export default function SettingsPanel({ onReset, onClose, project = null, projec
 
   const appearance = useAppearance();
   const setAppearance = useAppearanceSetter();
+  // 页面尺寸（2026-12-07-008）：仅自研桌面壳可读写；浏览器/Proma 显示禁用。
+  const windowSizeAvailable = 平台能力.窗口尺寸;
+  const [windowSize, setWindowSize] = useState(null);
+  const [windowSizeSaving, setWindowSizeSaving] = useState(false);
+  useEffect(() => {
+    if (settingsSection !== "appearance" || !windowSizeAvailable) return undefined;
+    let alive = true;
+    readWindowSize().then((size) => { if (alive) setWindowSize(size); });
+    return () => { alive = false; };
+  }, [settingsSection, windowSizeAvailable]);
+  const chooseWindowSize = async (id) => {
+    if (!windowSizeAvailable || windowSizeSaving) return;
+    setWindowSizeSaving(true);
+    const result = await applyWindowSizePreset(id);
+    setWindowSizeSaving(false);
+    if (!result.ok) {
+      notifyError(`页面尺寸设置失败：${result.error || "未知错误"}`);
+      return;
+    }
+    setWindowSize({ width: result.width, height: result.height });
+  };
   const [msgFontSize, setMsgFontSize] = useSetting("msgFontSize");
   const [commentHighlightMs, setCommentHighlightMs] = useSetting("commentHighlightMs");
   const [thinkingDefaultOpen, setThinkingDefaultOpen] = useSetting("thinkingDefaultOpen");
@@ -1219,6 +1242,33 @@ export default function SettingsPanel({ onReset, onClose, project = null, projec
             className="sp-range"
           />
           <span className="sp-val">{Math.round(commentHighlightMs / 1000)}s</span>
+        </div>
+        <div className="sp-row">
+          <span className="sp-label">页面尺寸</span>
+          <div className="sp-options">
+            {WINDOW_SIZE_PRESETS.map((preset) => {
+              const active = windowSize ? matchWindowSizePreset(windowSize.width, windowSize.height) === preset.id : false;
+              return (
+                <button
+                  key={preset.id}
+                  className={`sp-opt ${active ? "active" : ""}`}
+                  disabled={!windowSizeAvailable || windowSizeSaving}
+                  title={windowSizeAvailable ? `${preset.width}×${preset.height}` : "仅桌面端生效"}
+                  onClick={() => void chooseWindowSize(preset.id)}
+                >
+                  {preset.label}
+                </button>
+              );
+            })}
+          </div>
+          <span className="sp-val sp-val-wide">
+            {windowSize ? `${windowSize.width}×${windowSize.height}` : (windowSizeAvailable ? "读取中…" : "仅桌面端")}
+          </span>
+        </div>
+        <div className="sp-hint">
+          {windowSizeAvailable
+            ? "调整桌面窗口的内容区尺寸（类似网页分辨率）；当前屏幕放不下时会自动夹取并显示实际值。"
+            : "页面尺寸只调整桌面端窗口内容区；浏览器形态不支持。"}
         </div>
       </div>
 

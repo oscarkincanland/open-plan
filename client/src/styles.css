@@ -53,8 +53,8 @@
      消息区实测 991px，与 460 无关）。 */
   --chat-w: 460px;
   /* 消息内容列统一宽度（精修 F8）：用户气泡与助手时间流/总结/产物卡共用。
-     2026-11-25：720→780，配合输入卡加宽（用户要求输入框更舒展）。 */
-  --msg-content-max: min(100%, 780px);
+     2026-11-25：720→780；2026-12-08：780→900（用户要求输入卡设上限并与上方内容对齐）。 */
+  --msg-content-max: min(100%, 900px);
   /* 会话列左右留白：消息区与输入框共用，保证两者左右边缘对齐 */
   --chat-gutter: clamp(20px, 5vw, 72px);
   /* 时间流竖线缩进（唯一来源）：时间流条目、已决 ask 事件行共用。
@@ -6078,6 +6078,12 @@ button.msg-reference-chip:hover { background: color-mix(in srgb, var(--accent) 1
 .sidebar-brand .icon-logo { flex: 0 0 auto; }
 /* 去文字后不能再依赖 .sidebar-brand-copy 的 flex:1 占位，动作按钮组自己靠右。 */
 .sidebar-brand-actions { display: inline-flex; align-items: center; gap: 4px; margin-left: auto; }
+/* 2026-12-08：模式切换放在品牌行下方整行，保留 Chat / Work / Review 完整文字。 */
+.sidebar-mode-row { flex: 0 0 auto; padding: 6px 10px 0; }
+.sidebar-mode-row .sidebar-mode-switch { width: 100%; padding: 2px; gap: 0; }
+.sidebar-mode-row .conversation-mode-option { flex: 1 1 0; min-width: 0; height: 28px; padding: 0 6px; gap: 4px; font-size: 11px; }
+.topbar .topbar-mode-switch { flex: 0 0 auto; padding: 2px; gap: 0; margin-left: 2px; }
+.topbar .topbar-mode-switch .conversation-mode-option { min-width: 0; height: 26px; padding: 0 8px; gap: 4px; font-size: 11px; }
 /* 侧栏顶部整行「新建任务」（2026-12-04-001）：与项目卡「+」同一动作，占满侧栏宽度。 */
 .sidebar-new-task-wrap { padding: 8px 10px 2px; flex: 0 0 auto; }
 .sidebar-new-task {
@@ -6791,8 +6797,11 @@ button.msg-reference-chip:hover { background: color-mix(in srgb, var(--accent) 1
   cursor: pointer;
 }
 .sp-opt.active { border-color: var(--accent); color: var(--accent); background: var(--selected); }
+.sp-opt:disabled { opacity: .45; cursor: not-allowed; }
+.sp-opt:disabled:hover { background: var(--panel-bg); color: var(--muted); }
 .sp-range { flex: 1; accent-color: var(--accent); }
 .sp-val { font-size: 11px; color: var(--dim); width: 30px; text-align: right; font-variant-numeric: tabular-nums; }
+.sp-val-wide { width: auto; min-width: 64px; white-space: nowrap; }
 .sp-badge {
   padding: 1px 8px;
   border-radius: 8px;
@@ -7036,11 +7045,22 @@ button.msg-reference-chip:hover { background: color-mix(in srgb, var(--accent) 1
   .composer-status-bar .csb-ttft { display: none; }
   .chat-toolbar .pending-send-btn span { display: none; }
   .chat-toolbar .pending-send-btn { min-width: 28px; padding: 0 6px; }
+  .chat-toolbar .busy-delivery-trigger span { display: none; }
   .model-control-current strong { max-width: 88px; }
+}
+@container (max-width: 360px) {
+  /* 2026-12-07-008：工具条里的投递菜单再缩窄，避免横向裁切。 */
+  .busy-delivery-menu { width: 180px; }
 }
 /* 发送/停止三态在工具条最右（2026-12-04-001）：36px 圆形主操作不缩小，行高随之为 36px。 */
 .chat-toolbar .input-send { flex: 0 0 auto; }
 .chat-toolbar .send-btn { margin-left: 0; }
+/* 2026-12-08：语音输入按钮；正在听时用危险色提示，避免与普通工具按钮混淆。 */
+.voice-input-btn.listening {
+  color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 12%, transparent);
+}
+.voice-input-btn:disabled { opacity: .4; cursor: not-allowed; }
 .ct-btn {
   display: inline-flex;
   align-items: center;
@@ -9812,6 +9832,52 @@ button.msg-reference-chip:hover { background: color-mix(in srgb, var(--accent) 1
   max-width: 38px;
   margin: 0;
 }
+/* 2026-12-07-008：输入区上限（输入卡与消息列共用 900px）与卡内行距收敛。
+   宽度/外边距只改外壳 compose；.chat-compose .chat-input 既有 width:100%;margin:0 保持不变，
+   避免用低特异性规则去覆盖它（会静默不生效）。 */
+.center-chat-slot:not(.map-mode) .chat-compose {
+  width: min(var(--msg-content-max), calc(100% - 16px));
+  margin: 0 auto 10px;
+  transform: none;
+}
+.center-chat-slot:not(.map-mode) .chat-input {
+  padding: 8px 10px 6px;
+  box-shadow: none;
+}
+.center-chat-slot:not(.map-mode) .chat-input textarea {
+  min-height: 54px;
+  height: 54px;
+}
+/* QueueDock / GoalBar 与输入卡同一条 8px 内缩，避免“它们贴边、输入卡缩进”。 */
+.center-chat-slot:not(.map-mode) .chat-goal-bar,
+.center-chat-slot:not(.map-mode) .chat-queue-dock {
+  width: min(var(--msg-content-max), calc(100% - 16px));
+  margin-left: auto;
+  margin-right: auto;
+}
+/* 去掉 compose 的 translateX(-4px) 后，任务圆环单独补偿 scrollbar-gutter 的 4px 偏移。 */
+.center-chat-slot:not(.map-mode) .chat-compose > .task-orb {
+  left: calc(50% - 4px);
+}
+/* 目标范围 + 当前预览合并为一行紧凑 meta；没有内容时整行不渲染。 */
+.center-chat-slot:not(.map-mode) .chat-target-bar[data-composer-meta] {
+  margin-bottom: 4px;
+  gap: 4px;
+  flex-wrap: nowrap;
+  overflow: hidden;
+}
+.center-chat-slot:not(.map-mode) .chat-target-bar[data-composer-meta] .composer-preview-chip {
+  margin: 0;
+  padding: 1px 7px;
+}
+.center-chat-slot:not(.map-mode) .composer-token-bar {
+  min-height: 20px;
+  margin-bottom: 4px;
+}
+.center-chat-slot:not(.map-mode) .composer-status-bar {
+  min-height: 16px;
+  margin-top: 1px;
+}
 /* 对话区高度下限：输入框忙时状态有 5 行，矮窗口下不能让它把对话压成一条缝
    （实测 420px 窗口只剩 95px、360px 只剩 62px）。 */
 .center-chat-slot .chat-body { min-height: 120px; }
@@ -9825,8 +9891,7 @@ button.msg-reference-chip:hover { background: color-mix(in srgb, var(--accent) 1
 }
 @media (max-height: 470px) {
   .center-chat-slot .busy-input-mode { display: none; }
-  /* 2026-11-11-005：忙时提示行已被卡内 token 行里的投递控件替代，极矮窗口只收起该控件。 */
-  .center-chat-slot .composer-token-bar .busy-delivery { display: none; }
+  /* 2026-12-07-008：投递控件已移到工具条、不再占整行；极矮窗口不再隐藏它（隐藏只剩功能损失）。 */
 }
 .center-chat-slot .chat-input-row { align-items: flex-end; }
 .center-chat-slot .chat-input textarea {
@@ -10158,6 +10223,8 @@ body.desktop-host .module-view.settings-module { inset: 34px 0 0 0; }
 .settings-window .sp-options { display: inline-flex; align-items: center; gap: 2px; padding: 2px; border: 1px solid var(--border); border-radius: 999px; background: var(--panel2-bg); }
 .settings-window .sp-opt { padding: 4px 10px; border: 0; border-radius: 999px; background: transparent; color: var(--muted); font-size: 11px; }
 .settings-window .sp-opt:hover:not(.active) { background: var(--selected); color: var(--text); }
+.settings-window .sp-opt:disabled,
+.settings-window .sp-opt:disabled:hover { opacity: .45; background: transparent; color: var(--muted); cursor: not-allowed; }
 .settings-window .sp-opt.active { color: var(--on-accent); background: var(--accent); }
 .settings-window input[type="checkbox"]:not(.sp-switch) { appearance: none; -webkit-appearance: none; position: relative; width: 30px; height: 17px; flex: 0 0 auto; margin: 0; border: 1px solid var(--border); border-radius: 999px; background: var(--panel2-bg); cursor: pointer; transition: background .15s ease, border-color .15s ease; }
 .settings-window input[type="checkbox"]:not(.sp-switch)::after { content: ""; position: absolute; top: 2px; left: 2px; width: 11px; height: 11px; border-radius: 50%; background: var(--dim); transition: transform .15s ease, background .15s ease; }
@@ -11559,6 +11626,14 @@ button.composer-token-label:hover { color: var(--accent); text-decoration: under
 .busy-delivery-trigger:hover,
 .busy-delivery.open .busy-delivery-trigger { color: var(--accent); border-color: var(--accent); background: var(--selected); }
 .busy-delivery-trigger:disabled { opacity: .5; cursor: not-allowed; }
+/* 2026-12-07-008：投递控件移入工具条后与 28px 控件同高（原 22px 专属 token 行）。 */
+.chat-toolbar .busy-delivery { flex: 0 0 auto; }
+.chat-toolbar .busy-delivery-trigger {
+  height: 28px;
+  min-height: 28px;
+  padding: 0 6px;
+  font-size: 10.5px;
+}
 .busy-delivery-chevron { opacity: .7; }
 .busy-delivery-menu {
   position: absolute;
@@ -13896,18 +13971,27 @@ html[data-boot-state="timeout"] .oaw-boot-timeout { display: block; }
 }
 
 /* ===== v0.12.x 消息队列坞 ===== */
+/* 2026-12-07-008：默认折叠为一行元信息（无边框/底色），点开或编辑才显示完整面板。 */
 .chat-queue-dock {
-  margin: 0 0 6px;
-  border: 1px solid var(--border);
+  margin: 0 0 4px;
+  border: 0;
   border-radius: 8px;
-  background: color-mix(in srgb, var(--panel-bg) 88%, transparent);
+  background: transparent;
   overflow: hidden;
+}
+.chat-queue-dock.open {
+  border: 1px solid var(--border);
+  background: color-mix(in srgb, var(--panel-bg) 88%, transparent);
 }
 .chat-queue-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 6px;
+  min-height: 24px;
+  padding: 1px 2px;
+}
+.chat-queue-dock.open .chat-queue-head {
   min-height: 30px;
   padding: 3px 8px;
 }
@@ -13916,6 +14000,7 @@ html[data-boot-state="timeout"] .oaw-boot-timeout { display: block; }
   align-items: center;
   gap: 5px;
   min-width: 0;
+  flex: 1 1 auto;
   padding: 2px 4px;
   border: 0;
   background: transparent;
@@ -13923,6 +14008,18 @@ html[data-boot-state="timeout"] .oaw-boot-timeout { display: block; }
   font-size: 11px;
   cursor: pointer;
 }
+.chat-queue-count { flex: 0 0 auto; }
+.chat-queue-peek {
+  flex: 1 1 60px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--dim);
+  font-size: 10px;
+}
+.chat-queue-dock:not(.open) .chat-queue-toggle { padding: 0 2px; gap: 4px; font-size: 10px; }
+.chat-queue-dock:not(.open) .chat-queue-head-actions button { padding: 1px 5px; font-size: 9.5px; }
 .chat-queue-toggle em {
   padding: 0 4px;
   border-radius: 4px;

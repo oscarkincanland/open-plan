@@ -23,6 +23,11 @@ const hostBridge = {
     async setBounds(key, rect) { return ipcRenderer.invoke('browser:setBounds', { key: key, bounds: rect }); },
     async setVisible(key, visible) { return ipcRenderer.invoke('browser:setVisible', { key: key, visible: visible }); },
   },
+  /** 窗口内容尺寸（2026-12-07-008）。独立命名空间：不塞进 window，避免触发自绘标题栏。 */
+  windowSize: {
+    async get() { return ipcRenderer.invoke("window:getContentSize"); },
+    async set(width, height) { return ipcRenderer.invoke("window:setContentSize", { width, height }); },
+  },
   /** 服务连接信息（端口 + token），用于 api.js 拼 baseURL 与鉴权头 */
   onReady(callback) {
     const handler = (_event, payload) => {

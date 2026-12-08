@@ -368,10 +368,13 @@ console.log("\n▶ 最小点击目标与窄屏");
 
 console.log("\n▶ 输入栏模式切换与侧栏收起偏好");
 
-检查("模式切换器位于输入栏而不是顶栏", () => {
-  assert.match(ChatPanel, /conversation-mode-switch composer-mode-switch/, "输入栏应有模式切换组");
-  assert.match(ChatPanel, /aria-label="对话工作模式"/);
-  assert.doesNotMatch(App, /className="conversation-mode-switch" role="group" aria-label="对话工作模式"/, "顶栏不应再保留第二份模式切换器");
+检查("模式切换器位于侧栏品牌行下方，保留 Chat/Work/Review 文字", () => {
+  assert.match(SessionSidebar, /<div className="sidebar-mode-row">/, "侧栏品牌行下方应有模式切换行");
+  assert.match(SessionSidebar, /<对话模式切换/, "侧栏应有模式切换组件");
+  assert.match(SessionSidebar, /className="sidebar-mode-switch"/, "侧栏模式切换缺少样式锚点");
+  assert.doesNotMatch(ChatPanel, /conversation-mode-switch composer-mode-switch/, "输入栏不应再保留模式切换组");
+  assert.match(App, /className="topbar-mode-switch"/, "侧栏收起时顶栏应有兜底");
+  assert.match(App, /changeConversationMode/, "侧栏/顶栏切换应走统一 setMode 入口");
 });
 
 检查("侧栏收起只在用户主动操作的宽屏状态下持久化", () => {

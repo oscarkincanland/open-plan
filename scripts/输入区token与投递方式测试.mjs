@@ -35,7 +35,7 @@ console.log("输入区 token 与投递方式回归测试");
 console.log("\n▶ token 行位置");
 
 test("ChatPanel 渲染 ComposerTokenBar，且位于输入卡 .chat-input 内部", () => {
-  assert.match(chat, /import ComposerTokenBar from "\.\/输入区\/ComposerTokenBar\.jsx"/, "缺少 ComposerTokenBar 导入");
+  assert.match(chat, /import ComposerTokenBar[^;]*from "\.\/输入区\/ComposerTokenBar\.jsx"/, "缺少 ComposerTokenBar 导入");
   const cardAt = chat.indexOf('<div className="chat-input">');
   const barAt = chat.indexOf("<ComposerTokenBar");
   const targetAt = chat.indexOf('<div className="chat-target-bar"', cardAt);
@@ -112,16 +112,22 @@ test("三态折叠为一个控件，含完整三项与单选语义", () => {
   assert.match(tokenBar, /if \(event\.key === "Escape"\) setOpen\(false\)/, "缺少 Esc 关闭");
 });
 
-test("旧「当前任务中新输入」整行按钮条已移除", () => {
+test("旧「当前任务中新输入」整行按钮条已移除，投递方式改挂工具条", () => {
   assert.doesNotMatch(chat, /className="busy-input-mode"/, "旧的忙时提示行仍在渲染");
-  assert.match(chat, /<ComposerTokenBar[\s\S]{0,220}busyMode=\{busyInputMode\}/, "投递方式未接线到 token 行");
+  const toolbarAt = chat.indexOf('<div className="chat-toolbar">');
+  const controlAt = chat.indexOf("<BusyDeliveryControl");
+  assert.ok(toolbarAt > 0, "缺少工具条");
+  assert.ok(controlAt > toolbarAt, "投递方式应挂在 .chat-toolbar 内（不再占 token 行）");
+  assert.doesNotMatch(chat, /<ComposerTokenBar[\s\S]{0,200}busy=/, "ComposerTokenBar 不应再接 busy 分支");
+  assert.doesNotMatch(tokenBar, /\{busy \? <BusyDeliveryControl/, "token 行仍在按 busy 渲染投递控件");
 });
 
-test("样式：token 与投递方式菜单存在，极矮窗口收起投递控件", () => {
+test("样式：token 与投递方式菜单存在，工具条内投递 chip 为 28px", () => {
   assert.match(styles, /\.composer-token-bar \{/, "缺少 token 行样式");
   assert.match(styles, /\.composer-token \{/, "缺少 token 样式");
   assert.match(styles, /\.busy-delivery-menu \{/, "缺少投递方式菜单样式");
-  assert.match(styles, /\.composer-token-bar \.busy-delivery \{ display: none; \}/, "极矮窗口未收起投递控件");
+  assert.match(styles, /\.chat-toolbar \.busy-delivery-trigger \{[\s\S]{0,120}?height: 28px;/, "工具条内投递 chip 应与 28px 控件同高");
+  assert.doesNotMatch(styles, /\.composer-token-bar \.busy-delivery \{ display: none; \}/, "已删除的极矮窗口隐藏规则仍存在");
 });
 
 if (failed) {

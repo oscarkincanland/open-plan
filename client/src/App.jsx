@@ -1,5 +1,6 @@
 import React, { lazy, Suspense, useMemo, useState, useCallback, useEffect, useRef } from "react";
 import SessionSidebar from "./components/SessionSidebar.jsx";
+import 对话模式切换 from "./components/对话模式切换.jsx";
 import ChatPanel, { normalizeHistoryMessages } from "./components/ChatPanel.jsx";
 import { mergeRunSummaries } from "./运行展示投影.js";
 import { referenceMarker } from "./引用标记.js";
@@ -1099,6 +1100,11 @@ export default function App() {
   const sessionHistoryCursorRef = useRef(new Map());
   const chatInputRef = useRef(null); // 引用 ChatPanel 输入框（@ 按钮插入）
   const mapBridgeRef = useRef(null); // 地图模式复用同一个 ChatPanel，保持消息与 SSE 事件流连续
+  // 2026-12-08：侧栏/顶栏的模式切换与地图对话共用同一个入口，先让 ChatPanel 真正切模式。
+  const changeConversationMode = useCallback((next) => {
+    const switched = chatInputRef.current?.setMode?.(next);
+    if (switched !== false) setConversationMode(next);
+  }, []);
   const sessionLoadSeqRef = useRef(0);
   const workspaceSwitchSeqRef = useRef(0);
   // 统一导航代际（交互 8）：项目/工作区/会话/新建共享一条失效边界；
@@ -3281,12 +3287,7 @@ export default function App() {
             onFocusRun={(run) => chatInputRef.current?.focusRun?.(run?.id)}
             onProjectChange={(name) => setMapContexts((prev) => ({ ...prev, [threadId]: mergeMapContext(prev[threadId], { mapProject: name }) }))}
             conversationMode={conversationMode}
-            onModeChange={(next) => {
-              // 与主对话的模式切换同源：先让 ChatPanel 真正切模式，成功后再更新状态，
-              // 避免"按钮变了但 Agent 还是旧模式"。
-              const switched = chatInputRef.current?.setMode?.(next);
-              if (switched !== false) setConversationMode(next);
-            }}
+            onModeChange={changeConversationMode}
             hideChat
             chatVisible={mapChatVisible}
             onToggleChat={() => setMapChatVisible((value) => !value)}
@@ -3414,6 +3415,8 @@ export default function App() {
               onOpenCommandPalette={() => setPaletteOpen(true)}
               onToggleTheme={toggleTheme}
               onCollapseSidebar={() => { sidebarManualCollapsedRef.current = true; setSidebarOpen(false); }}
+              conversationMode={conversationMode}
+              onConversationModeChange={changeConversationMode}
               theme={theme}
             />
             <Resizer side="left" min={236} max={440} cssVar="--sidebar-w" />
@@ -3427,13 +3430,15 @@ export default function App() {
                   <Icon name="chevronRight" size={14} />
                 </button>
               )}
+              {!sidebarOpen && (
+                <对话模式切换 mode={conversationMode} onChange={changeConversationMode} className="topbar-mode-switch" />
+              )}
             <span className="topbar-title">
               <Icon name="comment" size={16} />
               <span>{currentSession?.title || currentSession?.label || currentProject?.name || "新建 Agent 会话"}</span>
               {current?.name && <span className="topbar-file"> · {current.name}</span>}
             </span>
-            {/* 对话工作模式已移入输入栏工具条（ChatPanel），顶栏只保留会话状态与团队入口，
-                给标题留出完整宽度。 */}
+            {/* 2026-12-08：对话工作模式在侧栏品牌行下方整行；侧栏收起时这里用同文案兜底，顶栏标题保持完整宽度。 */}
             <span className={`conversation-status ${conversationPhase ? "working" : ""}`}><i /> {conversationPhase || "待命"}</span>
             <TeamHeaderChip
               team={agentTeam}

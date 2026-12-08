@@ -766,3 +766,13 @@ export function fileToBase64(file) {
     reader.readAsDataURL(file);
   });
 }
+
+// 本地语音识别（2026-12-08）：桌面/本机浏览器优先走 Windows System.Speech，
+// 组件不直接 fetch，保持 api.js 单一出口。
+export async function voiceRecognitionStatus() {
+  return api("/api/voice/status");
+}
+
+export async function voiceTranscribe(timeoutSeconds = 8) {
+  return api(`/api/voice/transcribe?timeoutSeconds=${encodeURIComponent(String(timeoutSeconds))}`, { method: "POST" });
+}
