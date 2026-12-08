@@ -758,7 +758,11 @@ app.use("/api/map/data", (req, res, next) => {
   return express.static(map.STATIC_ROOT, {
     // 只读静态资源，禁止目录列表与隐藏文件。
     dotfiles: "deny",
-    fallthrough: false,
+    // 方案 2026-12-08-002 改动 3：缺失资源交给下一个中间件，由下面的 404 JSON 兜底。
+    // 原为 false —— 那样每个缺失瓦片都会走 next(err) → Express 默认错误处理器打 stderr，
+    // 实测日志里有 302 行 ENOENT 噪音（占 8.2%）。注意副作用：非 GET/HEAD 命中
+    // 允许路径的方法语义从 405 变为 404 JSON，见方案 §3 改动 3 的变更表。
+    fallthrough: true,
     index: false,
   })(req, res, next);
 });

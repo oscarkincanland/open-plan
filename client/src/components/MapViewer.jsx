@@ -94,6 +94,9 @@ const MapViewer = forwardRef(function MapViewer(
   const viewportTimerRef = useRef(null);
   // 只读小地图（预览）不上报视口；用 ref 保留最新值，避免建图效果闭包读到旧 prop。
   const readOnlyRef = useRef(readOnly);
+  // loaded 也需要 ref：useImperativeHandle 的依赖数组不含 loaded（见文件末尾），
+  // 若在 handle 里直接读 state 会永远是首次渲染的 false，applyView 会一直拒绝执行。
+  const loadedRef = useRef(false);
   // 最后一次真实视口：卸载清理在去抖窗口内补报一次，防止最后一次移动被吞掉。
   const lastViewportRef = useRef(null);
   const projectRef = useRef(project);
@@ -631,6 +634,7 @@ const MapViewer = forwardRef(function MapViewer(
   useEffect(() => {
     if (!containerRef.current) return undefined;
     regionFieldCacheRef.current.clear();
+    loadedRef.current = false;
     setLoaded(false);
     setLoadError("");
   const map = new MapLibreMap({
@@ -655,6 +659,7 @@ const MapViewer = forwardRef(function MapViewer(
       ready = true;
       window.clearTimeout(fallbackTimer);
       setLoadError("");
+      loadedRef.current = true;
       setLoaded(true);
       try { onReadyRef.current?.(); } catch {} // 就绪通知：上层消费待处理队列（方案 2026-11-18-002 C4）
       ensureRuntimeLayers(map);
@@ -870,9 +875,16 @@ const MapViewer = forwardRef(function MapViewer(
   }, [loaded, project, readOnly]);
 
   // 应用样式（保留相机 + 重放客户端图层状态）
+  // 去重令牌（方案 2026-12-08-002 改动 4）：Agent 连续改样式时 applyStyle 会在同一
+  // burst 内被调 N 次，每次注册一组 idle 回调；MapLibre 的 once 只在 fire 时移除自身，
+  // 于是同一轮 idle 会把 N 组全部执行一遍（重复重放运行时图层）。用自增令牌让过期
+  // 回调直接 return，同一 burst 内只跑最后一组。
+  const applyStyleTokenRef = useRef(0);
   const applyStyle = useCallback((style) => {
     const map = mapRef.current;
     if (!map) return;
+    const token = ++applyStyleTokenRef.current;
+    const isStale = () => applyStyleTokenRef.current !== token || mapRef.current !== map;
     const camera = map.getCenter();
     const zoom = map.getZoom();
     try { map.setStyle(style, { diff: false }); } catch {}
@@ -891,6 +903,7 @@ const MapViewer = forwardRef(function MapViewer(
     if (drillRef.current) {
       const d = drillRef.current;
       const restoreDrill = () => {
+        if (isStale()) return;
         const m = mapRef.current;
         if (!m || !drillRef.current) return;
         applyDrillState(m, d);
@@ -898,6 +911,7 @@ const MapViewer = forwardRef(function MapViewer(
       map.once("idle", restoreDrill);
       // 兜底：idle 若长时间不触发（无交互时不触发？MapLibre idle 在渲染稳定后触发）
       setTimeout(() => {
+        if (isStale()) return;
         if (drillRef.current && mapRef.current) restoreDrill();
       }, 1500);
     }
@@ -905,6 +919,7 @@ const MapViewer = forwardRef(function MapViewer(
     // 否则用户选择会被旧样式/默认可见图层覆盖。
     const desired = basemapRef.current || normalizeBasemap(config?.basemap);
     const restoreBasemap = () => {
+      if (isStale()) return;
       const selected = setBasemapVisibility(map, basemapIdsRef.current, desired);
       publishBasemap(selected);
     };
@@ -917,6 +932,7 @@ const MapViewer = forwardRef(function MapViewer(
       if (drillRef.current) applyDrillState(map, drillRef.current);
     }).catch(() => {});
     map.once("idle", () => {
+      if (isStale()) return;
       ensureRuntimeLayers(map);
       ensureBoundaryLabelSources(map).then(() => {
         ensureRuntimeLayers(map);
@@ -965,6 +981,31 @@ const MapViewer = forwardRef(function MapViewer(
     },
     /** 热更新：agent 修改 style.json 后调用 */
     reloadStyle: reloadStyleNow,
+    /**
+     * 应用外部视口（方案 2026-12-08-002 改动 1a）。
+     * 建图时只读一次 initialView（依赖 [project, retryToken]），因此外部视口变化
+     * 必须显式调用本方法生效，否则预览小地图会定格在首次相机。
+     * 只接受合法数值；缺字段时保留当前值。返回是否真正执行了移动。
+     */
+    applyView: (next = {}) => {
+      const map = mapRef.current;
+      // 用 loadedRef 而非 loaded：handle 的依赖数组不含 loaded，直接读 state 会拿到初始 false。
+      if (!map || !loadedRef.current) return false;
+      const center = Array.isArray(next.center) ? next.center.map(Number) : null;
+      const hasCenter = center && center.length === 2 && center.every(Number.isFinite);
+      const zoom = Number(next.zoom);
+      const hasZoom = Number.isFinite(zoom);
+      if (!hasCenter && !hasZoom) return false;
+      const target = {};
+      if (hasCenter) target.center = center;
+      if (hasZoom) target.zoom = zoom;
+      try {
+        map.jumpTo(target);
+        return true;
+      } catch {
+        return false;
+      }
+    },
     /** 持久化样式后只更新轮询游标，不触发一次完整的 MapLibre setStyle。 */
     syncStyleHash: async () => {
       try {

@@ -1,6 +1,7 @@
 import React, { lazy, Suspense, useEffect, useRef, useState } from "react";
 import Icon from "./Icon.jsx";
 import { mapDraft, mapDrafts, mapProject } from "../api.js";
+import { shouldApplyPreviewView } from "../地图/预览策略.js";
 
 const MapViewer = lazy(() => import("./MapViewer.jsx"));
 
@@ -22,13 +23,19 @@ const EMPTY_DRAFTS = [];
  * draftIdFilter（方案 2026-11-18-002 B5）：只回放指定草稿（审批卡缩略预览用），
  * compact：隐藏头部计数与操作行，嵌入卡片时使用。
  */
-export default function MiniMapPreview({ project, view = null, height = 168, onOpen, refreshToken = 0, draftIdFilter = null, compact = false }) {
+export default function MiniMapPreview({ project, view = null, height = 168, onOpen, refreshToken = 0, draftIdFilter = null, compact = false, unbound = false, sessionId = "" }) {
   const [config, setConfig] = useState(null);
   const [error, setError] = useState("");
   const projectRef = useRef(project);
   // 草稿状态带上“属于哪个项目”：切换项目当帧就不再把上一条会话的草稿画到新项目上。
   const [draftState, setDraftState] = useState({ project: "", items: [], total: 0, truncated: false, error: "" });
   const [draftRetryToken, setDraftRetryToken] = useState(0);
+  // 视口按值同步（方案 2026-12-08-002 改动 1）：key 不再含 updatedAt，避免每次
+  // moveend 整块重挂 MapLibre；改由 ref 调 applyView 应用真实视口变化。
+  // 必须按 center/zoom 数值比较——App 每次 update 都会生成新 payload 对象，
+  // 用对象引用做依赖会让小地图每次渲染都 jumpTo（持续抖动）。
+  const viewerRef = useRef(null);
+  const appliedViewRef = useRef(null);
 
   useEffect(() => {
     if (!project) return undefined;
@@ -114,6 +121,33 @@ export default function MiniMapPreview({ project, view = null, height = 168, onO
   const draftTotal = sameProject ? draftState.total : 0;
   const draftError = sameProject ? draftState.error : "";
 
+  // 视口按值同步：只有 center/zoom 真的变了才调 applyView（方案 2026-12-08-002 改动 1）。
+  // 判断逻辑复用共享纯函数 shouldApplyPreviewView，与预览策略同一白名单口径，
+  // 避免组件内另写一套比较规则（AGENTS §4.2 禁止重复造轮子）。
+  useEffect(() => {
+    if (!config) return;
+    const next = view?.center ? { center: view.center, zoom: view.zoom || config?.zoom || 7 } : null;
+    if (!next) return;
+    // 建图时 initialView 已应用过同一视口：记为已应用，避免首次再多跳一次。
+    if (!appliedViewRef.current) {
+      appliedViewRef.current = next;
+      return;
+    }
+    if (!shouldApplyPreviewView(appliedViewRef.current, next)) return;
+    const applied = viewerRef.current?.applyView?.(next);
+    if (applied) appliedViewRef.current = next;
+  }, [view?.center?.[0], view?.center?.[1], view?.zoom, config]);
+
+  // 测试探针（只读，仅当存在 window.__oawViewProbeHost 时才挂；生产环境无副作用）：
+  // 让 L3 场景测试能直接驱动「视口变化」这条路径，不必依赖 headless 下的真实鼠标拖动。
+  useEffect(() => {
+    if (typeof window === "undefined" || !window.__oawViewProbeHost) return undefined;
+    window.__oawViewProbe = (next) => viewerRef.current?.applyView?.(next);
+    return () => {
+      if (window.__oawViewProbe) delete window.__oawViewProbe;
+    };
+  }, []);
+
   return (
     <div className={`mini-map ${compact ? "mini-map-compact" : ""}`}>
       {!compact && (
@@ -121,6 +155,11 @@ export default function MiniMapPreview({ project, view = null, height = 168, onO
           <Icon name="map" size={12} />
           <strong>{config?.name || project}</strong>
           {config && <span className="mini-map-count">{visibleCount} 个可见图层</span>}
+          {unbound && (
+            <span className="mini-map-count" title="当前会话尚未绑定地图项目；这里只读预览工作区最近项目，不会改动正式图层">
+              只读预览（会话未绑定）
+            </span>
+          )}
           {draftTotal > 0 && (
             <span className="mini-map-count" style={{ marginLeft: 0 }} title="草稿只读显示，固化请到地图模块">
               草稿 {draftTotal}（未固化）
@@ -151,8 +190,11 @@ export default function MiniMapPreview({ project, view = null, height = 168, onO
       ) : (
         <div className="mini-map-canvas" style={{ height }}>
           <Suspense fallback={<div className="mini-map-empty" style={{ height }}>正在加载地图组件…</div>}>
+            {/* key 只含项目+会话（方案 2026-12-08-002 改动 1）：同项目拖动不重挂，
+                视口变化由上方 effect 调 applyView 应用；切项目/切会话才重建。 */}
             <MapViewer
-              key={`${project}:${view?.updatedAt || ""}`}
+              key={`${project}:${sessionId || ""}`}
+              ref={viewerRef}
               project={project}
               config={config}
               initialView={initialView}
