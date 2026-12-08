@@ -298,7 +298,18 @@ async function launchForeground() {
     healthFailures = 0;
     childStartedAt = Date.now();
     log(`启动服务进程（${process.execPath} ${path.relative(ROOT, SERVER_ENTRY)}，版本 ${version}）。`);
-    child = spawn(process.execPath, [SERVER_ENTRY], {
+    // 崩溃现场留存（2026-12-08-003）：此前 4 次 0xC00000FD/0xC0000409 致命退出
+    // 没有任何现场可用（进程被 Windows 直接杀掉，uncaughtException 都来不及跑）。
+    // --report-on-fatalerror 会让 V8 在崩溃时写出诊断报告（含实际调用栈），
+    // 这是定位「哪段代码把进程打崩」的唯一手段。
+    const reportDir = path.join(ROOT, "运行日志", "崩溃报告");
+    try { fs.mkdirSync(reportDir, { recursive: true }); } catch {}
+    child = spawn(process.execPath, [
+      "--report-on-fatalerror",
+      "--report-compact",
+      `--report-directory=${reportDir}`,
+      SERVER_ENTRY,
+    ], {
       cwd: ROOT,
       env: process.env,
       windowsHide: true,

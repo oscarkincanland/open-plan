@@ -177,6 +177,7 @@
     "test:map-follow:live": "node scripts/地图草稿跟随浏览器测试.mjs",
     "test:map-viewport:live": "node scripts/地图预览视口同步场景测试.mjs",
     "test:map-contract": "node scripts/地图预览稳定性契约测试.mjs",
+    "test:memory-contract": "node scripts/服务内存安全契约测试.mjs",
     "test:map-chat:live": "node scripts/地图对话栏场景测试.mjs",
     "map:cleanup-layers": "node scripts/清理地图残留层.mjs",
     "test:search": "node scripts/联网搜索测试.mjs",

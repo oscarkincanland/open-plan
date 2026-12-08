@@ -3,6 +3,7 @@ import path from "node:path";
 import fs from "node:fs";
 import crypto from "node:crypto";
 import os from "node:os";
+import v8 from "node:v8";
 import { fileURLToPath } from "node:url";
 import { listWorkspace, searchWorkspace, filePath, safeName, WORKSPACE_DIR, CLIENT_DIST, OFFICECLI, AGENT_DIR, getWorkspace, setWorkspace, normalizeWorkspace, resolvePath, PROJECT_DIR, listFileRoots, addFileRoot, removeFileRoot, resolveExternalPath, getHiddenWorkspaces, hideWorkspace, isInside } from "./workspace.mjs";
 import { computeChatWindowStart } from "./会话窗口.mjs";
@@ -395,6 +396,46 @@ const eventLoopLagTimer = setInterval(() => {
   eventLoopLagMs = Math.max(0, Math.max(late, eventLoopLagMs * 0.5));
 }, 2000);
 eventLoopLagTimer.unref?.();
+
+// ---------- 内存监控（2026-12-08-003）----------
+// 背景：服务曾长期占用 1.1GB+ 并被 Windows 以 0xC0000409（V8 fail-fast）杀掉。
+// 之前没有任何内存指标，崩溃后无法判断是「缓慢泄漏」还是「单次峰值」。
+const MEMORY_WARN_RATIO = 0.75;   // 堆用量/上限 达到 75% 记警告
+const MEMORY_CRITICAL_RATIO = 0.9; // 达到 90% 记严重
+let memoryWarnedAt = 0;
+let memoryPeakHeapUsed = 0;
+
+function memorySnapshot() {
+  const used = process.memoryUsage();
+  const heapLimit = (() => {
+    try { return v8.getHeapStatistics().heap_size_limit; } catch { return 0; }
+  })();
+  const heapRatio = heapLimit > 0 ? used.heapUsed / heapLimit : 0;
+  return {
+    rssMb: Math.round(used.rss / 1048576),
+    heapUsedMb: Math.round(used.heapUsed / 1048576),
+    heapTotalMb: Math.round(used.heapTotal / 1048576),
+    externalMb: Math.round(used.external / 1048576),
+    heapLimitMb: Math.round(heapLimit / 1048576),
+    heapRatio: Number(heapRatio.toFixed(3)),
+    peakHeapUsedMb: Math.round(memoryPeakHeapUsed / 1048576),
+    pressure: heapRatio >= MEMORY_CRITICAL_RATIO ? "critical" : heapRatio >= MEMORY_WARN_RATIO ? "warn" : "ok",
+  };
+}
+
+// 每 30s 采样：记录峰值；越过阈值落一条可检索的日志（不刷屏，每个等级只报一次）。
+// 用 unref 保证不阻止进程退出。
+const memoryMonitorTimer = setInterval(() => {
+  const snap = memorySnapshot();
+  if (snap.heapUsedMb * 1048576 > memoryPeakHeapUsed) memoryPeakHeapUsed = snap.heapUsedMb * 1048576;
+  if (snap.pressure === "ok") return;
+  const now = Date.now();
+  // 同一等级 5 分钟内只报一次，避免日志被内存告警淹没。
+  if (now - memoryWarnedAt < 5 * 60 * 1000) return;
+  memoryWarnedAt = now;
+  console.warn(`[memory] ${snap.pressure} 压力：堆 ${snap.heapUsedMb}/${snap.heapLimitMb}MB（${(snap.heapRatio * 100).toFixed(1)}%），RSS ${snap.rssMb}MB，峰值 ${snap.peakHeapUsedMb}MB。若持续升高需排查泄漏。`);
+}, 30000);
+memoryMonitorTimer.unref?.();
 app.get("/api/status", (req, res) => {
   if (API_TOKEN && tokenMatches(req.query?.token)) setAuthCookie(res);
   res.json({
@@ -402,6 +443,9 @@ app.get("/api/status", (req, res) => {
     // 2026-11-16-008 C：事件循环延迟（毫秒，2s 采样）。健康检查超时到底是「进程卡死」
     // 还是「事件循环被同步工作占满」，看这个值就能定位，不必再靠“疑似卡住”猜。
     eventLoopLagMs: Math.round(eventLoopLagMs),
+    // 内存快照（2026-12-08-003）：崩溃排查曾因「看不到泄漏趋势」只能猜。
+    // 这里暴露常驻内存与堆用量，配合 memoryPressure 字段可判断是否已接近 V8 上限。
+    memory: memorySnapshot(),
     // officecli 保持字符串（SettingsPanel 直接渲染）；环境状态另放对象，避免 [object Object]。
     officecli: (() => { try { return path.basename(officecliRuntime().executable); } catch { return path.basename(OFFICECLI); } })(),
     officecliSource: (() => { try { return officecliRuntime().source; } catch { return null; } })(),
@@ -1590,11 +1634,15 @@ app.get(/^\/api\/doc\/(.+)\/comments$/, async (req, res) => {
   try {
     if (ext === "md" || ext === "markdown" || ext === "txt") {
       // 从 agent 会话中提取与该文件相关的修改指令（模拟批注/修订记录）
+      // 性能约束：共 368 个会话 / 216MB。不得对每个会话都 readSessionTextCached ——
+      // 那会把全部会话正文塞进内存（实测启动后堆即 520MB）。这里先按文件头/分块
+      // 预筛「出现过该文件名」，只有命中的会话才整读。
       const comments = [];
       for (const f of listSessionFiles()) {
         try {
+          // 粗筛：整文件按 1MB 分块找文件名，命中才进入精确解析。
+          if (!fileContainsToken(f.fullPath, fileName)) continue;
           const text = readSessionTextCached(f);
-          if (!text.includes(fileName)) continue;
           for (const line of text.split(/\r?\n/)) {
             if (!line.trim()) continue;
             try {
@@ -2481,7 +2529,25 @@ const SESSIONS_DIR = process.env.OAW_SESSIONS_DIR
 const SESSION_READ_DIRS = [SESSIONS_DIR];
 fs.mkdirSync(SESSIONS_DIR, { recursive: true });
 const SESSION_TEXT_CACHE_LIMIT = 400;
+// 条目数上限不够：单会话 JSONL 可达 8MB+，400 条 × 8MB ≈ 3.2GB 理论峰值，
+// 实测进程曾长期占用 1.1GB 并被 Windows 以 0xC0000409 杀掉。
+// 这里再加一条**总字节**上限（按插入顺序淘汰最旧的），把这块的内存封顶。
+// 256MB 足以覆盖活跃会话热读，同时给 V8 堆留出余量。
+const SESSION_TEXT_CACHE_BYTES_LIMIT = 256 * 1024 * 1024;
+let sessionTextCacheBytes = 0;
 const sessionTextCache = new Map();
+/** 统一删除入口：同步扣减字节计数，避免计数漂移后缓存永不淘汰。 */
+function dropSessionText(fullPath) {
+  const entry = sessionTextCache.get(fullPath);
+  if (!entry) return false;
+  sessionTextCacheBytes -= entry.text?.length || 0;
+  if (sessionTextCacheBytes < 0) sessionTextCacheBytes = 0;
+  return sessionTextCache.delete(fullPath);
+}
+function clearSessionTextCache() {
+  sessionTextCache.clear();
+  sessionTextCacheBytes = 0;
+}
 const sessionIdIndex = new Map();
 // 会话头部（首行 64KB）与元数据（标题/归属/标记）的指纹缓存：
 // 会话列表热调用只需要 stat 比对指纹，不再全量读取 200+ 个 JSONL。
@@ -2891,7 +2957,7 @@ app.post("/api/agent/import-config", async (req, res) => {
     });
     if (!result.ok) return res.status(409).json(result);
     const sessions = enabled("includeSessions") ? importLocalPiSessions({ targetDir: SESSIONS_DIR }) : { ok: true, imported: 0, files: [] };
-    sessionTextCache.clear();
+    clearSessionTextCache();
     sessionIdIndex.clear();
     piRuntimeManager.resetModelRuntime();
     agentManager.invalidateModelCatalogCache();
@@ -3503,20 +3569,60 @@ function readSessionTextCached(foundOrPath) {
   try {
     stat = fs.statSync(fullPath);
   } catch {
-    sessionTextCache.delete(fullPath);
+    dropSessionText(fullPath);
     return "";
   }
   const fingerprint = `${stat.mtimeMs}:${stat.size}`;
   const cached = sessionTextCache.get(fullPath);
   if (cached?.fingerprint === fingerprint) return cached.text;
   const text = fs.readFileSync(fullPath, "utf8");
+  // 覆盖已有条目时先扣掉旧字节，避免重复计数把缓存提前挤空。
+  const previous = sessionTextCache.get(fullPath);
+  if (previous) sessionTextCacheBytes -= previous.text?.length || 0;
   sessionTextCache.set(fullPath, { fingerprint, text });
-  while (sessionTextCache.size > SESSION_TEXT_CACHE_LIMIT) {
+  sessionTextCacheBytes += text.length;
+  // 双重淘汰：条目数 + 总字节。按插入顺序（Map 保序）从最旧的开始丢。
+  while (
+    sessionTextCache.size > 1
+    && (sessionTextCache.size > SESSION_TEXT_CACHE_LIMIT || sessionTextCacheBytes > SESSION_TEXT_CACHE_BYTES_LIMIT)
+  ) {
     const oldest = sessionTextCache.keys().next().value;
     if (oldest === undefined) break;
-    sessionTextCache.delete(oldest);
+    dropSessionText(oldest);
   }
+  if (sessionTextCacheBytes < 0) sessionTextCacheBytes = 0;
   return text;
+}
+
+// 只在文件里查找某个短 token 是否存在，**不把整文件驻留内存**。
+// 按 1MB 分块顺序扫描，块间保留 token.length-1 的重叠，避免 token 跨块时漏判。
+function fileContainsToken(fullPath, token) {
+  const needle = String(token || "");
+  if (!needle) return false;
+  const CHUNK = 1024 * 1024;
+  const overlap = Math.max(0, needle.length - 1);
+  let fd = null;
+  try {
+    fd = fs.openSync(fullPath, "r");
+    const buffer = Buffer.alloc(CHUNK);
+    let position = 0;
+    let carry = "";
+    while (true) {
+      const read = fs.readSync(fd, buffer, 0, CHUNK, position);
+      if (read <= 0) break;
+      const text = carry + buffer.subarray(0, read).toString("utf8");
+      if (text.includes(needle)) return true;
+      carry = overlap > 0 ? text.slice(-overlap) : "";
+      position += read;
+    }
+    return false;
+  } catch {
+    return false;
+  } finally {
+    if (fd !== null) {
+      try { fs.closeSync(fd); } catch {}
+    }
+  }
 }
 
 // 只读文件开头的前 N 字节（会话头部很小，无需为拿 header 全量读文件）
@@ -3689,10 +3795,13 @@ function findSessionFile(id) {
   if (byName) return byName;
   const indexed = sessionIdIndex.get(String(id));
   if (indexed && files.some((f) => f.fullPath === indexed.fullPath)) return indexed;
+  // 兜底按首行 session id 匹配：只读文件头（首行），不要把每个会话全文塞进
+  // sessionTextCache——368 个会话 × 平均 600KB ≈ 216MB，一次查找就能把堆顶到
+  // 500MB+（实测启动后即 520MB，长期运行后涨到 1.1GB 并被 0xC0000409 杀掉）。
   for (const f of files) {
     try {
-      const text = readSessionTextCached(f);
-      const firstLine = text.split(/\r?\n/)[0];
+      const head = readFileHead(f.fullPath, { size: f.size ?? 0 }, SESSION_HEADER_BYTES);
+      const firstLine = head.split(/\r?\n/)[0];
       if (!firstLine) continue;
       const h = JSON.parse(firstLine);
       if (h && (h.id === id || h.sessionId === id)) return f;
@@ -3733,7 +3842,7 @@ function updateSessionHeader(id, patch = {}) {
     const next = { ...header, ...patch, updatedAt: new Date().toISOString() };
     lines[0] = JSON.stringify(next);
     atomicWriteFile(writable.fullPath, lines.join("\n"), "utf8");
-    sessionTextCache.delete(writable.fullPath);
+    dropSessionText(writable.fullPath);
     if (Object.keys(patch).some((key) => SESSION_LIST_FIELDS.has(key))) invalidateSessionsListCache();
     return { ok: true, header: next, previous: header };
   } catch (error) {
@@ -4952,7 +5061,7 @@ app.post("/api/sessions/batch-delete", (req, res) => {
     }
     try {
       fs.unlinkSync(found.fullPath);
-      sessionTextCache.delete(found.fullPath);
+      dropSessionText(found.fullPath);
       deleted.push(id);
     } catch (error) {
       skipped.push({ id, reason: error.message || "删除失败" });
@@ -5014,7 +5123,7 @@ app.delete("/api/sessions/:id", (req, res) => {
   if (!found) return res.status(404).json({ error: "not found" });
   try {
     fs.unlinkSync(found.fullPath);
-    sessionTextCache.delete(found.fullPath);
+    dropSessionText(found.fullPath);
     invalidateSessionsListCache();
     res.json({ ok: true });
   } catch (e) {
@@ -8254,7 +8363,13 @@ async function shutdownService(reason, exitCode = 0) {
   try { await closeMcpConnections(); } catch (error) { recordProcessFault("shutdown_mcp_failed", error); }
   try { stopAllWatches(); } catch (error) { recordProcessFault("shutdown_watch_failed", error); }
   try { await browserModule.shutdownBrowsers(); } catch (error) { recordProcessFault("shutdown_browser_failed", error); }
-  if (memoryWatcher) { try { memoryWatcher.close(); } catch (error) { recordProcessFault("shutdown_memory_watch_failed", error); } }
+  // 关掉全部工作区的 memory 目录监听（每个工作区一个 watcher，存在 memoryWatchers Map 里）。
+  // 此前误写成单数 memoryWatcher（未定义变量）→ shutdown 路径必抛 ReferenceError，
+  // 既关不掉监听，也让正常关闭多一条 unhandled_rejection。
+  for (const [dir, watcher] of memoryWatchers) {
+    try { watcher.close(); } catch (error) { recordProcessFault("shutdown_memory_watch_failed", error); }
+    memoryWatchers.delete(dir);
+  }
   // P2：退出前把仍处于合并窗口内的 JSONL 追加与 Run 事件落盘，
   // 避免“服务正常关闭但最后一批数据未写”。
   try { flushPendingRunSaves(); } catch (error) { recordProcessFault("shutdown_run_flush_failed", error); }

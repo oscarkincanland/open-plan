@@ -8,6 +8,7 @@ import { appendEvent } from "./事件存储.mjs";
 import { recordRunFinished as recordGoalRunFinished } from "./goal.mjs";
 import { atomicWriteFile, atomicWriteJson, ensureDirectory } from "./持久化工具.mjs";
 import { attachRunTimingSpans } from "./首字延迟.mjs";
+import { sumUsageBreakdown } from "./token口径.mjs";
 import { RUNTIME_FLAGS } from "./运行开关.mjs";
 // 2026-12-01：未勾待办是否降级 completion（终稿已交付且校验通过时不降级，只记提示）
 import { shouldDowngradeCompletionForTodos } from "./运行收尾判定.mjs";
@@ -468,7 +469,25 @@ export async function awaitBeforeBlobs(runId) {
 // 会话列表、任务中心、线程切换都会高频遍历 400+ 个 Run 文件，
 // 无缓存时每次全量 JSON.parse（含 before/after 快照）需要数秒。
 const RUN_CACHE_LIMIT = 500;
+// 条目数上限远不足以封住内存：单个 Run 可达 2MB+（events + 前后快照），
+// 500 条 × 2MB ≈ 1GB —— 实测进程常驻 1.1GB 并最终被 Windows 以 0xC0000409 杀掉。
+// 这里再加一档**总字节**上限，并按字节淘汰最旧的。
+// 192MB 覆盖典型热读（列表 + 最近几轮详情），同时给 V8 堆留足余量。
+const RUN_CACHE_BYTES_LIMIT = 192 * 1024 * 1024;
+let runCacheBytes = 0;
 const runCache = new Map();
+/** 估算单条 Run 的内存占用（按持久化 JSON 的字节量近似）。 */
+function estimateRunBytes(data) {
+  try { return JSON.stringify(data)?.length || 0; } catch { return 0; }
+}
+/** 统一删除入口：同步扣减字节计数，避免计数漂移后缓存永不淘汰。 */
+function dropRunCache(id) {
+  const entry = runCache.get(id);
+  if (!entry) return false;
+  runCacheBytes -= entry.bytes || 0;
+  if (runCacheBytes < 0) runCacheBytes = 0;
+  return runCache.delete(id);
+}
 
 // Run 列表元数据索引：列表/会话/项目只依赖少量字段，没必要每次都把
 // 全部 Run（含 events/steps/快照）重新 JSON.parse。索引按文件指纹增量维护，
@@ -658,7 +677,7 @@ function loadRun(id) {
   try {
     stat = fs.statSync(file);
   } catch {
-    runCache.delete(id);
+    dropRunCache(id);
     runIndex.delete(id);
     return null;
   }
@@ -672,12 +691,14 @@ function loadRun(id) {
     runIndex.delete(id);
     return null;
   }
-  runCache.set(id, { fingerprint, data });
+  runCache.set(id, { fingerprint, data, bytes: estimateRunBytes(data) });
+  runCacheBytes += runCache.get(id).bytes;
   runIndex.set(id, { fingerprint, meta: buildRunMeta(data) });
-  while (runCache.size > RUN_CACHE_LIMIT) {
+  // 双重淘汰：条目数 + 总字节。Map 保序，从最旧的开始丢。
+  while (runCache.size > 1 && (runCache.size > RUN_CACHE_LIMIT || runCacheBytes > RUN_CACHE_BYTES_LIMIT)) {
     const oldest = runCache.keys().next().value;
     if (oldest === undefined) break;
-    runCache.delete(oldest);
+    dropRunCache(oldest);
   }
   return data;
 }
@@ -688,7 +709,7 @@ function saveRun(run) {
   // 立即写已经覆盖内存状态，合并队列里的同一 Run 不再需要延迟写。
   pendingRunSaves.delete(run.id);
   // 写后失效缓存：下次读取以磁盘为准，避免缓存与持久化状态分叉
-  runCache.delete(run.id);
+  dropRunCache(run.id);
   // 列表索引直接用内存里的最新 Run 刷新，列表无需等到下次全量解析才更新。
   try {
     const st = fs.statSync(runFile(run.id));
@@ -1571,6 +1592,13 @@ export function finishRun(id, { status = "completed", error = null, summary = ""
     run.summary = summary || (artifacts.length
       ? `本轮处理 ${artifacts.length} 个文件${verificationNote}`
       : (run.snapshotTruncated ? "本轮未检测到文件变更（工作区过大，快照未覆盖全部文件）" : "本轮未产生文件变更"));
+    // 2026-12-07（方案 2026-12-07-006）：把本轮用量快照随 Run 落盘。
+    // 列表接口会按字节预算裁剪 events，若只靠 events 里的 stats，刷新后 token 会缺失/变少；
+    // 这份快照让历史状态栏与运行中累计使用同一口径（输入/输出/缓存读/缓存写/合计）。
+    try {
+      const usage = sumUsageBreakdown(run.events || []);
+      if (usage.statsEvents > 0) run.usage = usage;
+    } catch {}
     // 验收阶段事件：让前端执行流能显示"验证"阶段与结果（发布前预检 / 显式校验）
     if (run.validations.length) {
       const validatedAt = new Date().toISOString();
@@ -1747,14 +1775,92 @@ function recoveredCompletion(run, evidence) {
   };
 }
 
+/**
+ * 服务重启后为「有 tool_start 无 tool_end」的孤儿工具补发终态
+ * （计划 2026-12-07-002 A1 / 2026-12-07-001 §4.2，与 agent.mjs 异常收尾补发同语义）。
+ *
+ * 为什么必须在 finishRun 之前：recordRunEvent 有终态围栏——Run 已终态时事件只进
+ * lateEvents（上限 80），不进 run.events / 全局事件流，而前端历史回放读的是 run.events；
+ * 三条收尾路径都在 finishRun 之前补发，围栏不会触发（复审 P1-D 已核实可行）。
+ *
+ * 只补事件历史里能重建的：RUN_EVENT_LIMIT=800 截断后 tool_start 可能已被滚掉，
+ * 补不齐的部分由前端「未结转」中性显示兜底，不阻塞收尾。
+ * payload 的 recovered / message 为多余字段，事件校验只查 required + types，不会被拒。
+ */
+function sealOrphanRunTools(runId, events) {
+  const list = Array.isArray(events) ? events : [];
+  const started = new Map();
+  const sealed = new Set();
+  for (const event of list) {
+    const id = String(event?.data?.toolCallId || "");
+    if (!id) continue;
+    if (event?.type === "tool_start") started.set(id, String(event?.data?.name || ""));
+    else if (event?.type === "tool_end") { sealed.add(id); started.delete(id); }
+  }
+  let sealedCount = 0;
+  for (const [toolCallId, name] of started) {
+    const updated = recordRunEvent(runId, "tool_end", {
+      toolCallId,
+      name: name || "",
+      isError: true,
+      recovered: true,
+      message: "服务重启导致中断，工具调用未正常收尾",
+    });
+    if (updated) {
+      // recordRunEvent 走 200ms 合并写；恢复收尾必须即刻持久（崩溃窗口不留空档），
+      // 这里同步落盘一次。updated 是含新事件的最新 run 对象。
+      try { saveRun(updated); } catch { /* 落盘失败交给合并写兜底 */ }
+      sealedCount += 1;
+    }
+  }
+  if (sealedCount) {
+    console.warn(`[runs] 恢复收尾：为 Run ${runId} 补发 ${sealedCount} 个孤儿工具的 tool_end（服务重启导致中断）。`);
+  }
+  return sealedCount;
+}
+
 export function recoverActiveRuns({ onlyIds = null } = {}) {
   ensureDir(RUNS_DIR);
   reclaimStaleWriteLocks();
   const allowList = Array.isArray(onlyIds) ? new Set(onlyIds.map(String)) : null;
   const recovered = [];
   const skipped = [];
+  // 性能/内存约束：目录里可能有 1500+ 个 Run（400MB+）。旧实现逐个 loadRun
+  // ——每个都 JSON.parse 并进 runCache，一次恢复就能把堆顶到 800MB+。
+  // 活动 Run 必然刚被写过：先用文件 mtime 粗筛，只对候选做完整解析。
+  const now = Date.now();
+  const CANDIDATE_MAX_AGE_MS = 2 * 60 * 60 * 1000;      // 2 小时内写过才算「可能仍活动」
+  const RECOVERING_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000; // recovering 放宽到 7 天
+  const candidates = [];
   for (const name of fs.readdirSync(RUNS_DIR).filter((item) => item.endsWith(".json"))) {
-    const run = loadRun(path.basename(name, ".json"));
+    const id = path.basename(name, ".json");
+    if (allowList && !allowList.has(id)) continue;
+    let mtimeMs = 0;
+    try { mtimeMs = fs.statSync(path.join(RUNS_DIR, name)).mtimeMs; } catch { continue; }
+    const age = now - mtimeMs;
+    if (age > RECOVERING_MAX_AGE_MS) continue;
+    candidates.push({ id, mtimeMs, age });
+  }
+  candidates.sort((a, b) => b.mtimeMs - a.mtimeMs);
+  for (const candidate of candidates) {
+    const { id, age } = candidate;
+    // 2 小时外的文件只可能在「上次已标记 recovering」时才需要处理。
+    // status 位于 Run JSON 的头部（前 ~150 字节），只读 4KB 判断，
+    // 不为判定去解析整份（含 events/快照）文件。
+    if (age > CANDIDATE_MAX_AGE_MS) {
+      let headStatus = "";
+      try {
+        const fd = fs.openSync(path.join(RUNS_DIR, `${id}.json`), "r");
+        try {
+          const buf = Buffer.alloc(4096);
+          const read = fs.readSync(fd, buf, 0, 4096, 0);
+          const m = buf.subarray(0, read).toString("utf8").match(/"status"\s*:\s*"([^"]+)"/);
+          headStatus = m?.[1] || "";
+        } finally { fs.closeSync(fd); }
+      } catch {}
+      if (headStatus !== "recovering") continue;
+    }
+    const run = loadRun(id);
     if (!run || !ACTIVE_RUN_STATUSES.has(run.status)) continue;
     // 归属检查：owner 实例仍存活且不是本进程 → 该 Run 由另一个实例正在执行，
     // 不能标记成 recovering（否则另一个实例的任务会被误判为"服务重启后需用户确认"）。
@@ -1768,6 +1874,8 @@ export function recoverActiveRuns({ onlyIds = null } = {}) {
     // 有终稿/agent_end → 按完成收尾；没有 → 才判失败（discard staging + 补 run_finished）。
     if (run.status === "recovering") {
       const evidence = runCompletionEvidence(run);
+      // A1：先补孤儿工具终态再收尾（终态围栏会吞掉收尾后的事件）。
+      sealOrphanRunTools(run.id, run.events);
       if (evidence.finished) {
         const finished = finishRun(run.id, {
           status: "completed",
@@ -1791,6 +1899,8 @@ export function recoverActiveRuns({ onlyIds = null } = {}) {
     const startedAtMs = Date.parse(run.startedAt || "");
     if (Number.isFinite(startedAtMs) && Date.now() - startedAtMs > RECOVER_MAX_RUNNING_MS) {
       const evidence = runCompletionEvidence(run);
+      // A1：先补孤儿工具终态再收尾（终态围栏会吞掉收尾后的事件）。
+      sealOrphanRunTools(run.id, run.events);
       const hours = Math.round(RECOVER_MAX_RUNNING_MS / 3600_000);
       const finished = evidence.finished
         ? finishRun(run.id, { status: "completed", summary: run.summary || "运行超时后按已产出终稿自动收尾", completion: recoveredCompletion(run, evidence) })
@@ -1806,6 +1916,9 @@ export function recoverActiveRuns({ onlyIds = null } = {}) {
     run.events.push({ seq, type: "run_recovered", data: { status: "recovering" }, at: run.recovery.detectedAt });
     saveRun(run);
     appendEvent({ clientId: run.clientId, threadId: run.threadId, runId: run.id, type: "run_recovered", data: { status: "recovering", reason: run.recovery.reason } });
+    // A1：recovering 也是中断态（在飞工具已随旧进程死亡），同样补发孤儿工具终态。
+    // 必须放在 saveRun 之后：recordRunEvent 会 loadRun 最新落盘态，避免被这里的内存对象覆盖。
+    sealOrphanRunTools(run.id, run.events);
     recovered.push(run.id);
   }
   if (skipped.length) {
@@ -2053,6 +2166,8 @@ export function runSummaryView(view) {
     startedAt: view.startedAt || null,
     finishedAt: view.finishedAt || null,
     durationMs,
+    // 2026-12-07-006：历史状态栏的用量快照（摘要接口默认裁剪 events）。
+    usage: view.usage || null,
     stepCount: Array.isArray(view.steps) ? view.steps.length : 0,
     toolCount: Number(view.progress?.toolTotal) || 0,
     artifactCount: artifacts.length,
