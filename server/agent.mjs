@@ -1376,6 +1376,37 @@ class AgentManager extends EventEmitter {
     // 弥补 resolveLiveEntry 在链路清空/键漂移时的空命中（计划 2026-11-03-001 P0-4）。
     this.runEntryKeys = new Map();
     this.startBusyWatchdog();
+    // 2026-12-10（审计 SSE-P0-1 内存专项）：会话永不淘汰是 1.1GB 崩溃的头号根因。
+    // 每 5 分钟清理一次：保留最近活跃的 8 个，其余空闲且非 busy 的 dispose。
+    this.idleSweepTimer = setInterval(() => this.sweepIdleSessions(), 5 * 60 * 1000);
+    this.idleSweepTimer.unref?.();
+  }
+
+  touchSession(entry) {
+    if (entry) entry.lastActiveAt = Date.now();
+  }
+
+  sweepIdleSessions({ keepKey = "" } = {}) {
+    const LIMIT = 8;
+    const IDLE_MS = 30 * 60 * 1000;
+    const now = Date.now();
+    const idle = [...this.sessions.entries()]
+      .filter(([key, entry]) => key !== keepKey
+        && entry
+        && !entry.busy
+        && !entry.compacting
+        && !(Number(entry.queuedCount) > 0)
+        && !(Number(entry.chainDepth) > 0)
+        && entry.session?.isStreaming !== true)
+      .sort((a, b) => Number(a[1].lastActiveAt || 0) - Number(b[1].lastActiveAt || 0));
+    let excess = Math.max(0, this.sessions.size - LIMIT);
+    for (const [key, entry] of idle) {
+      const stale = now - Number(entry.lastActiveAt || 0) > IDLE_MS;
+      if (!stale && excess <= 0) break;
+      try { piRuntimeManager.dispose(entry.runtimeId, entry.session); } catch {}
+      this.sessions.delete(key);
+      excess -= 1;
+    }
   }
 
   /**
@@ -1576,8 +1607,10 @@ class AgentManager extends EventEmitter {
   }
 
   async getOrCreate(clientId, options = {}) {
+    this.sweepIdleSessions({ keepKey: clientId });
     const existing = this.sessions.get(clientId);
     if (existing) {
+      this.touchSession(existing);
       const requested = normalizeWorkspace(options.cwd);
       // 工作区归属校验：同一 client::thread 不允许静默跨工作区复用运行时，
       // 否则会串会话、工具根目录、记忆和资源加载器。
@@ -7573,7 +7606,7 @@ execute: async (_toolCallId, params, signal) => {
       }
     }));
 
-    entry = { session, sessionManager: sessionManager || null, channel, busy: false, compacting: false, compactionKind: null, compactionPromise: null, compactionRunId: null, loader, clientId, eventClientId: options.eventClientId || (String(clientId).includes("::") ? String(clientId).split("::")[0] : clientId), workspace, threadId: options.threadId || null, runtimeId: runtimeRecord.runtimeId, references: [], currentFile: null, activeRunId: null, turnRunId: null, activeTools: new Map(), task: null, mode: "agent", modePolicy: null, modePolicyKey: "", mcpToolNames: mcpToolRegistrations.map((item) => item.name), mcpReadOnlyToolNames: mcpToolRegistrations.filter((item) => item.tool.annotations?.readOnlyHint === true && item.tool.annotations?.destructiveHint !== true).map((item) => item.name), piExtensionToolNames, hasSubagent: true, teamService: null, reviewConfirmed: false, reviewAwaitingConfirmation: false, reviewProtectedPaths: new Set(), reviewSources: [], readRevisions: new Map(), readRevisionRunId: null, lastAgentError: null, lastSettledError: null, lastAssistantText: "", lastFinalText: "", turnStarted: false, toolStarted: false, firstResponseReceived: false, activeToolCount: 0, lastPiEventAt: Date.now(), pendingAbortPromise: null, lastResourceReloadAt: Date.now(), lastAgentsSignature: agentsFileSignature(workspace), resourceReloadPromise: null, requestedThinkingLevel: null, effectiveThinkingLevel: null, promptChain: Promise.resolve(), queuedCount: 0, chainDepth: 0, promptChars: estimateRestoredContextChars(session), lastUsage: null, lastCompactionAt: 0, autoCompacting: false };
+    entry = { lastActiveAt: Date.now(), session, sessionManager: sessionManager || null, channel, busy: false, compacting: false, compactionKind: null, compactionPromise: null, compactionRunId: null, loader, clientId, eventClientId: options.eventClientId || (String(clientId).includes("::") ? String(clientId).split("::")[0] : clientId), workspace, threadId: options.threadId || null, runtimeId: runtimeRecord.runtimeId, references: [], currentFile: null, activeRunId: null, turnRunId: null, activeTools: new Map(), task: null, mode: "agent", modePolicy: null, modePolicyKey: "", mcpToolNames: mcpToolRegistrations.map((item) => item.name), mcpReadOnlyToolNames: mcpToolRegistrations.filter((item) => item.tool.annotations?.readOnlyHint === true && item.tool.annotations?.destructiveHint !== true).map((item) => item.name), piExtensionToolNames, hasSubagent: true, teamService: null, reviewConfirmed: false, reviewAwaitingConfirmation: false, reviewProtectedPaths: new Set(), reviewSources: [], readRevisions: new Map(), readRevisionRunId: null, lastAgentError: null, lastSettledError: null, lastAssistantText: "", lastFinalText: "", turnStarted: false, toolStarted: false, firstResponseReceived: false, activeToolCount: 0, lastPiEventAt: Date.now(), pendingAbortPromise: null, lastResourceReloadAt: Date.now(), lastAgentsSignature: agentsFileSignature(workspace), resourceReloadPromise: null, requestedThinkingLevel: null, effectiveThinkingLevel: null, promptChain: Promise.resolve(), queuedCount: 0, chainDepth: 0, promptChars: estimateRestoredContextChars(session), lastUsage: null, lastCompactionAt: 0, autoCompacting: false };
     try {
       emitChannelSafe(entry, "context_files_resolved", {
         workspace,
@@ -7718,6 +7751,7 @@ promptWithContext(clientId, text, images = [], effort, references = [], runConte
     // 也避免前端看到“已接收”但服务端尚未建立队列的竞态窗口。
     const current = this.sessions.get(clientId);
     if (current) {
+      this.touchSession(current);
       // 长时间空闲后 Pi runtime 可能已失效（provider 连接失效/会话过期）：
       // 先体检，failed/stale 时用原 JSONL 自动重启，避免本轮直接失败。
       const health = this.runtimeHealth(clientId);

@@ -29,7 +29,8 @@ import 画布标签栏 from "./components/画布标签栏.jsx";
 import 文件树抽屉 from "./components/文件树抽屉.jsx";
 import { isStaleChunkError, recoverFromStaleChunk } from "./分包恢复.js";
 import BrowserPanel from "./components/内置浏览器面板.jsx";
-import SettingsPanel from "./components/SettingsPanel.jsx";
+// 设置面板改为按需加载（审计 B3）：它连同模型设置页约 205KB，不应进主包。
+const SettingsPanel = lazy(() => import("./components/SettingsPanel.jsx"));
 import 对象栏 from "./components/对象栏.jsx";
 import 工作流启动器 from "./components/工作流启动器.jsx";
 import 子代理详情面板 from "./components/子代理详情面板.jsx";
@@ -129,7 +130,10 @@ class ModuleBoundary extends React.Component {
   }
 }
 
-function DeferredModule({ children, label = "模块" }) {
+function DeferredModule({ children, label = "模块", open = true }) {
+  // 2026-12-10（审计 B3）：关闭的懒加载模块不要挂载。旧实现只看 open={false}
+  // 仍会渲染组件树并触发 React.lazy 分包下载，首屏并发拉 4 个模块。
+  if (!open) return null;
   return (
     <Suspense fallback={<div className="module-loading">正在加载{label}…</div>}>
       <ModuleBoundary label={label}>{children}</ModuleBoundary>
@@ -4116,7 +4120,7 @@ export default function App() {
 
           </aside>
         )}
-        <DeferredModule label="技能管理">
+        <DeferredModule label="技能管理" open={activeModule === "skills"}>
         <SkillsManager
           open={activeModule === "skills"}
           fullPage
@@ -4132,7 +4136,7 @@ export default function App() {
           onAtMention={(value) => insertChatText(String(value || "").startsWith("@") ? value : `@${value}`)}
         />
         </DeferredModule>
-        <DeferredModule label="智能体广场">
+        <DeferredModule label="智能体广场" open={activeModule === "agents"}>
         <AgentMarket
           open={activeModule === "agents"}
           fullPage
@@ -4142,13 +4146,13 @@ export default function App() {
           workspace={currentWorkspace}
         />
         </DeferredModule>
-        <DeferredModule label={activeModule === "mcp" ? "MCP" : "Pi 插件"}>
+        <DeferredModule label={activeModule === "mcp" ? "MCP" : "Pi 插件"} open={activeModule === "mcp" || activeModule === "piPlugins"}>
         <IntegrationsCenter kind={activeModule === "mcp" ? "mcp" : "piPlugins"} open={activeModule === "mcp" || activeModule === "piPlugins"} onClose={closeExternalModules} />
         </DeferredModule>
         </>
         </div>
         {/* 重复入口已整合：预览/浏览器的唯一开关在顶栏，打开内容统一进入右侧画布页签 */}
-         <DeferredModule label="命令面板">
+         <DeferredModule label="命令面板" open={paletteOpen}>
         <CommandPalette
           open={paletteOpen}
           onClose={() => setPaletteOpen(false)}
@@ -4162,7 +4166,9 @@ export default function App() {
          {activeModule === "settings" && (
            <div className="module-view settings-module">
              <div className="module-body module-settings-body">
+             <Suspense fallback={<div className="module-loading">正在加载设置…</div>}>
                <SettingsPanel project={currentProject} projects={projects} currentWorkspace={currentWorkspace} models={models} defaultModel={defaultModel} activeModel={selectedModel} clientId={clientId} threadId={threadId} initialSection={settingsSection} modelPageIntent={modelPageIntent} onSessionsChanged={refreshSessions} onRestoredSession={handleSessionsRestored} onModelsRefresh={refreshModelCatalog} onProjectUpdated={refreshProjects} projectCreateSeed={projectCreateSeed} onSeedConsumed={() => setProjectCreateSeed(null)} onProjectSelect={(id) => { closeExternalModules(); handleProjectChange(id); }} onClose={closeExternalModules} />
+             </Suspense>
              </div>
            </div>
          )}

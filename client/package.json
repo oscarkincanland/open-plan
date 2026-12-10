@@ -12,7 +12,6 @@
     "@antv/g6": "^5.1.1",
     "@tabler/icons-react": "^3.50.0",
     "buffer": "^6.0.3",
-    "chart.js": "^4.4.9",
     "docx": "^9.7.1",
     "docx-preview": "^0.4.0",
     "echarts": "^6.1.0",
@@ -35,7 +34,6 @@
   },
   "devDependencies": {
     "@vitejs/plugin-react": "^4.3.4",
-    "less": "^4.8.1",
     "vite": "^5.4.11"
   }
 }

@@ -5,7 +5,9 @@ import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 
 const ASSETS_DIR = fileURLToPath(new URL("./dist/assets", import.meta.url));
-const ASSET_MAX_AGE_MS = 48 * 60 * 60_000;
+// 2026-12-10（审计 B3）：48h 旧资源保留在正常迭代下会堆积数千份 hash 文件
+// （实测 5,682 文件 / 839MB）。2h 足够覆盖一次重建期间仍开着的旧页面。
+const ASSET_MAX_AGE_MS = 2 * 60 * 60_000;
 
 /**
  * 清理 48 小时前的旧构建资源。
@@ -60,5 +62,14 @@ export default defineConfig({
     // （地图/知识库等 lazy chunk）不会 404。旧文件由 pruneOldAssets 兜底清理。
     emptyOutDir: false,
     chunkSizeWarningLimit: 1500,
+    // 2026-12-10（审计 B3）：把 React / Markdown / 地图拆成稳定 vendor 块，
+    // 业务代码更新时这些大依赖不再整包失效，首屏与二次加载都更稳。
+    manualChunks(id) {
+      if (!id.includes("node_modules")) return undefined;
+      if (/node_modules[\\/](react|react-dom|scheduler)[\\/]/.test(id)) return "vendor-react";
+      if (/node_modules[\\/](react-markdown|remark-|rehype-|katex|highlight\.js|hast-util|mdast-util|micromark|unified|vfile)/.test(id)) return "vendor-markdown";
+      if (/node_modules[\\/](maplibre-gl|echarts|zrender|geojson-vt|vt-pbf|pbf|topojson|supercluster)/.test(id)) return "vendor-map";
+      return undefined;
+    },
   },
 });

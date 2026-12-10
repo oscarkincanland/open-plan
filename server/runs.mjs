@@ -316,8 +316,22 @@ function hashCacheFor(root, rel) {
 
 function rememberHash(root, rel, size, mtime, hash) {
   let bucket = snapshotHashCache.get(root);
-  if (!bucket) { bucket = new Map(); snapshotHashCache.set(root, bucket); }
+  if (!bucket) {
+    bucket = new Map();
+    snapshotHashCache.set(root, bucket);
+    // 2026-12-10（审计 B3）：根与条目都要封顶，避免长跑后按工作区/文件单调增长。
+    while (snapshotHashCache.size > 32) {
+      const oldest = snapshotHashCache.keys().next().value;
+      if (oldest === undefined) break;
+      snapshotHashCache.delete(oldest);
+    }
+  }
   bucket.set(rel, { size, mtime, hash });
+  while (bucket.size > 5000) {
+    const oldest = bucket.keys().next().value;
+    if (oldest === undefined) break;
+    bucket.delete(oldest);
+  }
 }
 
 export function clearSnapshotHashCache(root = null) {
@@ -472,13 +486,38 @@ const RUN_CACHE_LIMIT = 500;
 // 条目数上限远不足以封住内存：单个 Run 可达 2MB+（events + 前后快照），
 // 500 条 × 2MB ≈ 1GB —— 实测进程常驻 1.1GB 并最终被 Windows 以 0xC0000409 杀掉。
 // 这里再加一档**总字节**上限，并按字节淘汰最旧的。
-// 192MB 覆盖典型热读（列表 + 最近几轮详情），同时给 V8 堆留足余量。
-const RUN_CACHE_BYTES_LIMIT = 192 * 1024 * 1024;
+// 2026-12-10（审计 B3）：192MB 按 JSON 字符数估算，解析后对象常膨胀 3–5×；
+// 收紧到 64MB 字符量，给 V8 堆留足余量。
+const RUN_CACHE_BYTES_LIMIT = 64 * 1024 * 1024;
 let runCacheBytes = 0;
 const runCache = new Map();
 /** 估算单条 Run 的内存占用（按持久化 JSON 的字节量近似）。 */
 function estimateRunBytes(data) {
   try { return JSON.stringify(data)?.length || 0; } catch { return 0; }
+}
+
+// 2026-12-10（审计 B3）：单个事件 data 的落盘上限（32KB）。
+// map_action 曾把 51.67MB GeoJSON 整条写入 Run，单文件膨胀到 53–100MB。
+const RUN_EVENT_DATA_MAX_BYTES = 32 * 1024;
+const RUN_EVENT_FIELD_MAX_BYTES = 4 * 1024;
+
+function compactRunEventData(type, data) {
+  if (!data || typeof data !== "object") return data;
+  let text = "";
+  try { text = JSON.stringify(data) || ""; } catch { return data; }
+  const totalBytes = Buffer.byteLength(text, "utf8");
+  if (totalBytes <= RUN_EVENT_DATA_MAX_BYTES) return data;
+  const next = { ...data };
+  for (const [key, value] of Object.entries(data)) {
+    let fieldText = "";
+    try { fieldText = JSON.stringify(value) ?? ""; } catch { continue; }
+    const fieldBytes = Buffer.byteLength(fieldText, "utf8");
+    if (fieldBytes > RUN_EVENT_FIELD_MAX_BYTES) next[key] = `[已截断 ${fieldBytes} 字节]`;
+  }
+  next.__truncated = true;
+  next.__originalBytes = totalBytes;
+  next.__eventType = String(type || "");
+  return next;
 }
 /** 统一删除入口：同步扣减字节计数，避免计数漂移后缓存永不淘汰。 */
 function dropRunCache(id) {
@@ -685,13 +724,17 @@ function loadRun(id) {
   const cached = runCache.get(id);
   if (cached?.fingerprint === fingerprint) return cached.data;
   let data = null;
+  let raw = "";
   try {
-    data = JSON.parse(fs.readFileSync(file, "utf8"));
+    raw = fs.readFileSync(file, "utf8");
+    data = JSON.parse(raw);
   } catch {
     runIndex.delete(id);
     return null;
   }
-  runCache.set(id, { fingerprint, data, bytes: estimateRunBytes(data) });
+  // 2026-12-10（审计 B3）：字节数直接取刚读到的磁盘 JSON 长度，
+  // 不再对解析后对象做第二次全量 JSON.stringify（大 Run 上是数倍内存峰值）。
+  runCache.set(id, { fingerprint, data, bytes: Buffer.byteLength(raw, "utf8") });
   runCacheBytes += runCache.get(id).bytes;
   runIndex.set(id, { fingerprint, meta: buildRunMeta(data) });
   // 双重淘汰：条目数 + 总字节。Map 保序，从最旧的开始丢。
@@ -1128,13 +1171,17 @@ export function recordRunFinalText(id, text, { source = "agent", messageId = nul
 export function recordRunEvent(id, type, data = {}) {
   const run = loadRun(id);
   if (!run) return null;
+  // 2026-12-10（审计 B3）：单事件硬上限。map_action 曾把 51.67MB GeoJSON
+  // 整条塞进 Run JSON，直接写出 53–100MB 文件。落盘/回放只保留可读摘要，
+  // 实时 SSE 仍带完整数据（展示不受影响）。
+  const recordedData = compactRunEventData(type, data);
   // 终态围栏：Run 收尾后到达的事件只做审计，不再进入 Run 事件流、全局事件流或
   // 会话通道。否则迟到的 agent_end/assistant_final 会把前端重新拉回运行中。
   if (isTerminalRun(run)) {
     rememberTerminalRun(id, true);
     run.lateEvents = Array.isArray(run.lateEvents) ? run.lateEvents : [];
     if (run.lateEvents.length < 80) {
-      run.lateEvents.push({ type, data, at: new Date().toISOString() });
+      run.lateEvents.push({ type, data: recordedData, at: new Date().toISOString() });
       saveRun(run);
     }
     return null;
@@ -1170,12 +1217,12 @@ export function recordRunEvent(id, type, data = {}) {
   }
   const seq = Number(run.eventSeq || run.events[run.events.length - 1]?.seq || run.events.length || 0) + 1;
   run.eventSeq = seq;
-  pushRunEvent(run, { seq, type, data, at: new Date().toISOString() });
+  pushRunEvent(run, { seq, type, data: recordedData, at: new Date().toISOString() });
   // P2：事件写盘合并到 200ms；getRun/listRuns 读合并队列里的最新对象，
   // beginRun/finishRun/step/todo/终稿等生命周期仍走 saveRun 立即落盘。
   installRunSaveExitHook();
   scheduleRunSave(run);
-  appendEvent({ clientId: run.clientId, threadId: run.threadId, runId: run.id, type, data });
+  appendEvent({ clientId: run.clientId, threadId: run.threadId, runId: run.id, type, data: recordedData });
   return run;
 }
 

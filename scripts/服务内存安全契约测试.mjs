@@ -81,6 +81,27 @@ test("监督器启动服务时开启崩溃报告", () => {
   assert.match(src, /--report-directory=/, "报告要落到可检索的目录");
 });
 
+test("会话运行时应空闲淘汰（LRU）", () => {
+  const src = read("server/agent.mjs");
+  assert.match(src, /sweepIdleSessions\(/, "需要空闲会话清理");
+  assert.match(src, /this\.sessions\.delete\(key\)/, "清理必须真正移除会话");
+  assert.match(src, /!entry\.busy[\s\S]{0,120}!entry\.compacting/, "busy/compacting 会话不得清理");
+  assert.match(src, /idleSweepTimer/, "需要定时触发清理");
+});
+
+test("会话全文缓存按真字节计数", () => {
+  const src = read("server/index.mjs");
+  assert.match(src, /bytes = Buffer\.byteLength\(text, "utf8"\)/, "按 UTF-8 字节计数（CJK 约 2 倍字符数）");
+  assert.match(src, /previous\.bytes/, "覆盖条目必须先扣旧字节");
+});
+
+test("Run 事件单条载荷有 32KB 上限", () => {
+  const src = read("server/runs.mjs");
+  assert.match(src, /RUN_EVENT_DATA_MAX_BYTES = 32 \* 1024/, "单事件上限 32KB");
+  assert.match(src, /compactRunEventData\(type, data\)/, "recordRunEvent 必须走压缩");
+  assert.match(src, /Buffer\.byteLength\(raw, "utf8"\)/, "缓存字节数直接取磁盘 JSON 长度");
+});
+
 console.log(`\n服务内存安全契约：通过 ${passed} 项${failures.length ? `，失败 ${failures.length} 项` : ""}`);
 if (failures.length) {
   for (const f of failures) console.error(`- ${f.label}: ${f.error.stack || f.error.message}`);

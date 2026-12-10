@@ -2607,15 +2607,16 @@ const SESSION_TEXT_CACHE_LIMIT = 400;
 // 条目数上限不够：单会话 JSONL 可达 8MB+，400 条 × 8MB ≈ 3.2GB 理论峰值，
 // 实测进程曾长期占用 1.1GB 并被 Windows 以 0xC0000409 杀掉。
 // 这里再加一条**总字节**上限（按插入顺序淘汰最旧的），把这块的内存封顶。
-// 256MB 足以覆盖活跃会话热读，同时给 V8 堆留出余量。
-const SESSION_TEXT_CACHE_BYTES_LIMIT = 256 * 1024 * 1024;
+// 2026-12-10（审计 B3）：256MB 的旧上限按“字符数”估算，CJK 实际堆占用约 2 倍；
+// 收紧到 64MB 真字节（UTF-8 字节量），与运行预算一致。
+const SESSION_TEXT_CACHE_BYTES_LIMIT = 64 * 1024 * 1024;
 let sessionTextCacheBytes = 0;
 const sessionTextCache = new Map();
 /** 统一删除入口：同步扣减字节计数，避免计数漂移后缓存永不淘汰。 */
 function dropSessionText(fullPath) {
   const entry = sessionTextCache.get(fullPath);
   if (!entry) return false;
-  sessionTextCacheBytes -= entry.text?.length || 0;
+  sessionTextCacheBytes -= entry.bytes || 0;
   if (sessionTextCacheBytes < 0) sessionTextCacheBytes = 0;
   return sessionTextCache.delete(fullPath);
 }
@@ -2747,7 +2748,7 @@ app.get("/api/browser/state", (req, res) => {
   const thread = String(req.query.thread || "");
   const key = browserModule.browserSessionKey(client, thread);
   const session = browserModule.getBrowserSession(key);
-  res.json({ ok: true, state: session ? session.stateView() : { active: false, url: "", title: "", loading: false, hasFrame: false, ownership: { owner: "agent", reason: "", leaseExpiresAt: 0, secondsRemaining: 0 } } });
+  res.json({ ok: true, state: session ? session.stateView() : { active: false, url: "", title: "", loading: false, hasFrame: false, device: null, devices: browserModule.BROWSER_DEVICE_PRESETS.map((item) => ({ ...item })), ownership: { owner: "agent", reason: "", leaseExpiresAt: 0, secondsRemaining: 0 } } });
 });
 
 app.post("/api/browser/open", async (req, res) => {
@@ -3674,9 +3675,10 @@ function readSessionTextCached(foundOrPath) {
   const text = fs.readFileSync(fullPath, "utf8");
   // 覆盖已有条目时先扣掉旧字节，避免重复计数把缓存提前挤空。
   const previous = sessionTextCache.get(fullPath);
-  if (previous) sessionTextCacheBytes -= previous.text?.length || 0;
-  sessionTextCache.set(fullPath, { fingerprint, text });
-  sessionTextCacheBytes += text.length;
+  if (previous) sessionTextCacheBytes -= previous.bytes || 0;
+  const bytes = Buffer.byteLength(text, "utf8");
+  sessionTextCache.set(fullPath, { fingerprint, text, bytes });
+  sessionTextCacheBytes += bytes;
   // 双重淘汰：条目数 + 总字节。按插入顺序（Map 保序）从最旧的开始丢。
   while (
     sessionTextCache.size > 1

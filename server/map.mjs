@@ -585,6 +585,16 @@ export function hydrateBasemapSources(style) {
 /* ================= 工程化底座：迁移 / 备份 / 基线 / 日志 / 回收站 ================= */
 
 const layerStatsCache = new Map();
+// 2026-12-10（审计 B3）：无上限 Map 会随项目/图层切换单调增长；只保留最近 64 个统计结果。
+const LAYER_STATS_CACHE_MAX = 64;
+function rememberLayerStats(key, stats) {
+  layerStatsCache.set(key, stats);
+  while (layerStatsCache.size > LAYER_STATS_CACHE_MAX) {
+    const oldest = layerStatsCache.keys().next().value;
+    if (oldest === undefined) break;
+    layerStatsCache.delete(oldest);
+  }
+}
 
 function isoNow() {
   return new Date().toISOString();
@@ -836,7 +846,7 @@ function layerStats(dir, layerId) {
     // 10–20MB 的 GeoJSON 同步 parse + 遍历坐标会让 /api/status 健康检查超时。
     // 注册表只负责元数据，大文件返回体积信息并标记 statsOmitted，由属性对话框提示。
     stats = { features: null, bbox: null, size: st.size, mtime: st.mtimeMs, statsOmitted: true };
-    layerStatsCache.set(key, stats);
+    rememberLayerStats(key, stats);
     return stats;
   }
   try {
