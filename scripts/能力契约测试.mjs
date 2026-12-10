@@ -36,7 +36,8 @@ test("能力契约 v3：每个能力都声明 provider", () => {
   }
 });
 test("能力 ID 全部来自方案枚举或既有模式能力", () => {
-  const allowed = new Set(["chat", "office", "agent", "review", "document", "knowledge", "officecli", "office_generate", "template", "reviewEvidence", "subagent", "team", "map", "canvas", "chartWorkbench", "skills", "skill_drafts", "editorial_pipeline"]);
+  // 2026-12-07-006 §4.4：新增 experts（专家 Agent 可派发）。
+  const allowed = new Set(["chat", "office", "agent", "review", "document", "knowledge", "officecli", "office_generate", "template", "reviewEvidence", "subagent", "experts", "team", "map", "canvas", "chartWorkbench", "skills", "skill_drafts", "editorial_pipeline"]);
   for (const mode of TASK_MODES) {
     const plan = planTaskCapabilities({ text: "生成一份 Word 报告", task: { mode }, references: [] });
     for (const capability of plan.capabilities) assert.ok(allowed.has(capability.id), `未知能力 ${capability.id}`);

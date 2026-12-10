@@ -74,8 +74,8 @@ const REGISTRY = [
   // 子代理事件一律带 parentToolCallId（即父会话 run_subagent 的 toolCallId），
   // 前端据此把子代理归到父工具调用下；此前未登记导致不落盘、跨会话回放拿不到。
   // 方案 §3.4 事件契约：planned→started→(progress|tool)*→result→(verified→result)*→closed。
-  { type: "subagent_planned", lifecycle: true, persist: true, note: "子代理编排计划（含角色/任务/工具白名单/预算）" },
-  { type: "subagent_start", lifecycle: true, persist: true, note: "子代理启动（含角色/子任务；执行器兼容事件）" },
+  { type: "subagent_planned", lifecycle: true, persist: true, note: "子代理编排计划（含角色/任务/工具白名单/预算；2026-12-07 起可选 agentId/agentName）" },
+  { type: "subagent_start", lifecycle: true, persist: true, note: "子代理启动（含角色/子任务；2026-12-07 起可选 agentId/agentName）" },
   { type: "subagent_started", lifecycle: true, persist: true, note: "子代理会话已建立（含模型与播种引用）" },
   { type: "subagent_tool", lifecycle: true, persist: true, note: "子代理工具调用（start/end，含子 toolCallId）" },
   { type: "subagent_update", lifecycle: true, persist: false, note: "子代理进度/思考节流（高频，不落盘，对齐 tool_call_progress）" },
@@ -131,6 +131,9 @@ const REGISTRY = [
   { type: "steer", lifecycle: true, persist: true, note: "运行中插话/系统提醒" },
 
   // ---- 运行预算（E02）----
+  // 后台任务完成回注（2026-11-24-001 A）：已在 agent.mjs 发射但此前漏登记，
+  // 触发 test:event-registry「未登记事件」既有失败；这里补齐登记（persist:false 与发射点一致）。
+  { type: "background_notice_injected", lifecycle: true, persist: false, note: "后台任务完成后把结果回注模型（不进用户气泡）" },
   { type: "run_budget_notice", lifecycle: true, runEvent: true, persist: true, note: "运行预算软提醒（回合/工具接近软预算）" },
   { type: "run_budget_blocked", lifecycle: true, runEvent: true, persist: true, note: "运行预算硬阻断（硬预算/重复无进展/连续失败）" },
   { type: "tool_gate_denied", lifecycle: true, runEvent: true, persist: true, note: "工具被把关扩展单点拒绝（U2，扩展 tool_call 拦截，Run 继续执行）" },

@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import { RUNTIME_FLAGS, officeGateActiveFor } from "./运行开关.mjs";
 import { estimateTaskComplexity, resolveSkillsRouting, resolveSkillDraftRouting } from "./任务复杂度.mjs";
 import { shouldSuggestTeam } from "./团队建议.mjs";
+import { listDispatchAgents } from "./智能体管理.mjs";
 import { matchTemplate } from "./office规范/模板匹配.mjs";
 import { selectScene, sceneLabels, defaultScene } from "./office规范/场景选择.mjs";
 
@@ -492,6 +493,23 @@ export function planTaskCapabilities({ text = "", task = {}, references = [], at
   // 子代理能力只在 Chat 与 Work 声明；与 toolPolicyForMode 的 run_subagent 白名单保持一致，
   // 避免"声明了却调不到"（Office / Review 不暴露 run_subagent）。
   if (mode === "chat" || mode === "agent") capabilities.push({ id: "subagent", label: "子代理", status: "available", required: false, provider: "pi", reason: "可派发隔离的只读子 Agent 并行处理资料阅读/审阅" });
+  // 专家 Agent（2026-12-07-006 §4.4）：复用智能体广场定义，经 run_subagent({agent}) 派发。
+  // 只在持有 run_subagent 的 Chat/Work 声明，保证"声明的能力有工具支撑"。
+  if (mode === "chat" || mode === "agent") {
+    let experts = [];
+    try { experts = listDispatchAgents(); } catch { experts = []; }
+    if (experts.length) {
+      capabilities.push({
+        id: "experts",
+        label: "专家 Agent",
+        status: "available",
+        required: false,
+        provider: "pi",
+        reason: `${experts.length} 位专家可被 run_subagent 按需派发（审查/数据分析/可视化/报告编制等）`,
+        agents: experts.map((item) => ({ id: item.id, name: item.name, role: item.role || "reviewer" })),
+      });
+    }
+  }
   // Agent Teams：Work / Review 可创建（Review 只读），Chat 只能查看历史团队，不能创建。
   // 2026-11-09：支持 teamIntent=required（/team）与服务端建议（teamSuggestion，≥2 信号）。
   if (mode === "agent" || mode === "review") {

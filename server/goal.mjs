@@ -4,6 +4,7 @@ import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { appendEvent } from "./事件存储.mjs";
 import { atomicWriteJson, ensureDirectory, readJsonFile } from "./持久化工具.mjs";
+import { sumUsageEvents } from "./token口径.mjs";
 
 /**
  * v0.13.0：会话级长期目标（Goal）。
@@ -218,17 +219,9 @@ export function goalPromptContext(sessionId) {
 }
 
 function runTokens(events = []) {
-  let total = 0;
-  for (const event of events) {
-    if (!event || (event.type !== "stats" && event.type !== "usage")) continue;
-    const data = event.data || {};
-    total += Number(data.totalTokens || 0)
-      || (Number(data.input ?? data.inputTokens ?? 0)
-        + Number(data.output ?? data.outputTokens ?? 0)
-        + Number(data.cacheRead ?? data.cacheReadTokens ?? 0)
-        + Number(data.cacheWrite ?? data.cacheWriteTokens ?? 0));
-  }
-  return total;
+  // 2026-12-07（方案 2026-12-07-006 §4.1）：真实 stats 形状是 { tokens: {...} }，
+  // 旧实现读扁平 data.totalTokens 导致 Goal token 预算恒为 0；统一走 token口径 纯函数。
+  return sumUsageEvents(events);
 }
 
 /**

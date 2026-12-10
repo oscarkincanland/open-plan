@@ -194,6 +194,15 @@ export function buildVerifierTask({ task, output }) {
   ].join("\n");
 }
 
+/**
+ * 工具结果 content 构造（2026-12-07 真实 Run 回归）。
+ * Pi 只把 `content` 数组交给模型；若工具返回编排对象而缺 content，落库的
+ * toolResult 会是 []，模型看到“空返回”。这里保证永远返回非空 text 内容。
+ */
+export function buildSubagentToolContent(orchestration) {
+  return [{ type: "text", text: String(orchestration?.text || "（子代理没有返回结果）") }];
+}
+
 /** 汇总多个子代理结果为父会话可见文本（Leader 由代码担任的"汇总"职责）。 */
 export function summarizeResults(results, { roleLabel = "子代理" } = {}) {
   const children = results.filter(Boolean);
