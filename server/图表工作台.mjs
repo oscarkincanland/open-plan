@@ -665,6 +665,18 @@ export async function renderChartSvg(ws, slug, chartId, { width = 1280, height =
   if (chart.data?.kind === "dataset") {
     const { dataset } = readDataset(ws, slug, chart.data.datasetId);
     option = { ...option, dataset: buildDatasetSource(dataset) };
+  } else if (chart.data?.kind === "inline" && chart.data.inline) {
+    // 2026-12-10（审计 B0-7）：前端 ChartRenderer 对 inline 会把 data.inline
+    // 合并进 option.dataset.source；SSR 导出此前只处理 dataset，新建默认模板
+    // （inline）导出必为空白图。这里与前端保持同一合并契约。
+    const source = chart.data.inline;
+    const dimensions = Array.isArray(source) && Array.isArray(source[0])
+      ? source[0].map((name, index) => (typeof name === "string" ? name : `字段${index + 1}`))
+      : null;
+    option = {
+      ...option,
+      dataset: { ...(option.dataset || {}), ...(dimensions ? { dimensions } : {}), source },
+    };
   }
   const echarts = await loadEchartsSsr();
   const instance = echarts.init(null, null, {

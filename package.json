@@ -173,6 +173,7 @@
     "test:canvas-template": "node scripts/创作画布模板测试.mjs",
     "test:canvas-export": "node scripts/创作画布导出测试.mjs",
     "test:chart-model": "node scripts/图表工作台模型测试.mjs",
+    "test:excel-grid": "node scripts/表格索引测试.mjs",
     "test:chart-ui": "node scripts/图表工作台界面接线测试.mjs",
     "test:canvas-ui": "node scripts/创作画布界面接线测试.mjs",
     "test:template-integrity": "node scripts/规划模板完整性测试.mjs",

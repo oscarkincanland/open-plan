@@ -121,9 +121,12 @@ function readStringList(name) {
  * 优先级语义不变：环境变量 > `.oaw/runtime-flags.json` > 代码默认值。
  */
 function buildRuntimeFlags() {
+  // 2026-12-10（审计 B0-3）：族总开关只作为「子开关未显式设置时的默认值」，
+  // 不再用 `子值 || 族开关` 强制覆盖——此前显式 0 会被 false||true 变成 true，
+  // 设置页 32 个子开关因此永远关不掉。子开关的 env/配置文件显式值仍为最高优先级，
+  // 由 readFlagDefault 内部保证；族开关显式关闭时，未单独设置的子开关随之关闭。
   /* ===== Qoder 对标优化开关族（报告：Qoder对标评审与交通规划Harness方案）=====
-     全部默认关 = 与历史基线行为完全一致；OAW_QODER_ALIGN=1 可一键打开整族用于预览，
-     关掉即整体回滚，无需改代码、无残留。 */
+     默认由族开关决定（当前默认开）；单项可用 env/设置页显式 0 关闭。 */
   const QODER_ALIGN = readFlagDefault("OAW_QODER_ALIGN", true);
   /* ===== ZCode Harness 对标开关族（计划 2026-10-27-004）=====
      全部默认关 = 与历史基线行为一致；OAW_HARNESS_ALIGN=1 可一键打开整族用于预览，
@@ -221,15 +224,15 @@ function buildRuntimeFlags() {
   /** 族开关：浏览器原子操作（等待 / 点击并等待 / 容器滚动 / 区域抽取 / 原生下拉） */
   browserAtomic: BROWSER_ATOMIC,
   /** 原子 A1：按 URL 片段/可见文本/CSS 选择器等待（默认关） */
-  browserWaitFor: readFlagDefault("OAW_BROWSER_WAIT_FOR", true) || BROWSER_ATOMIC,
+  browserWaitFor: readFlagDefault("OAW_BROWSER_WAIT_FOR", BROWSER_ATOMIC),
   /** 原子 A2：点击并等待（点击 ref 与等待条件合并为一次串行调用，默认关） */
-  browserAct: readFlagDefault("OAW_BROWSER_ACT", true) || BROWSER_ATOMIC,
+  browserAct: readFlagDefault("OAW_BROWSER_ACT", BROWSER_ATOMIC),
   /** 原子 A3：内部滚动容器滚动 + 前后滚动指标（默认关） */
-  browserScrollContainer: readFlagDefault("OAW_BROWSER_SCROLL_CONTAINER", true) || BROWSER_ATOMIC,
+  browserScrollContainer: readFlagDefault("OAW_BROWSER_SCROLL_CONTAINER", BROWSER_ATOMIC),
   /** 原子 A4：区域正文抽取（text / 基础 Markdown，默认关） */
-  browserExtract: readFlagDefault("OAW_BROWSER_EXTRACT", true) || BROWSER_ATOMIC,
+  browserExtract: readFlagDefault("OAW_BROWSER_EXTRACT", BROWSER_ATOMIC),
   /** 原子 A5：原生 <select> 选项选择（默认关） */
-  browserSelectOption: readFlagDefault("OAW_BROWSER_SELECT_OPTION", true) || BROWSER_ATOMIC,
+  browserSelectOption: readFlagDefault("OAW_BROWSER_SELECT_OPTION", BROWSER_ATOMIC),
   /* ===== 子代理增强（Proma 对标，默认全关）===== */
   /** 子代理 A1：委派幂等缓存（同一 toolCallId 重放只执行一次，默认关） */
   subagentIdempotent: readFlagDefault("OAW_SUBAGENT_IDEMPOTENT", true),
@@ -266,15 +269,15 @@ function buildRuntimeFlags() {
   /** Qoder 对标总开关：打开后整族优化项生效（默认关；关掉即整体回滚） */
   qoderAlign: QODER_ALIGN,
   /** Qoder P0-1：SSE 重连退避加入抖动与退避上限放宽（默认关 = 基线固定倍增 500ms→5s 封顶） */
-  qoderSseBackoff: readFlagDefault("OAW_QODER_SSE_BACKOFF", true) || QODER_ALIGN,
+  qoderSseBackoff: readFlagDefault("OAW_QODER_SSE_BACKOFF", QODER_ALIGN),
   /** Qoder P0-4：Qoder/Codex 视觉令牌层（默认关 = pi-dark 基线配色；打开即整站换色，关掉零残留） */
-  qoderStyle: readFlagDefault("OAW_QODER_STYLE", true) || QODER_ALIGN,
+  qoderStyle: readFlagDefault("OAW_QODER_STYLE", QODER_ALIGN),
   /** Qoder P0-2：对话流有界有序背压（默认关 = 基线直接 res.write，写不进去时由 Node 内部无上限缓冲） */
-  qoderSseBackpressure: readFlagDefault("OAW_QODER_SSE_BACKPRESSURE", true) || QODER_ALIGN,
+  qoderSseBackpressure: readFlagDefault("OAW_QODER_SSE_BACKPRESSURE", QODER_ALIGN),
   /** Qoder P0-2 队列上限（字节，默认 4 MiB）：排队字节超过即收束连接，交由重连回放补齐 */
   qoderSseQueueMaxBytes: readPositiveInt("OAW_QODER_SSE_QUEUE_MAX_BYTES", 4 * 1024 * 1024),
   /** Qoder P0-3：中断后残余消息排空（默认关 = 基线立即发 aborted，不等在途消息） */
-  qoderDrainOnAbort: readFlagDefault("OAW_QODER_DRAIN_ON_ABORT", true) || QODER_ALIGN,
+  qoderDrainOnAbort: readFlagDefault("OAW_QODER_DRAIN_ON_ABORT", QODER_ALIGN),
   /** Qoder P0-3 排空上限（毫秒，默认 1500）：超过即强制发 aborted，避免中断收尾被无限拖长 */
   qoderDrainMaxMs: readPositiveInt("OAW_QODER_DRAIN_MAX_MS", 1500),
   /** Qoder P0-3 静默判定（毫秒，默认 300）：通道持续静默这么久即视为在途消息已排空 */
@@ -289,23 +292,23 @@ function buildRuntimeFlags() {
   /** P2-4：视觉特效降级（默认关 = 保留背景模糊与动画；打开则去模糊、去长动效） */
   visualEffectsOff: readFlag("OAW_VISUAL_EFFECTS_OFF"),
   /** P2-1：SSE 事件缺号告警（默认关 = 不记录游标跳变；打开则在缺号时记入长连接诊断） */
-  qoderSeqGapAlert: readFlagDefault("OAW_QODER_SEQ_GAP_ALERT", true) || QODER_ALIGN,
+  qoderSeqGapAlert: readFlagDefault("OAW_QODER_SEQ_GAP_ALERT", QODER_ALIGN),
   /* ===== P1 架构收口（可开关化部分）===== */
   /** P1-5：服务端按 path 的连接配额（默认关 = 不检查，行为与基线一致；打开则超限返回 503 + Retry-After） */
-  streamQuota: readFlagDefault("OAW_STREAM_QUOTA", true) || QODER_ALIGN,
+  streamQuota: readFlagDefault("OAW_STREAM_QUOTA", QODER_ALIGN),
   /** P1-5 拒绝时的 Retry-After 秒数（默认 5） */
   streamQuotaRetryAfterSeconds: readPositiveInt("OAW_STREAM_QUOTA_RETRY_AFTER_S", 5),
   /** P1-2：事件负载结构校验（默认关 = 不校验；打开则只告警并计数，不改变落盘与投递行为） */
-  eventSchemaCheck: readFlagDefault("OAW_EVENT_SCHEMA_CHECK", true) || QODER_ALIGN,
-  /** P1-8：右侧对象栏（本轮对象聚合：产出/来源/技能与 MCP/网页查阅/记忆 + 环境信息 + 后台进程） */  qoderObjectBar: readFlagDefault("OAW_QODER_OBJECT_BAR", true) || QODER_ALIGN,
+  eventSchemaCheck: readFlagDefault("OAW_EVENT_SCHEMA_CHECK", QODER_ALIGN),
+  /** P1-8：右侧对象栏（本轮对象聚合：产出/来源/技能与 MCP/网页查阅/记忆 + 环境信息 + 后台进程） */  qoderObjectBar: readFlagDefault("OAW_QODER_OBJECT_BAR", QODER_ALIGN),
   /** §4：声明式交通规划领域工作流（注册表 + 六个声明 + preflight 硬约束，默认关 = 不加载也不下发） */
-  domainWorkflows: readFlagDefault("OAW_DOMAIN_WORKFLOWS", true) || QODER_ALIGN,
+  domainWorkflows: readFlagDefault("OAW_DOMAIN_WORKFLOWS", QODER_ALIGN),
   /** Qoder P0-2：超大 tool_output 单帧切分（默认关 = 原样单帧下发，与基线逐字一致） */
-  qoderToolOutputSplit: readFlagDefault("OAW_QODER_TOOL_OUTPUT_SPLIT", true) || QODER_ALIGN,
+  qoderToolOutputSplit: readFlagDefault("OAW_QODER_TOOL_OUTPUT_SPLIT", QODER_ALIGN),
   /** Qoder P0-2 单帧上限（字节，默认 256 KiB）：超过即切为 tool_output_delta 增量帧 */
   qoderToolOutputFrameMaxBytes: readPositiveInt("OAW_QODER_TOOL_OUTPUT_FRAME_MAX_BYTES", 256 * 1024),
   /** P1-4：交互（HITL）归属——ask_user / tool_approval_request 载荷附带 owner{kind,id}（默认关 = 载荷与基线逐字一致） */
-  qoderInteractionOwner: readFlagDefault("OAW_QODER_INTERACTION_OWNER", true) || QODER_ALIGN,
+  qoderInteractionOwner: readFlagDefault("OAW_QODER_INTERACTION_OWNER", QODER_ALIGN),
   /** Office 写作规范层：模板路由 / 场景参数 / 版式令牌 / 规则闸门（默认关 = 旧行为逐字一致） */
   officeFormat: readFlagDefault("OAW_OFFICE_FORMAT", true),
   /* ===== CAD 能力（2026-10-21 方案评审通过：DXF/DWG 预览 + agent 读取/修改）===== */
@@ -334,51 +337,51 @@ function buildRuntimeFlags() {
   /** 总开关：一键打开 H 线整族（仅测试/预览；关闭即整体回滚） */
   harnessAlign: HARNESS_ALIGN,
   /** H1-1 工具能力元数据校验与读取 */
-  toolMetadata: readFlagDefault("OAW_TOOL_METADATA", true) || HARNESS_ALIGN,
+  toolMetadata: readFlagDefault("OAW_TOOL_METADATA", HARNESS_ALIGN),
   /** H1-2 权限决策返回 ruleId 并记录审计 */
-  permissionAudit: readFlagDefault("OAW_PERMISSION_AUDIT", true) || HARNESS_ALIGN,
+  permissionAudit: readFlagDefault("OAW_PERMISSION_AUDIT", HARNESS_ALIGN),
   /** H1-2 allow 决策是否也逐次记录（默认只记 ask/deny） */
-  permissionAuditAllow: readFlagDefault("OAW_PERMISSION_AUDIT_ALLOW", true) || HARNESS_ALIGN,
+  permissionAuditAllow: readFlagDefault("OAW_PERMISSION_AUDIT_ALLOW", HARNESS_ALIGN),
   /** H1-3 超阈值工具结果外置 */
-  toolResultArtifact: readFlagDefault("OAW_TOOL_RESULT_ARTIFACT", true) || HARNESS_ALIGN,
+  toolResultArtifact: readFlagDefault("OAW_TOOL_RESULT_ARTIFACT", HARNESS_ALIGN),
   /** H1-3 外置阈值（字节，默认 30KB） */
   /** 2026-11-19-010 P3.1b：新产生的工具结果超过该字节数即落盘、只给模型预览。
       默认从 30KB 下调到 16KB（有效阈值仍取 min(每工具预算, 本值)，见工具元数据）；
       显式 OAW_TOOL_RESULT_MAX_BYTES 可改回。 */
   toolResultMaxBytes: readPositiveInt("OAW_TOOL_RESULT_MAX_BYTES", 16 * 1024),
   /** H1-4 用量归集 */
-  usageLedger: readFlagDefault("OAW_USAGE_LEDGER", true) || HARNESS_ALIGN,
+  usageLedger: readFlagDefault("OAW_USAGE_LEDGER", HARNESS_ALIGN),
   /** H2-1 记忆语义召回 */
-  memoryRecall: readFlagDefault("OAW_MEMORY_RECALL", true) || HARNESS_ALIGN,
+  memoryRecall: readFlagDefault("OAW_MEMORY_RECALL", HARNESS_ALIGN),
   /** H2-1 召回注入上限（字节，默认 60KB） */
   memoryRecallMaxBytes: readPositiveInt("OAW_MEMORY_RECALL_MAX_BYTES", 60 * 1024),
   /** H2-2 记忆自动抽取：默认跟随 Harness 对齐，但 OAW_MEMORY_EXTRACT=0 必须能真正关闭
    *  （此前 `|| HARNESS_ALIGN` 会把显式 0 覆盖成 true，用户无法关掉抽取器）。 */
   memoryExtract: readFlagDefault("OAW_MEMORY_EXTRACT", HARNESS_ALIGN),
   /** H2-3 上下文分段组装 */
-  contextSections: readFlagDefault("OAW_CONTEXT_SECTIONS", true) || HARNESS_ALIGN,
+  contextSections: readFlagDefault("OAW_CONTEXT_SECTIONS", HARNESS_ALIGN),
   /** H2-4 Skill 注入块与预算 */
-  skillInjection: readFlagDefault("OAW_SKILL_INJECTION", true) || HARNESS_ALIGN,
+  skillInjection: readFlagDefault("OAW_SKILL_INJECTION", HARNESS_ALIGN),
   /** H2-4 Skill 注入上限（字节，默认 20KB） */
   skillInjectionMaxBytes: readPositiveInt("OAW_SKILL_INJECTION_MAX_BYTES", 20 * 1024),
   /** H3-1 声明式 Hook 事件层 */
-  hookEvents: readFlagDefault("OAW_HOOK_EVENTS", true) || HARNESS_ALIGN,
+  hookEvents: readFlagDefault("OAW_HOOK_EVENTS", HARNESS_ALIGN),
   /** H3-1 Hook 默认超时（毫秒，默认 3s） */
   hookTimeoutMs: readPositiveInt("OAW_HOOK_TIMEOUT_MS", 3000),
   /** H3-2 子代理 profile 快照与后台/计量 */
-  subagentProfile: readFlagDefault("OAW_SUBAGENT_PROFILE", true) || HARNESS_ALIGN,
+  subagentProfile: readFlagDefault("OAW_SUBAGENT_PROFILE", HARNESS_ALIGN),
   /** H3-3 统一工具错误 envelope */
-  toolErrorEnvelope: readFlagDefault("OAW_TOOL_ERROR_ENVELOPE", true) || HARNESS_ALIGN,
+  toolErrorEnvelope: readFlagDefault("OAW_TOOL_ERROR_ENVELOPE", HARNESS_ALIGN),
   /** H3-4 配置来源与资源发现诊断 */
-  configSource: readFlagDefault("OAW_CONFIG_SOURCE", true) || HARNESS_ALIGN,
+  configSource: readFlagDefault("OAW_CONFIG_SOURCE", HARNESS_ALIGN),
   /** H4-2 工作流阶段 journal 与幂等重跑 */
-  workflowJournal: readFlagDefault("OAW_WORKFLOW_JOURNAL", true) || HARNESS_ALIGN,
+  workflowJournal: readFlagDefault("OAW_WORKFLOW_JOURNAL", HARNESS_ALIGN),
   /** H4-3 插件清单与完整性校验 */
-  pluginManifest: readFlagDefault("OAW_PLUGIN_MANIFEST", true) || HARNESS_ALIGN,
+  pluginManifest: readFlagDefault("OAW_PLUGIN_MANIFEST", HARNESS_ALIGN),
   /** H4-4 计划文件持久化（不做 PlanMode） */
-  planPersistence: readFlagDefault("OAW_PLAN_PERSISTENCE", true) || HARNESS_ALIGN,
+  planPersistence: readFlagDefault("OAW_PLAN_PERSISTENCE", HARNESS_ALIGN),
   /** H4-5 观测导出 */
-  observabilityExport: readFlagDefault("OAW_OBSERVABILITY_EXPORT", true) || HARNESS_ALIGN,
+  observabilityExport: readFlagDefault("OAW_OBSERVABILITY_EXPORT", HARNESS_ALIGN),
 });
 }
 

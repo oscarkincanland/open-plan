@@ -53,6 +53,21 @@ function readFlagInChild(extraEnv = {}) {
   return JSON.parse(stdout);
 }
 
+/** 在干净的子进程里读三个族开关的代表子项（审计 B0-3 回归）。 */
+function readFamilyFlagsInChild(extraEnv = {}) {
+  const base = { ...process.env, OAW_RUNTIME_FLAGS_FILE: flagsFile };
+  for (const key of ["OAW_QODER_ALIGN", "OAW_QODER_SSE_BACKOFF", "OAW_HARNESS_ALIGN", "OAW_TOOL_METADATA", "OAW_BROWSER_ATOMIC", "OAW_BROWSER_ACT"]) delete base[key];
+  const env = { ...base, ...extraEnv };
+  const script = "import('./server/运行开关.mjs').then((m) => process.stdout.write(JSON.stringify({"
+    + "qoder: m.RUNTIME_FLAGS.qoderSseBackoff,harness: m.RUNTIME_FLAGS.toolMetadata,browser: m.RUNTIME_FLAGS.browserAct})));";
+  const stdout = execFileSync(process.execPath, ["--input-type=module", "-e", script], {
+    cwd: root,
+    env,
+    encoding: "utf8",
+  });
+  return JSON.parse(stdout);
+}
+
 try {
   console.log("▶ 持久化文件优先级");
 
@@ -112,6 +127,32 @@ try {
     const stdout = execFileSync(process.execPath, [cli, "list"], { cwd: root, encoding: "utf8", env: { ...process.env, OAW_RUNTIME_FLAGS_FILE: flagsFile } });
     assert.match(stdout, /creativeCanvas/, "list 输出应包含 canonical 开关名");
     assert.match(stdout, /持久化文件/, "list 输出应给出文件位置");
+  });
+  console.log("▶ 族总开关只决定默认值（审计 B0-3）");
+
+  check("子开关显式 0 必须压过默认开启（Qoder 族）", () => {
+    const result = readFamilyFlagsInChild({ OAW_QODER_SSE_BACKOFF: "0" });
+    assert.equal(result.qoder, false, "显式 0 不能被族开关兜成 true");
+  });
+
+  check("族开关显式 0 时未单独设置的子开关随之关闭（Harness 族）", () => {
+    const result = readFamilyFlagsInChild({ OAW_HARNESS_ALIGN: "0" });
+    assert.equal(result.harness, false);
+  });
+
+  check("族开关关闭时，子开关显式 1 仍可单独打开（Harness 族）", () => {
+    const result = readFamilyFlagsInChild({ OAW_HARNESS_ALIGN: "0", OAW_TOOL_METADATA: "1" });
+    assert.equal(result.harness, true, "子开关显式值优先于族开关");
+  });
+
+  check("浏览器族子开关显式 0 生效", () => {
+    const result = readFamilyFlagsInChild({ OAW_BROWSER_ACT: "0" });
+    assert.equal(result.browser, false);
+  });
+
+  check("未显式设置时三族默认开（2026-11-19 策略）", () => {
+    const result = readFamilyFlagsInChild();
+    assert.deepEqual(result, { qoder: true, harness: true, browser: true });
   });
 } finally {
   try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}

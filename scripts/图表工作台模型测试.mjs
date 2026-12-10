@@ -187,6 +187,16 @@ console.log("\n▶ 图表形态契约与限额");
     const rendered = await charts.renderChartSvg(ws, slug, c.chart.id, { width: 800, height: 600 });
     assert.ok(rendered.svg.includes("<svg"), "SSR 产出 SVG");
     assert.ok(rendered.svg.includes("杭州"), "数据表行已合并进渲染");
+    // 2026-12-10（审计 B0-7）：inline 默认模板也必须导出真实内容。
+    const inlineChart = await charts.writeChart(ws, slug, {
+      title: "内联 SSR 图",
+      option: { xAxis: { type: "category" }, yAxis: {}, series: [{ type: "bar" }] },
+      data: { kind: "inline", inline: [["城市", "客流"], ["杭州", 1200], ["义乌", 800]] },
+      actor: "agent",
+    });
+    const inlineRendered = await charts.renderChartSvg(ws, slug, inlineChart.chart.id, { width: 800, height: 600 });
+    assert.ok(inlineRendered.svg.includes("<svg"), "inline SSR 产出 SVG");
+    assert.ok(inlineRendered.svg.includes("义乌"), "inline 数据已合并进 SSR 渲染");
     const exported = await charts.exportChart(ws, slug, c.chart.id, { format: "svg", outputName: "OD-柱状图", actor: "agent" });
     assert.equal(exported.files.length, 1);
     assert.ok(exported.files[0].path.startsWith("charts/"), "导出路径位于工作区 charts/ 下");
