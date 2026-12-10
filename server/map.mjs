@@ -423,10 +423,13 @@ export function listProjects() {
     .readdirSync(MAPS_ROOT, { withFileTypes: true })
     .filter((e) => e.isDirectory() && fs.existsSync(path.join(MAPS_ROOT, e.name, "map.config.json")))
     .map((e) => {
+      const configPath = path.join(MAPS_ROOT, e.name, "map.config.json");
+      let updatedAt = "";
+      try { updatedAt = new Date(fs.statSync(configPath).mtimeMs).toISOString(); } catch {}
       try {
-        return JSON.parse(fs.readFileSync(path.join(MAPS_ROOT, e.name, "map.config.json"), "utf8"));
+        return { ...JSON.parse(fs.readFileSync(configPath, "utf8")), updatedAt };
       } catch {
-        return { project: e.name, name: e.name };
+        return { project: e.name, name: e.name, updatedAt };
       }
     });
 }

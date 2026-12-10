@@ -241,7 +241,9 @@ function hasLiveProfileProcess(profileDir) {
     const target = path.resolve(profileDir);
     if (process.platform === "win32") {
       const escaped = target.replace(/'/g, "''");
-      const script = `@(Get-CimInstance Win32_Process -Filter "Name='msedge.exe' or Name='chrome.exe'" | Where-Object { $_.CommandLine -and $_.CommandLine.Contains('${escaped}') }).Count`;
+      // Windows 路径大小写不敏感；PowerShell 的 String.Contains 区分大小写，
+      // 统一转小写比较，避免 cwd 盘符/目录大小写不同导致误判「没有存活实例」。
+      const script = `@(Get-CimInstance Win32_Process -Filter "Name='msedge.exe' or Name='chrome.exe'" | Where-Object { $_.CommandLine -and $_.CommandLine.ToLowerInvariant().Contains('${escaped.toLowerCase()}') }).Count`;
       execFile("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], { windowsHide: true, timeout: 15000 }, (error, stdout) => {
         resolve(Number(String(stdout || "").trim()) > 0);
       });
@@ -261,7 +263,11 @@ function processCommandLine(pid) {
     const value = Number(pid);
     if (!Number.isFinite(value) || value <= 0) return resolve("");
     if (process.platform === "win32") {
-      const script = `(Get-CimInstance Win32_Process -Filter "ProcessId=${value}").CommandLine`;
+      // 2026-12-08：PowerShell 5 重定向 stdout 默认用系统代码页（GBK），
+      // 路径含中文（如 `D:\Claude code文件\...`）时被 Node 按 UTF-8 解码成乱码，
+      // 导致 includes 永远不匹配 → 浏览器实例无法复用 → 每次导出冷启动 ~30s，
+      // 并与旧实例争抢 profile 单例锁，最终报「浏览器连接已关闭」。
+      const script = `[Console]::OutputEncoding=[Text.Encoding]::UTF8; (Get-CimInstance Win32_Process -Filter "ProcessId=${value}").CommandLine`;
       execFile("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], { windowsHide: true, timeout: 8000 }, (error, stdout) => resolve(String(stdout || "").trim()));
       return;
     }
@@ -329,7 +335,10 @@ export async function verifyCdpOwnership({ port, pid, profileDir }) {
   if (pid) {
     const cmdline = await processCommandLine(pid);
     if (!cmdline) return { ok: false, reason: `记录的进程 ${pid} 已不存在` };
-    if (!cmdline.includes(path.resolve(profileDir))) return { ok: false, reason: `进程 ${pid} 的命令行不属于本 profile` };
+    // Windows 路径大小写不敏感：盘符/目录大小写差异不应导致拒绝复用。
+    const haystack = process.platform === "win32" ? cmdline.toLowerCase() : cmdline;
+    const needle = process.platform === "win32" ? path.resolve(profileDir).toLowerCase() : path.resolve(profileDir);
+    if (!haystack.includes(needle)) return { ok: false, reason: `进程 ${pid} 的命令行不属于本 profile` };
     return { ok: true, marker };
   }
   // 没有 pid 时只能依赖标记；两者都没有则拒绝，避免接入别人的进程。

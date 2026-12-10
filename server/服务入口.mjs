@@ -16,8 +16,46 @@
  */
 
 import net from "node:net";
+import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
+
+/** 桌面端上次成功监听的端口提示文件（userData 下）。 */
+const PORT_HINT_NAME = "desktop-port.json";
+
+function portHintFile(userDataDir) {
+  return userDataDir ? path.join(String(userDataDir), PORT_HINT_NAME) : "";
+}
+
+function readPortHint(userDataDir) {
+  const file = portHintFile(userDataDir);
+  if (!file) return 0;
+  try {
+    const value = JSON.parse(fs.readFileSync(file, "utf8"));
+    const port = Number(value?.port);
+    return Number.isInteger(port) && port >= 1024 && port <= 65535 ? port : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function writePortHint(userDataDir, port) {
+  const file = portHintFile(userDataDir);
+  if (!file) return;
+  try {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, JSON.stringify({ port, at: new Date().toISOString() }));
+  } catch {}
+}
+
+/** 端口当前是否可监听（拿到立即释放，和 pickFreePort 同样的竞态窗口）。 */
+function canListen(port) {
+  return new Promise((resolve) => {
+    const server = net.createServer();
+    server.once("error", () => resolve(false));
+    server.listen(port, "127.0.0.1", () => server.close(() => resolve(true)));
+  });
+}
 
 /** 向系统要一个空闲端口（拿到后立刻释放，交给服务监听）。 */
 export function pickFreePort() {
@@ -30,6 +68,27 @@ export function pickFreePort() {
       server.close(() => resolve(port));
     });
   });
+}
+
+/**
+ * 选择桌面端监听端口（2026-12-08）。
+ *
+ * 旧实现每次启动都 `listen(0)` 随机取端口，渲染进程的 origin 每次启动都不同；
+ * localStorage 按 origin 隔离，导致主题/皮肤/画布标签/会话级预览在桌面端重启后
+ * 全部丢失（用户反馈「调成黑色背景，刷新后变白」）。现在优先复用上次成功的端口，
+ * 被占用时才换新端口并记住——只要端口没冲突，桌面端 origin 就长期稳定。
+ */
+export async function chooseDesktopPort(userDataDir) {  const envPort = Number(process.env.OAW_DESKTOP_PORT);
+  const preferred = Number.isInteger(envPort) && envPort >= 1024 && envPort <= 65535
+    ? envPort
+    : readPortHint(userDataDir);
+  if (preferred && await canListen(preferred)) {
+    writePortHint(userDataDir, preferred);
+    return preferred;
+  }
+  const port = await pickFreePort();
+  writePortHint(userDataDir, port);
+  return port;
 }
 
 async function waitForReady(url, timeoutMs = 30000) {
@@ -60,7 +119,7 @@ async function waitForReady(url, timeoutMs = 30000) {
  */
 export async function startDesktopService(options) {
   const { projectDir, userDataDir, resourcesDir, clientDist } = options || {};
-  const port = await pickFreePort();
+  const port = await chooseDesktopPort(userDataDir);
   const token = crypto.randomBytes(24).toString("hex");
   const host = "127.0.0.1";
 

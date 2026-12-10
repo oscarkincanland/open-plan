@@ -92,7 +92,10 @@ await test("默认开启沙箱：--no-sandbox 仅在显式开关函数中出现"
 await test("CDP 归属校验：标记/进程双重证明，缺失标记不误判", async () => {
   const { verifyCdpOwnership } = await import("../server/内置浏览器.mjs");
   const { spawn } = await import("node:child_process");
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "oaw-cdp-own-"));
+  // 回归（2026-12-08）：profile 路径含中文时，PowerShell 5 的 stdout 默认按 GBK 编码，
+  // Node 按 UTF-8 解码会得到乱码，导致「命令行包含本 profile」永远不匹配，
+  // 浏览器实例无法复用、每次导出冷启动 ~30s 并报「浏览器连接已关闭」。
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "oaw-中文归属-"));
   const child = spawn(process.execPath, ["-e", "setTimeout(()=>{},8000)", dir], { stdio: "ignore" });
   try {
     // 1) 无标记 + 无 pid → 无法证明归属，拒绝

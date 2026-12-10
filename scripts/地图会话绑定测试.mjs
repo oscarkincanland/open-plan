@@ -156,6 +156,39 @@ test("预览支持正式文件变更后的热刷新", () => {
   assert.match(panel, /onMapChanged\?\.\(project\)/, "手工保存样式后应通知 App 刷新预览");
 });
 
+// 方案 2026-12-08-002：地图预览稳定性加固。四条改动均为源码级断言——
+// 运行时重建行为与 idle 回调次数属 L3 手动验收，不在本套件冒充。
+test("预览小地图不再按 updatedAt 重挂（方案 2026-12-08-002 改动 1）", () => {
+  const mini = read("client/src/components/MiniMapPreview.jsx");
+  const viewer = read("client/src/components/MapViewer.jsx");
+  const app = read("client/src/App.jsx");
+  assert.doesNotMatch(mini, /key=\{`\$\{project\}:\$\{view\?\.updatedAt/,
+    "MapViewer 的 key 不得再含 view.updatedAt（每次 moveend 会整块重挂）");
+  assert.match(mini, /key=\{`\$\{project\}:\$\{sessionId \|\| ""\}`\}/,
+    "key 应为 project:sessionId（切项目/切会话才重建）");
+  assert.match(mini, /applyView\?\.\(/, "MiniMapPreview 应通过 applyView 应用视口变化");
+  assert.match(viewer, /applyView: \(next = \{\}\)/, "MapViewer 应暴露 applyView");
+  assert.match(app, /sessionId=\{mapPreviewTab\.payload\?\.sessionId \|\| ""\}/,
+    "App 应把预览会话 id 传给 MiniMapPreview");
+});
+
+test("预览失败不拖垮整页（方案 2026-12-08-002 改动 2）", () => {
+  const app = read("client/src/App.jsx");
+  assert.match(app, /<ModuleBoundary label="地图预览">/, "画布槽的预览应包在 ModuleBoundary 内");
+});
+
+test("缺失瓦片走 404 兜底而非 Express 错误通道（方案 2026-12-08-002 改动 3）", () => {
+  const server = read("server/index.mjs");
+  assert.match(server, /fallthrough: true/, "静态挂载应 fallthrough，交给既有 404 JSON 兜底");
+  assert.doesNotMatch(server, /fallthrough: false/, "不得再有 fallthrough: false（会打 stderr）");
+});
+
+test("applyStyle 的 idle 回调有去重令牌（方案 2026-12-08-002 改动 4）", () => {
+  const viewer = read("client/src/components/MapViewer.jsx");
+  assert.match(viewer, /applyStyleTokenRef/, "applyStyle 应有自增令牌");
+  assert.match(viewer, /if \(isStale\(\)\) return;/, "idle/定时器回调应先判断令牌是否过期");
+});
+
 console.log("▶ 项目文件树与 agent 归档");
 const PROJECT = `probe-bind-${Date.now().toString(36)}`;
 const WORKSPACE = path.join(ROOT, "office-workspace");
@@ -273,7 +306,9 @@ test("初始页选择地图会话打开只读地图预览", () => {
   assert.match(app, /updateSessionMapContext/, "应持久化会话地图上下文");
   assert.match(app, /openCanvasView\("mapPreview"/, "选择地图会话时应打开地图预览标签");
   assert.match(app, /<MiniMapPreview/, "地图预览标签应渲染只读小地图");
-  assert.match(app, /onOpen=\{\(\) => setActiveModule\("map"\)\}/, "继续编辑应进入地图模块");
+  // 2026-12-07-006 §4.3：继续编辑必须先切 Work（openExternalModule），并绑定预览项目。
+  assert.match(app, /openExternalModule\("map"\)/, "继续编辑应切 Work 并进入地图模块");
+  assert.match(app, /const project = String\(mapPreviewTab\.payload\?\.project \|\| ""\)/, "继续编辑应绑定当前预览项目");
   const state = read("client/src/画布状态.js");
   assert.match(state, /mapPreview/, "画布状态应登记地图预览单例标签");
   assert.match(app, /tab\.kind !== "mapPreview"/, "无地图绑定的会话应关闭过期预览");
