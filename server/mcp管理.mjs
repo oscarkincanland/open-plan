@@ -9,6 +9,9 @@ import { RUNTIME_FLAGS } from "./运行开关.mjs";
 
 const CONFIG_FILE = path.join(APP_DATA_DIR, "集成", "mcp-servers.json");
 const connections = new Map();
+// 2026-12-10（审计 B5）：并发连接锁。SSE/工具列表/恢复可能同时调 connectServer，
+// 无锁会为同一服务器双开 stdio 子进程。
+const connecting = new Map();
 const MAX_TOOLS_PER_SERVER = 100;
 const MAX_TOOL_SCHEMA_BYTES = 128 * 1024;
 
@@ -138,7 +141,14 @@ function redactServerError(server, value) {
 function createTransport(server) {
   if (server.transport === "stdio") {
     const env = { ...getDefaultEnvironment(), ...(server.env || {}) };
-    return new StdioClientTransport({ command: server.command, args: server.args || [], env, cwd: server.cwd || undefined, stderr: "pipe" });
+    const transport = new StdioClientTransport({ command: server.command, args: server.args || [], env, cwd: server.cwd || undefined, stderr: "pipe" });
+    // 2026-12-10（审计 B5）：stderr 是 pipe 却无人消费，子进程输出超过管道缓冲（约 16KB）
+    // 就会阻塞在 write 上，表现为 MCP 工具永久挂起。这里持续读空并丢弃（防止内存增长）。
+    if (transport.stderr) {
+      transport.stderr.on("data", () => {});
+      transport.stderr.on("error", () => {});
+    }
+    return transport;
   }
   return new StreamableHTTPClientTransport(new URL(server.endpoint), {
     requestInit: { headers: server.headers || {} },
@@ -149,22 +159,33 @@ function createTransport(server) {
 async function connectServer(server, timeoutMs = 8000) {
   const cached = connections.get(server.id);
   if (cached) return cached;
-  const client = new Client({ name: "open-plan", version: "0.11.11" });
-  const transport = createTransport(server);
-  const connection = { client, transport, tools: [], serverId: server.id };
-  let timeoutTimer;
+  // 2026-12-10（审计 B5）：同 id 并发连接复用同一个 Promise，避免双开子进程。
+  const inflight = connecting.get(server.id);
+  if (inflight) return inflight;
+  const task = (async () => {
+    const client = new Client({ name: "open-plan", version: "0.11.11" });
+    const transport = createTransport(server);
+    const connection = { client, transport, tools: [], serverId: server.id };
+    let timeoutTimer;
+    try {
+      await Promise.race([
+        client.connect(transport),
+        new Promise((_, reject) => { timeoutTimer = setTimeout(() => reject(new Error(`连接超时（${timeoutMs} ms）`)), timeoutMs); }),
+      ]);
+      connections.set(server.id, connection);
+      return connection;
+    } catch (error) {
+      try { await client.close(); } catch {}
+      throw error;
+    } finally {
+      if (timeoutTimer) clearTimeout(timeoutTimer);
+    }
+  })();
+  connecting.set(server.id, task);
   try {
-    await Promise.race([
-      client.connect(transport),
-      new Promise((_, reject) => { timeoutTimer = setTimeout(() => reject(new Error(`连接超时（${timeoutMs} ms）`)), timeoutMs); }),
-    ]);
-    connections.set(server.id, connection);
-    return connection;
-  } catch (error) {
-    try { await client.close(); } catch {}
-    throw error;
+    return await task;
   } finally {
-    if (timeoutTimer) clearTimeout(timeoutTimer);
+    connecting.delete(server.id);
   }
 }
 

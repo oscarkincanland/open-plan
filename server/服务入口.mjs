@@ -19,6 +19,7 @@ import net from "node:net";
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
+import { pathToFileURL } from "node:url";
 
 /** 桌面端上次成功监听的端口提示文件（userData 下）。 */
 const PORT_HINT_NAME = "desktop-port.json";
@@ -136,7 +137,9 @@ export async function startDesktopService(options) {
   const url = `http://${host}:${port}`;
 
   // 动态 import：副作用式入口，加载即监听。
-  await import(`file://${entry.replace(/\\/g, "/")}`);
+  // 2026-12-10（审计 B5）：必须走 pathToFileURL；手拼 file:// 在安装路径含 #/?/% 时
+  // 会被当成 URL 片段/查询分隔符，桌面端启动直接崩溃。
+  await import(pathToFileURL(entry).href);
   await waitForReady(`${url}/api/status`);
 
   return {

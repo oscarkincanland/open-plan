@@ -51,9 +51,11 @@ export default defineConfig({
     },
   },
   server: {
-    port: 3002,
+    // 2026-12-10（审计 B5）：dev 端口改 5173，代理到后端 3002。
+    // 旧配置自己代理自己（3002 → localhost:3002），vite dev 下 /api 永远自环。
+    port: 5173,
     proxy: {
-      "/api": "http://localhost:3002",
+      "/api": "http://127.0.0.1:3002",
     },
   },
   build: {

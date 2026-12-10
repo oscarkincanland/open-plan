@@ -242,7 +242,10 @@ function readCookie(req, name) {
 
 function setAuthCookie(res) {
   if (!API_TOKEN) return;
-  res.setHeader("Set-Cookie", `oaw_token=${encodeURIComponent(API_TOKEN)}; HttpOnly; SameSite=Strict; Path=/; Max-Age=86400`);
+  // 2026-12-10（审计 B5）：桌面端是长期驻留进程，24h 后 Cookie 过期会让全站 401。
+  // 桌面端使用长有效期（每次启动随 URL token 重新下发），Web 形态维持 24h。
+  const maxAge = process.env.OAW_DESKTOP === "1" ? 315360000 : 86400;
+  res.setHeader("Set-Cookie", `oaw_token=${encodeURIComponent(API_TOKEN)}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${maxAge}`);
 }
 
 app.use((req, res, next) => {
