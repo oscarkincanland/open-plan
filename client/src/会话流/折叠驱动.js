@@ -112,6 +112,9 @@ export async function runFoldBatch({
   const startedAt = Date.now();
   const geometry = measureFold(bodyEl, { scroller });
   const { height, top0 } = geometry;
+  // 一次性收起超过半屏时只补一半（DSH `cap = height / 2`）：轮级折叠体量远大于组级，
+  // 无上限补偿会把视口整屏吸走。计划 2026-12-07-007 批次 A.4 接入。
+  const shiftHeight = capOneShotShift(height, geometry.viewportHeight);
   const frames = [];
 
   const apply = (progress) => {
@@ -120,7 +123,7 @@ export async function runFoldBatch({
       bodyEl.style.opacity = String(1 - progress);
     }
     if (scroller) {
-      const { scrollTop } = planScrollTop({ top0, height, progress });
+      const { scrollTop } = planScrollTop({ top0, height: shiftHeight, progress });
       scroller.scrollTop = scrollTop;
     }
   };
@@ -199,10 +202,51 @@ export async function runUnfoldBatch({ bodyEl, scroller = null, reducedMotion = 
   return { height: target, durationMs: Date.now() - startedAt };
 }
 
+/**
+ * 组级/轮级收起串行队列（计划 2026-12-07-001 D9①，2026-12-07-007 批次 A.4 提取为共享）。
+ *
+ * runFoldBatch 按单个 bodyEl 测一次几何再写 scrollTop，并发执行会互相覆盖补偿、视口跳变
+ * （001 复审 P0-C），因此同一时刻只允许一个折叠体播动画；排队深度超过上限的直接落定
+ * （信息不丢，只是不播动画）。组级与轮级共用同一条队列，避免整轮收尾时两层同时抢帧钟。
+ */
+export const FOLD_QUEUE_MAX_ANIMATED = 3;
+
+let foldChain = Promise.resolve();
+let foldQueueDepth = 0;
+
+/**
+ * 排队执行一次收起动画。
+ * @param {(options:{animated:boolean})=>void} job
+ */
+export function enqueueFold(job) {
+  if (foldQueueDepth >= FOLD_QUEUE_MAX_ANIMATED) {
+    job({ animated: false });
+    return;
+  }
+  foldQueueDepth += 1;
+  const turn = foldChain.then(() => job({ animated: true }));
+  foldChain = turn.catch(() => {});
+  const release = () => { foldQueueDepth = Math.max(0, foldQueueDepth - 1); };
+  turn.then(release, release);
+}
+
 /** 帧间隔分位数（测试与诊断用）。 */
 export function framePercentile(frames = [], percentile = 0.95) {
   const list = (Array.isArray(frames) ? frames : []).filter((n) => Number.isFinite(n)).sort((a, b) => a - b);
   if (!list.length) return 0;
   const index = Math.min(list.length - 1, Math.max(0, Math.ceil(list.length * percentile) - 1));
   return list[index];
+}
+
+/**
+ * 组级折叠的视口保护（计划 2026-12-07-001 批次 1a）：待折叠组**完全在视口下方**时
+ * （组顶距滚动容器可视区顶 ≥ 视口高度），折叠只影响视口下方内容，不需要 scrollTop
+ * 补偿——无条件补偿会让视口凭空上跳（复审 P0-C 缺口①）。组在视口内或上方时补偿，
+ * 保持阅读位置稳定。非法输入按"可见"处理（宁可多补，不跳过）。
+ */
+export function foldVisibleInViewport({ anchorTop, viewportHeight } = {}) {
+  const top = Number(anchorTop);
+  const vh = Number(viewportHeight);
+  if (!Number.isFinite(top) || !Number.isFinite(vh)) return true;
+  return top < vh;
 }

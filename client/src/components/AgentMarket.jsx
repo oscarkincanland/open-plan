@@ -81,8 +81,8 @@ export default function AgentMarket({ open, onClose, onAtMention, onPromoteToAge
     onClose();
   };
 
-  const beginCreate = () => setEditor({ id: "", name: "", description: "", prompt: "", skills: "", icon: "robot", color: "#638e2d" });
-  const beginEdit = (agent) => setEditor({ ...agent, skills: (agent.skills || []).join(", ") });
+  const beginCreate = () => setEditor({ id: "", name: "", description: "", prompt: "", skills: "", icon: "robot", color: "#638e2d", role: "reviewer" });
+  const beginEdit = (agent) => setEditor({ ...agent, skills: (agent.skills || []).join(", "), role: agent.role || "reviewer" });
   const save = async () => {
     if (!editor?.name?.trim() || !editor?.prompt?.trim()) { setMessage("请填写名称和 Agent 指令"); return; }
     setLoading(true);
@@ -127,6 +127,18 @@ export default function AgentMarket({ open, onClose, onAtMention, onPromoteToAge
               <input className="sp-input" placeholder="名称" value={editor.name} onChange={(e) => setEditor((v) => ({ ...v, name: e.target.value }))} />
               <input className="sp-input" placeholder="简介" value={editor.description} onChange={(e) => setEditor((v) => ({ ...v, description: e.target.value }))} />
               <input className="sp-input" placeholder="技能名，逗号分隔（可选）" value={editor.skills} onChange={(e) => setEditor((v) => ({ ...v, skills: e.target.value }))} />
+              <select
+                className="sp-input"
+                value={editor.role || "reviewer"}
+                onChange={(e) => setEditor((v) => ({ ...v, role: e.target.value }))}
+                title="派发角色：决定子代理可用的工具与读写权限；自定义默认只读 reviewer"
+              >
+                <option value="reviewer">reviewer（只读审阅，推荐）</option>
+                <option value="scout">scout（只读资料探索）</option>
+                <option value="planner">planner（只读方案拆解）</option>
+                <option value="verifier">verifier（只读独立核验）</option>
+                <option value="worker">worker（可写执行，仅 Work）</option>
+              </select>
               <textarea className="sp-textarea" placeholder="Agent 指令（必填）" value={editor.prompt} onChange={(e) => setEditor((v) => ({ ...v, prompt: e.target.value }))} />
             </div>
             <div className="agent-editor-actions"><button className="btn-sm primary" onClick={save} disabled={loading}>保存</button><button className="btn-sm" onClick={() => setEditor(null)}>取消</button></div>
@@ -153,9 +165,10 @@ export default function AgentMarket({ open, onClose, onAtMention, onPromoteToAge
                     <div><span>所需输入</span><ul>{(Array.isArray(a.inputs) && a.inputs.length ? a.inputs : ["按任务描述提供资料"]).map((item) => <li key={item}>{item}</li>)}</ul></div>
                     <div><span>预计产物</span><ul>{(Array.isArray(a.outputs) && a.outputs.length ? a.outputs : ["模型按任务判断"]).map((item) => <li key={item}>{item}</li>)}</ul></div>
                     <div><span>依赖技能</span><p>{(Array.isArray(a.skills) && a.skills.length) ? a.skills.map((s) => `@${s}`).join("、") : "无（仅角色指令）"}</p></div>
+                    <div><span>派发角色</span><p>{a.role || "reviewer"}{a.role === "worker" ? "（可写执行，仅 Work）" : "（只读）"}</p></div>
                     <div><span>执行工作区</span><p title={workspace || ""}>{workspace || "当前工作区（对话栏顶部可切换）"}</p></div>
                   </div>
-                  <p className="agent-brief-note">点「带入对话」只会把角色指令与技能填入输入框；你确认并发送后才会真正开始执行。</p>
+                  <p className="agent-brief-note">点「带入对话」只会把角色指令与技能填入输入框；也可以直接在对话里说任务，主 Agent 会按专家目录自动派发（run_subagent）。</p>
                 </details>
               </div>
               <button

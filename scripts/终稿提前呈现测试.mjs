@@ -71,7 +71,10 @@ try {
   async function runScenario({ name, run, finalText, beforeEnd, during, after }) {
     const sessionId = await createSession(name);
     if (!sessionId) throw new Error(`${name}: 无法创建测试会话`);
-    const context = await browser.newContext({ viewport: { width: 1500, height: 950 } });
+    // 2026-12-08：答案槽新增逐字揭示。本套件断言槽出现时机 / 节点不迁移 / 只出现一次，
+    // 与揭示动画无关；用 reducedMotion 关掉揭示，避免长终稿播几十秒让 4s 等待断言误红。
+    // 揭示行为由「结论区逐字揭示」用例单独验收。
+    const context = await browser.newContext({ viewport: { width: 1500, height: 950 }, reducedMotion: 'reduce' });
     await context.addInitScript(({ id }) => {
       localStorage.setItem("oaw_client_id", "answer-slot-test");
       localStorage.setItem("oaw_thread_id", id);
@@ -203,7 +206,10 @@ try {
   // 3. 多 settle 防护：settledFinal 后紧接 agent_retry，撤销答案槽。
   {
     const sessionId = await createSession("multi-settle");
-    const context = await browser.newContext({ viewport: { width: 1500, height: 950 } });
+    // 2026-12-08：答案槽新增逐字揭示。本套件断言槽出现时机 / 节点不迁移 / 只出现一次，
+    // 与揭示动画无关；用 reducedMotion 关掉揭示，避免长终稿播几十秒让 4s 等待断言误红。
+    // 揭示行为由「结论区逐字揭示」用例单独验收。
+    const context = await browser.newContext({ viewport: { width: 1500, height: 950 }, reducedMotion: 'reduce' });
     await context.addInitScript(({ id }) => {
       localStorage.setItem("oaw_client_id", "answer-slot-test");
       localStorage.setItem("oaw_thread_id", id);
@@ -232,6 +238,83 @@ try {
         folds: document.querySelectorAll(".run-fold").length,
       }));
       check("multi-settle：续跑时撤销答案槽", state.slots === 0, `slots=${state.slots}`);
+    } finally {
+      try { await context.close(); } catch {}
+      try { await fetch(`${BASE}/api/sessions/${encodeURIComponent(sessionId)}`, { method: "DELETE" }); } catch {}
+    }
+  }
+
+  // 场景 6（2026-12-08）：结论区逐字揭示——答案槽首次挂载时逐字显示，播完切回 Markdown。
+  {
+    const name = "settled-reveal";
+    const sessionId = await createSession(name);
+    if (!sessionId) throw new Error(`${name}: 无法创建测试会话`);
+    // 刻意不设 reducedMotion：本用例要验证揭示真的在跑。
+    const context = await browser.newContext({ viewport: { width: 1500, height: 950 } });
+    await context.addInitScript(({ id }) => {
+      localStorage.setItem("oaw_client_id", "answer-slot-test");
+      localStorage.setItem("oaw_thread_id", id);
+    }, { id: sessionId });
+    const page = await context.newPage();
+    const pageErrors = [];
+    page.on("pageerror", (err) => pageErrors.push(String(err?.message || err)));
+    try {
+      await page.goto(BASE, { waitUntil: "domcontentloaded" });
+      // 与既有场景一致：应用启动后要等消息流挂载完成，否则注入的事件没有气泡可落。
+      await page.waitForTimeout(7000);
+      await page.waitForFunction(() => Boolean(window.__oawChatEvents?.handle), { timeout: 15000 });
+      // 足够长的终稿让揭示过程可观测（约 500 字，55 字/秒 ≈ 9s）。
+      const revealText = `## 结论\n\n${Array.from({ length: 20 }, (_, i) => `第 ${i + 1} 条结论说明，用于制造可观测的逐字揭示过程。`).join("\n\n")}`;
+      // 与既有场景一致：先建好本轮气泡（run_admitted → token → assistant_final），
+      // 再发 agent_end(settledFinal) 才会落定答案槽。
+      await page.evaluate(({ text }) => {
+        for (const event of [
+          { type: "run_admitted", data: { runId: "run_phase_b" } },
+          { type: "agent_retry", data: { attempt: 1, maxAttempts: 1, category: "network" } },
+          { type: "token", data: { text: "Phase B 过程内容\n\n" } },
+          { type: "assistant_final", data: { text } },
+        ]) window.__oawChatEvents.handle(event);
+      }, { text: revealText });
+      await page.waitForTimeout(300);
+      await page.evaluate(({ text }) => {
+        window.__oawChatEvents.handle({ type: "agent_end", data: { settledFinal: true, finalText: text } });
+      }, { text: revealText });
+      await page.waitForSelector("[data-final-answer-slot]", { timeout: 3000 });
+      const revealingAtStart = await page.evaluate(() =>
+        Boolean(document.querySelector("[data-final-answer-slot] [data-final-revealing]")));
+      check(`${name}：答案槽挂载时进入逐字揭示`, revealingAtStart);
+      await page.waitForTimeout(800);
+      const midway = await page.evaluate(() => {
+        const el = document.querySelector("[data-final-answer-slot] [data-final-revealing]");
+        return el ? (el.textContent || "").length : -1;
+      });
+      // 55 字/秒 → 800ms 约 44 字；给出宽松上界（<300）防止退回「一次性铺满」。
+      check(`${name}：揭示中途可见字数在增长`, midway > 0, `可见 ${midway} 字`);
+      check(`${name}：揭示是逐字推进而非一次性铺满`, midway < 300, `可见 ${midway} 字`);
+      // 2026-12-08（用户要求）：揭示期就走 Markdown，标题/粗体应逐字出现而不是先裸文本再跳版。
+      const midwayStructure = await page.evaluate(() => {
+        const el = document.querySelector("[data-final-answer-slot] [data-final-revealing]");
+        return {
+          hasHeading: Boolean(el?.querySelector("h2")),
+          hasMarkdownBody: Boolean(el?.querySelector(".markdown-body")),
+        };
+      });
+      check(`${name}：揭示期已渲染 Markdown 结构`, midwayStructure.hasMarkdownBody);
+      check(`${name}：揭示期标题已出现（不是裸文本）`, midwayStructure.hasHeading);
+      // 等揭示结束：揭示容器消失、切回 Markdown。
+      await page.waitForFunction(() => !document.querySelector("[data-final-answer-slot] [data-final-revealing]"), { timeout: 40000 });
+      const settledState = await page.evaluate(() => {
+        const slot = document.querySelector("[data-final-answer-slot]");
+        return {
+          hasMarkdown: Boolean(slot?.querySelector(".markdown-body")),
+          hasHeading: Boolean(slot?.querySelector("h2")),
+          textLength: (slot?.textContent || "").length,
+        };
+      });
+      check(`${name}：揭示完成后切回 Markdown 渲染`, settledState.hasMarkdown);
+      check(`${name}：揭示完成后标题正常渲染`, settledState.hasHeading);
+      check(`${name}：终稿全文完整（无截断）`, settledState.textLength >= 400, `长度 ${settledState.textLength}`);
+      check(`${name}：无 pageerror`, pageErrors.length === 0, pageErrors.slice(0, 3).join(" | "));
     } finally {
       try { await context.close(); } catch {}
       try { await fetch(`${BASE}/api/sessions/${encodeURIComponent(sessionId)}`, { method: "DELETE" }); } catch {}

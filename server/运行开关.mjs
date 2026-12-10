@@ -261,6 +261,8 @@ function buildRuntimeFlags() {
   replayRecover: readFlagDefault("OAW_REPLAY_RECOVER", true),
   /** 会话流 v3：行式过程区 + 运行扫光 + 折叠位置补偿（计划 2026-11-14-001；2026-11-19 起随 ADR 0043 默认开，且常驻设置页可切换，ADR 0042） */
   transcriptV3: readFlagDefault("OAW_TRANSCRIPT_V3", true),
+  /** 过程组详细展开（计划 2026-12-07-001 批次 1a，用户 2026-12-07 提出详细/简洁两档）：默认关 = 简洁（组完成后自动收成一行摘要）；开 = 详细（组全部展开保持直铺，旧行为） */
+  processGroupDetail: readFlagDefault("OAW_PROCESS_GROUP_DETAIL", false),
   /** Qoder 对标总开关：打开后整族优化项生效（默认关；关掉即整体回滚） */
   qoderAlign: QODER_ALIGN,
   /** Qoder P0-1：SSE 重连退避加入抖动与退避上限放宽（默认关 = 基线固定倍增 500ms→5s 封顶） */
@@ -413,6 +415,7 @@ export const USER_EDITABLE_FLAGS = Object.freeze([
   { key: "cadPreview", env: "OAW_CAD_PREVIEW", group: "常用", label: "CAD 图纸预览", description: "DXF/DWG 进文件树并只读渲染" },
   { key: "cadAgent", env: "OAW_CAD_AGENT", group: "常用", label: "CAD agent 能力", description: "agent 读取/修改图纸（cad_read/cad_edit）" },
   { key: "transcriptV3", env: "OAW_TRANSCRIPT_V3", group: "常用", label: "会话流 v3", description: "行式过程区 + 运行扫光 + 折叠位置补偿" },
+  { key: "processGroupDetail", env: "OAW_PROCESS_GROUP_DETAIL", group: "常用", label: "过程组详细展开", description: "开 = 过程组全部展开不自动收起（旧行为/详细）；关 = 完成后自动收成一行摘要（简洁）" },
   { key: "qoderStyle", env: "OAW_QODER_STYLE", group: "常用", label: "Qoder 视觉层", description: "Qoder/Codex 视觉令牌（整站换肤）" },
   { key: "qoderObjectBar", env: "OAW_QODER_OBJECT_BAR", group: "常用", label: "右侧对象栏", description: "本轮对象聚合（产出/来源/技能与 MCP/记忆）" },
   { key: "visualEffectsOff", env: "OAW_VISUAL_EFFECTS_OFF", group: "常用", label: "视觉特效降级", description: "开启 = 去背景模糊与长动效（低性能机）", reverse: true },
@@ -520,6 +523,7 @@ export function runtimeFlagsSnapshot() {
     mapTemplates: RUNTIME_FLAGS.mapTemplates,
     mapBookmarks: RUNTIME_FLAGS.mapBookmarks,
     transcriptV3: RUNTIME_FLAGS.transcriptV3,
+    processGroupDetail: RUNTIME_FLAGS.processGroupDetail,
     replayRecover: RUNTIME_FLAGS.replayRecover,
     qoderAlign: RUNTIME_FLAGS.qoderAlign,
     qoderSseBackoff: RUNTIME_FLAGS.qoderSseBackoff,

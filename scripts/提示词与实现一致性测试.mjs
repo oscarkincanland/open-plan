@@ -61,6 +61,21 @@ test("env_probe 有明确的使用时机说明（不是只登记工具）", () =
   assert.match(agent, /不要靠调用失败去撞能力边界/, "应写明不要靠试错摸能力");
 });
 
+test("开工前先讲清打算：条款存在、三种豁免齐全、只在 Work 段注入（计划 2026-12-07-010）", () => {
+  const 行 = agent.split("\n").find((line) => line.includes("开工前先讲清打算"));
+  assert.ok(行, "缺少「开工前先讲清打算」条款");
+  assert.match(行, /第一次调用工具之前/, "应限定在第一次调工具之前");
+  assert.match(行, /我理解你要什么/, "应要求先说理解");
+  assert.match(行, /我打算分几步做/, "应要求先说打算");
+  assert.match(行, /不要用 ask_user 代替这段说明/, "不得用提问代替说明");
+  assert.match(行, /一句话能说完的小任务/, "豁免①：小任务");
+  assert.match(行, /\/plan 计划轮/, "豁免②：/plan 计划轮或执行已确认计划");
+  assert.match(行, /直接做/, "豁免③：用户明确要求直接做");
+  // 不得进 buildOutputPolicyLines（那里有 chat === work 相等断言）。
+  const 输出策略段 = agent.slice(agent.indexOf("export function buildOutputPolicyLines"), agent.indexOf("import { createDemoAnalysis }"));
+  assert.doesNotMatch(输出策略段, /开工前先讲清打算/, "该条款不得写进 buildOutputPolicyLines");
+});
+
 if (failed) {
   console.error("\n提示词与实现一致性回归：存在失败");
   process.exit(1);

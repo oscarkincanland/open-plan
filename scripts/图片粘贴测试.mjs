@@ -3,6 +3,8 @@
  * P4 粘贴图片契约测试：
  * 剪贴板回退、去重、8 张上限、命名、压缩收益摘要；
  * ChatPanel 必须走压缩/去重/上限，并在非视觉模型下二次确认。
+ * 2026-12-08：粘贴通道同时接收非图片文件（Word/PPT/Excel 等），
+ * 截图仍走图片压缩链路，图片的上限/去重断言不变。
  *
  * 用法: node scripts/图片粘贴测试.mjs
  */
@@ -71,7 +73,7 @@ console.log("\n▶ ChatPanel 接线");
 
 test("粘贴/拖入走压缩、去重与上限，不再静默截断", () => {
   const panel = read("client/src/components/ChatPanel.jsx");
-  assert.match(panel, /import \{ clipboardImageFiles, imageDedupeKey, imageContentKey, imageFileName, limitImages, compressImage, compressionSummary \} from "\.\.\/图片处理\.js"/);
+  assert.match(panel, /import \{ imageDedupeKey, imageContentKey, imageFileName, limitImages, compressImage, compressionSummary \} from "\.\.\/图片处理\.js"/);
   assert.match(panel, /const \{ kept, rejected \} = limitImages\(imageFiles, remaining\)/);
   assert.match(panel, /await imageContentKey\(file\)/);
   assert.match(panel, /await compressImage\(file\)/);
@@ -79,7 +81,8 @@ test("粘贴/拖入走压缩、去重与上限，不再静默截断", () => {
   assert.match(panel, /单次最多 6 个附件/);
   assert.match(panel, /imageQueueRef/);
   assert.doesNotMatch(panel, /for \(const f of Array\.from\(list\)\.slice\(0, 6\)\)/);
-  assert.match(panel, /const files = clipboardImageFiles\(e\);/);
+  assert.match(panel, /const files = clipboardFiles\(e\);/);
+  assert.match(panel, /clipboardFiles, mediaKindFor/, "粘贴文件与附件工具共用同一提取函数");
 });
 
 test("非视觉模型发送前二次确认", () => {

@@ -154,6 +154,60 @@ console.log("\n▶ R1 恢复判定");
   });
 }
 
+console.log("\n▶ A1 孤儿工具终态补齐（计划 2026-12-07-002 / 2026-12-07-001 §4.2）");
+
+{
+  writeRun(makeRun("run_recovered_orphan_tools", {
+    events: [
+      { seq: 1, type: "run_started", at: nowIso(), data: {} },
+      { seq: 2, type: "tool_start", at: nowIso(), data: { toolCallId: "c1", name: "bash" } },
+      { seq: 3, type: "tool_end", at: nowIso(), data: { toolCallId: "c1", name: "bash", isError: false } },
+      { seq: 4, type: "tool_start", at: nowIso(), data: { toolCallId: "c2", name: "read" } },
+      { seq: 5, type: "tool_start", at: nowIso(), data: { toolCallId: "c3", name: "grep" } },
+    ],
+    eventSeq: 5,
+  }));
+  recoverActiveRuns(); // 无终稿 → failed 收尾；收尾前应先补发孤儿工具的 tool_end
+  test("收尾前补发孤儿 tool_end（进 run.events，而非被终态围栏吞掉）", () => {
+    const run = readRun("run_recovered_orphan_tools");
+    const toolEnds = run.events.filter((event) => event.type === "tool_end");
+    assert.equal(toolEnds.length, 3, "c1 已有终态不重发 + c2/c3 补发");
+    const sealed = toolEnds.filter((event) => event.data?.recovered === true);
+    assert.deepEqual(
+      sealed.map((event) => event.data.toolCallId).sort(),
+      ["c2", "c3"],
+      "只有无终态的孤儿工具被补发",
+    );
+    assert.equal(run.status, "failed", "补发不改变收尾判定");
+  });
+  test("补发事件带 recovered 标记与说明，run 仍收尾为 failed", () => {
+    const run = readRun("run_recovered_orphan_tools");
+    const sealed = run.events.find((event) => event.type === "tool_end" && event.data?.toolCallId === "c2");
+    assert.equal(sealed.data.isError, true);
+    assert.equal(sealed.data.recovered, true);
+    assert.match(String(sealed.data.message || ""), /服务重启/);
+  });
+}
+
+{
+  writeRun(makeRun("run_recent_running_orphan", {
+    status: "running",
+    events: [
+      { seq: 1, type: "run_started", at: nowIso(), data: {} },
+      { seq: 2, type: "tool_start", at: nowIso(), data: { toolCallId: "c9", name: "write" } },
+    ],
+    eventSeq: 2,
+  }));
+  recoverActiveRuns(); // → 标记 recovering（交给用户继续），孤儿工具同样补终态
+  test("标记 recovering 时也补发孤儿 tool_end（在飞工具已随旧进程死亡）", () => {
+    const run = readRun("run_recent_running_orphan");
+    assert.equal(run.status, "recovering");
+    const sealed = run.events.find((event) => event.type === "tool_end" && event.data?.toolCallId === "c9");
+    assert.ok(sealed, "应补发 c9 的 tool_end");
+    assert.equal(sealed.data.recovered, true);
+  });
+}
+
 console.log("\n▶ R1 启动顺序与 P2 写放大契约");
 
 {

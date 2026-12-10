@@ -84,15 +84,42 @@ export function ThemeProvider({ children }) {
   }, [skin]);
 
   const setTheme = useCallback((t) => {
-    if (THEMES.includes(t)) setThemeState(t);
+    if (!THEMES.includes(t)) return;
+    // 立即写 localStorage（不等 effect）：用户点完主题后马上刷新/页面被自动重载时，
+    // effect 可能还没提交，旧实现会丢掉这次选择。
+    try { localStorage.setItem(THEME_KEY, t); } catch {}
+    setThemeState(t);
   }, []);
 
   const toggleTheme = useCallback(() => {
-    setThemeState((t) => (t === "dark" ? "light" : "dark"));
+    const next = themeRef.current === "dark" ? "light" : "dark";
+    try { localStorage.setItem(THEME_KEY, next); } catch {}
+    setThemeState(next);
   }, []);
 
   const setSkin = useCallback((s) => {
-    if (SKINS.some((x) => x.id === s)) setSkinState(s);
+    if (!SKINS.some((x) => x.id === s)) return;
+    try { localStorage.setItem(SKIN_KEY, s); } catch {}
+    setSkinState(s);
+  }, []);
+
+  // 前进/后退缓存恢复或外部脚本改写属性后，从 localStorage 重新落定；
+  // 正常刷新由 index.html 首帧脚本负责，这里只兜底 bfcache/pageshow。
+  useEffect(() => {
+    const restore = () => {
+      try {
+        const savedTheme = localStorage.getItem(THEME_KEY);
+        const savedSkin = localStorage.getItem(SKIN_KEY);
+        if (THEMES.includes(savedTheme)) setThemeState(savedTheme);
+        if (SKINS.some((item) => item.id === savedSkin)) setSkinState(savedSkin);
+        applyDocumentAttributes({
+          theme: THEMES.includes(savedTheme) ? savedTheme : themeRef.current,
+          skin: SKINS.some((item) => item.id === savedSkin) ? savedSkin : skinRef.current,
+        });
+      } catch {}
+    };
+    window.addEventListener("pageshow", restore);
+    return () => window.removeEventListener("pageshow", restore);
   }, []);
 
   return (

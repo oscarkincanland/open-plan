@@ -12,6 +12,9 @@
  *   - 工具类别变化**不**拆组；思考不计数，只作为实时活动兜底。
  */
 
+/** R2 运行态判定统一走 toolStateOf（计划 2026-12-07-001），与 summarizeTimeline 同口径。 */
+import { toolStateOf } from "../会话流投影.js";
+
 /** 工具名 → 类别（顺序即匹配优先级，先命中先用）。 */
 const CATEGORY_RULES = Object.freeze([
   ["read", (name) => name === "read"],
@@ -62,6 +65,23 @@ const DONE_LABELS = Object.freeze({
   tools: "已调用工具",
 });
 
+/** 类别 → 计数文案动词（批次 1c，用户口径「执行了多少次命令、读取了多少文件」）。 */
+const COUNT_LABELS = Object.freeze({
+  read: "读取文件",
+  readImage: "读取图片",
+  search: "搜索代码",
+  write: "写入文件",
+  edit: "修改文件",
+  commands: "执行命令",
+  code: "运行代码",
+  webSearch: "搜索网页",
+  webFetch: "访问网页",
+  subagents: "协调子代理",
+  plan: "更新计划",
+  questions: "向用户提问",
+  tools: "调用工具",
+});
+
 /** 结束当前组的条目类型：Assistant 回复、轮次分隔、交互块。 */
 const BOUNDARY_KINDS = new Set(["text", "turn-divider", "ask", "approval"]);
 /** 不进入分组、也不截断组的类型（隐藏内容 / 权限命令）。 */
@@ -96,11 +116,19 @@ function callIdOf(item, index) {
   return String(item.block?.toolCallId || item.block?.id || item.id || `idx:${index}`);
 }
 
-/** 组成员状态是否仍在运行。 */
-function isRunningItem(item) {
-  if (item?.kind === "tool") {
-    const block = item.block || {};
-    return block.done === false || item.state === "run";
+/**
+ * 组成员状态是否仍在运行（R2 判据，计划 2026-12-07-001）。
+ * 工具统一走 toolStateOf（与 summarizeTimeline 的运行口径一致）；无轨迹时等价于
+ * `block.done === false`。子代理/流水线条目不带 state 字段，块状运行态字段尚未统一
+ * （遗留：需要 subagent_* 终态事件作运行态来源），这里保守识别常见取值——
+ * 识别不到按已结束处理，宁可晚折、不可误折。
+ * 导出供轮级渲染（计划 2026-12-07-007）复用同一判据，不另写一份。
+ */
+export function isRunningItem(item) {
+  if (item?.kind === "tool") return toolStateOf(item.block) === "run";
+  if (item?.kind === "subagent" || item?.kind === "pipeline") {
+    const status = String(item?.block?.status || "");
+    return item?.block?.done === false || status === "run" || status === "running" || status === "executing";
   }
   return item?.state === "run";
 }
@@ -126,16 +154,27 @@ function liveActivity(members) {
   return null;
 }
 
+/** 工具入参 → 对象（兼容 JSON 字符串入参；非对象 / 解析失败返回 null）。 */
+function toolInputObject(input) {
+  if (input == null) return null;
+  if (typeof input === "string") {
+    if (!/^\s*\{/.test(input)) return null;
+    try {
+      const parsed = JSON.parse(input);
+      return parsed && typeof parsed === "object" ? parsed : null;
+    } catch { return null; }
+  }
+  return typeof input === "object" ? input : null;
+}
+
 /** 详情文本：工具参数优先字段（简化版，与 DSH 的 field 优先级同源）。 */
 export function itemDetail(item) {
   const input = item?.block?.input;
   if (input == null) return "";
-  let source = input;
-  if (typeof input === "string" && /^\s*\{/.test(input)) {
-    try { source = JSON.parse(input); } catch { source = input; }
+  const source = toolInputObject(input);
+  if (!source) {
+    return typeof input === "string" ? input.replace(/\s+/g, " ").trim().slice(0, 60) : "";
   }
-  if (typeof source === "string") return source.replace(/\s+/g, " ").trim().slice(0, 60);
-  if (typeof source !== "object") return "";
   const fields = ["title", "description", "objective", "task", "task_name", "name", "question",
     "prompt", "message", "command", "cmd", "queries", "query", "pattern", "url", "uri", "file_path", "path", "target"];
   for (const field of fields) {
@@ -143,6 +182,77 @@ export function itemDetail(item) {
     if (typeof value === "string" && value.trim()) return value.trim().slice(0, 60);
     if (Array.isArray(value) && value.length && value.every((v) => typeof v === "string")) {
       return value.join(", ").slice(0, 60);
+    }
+  }
+  return "";
+}
+
+/**
+ * 工具标识键（计划 2026-12-07-010 §3.2，取代 007 的 `toolFilePath`）。
+ *
+ * 「已修改 N 文件」按对象去重，但各工具的入参字段名不统一、且 `input` 可能是 JSON 字符串，
+ * 因此三级回落、**键一律带工具名前缀**（防跨工具碰撞）：
+ *   1. 通用文件路径：仅 `file_path` / `path`（write / edit / read 这类通用文件工具）；
+ *      `file` / `target` / `source` / `destination` 不进这一级——它们在地图 / CAD / 审查工具里
+ *      是图层选择器、输入 GeoJSON、原文件等语义，当路径用会撞键或计错对象；
+ *   2. 按工具名的候选标识组：每组 = required（取组条件）+ optional（存在则追加），
+ *      按序取第一个 required 全非空的组；
+ *   3. 都取不到 → 空串，调用方按调用 id 兜底（宁可多计不漏计）。
+ *
+ * 表中每一行都核对过 `server/agent.mjs` 的 `parameters` schema（证据行号见方案 §3.2）；
+ * 标 ★ 的 required 字段在 schema 里是 Optional，缺省时该组取不到 → 落兜底（多计，安全）。
+ * 工具 schema 变更时**从表里删掉该行让它走兜底**，不要猜字段。
+ */
+const GENERIC_PATH_FIELDS = Object.freeze(["file_path", "path"]);
+const IDENTITY_GROUPS = Object.freeze({
+  map_draft_layer: { required: [["draftId"], ["name"]], optional: ["project"] },
+  map_fixate_layer: { required: [["draftId"]], optional: ["project"] },
+  map_edit: { required: [["target"], ["layerId"]], optional: ["project"] },
+  map_import: { required: [["file"], ["layerId"]], optional: ["project"] },
+  map_reset: { required: [["level"]], optional: ["project"] },
+  map_project_create: { required: [["project"]], optional: [] },
+  map_export: { required: [["format"]], optional: ["project"] },
+  chart_write: { required: [["id"], ["title"]], optional: ["slug"] },
+  chart_set_data: { required: [["chartId"]], optional: ["slug"] },
+  chart_delete: { required: [["chartId"]], optional: ["slug"] },
+  chart_export: { required: [["chartId", "format"]], optional: ["slug"] },
+  board_write: { required: [["id"], ["title"]], optional: ["slug"] },
+  board_delete: { required: [["boardId"]], optional: ["slug"] },
+  board_export: { required: [["boardId", "format"]], optional: ["slug"] },
+  data_write: { required: [["id"], ["title"]], optional: ["slug"] },
+  data_delete: { required: [["datasetId"]], optional: ["slug"] },
+  canvas_write: { required: [["board"], ["title"]], optional: ["slug"] },
+  canvas_delete: { required: [["board"]], optional: ["slug"] },
+  canvas_import: { required: [["sourcePath"]], optional: ["slug"] },
+  canvas_export: { required: [["format"]], optional: ["slug"] },
+  cad_edit: { required: [["file"]], optional: [] },
+  review_copy: { required: [["destination"]], optional: [] },
+  skill_draft: { required: [["name"]], optional: [] },
+});
+
+const stringField = (source, field) => {
+  const value = source?.[field];
+  return typeof value === "string" ? value.trim() : "";
+};
+
+/** 工具标识键；取不到返回空串（调用方按调用 id 兜底）。 */
+export function toolPathKey(item) {
+  if (item?.kind !== "tool") return "";
+  const name = toolNameOf(item);
+  if (!name) return "";
+  const source = toolInputObject(item.block?.input);
+  if (!source) return "";
+  for (const field of GENERIC_PATH_FIELDS) {
+    const value = stringField(source, field);
+    if (value) return `${name}:${value}`;
+  }
+  const rule = IDENTITY_GROUPS[name];
+  if (!rule) return "";
+  for (const group of rule.required) {
+    const values = group.map((field) => stringField(source, field));
+    if (values.every(Boolean)) {
+      const optional = rule.optional.map((field) => stringField(source, field)).filter(Boolean);
+      return `${name}:${[...values, ...optional].join("/")}`;
     }
   }
   return "";
@@ -200,23 +310,30 @@ export function groupLabel({ members = [], running = false, counts = null } = {}
   }
 
   if (!ordered.length) return "已完成分析";
-  const labels = ordered.map((category) => DONE_LABELS[category] || DONE_LABELS.tools);
-  if (labels.length === 1) return labels[0];
-  if (labels.length === 2) {
-    const [first, second] = labels;
-    const joinable = first.startsWith("已") && second.startsWith("已");
-    return joinable ? `${first}并${second.slice(1)}` : `${first}，${second}`;
-  }
-  if (labels.length === 3) return labels.join("，");
-  return `${labels.slice(0, 3).join("，")}等`;
+  // 批次 1c（用户 2026-12-07 口径）：完成态组头按类别汇总次数——
+  // 「执行命令 1 次 · 读取文件 2 次」，超 3 类取前三 + 「等」；次数来自 counts（同 callId 去重）。
+  const parts = ordered.slice(0, 3).map((category) => {
+    const label = COUNT_LABELS[category] || COUNT_LABELS.tools;
+    return `${label} ${categoryCounts.get(category) || 0} 次`;
+  });
+  return parts.join(" · ") + (ordered.length > 3 ? " 等" : "");
 }
 
 /**
  * 时间流 → 渲染片段。
  *
+ * 组级折叠判定（计划 2026-12-07-001 §3）：
+ *   - settled（R1/R3）：组之后已出现边界条目，或整轮已结束 → 自动折叠的主判据；
+ *   - running（R2）：组内仍有未收尾的成员 → 即使 settled 也不自动折叠（宁可晚折、不可误折）；
+ *   - active：整轮运行中、且该组之后没有边界（活动尾）→ 默认展开，组头显示实时活动文案。
+ *     settled 与 active 互斥：运行中只有末组可能 active；整轮结束后全部 settled、无 active。
+ *   - errorCount / durationSec：组头 meta（批次 2 展示用，这里先算好）。
+ *
  * @param {Array} items assignTimelineTurns 的产物
- * @param {{running?:boolean}} [options] 本轮是否仍在运行（决定运行中文案与默认展开）
- * @returns {Array<{type:"group", id:string, members:Array, counts:Map, label:string, running:boolean}
+ * @param {{running?:boolean}} [options] 整轮是否仍在运行（isTaskLive）
+ * @returns {Array<{type:"group", id:string, members:Array, counts:Map, label:string,
+ *                    running:boolean, active:boolean, settled:boolean,
+ *                    errorCount:number, durationSec:number}
  *               | {type:"item", item:object}>}
  */
 export function buildProcessSegments(items = [], { running = false } = {}) {
@@ -224,16 +341,38 @@ export function buildProcessSegments(items = [], { running = false } = {}) {
   const segments = [];
   let current = null;
 
-  const flush = () => {
+  const flush = ({ followedByBoundary }) => {
     if (!current || !current.members.length) { current = null; return; }
-    const counts = countCategories(current.members);
+    const members = current.members;
+    const counts = countCategories(members);
+    const runningGroup = members.some(isRunningItem);
+    // R1：后面已出现边界 → 封口；R3：整轮已结束 → 全部封口。
+    const settled = followedByBoundary || !running;
+    // 活动尾：整轮运行中、且该组之后没有边界。
+    const active = Boolean(running) && !followedByBoundary;
+    let errorCount = 0;
+    // 用十分位整数累加，避免浮点求和误差（duration 来自运行轨迹的 toFixed(1)，都是一位小数）。
+    let durationTenths = 0;
+    for (const item of members) {
+      if (item?.kind !== "tool" || !item.block) continue;
+      if (item.block.isError === true) errorCount += 1;
+      const duration = Number(item.block.duration);
+      if (Number.isFinite(duration) && duration > 0) durationTenths += Math.round(duration * 10);
+    }
     segments.push({
       type: "group",
-      id: `group:${current.members[0]?.id || segments.length}`,
-      members: current.members,
+      // R0 稳定组 id：优先 toolCallId（跨流式增量稳定），回退条目 id；
+      // 不用 segments 序号（turn-divider 插入会使其漂移）、不用 turn（条目上没有该字段）。
+      id: `group:${String(members[0]?.block?.toolCallId || members[0]?.id || `pos:${segments.length}`)}`,
+      members,
       counts,
-      label: groupLabel({ members: current.members, running, counts }),
-      running,
+      // 文案运行态 = 活动尾 || 组内仍有运行成员（R2：组虽封口但工具还在跑，抬头仍应显示"正在…"）。
+      label: groupLabel({ members, running: active || runningGroup, counts }),
+      running: runningGroup,
+      active,
+      settled,
+      errorCount,
+      durationSec: durationTenths / 10,
     });
     current = null;
   };
@@ -246,11 +385,11 @@ export function buildProcessSegments(items = [], { running = false } = {}) {
       current.members.push(item);
       continue;
     }
-    // 边界条目：先收口当前组，再独立输出
-    flush();
+    // 边界条目：先收口当前组（R1：后面已出现边界），再独立输出
+    flush({ followedByBoundary: true });
     segments.push({ type: "item", item });
   }
-  flush();
+  flush({ followedByBoundary: false });
   return segments;
 }
 
@@ -260,4 +399,215 @@ export function groupCallCount(counts) {
   let total = 0;
   for (const value of counts.values()) total += Number(value) || 0;
   return total;
+}
+
+/**
+ * 简洁运行态滚动活动栈的条目过滤（计划 2026-12-07-001 批次 1b）：
+ * 过程条目（工具/思考/子代理/流水线/浏览器步骤）进入栈，文本旁白由调用方直铺，
+ * 系统提醒不进栈（噪声）。纯函数，Node 可测。
+ */
+export function pickLiveStackItems(items = []) {
+  const list = Array.isArray(items) ? items : [];
+  return list.filter((item) => item && item.kind !== "sys" && isProcessItem(item));
+}
+
+/**
+ * 时间流 → 按轮分块（计划 2026-12-07-007 批次 A）。
+ *
+ * 轮归属沿用 `assignTimelineTurns` 写在条目上的 `turn`（向后找语义）；没有轮次信息的
+ * 条目统一归第 1 轮。`turn-divider` 不参与渲染（轮次不画分隔线、不显示「第 N 轮」，D2）。
+ *
+ * @param {Array} items assignTimelineTurns 的产物
+ * @returns {Array<{turn:number, items:Array, textItems:Array, processItems:Array}>}
+ *          textItems = 非过程条目（旁白 / ask / 审批），直铺；processItems = 过程条目，进轮明细。
+ */
+export function groupTimelineByTurn(items = []) {
+  const list = Array.isArray(items) ? items : [];
+  const turns = [];
+  let current = null;
+  for (const item of list) {
+    if (!item || item.kind === "turn-divider") continue;
+    const raw = Number(item.turn);
+    const turnIndex = Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : 1;
+    if (!current || current.turn !== turnIndex) {
+      current = { turn: turnIndex, items: [], textItems: [], processItems: [] };
+      turns.push(current);
+    }
+    current.items.push(item);
+    if (isProcessItem(item)) current.processItems.push(item);
+    else current.textItems.push(item);
+  }
+  return turns;
+}
+
+/** 类别 → 三档（计划 2026-12-07-010 §3.2）。`toolCategory` 仍是唯一分类器，这里只加归并层。 */
+const BUCKET_BY_CATEGORY = Object.freeze({
+  read: "read",
+  readImage: "read",
+  search: "read",
+  webSearch: "read",
+  webFetch: "read",
+  commands: "exec",
+  code: "exec",
+  plan: "exec",
+  questions: "exec",
+  subagents: "exec",
+  write: "write",
+  edit: "write",
+});
+
+/** `tools` 类别（未识别）的名称细分表：产品真实工具此前全落这一类，摘要会退化成同一句。 */
+const BUCKET_NAME_RULES = Object.freeze({
+  read: new Set([
+    "find", "ls", "kb_search", "kb_read", "context_read", "skills_search", "skills_read", "env_probe",
+    "preview_read", "ui_state", "job_status", "team_list",
+    "browser_snapshot", "browser_extract", "browser_screenshot", "browser_tabs",
+    "map_read", "map_read_state", "map_datasets", "map_layer_info",
+    "chart_read", "board_read", "data_read", "canvas_read", "cad_read",
+  ]),
+  exec: new Set([
+    "officecli", "editorial_pipeline",
+    "browser_open", "browser_click", "browser_type", "browser_press", "browser_scroll",
+    "browser_act", "browser_select_option", "browser_back", "browser_close", "browser_wait_for",
+    "run_subagent", "todo", "ask_user", "job_cancel",
+    "team_spawn", "team_send", "team_wait", "team_task", "ui_action",
+    "memory_update", "map_analyze", "map_clear_analysis", "map_save_analysis", "map_template",
+    "review_source_apply",
+  ]),
+  write: new Set([
+    "map_draft_layer", "map_fixate_layer", "map_edit", "map_import", "map_export",
+    "map_project_create", "map_reset",
+    "canvas_write", "canvas_delete", "canvas_import", "canvas_export",
+    "chart_write", "chart_set_data", "chart_export", "chart_delete",
+    "board_write", "board_export", "board_delete",
+    "data_write", "data_delete", "cad_edit", "review_copy", "skill_draft",
+  ]),
+});
+
+/** 工具名 → 三档（read / exec / write / other）。先按类别，再按 `tools` 名称细分表。 */
+export function summaryBucketOf(name) {
+  const value = String(name || "").trim();
+  const byCategory = BUCKET_BY_CATEGORY[toolCategory(value)];
+  if (byCategory) return byCategory;
+  for (const bucket of ["read", "exec", "write"]) {
+    if (BUCKET_NAME_RULES[bucket].has(value)) return bucket;
+  }
+  return "other";
+}
+
+/** 单次遍历统计三档（同 callId 只计一次；「已修改」按标识键去重）。 */
+function summarizeBuckets(items = []) {
+  const list = Array.isArray(items) ? items : [];
+  const seen = new Set();
+  const counts = { read: 0, exec: 0, write: 0, other: 0 };
+  const targets = new Set();
+  let total = 0;
+  list.forEach((item, index) => {
+    if (item?.kind !== "tool") return;
+    const id = callIdOf(item, index);
+    if (id && seen.has(id)) return;
+    if (id) seen.add(id);
+    total += 1;
+    const bucket = summaryBucketOf(toolNameOf(item));
+    if (bucket === "write") targets.add(toolPathKey(item) || `call:${id || index}`);
+    else counts[bucket] += 1;
+  });
+  counts.write = targets.size;
+  return { counts, total };
+}
+
+/**
+ * 计数行文案（计划 2026-12-07-010 §3.1）：`已调用工具 N 次`。
+ * N = 去重后的工具调用数；无工具返回空串（调用方据此不渲染计数行与摘要行）。
+ */
+export function turnCallCountText(items = []) {
+  const { total } = summarizeBuckets(items);
+  return total > 0 ? `已调用工具 ${total} 次` : "";
+}
+
+/**
+ * 轮摘要行文案（结构化，供渲染层加图标；对标 zcode「已查阅 1 项 · 已执行 5 命令 · 已修改 1 文件」）。
+ *
+ * 2026-12-08 用户口径：每轮完成后完整折叠成「思考 N 次 · 查询 N 项 · 执行 N 次命令 · 修改 N 文件」，
+ * 思考次数作为第一档（此前只统计工具，纯思考轮没有摘要行）。
+ *
+ * - 思考按可见 thinking 条目计数；查阅 / 执行按调用次数计（同 callId 只计一次）；
+ *   修改按 `toolPathKey` 标识去重；
+ * - 无项的档位不出现；三档之外还有工具时在最后一项追加「等」；
+ * - 工具都不在归并表里时用「工具 N 次」兜底，不再退化成空数组。
+ *
+ * @returns {Array<{key:"think"|"read"|"exec"|"write"|"tools", text:string}>}
+ */
+export function turnSummaryParts(items = []) {
+  const list = Array.isArray(items) ? items : [];
+  const { counts, total } = summarizeBuckets(list);
+  const thinking = list.filter((item) => (
+    item?.kind === "thinking" && String(item.text || "").trim()
+  )).length;
+  if (!total && !thinking) return [];
+  const parts = [];
+  if (counts.read > 0) parts.push({ key: "read", text: `已查阅 ${counts.read} 项` });
+  if (counts.exec > 0) parts.push({ key: "exec", text: `已执行 ${counts.exec} 命令` });
+  if (counts.write > 0) parts.push({ key: "write", text: `已修改 ${counts.write} 文件` });
+  // 工具都落在归并表之外时给一个兜底计数，避免「思考 N 次」把工具总数吞掉。
+  if (total > 0 && !parts.length) parts.push({ key: "tools", text: `工具 ${total} 次` });
+  if (counts.other > 0 && parts.length && parts[parts.length - 1].key !== "tools") {
+    parts[parts.length - 1].text += " 等";
+  }
+  if (thinking > 0) parts.unshift({ key: "think", text: `思考 ${thinking} 次` });
+  return parts;
+}
+
+/** 轮摘要行纯文本（测试与 aria-label 用；渲染层用 `turnSummaryParts` 加图标）。 */
+export function turnSummaryText(items = []) {
+  return turnSummaryParts(items).map((part) => part.text).join(" · ");
+}
+
+/** 轮内是否有可见旁白（决定它能否并入上一块）。 */
+function hasNarration(block) {
+  return (block?.textItems || []).some((item) => (
+    item?.kind === "text" && String(item.text || "").trim()
+  ));
+}
+
+/** 轮内是否有未决交互（ask / 审批）：交互是独立边界，不并入别的轮。 */
+function hasInteraction(block) {
+  return (block?.textItems || []).some((item) => item?.kind === "ask" || item?.kind === "approval");
+}
+
+/**
+ * 轮块相邻合并（计划 2026-12-07-010，2026-12-08 第六轮用户口径）。
+ *
+ * 用户要求「每轮的小总结和它这一轮的工具放在一起，类似 ZCode」：一段旁白之后紧跟
+ * 它引出的工具/计数行，不能再把整条消息并成一块、把各轮旁白统一堆到末尾。
+ * 因此只有**没有旁白、也没有交互**的轮才并入上一块（例如模型只补了几次工具调用、
+ * 没说话），让计数行按旁白分段累计；有旁白的轮永远新起一块。
+ *
+ * 条目本身不改（`turn` 保留，思考行耗时仍按各自轮取）；空输入返回空数组。
+ */
+export function mergeSimilarTurns(turns = []) {
+  const list = (Array.isArray(turns) ? turns : []).filter(Boolean);
+  const merged = [];
+  for (const block of list) {
+    const previous = merged[merged.length - 1];
+    if (previous && !hasNarration(block) && !hasInteraction(block)) {
+      const items = [...previous.items, ...(block.items || [])];
+      merged[merged.length - 1] = {
+        turn: previous.turn,
+        turns: [...previous.turns, ...(block.turns || [block.turn])],
+        items,
+        textItems: items.filter((item) => !isProcessItem(item)),
+        processItems: items.filter((item) => isProcessItem(item)),
+      };
+      continue;
+    }
+    merged.push({
+      turn: block.turn,
+      turns: [...(block.turns || [block.turn])],
+      items: [...(block.items || [])],
+      textItems: [...(block.textItems || [])],
+      processItems: [...(block.processItems || [])],
+    });
+  }
+  return merged;
 }

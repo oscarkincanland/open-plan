@@ -10,7 +10,7 @@ import assert from "node:assert/strict";
 import { assignTimelineTurns, buildRunTimeline, describeRunFold, splitCompletionSummary, summarizeTimeline, toolObjectText, toolStateOf, advanceTypewriter } from "../client/src/会话流投影.js";
 import { stripAnswerPrefill, stripToolMarkup } from "../client/src/工具标签清洗.js";
 import { associateRunMessages, mergeRunSummaries, upsertRunSummaryMessage } from "../client/src/运行展示投影.js";
-import { reduceRunTrace, resolveRunElapsedMs } from "../client/src/运行轨迹.js";
+import { reduceRunTrace, reduceTurnMetrics, resolveRunElapsedMs, thinkingTimeText, turnElapsedText } from "../client/src/运行轨迹.js";
 
 let failed = 0;
 function ok(msg) { console.log(`  ✓ ${msg}`); }
@@ -41,7 +41,7 @@ test("thinking/text/tool/process_note 按原顺序投影", () => {
   assert.ok(items[4].text.startsWith("该给"));
 });
 
-test("message_boundary 与未知块类型跳过，ask/approval 原样透传", () => {
+test("message_boundary 保留为轮次分隔，未知块类型跳过，ask/approval 原样透传", () => {
   const askBlock = { type: "ask", id: "a1", question: "选哪个？" };
   const approvalBlock = { type: "approval", id: "p1", tool: "bash" };
   const items = buildRunTimeline({
@@ -52,10 +52,14 @@ test("message_boundary 与未知块类型跳过，ask/approval 原样透传", ()
       approvalBlock,
     ],
   });
-  assert.equal(items.length, 2);
-  assert.equal(items[0].kind, "ask");
-  assert.equal(items[0].block, askBlock);
-  assert.equal(items[1].kind, "approval");
+  // 2026-12-08：消息边界是轮次的第一事实源（刷新后事件窗口被裁剪也能还原轮次），
+  // 保留成 turn-divider；未知块类型仍跳过。
+  assert.equal(items.length, 3);
+  assert.equal(items[0].kind, "turn-divider");
+  assert.equal(items[0].boundary, true);
+  assert.equal(items[1].kind, "ask");
+  assert.equal(items[1].block, askBlock);
+  assert.equal(items[2].kind, "approval");
 });
 
 test("空白正文块不产生时间流条目（消除工具卡后的隐形空白）", () => {
@@ -675,6 +679,205 @@ test("工具行缺 toolCallId 时按顺序归入相邻轮次，不丢条目", ()
   const events = [ev("turn_started"), ev("turn_started")];
   const view = assignTimelineTurns(items, events);
   assert.equal(view.filter((item) => item.kind === "tool").length, 2, "条目数不应变化");
+});
+
+// ---------- 条目级轮归属（计划 2026-12-07-007 批次 A） ----------
+console.log("\n▶ 条目级轮归属（计划 2026-12-07-007）");
+
+test("多轮：每个条目都带 turn，且不丢原有字段", () => {
+  const items = buildRunTimeline({
+    blocks: [
+      { type: "thinking", id: "b1", text: "先想清楚" },
+      { type: "tool", id: "t1", toolCallId: "c1", name: "read", input: "a.md", done: true },
+      { type: "text", id: "x1", text: "读完第一个" },
+      { type: "tool", id: "t2", toolCallId: "c2", name: "read", input: "b.md", done: true },
+    ],
+  });
+  const events = [
+    ev("turn_started"), ev("tool_start", { toolCallId: "c1", name: "read" }),
+    ev("turn_started"), ev("tool_start", { toolCallId: "c2", name: "read" }),
+  ];
+  const view = assignTimelineTurns(items, events);
+  const nonDivider = view.filter((item) => item.kind !== "turn-divider");
+  assert.ok(nonDivider.every((item) => Number.isFinite(item.turn)), "每个条目都应带 turn");
+  assert.deepEqual(nonDivider.map((item) => item.turn), [1, 1, 2, 2], "向后找：旁白归它之后那一轮");
+  assert.equal(nonDivider[0].text, "先想清楚", "写回 turn 不得丢字段");
+  assert.equal(nonDivider[1].block.toolCallId, "c1");
+});
+
+test("单轮：全部归第 1 轮且不插分隔行（形态不变）", () => {
+  const items = buildRunTimeline({ blocks: [{ type: "tool", id: "t1", toolCallId: "c1", name: "read", input: "a.md", done: true }] });
+  const view = assignTimelineTurns(items, [ev("turn_started"), ev("tool_start", { toolCallId: "c1", name: "read" })]);
+  assert.equal(view.length, items.length);
+  assert.ok(view.every((item) => item.turn === 1));
+});
+
+test("无工具映射（tool_start 被事件上限滚掉）：统一归第 1 轮，不造分隔行", () => {
+  const items = buildRunTimeline({
+    blocks: [
+      { type: "thinking", id: "b1", text: "想" },
+      { type: "tool", id: "t1", toolCallId: "c1", name: "read", input: "a.md", done: true },
+    ],
+  });
+  const view = assignTimelineTurns(items, [ev("turn_started"), ev("turn_started")]);
+  assert.equal(view.length, items.length, "不插分隔行");
+  assert.ok(view.every((item) => item.turn === 1), "拿不到工具映射时降级为单轮");
+});
+
+test("事件截断：早期 turn_started/tool_start 缺失时按现存映射归轮，不报错", () => {
+  const items = buildRunTimeline({
+    blocks: [
+      { type: "tool", id: "t1", toolCallId: "c1", name: "read", input: "a.md", done: true },
+      { type: "tool", id: "t2", toolCallId: "c2", name: "read", input: "b.md", done: true },
+    ],
+  });
+  // 只剩第 2 轮的 turn_started 与它的 tool_start（第 1 轮事件已被 800 上限滚掉）。
+  const view = assignTimelineTurns(items, [ev("turn_started"), ev("tool_start", { toolCallId: "c2", name: "read" })]);
+  assert.equal(view.filter((item) => item.kind === "tool").length, 2);
+  assert.ok(view.every((item) => Number.isFinite(item.turn)), "截断场景仍要给出轮归属");
+  assert.equal(view.filter((item) => item.kind === "turn-divider").length, 0, "只剩一轮时不插分隔行");
+});
+
+// ---------- 消息边界轮次（2026-12-08 刷新后轮次挤在一起） ----------
+console.log("\n▶ 消息边界轮次（刷新/长 Run 事件被裁剪）");
+
+test("有消息边界时按边界分轮：早期 turn_started 全丢也能还原每一轮", () => {
+  const items = buildRunTimeline({
+    blocks: [
+      { type: "message_boundary", id: "m1" },
+      { type: "thinking", id: "b1", text: "第一轮先想" },
+      { type: "tool", id: "t1", toolCallId: "c1", name: "read", input: "a.md", done: true },
+      { type: "message_boundary", id: "m2" },
+      { type: "thinking", id: "b2", text: "第二轮再想" },
+      { type: "tool", id: "t2", toolCallId: "c2", name: "read", input: "b.md", done: true },
+    ],
+  });
+  // 只剩尾部的 turn_started 与 c2 的 tool_start：按事件会把 c1 也并进第 1 轮，
+  // 按消息边界则必须还原成两轮。
+  const view = assignTimelineTurns(items, [ev("turn_started"), ev("tool_start", { toolCallId: "c2", name: "read" })]);
+  const tools = view.filter((item) => item.kind === "tool");
+  const thoughts = view.filter((item) => item.kind === "thinking");
+  assert.deepEqual(tools.map((item) => item.turn), [1, 2]);
+  assert.deepEqual(thoughts.map((item) => item.turn), [1, 2]);
+  assert.deepEqual(view.filter((item) => item.kind === "turn-divider").map((item) => item.turn), [1, 2]);
+});
+
+test("消息边界优先于截断事件：工具没有 tool_start 也按所在消息归轮", () => {
+  const items = buildRunTimeline({
+    blocks: [
+      { type: "message_boundary", id: "m1" },
+      { type: "tool", id: "t1", toolCallId: "lost-1", name: "bash", input: "ls", done: true },
+      { type: "message_boundary", id: "m2" },
+      { type: "tool", id: "t2", toolCallId: "lost-2", name: "bash", input: "pwd", done: true },
+      { type: "message_boundary", id: "m3" },
+      { type: "tool", id: "t3", toolCallId: "lost-3", name: "bash", input: "whoami", done: true },
+    ],
+  });
+  const view = assignTimelineTurns(items, []);
+  assert.deepEqual(view.filter((item) => item.kind === "tool").map((item) => item.turn), [1, 2, 3]);
+  assert.ok(view.filter((item) => item.kind === "tool").every((item) => item.eventTurn === undefined));
+});
+
+test("边界分轮保留 eventTurn：工具事件带 turnIndex 时供思考耗时使用", () => {
+  const items = buildRunTimeline({
+    blocks: [
+      { type: "message_boundary", id: "m1" },
+      { type: "thinking", id: "b1", text: "想" },
+      { type: "tool", id: "t1", toolCallId: "c1", name: "read", input: "a.md", done: true },
+      { type: "message_boundary", id: "m2" },
+      { type: "thinking", id: "b2", text: "再想" },
+      { type: "tool", id: "t2", toolCallId: "c2", name: "read", input: "b.md", done: true },
+    ],
+  });
+  // 服务端只保留了末段事件，但 tool_start 自带绝对回合号（第 14/15 轮）。
+  const view = assignTimelineTurns(items, [
+    ev("tool_start", { toolCallId: "c2", name: "read", turnIndex: 15 }),
+  ]);
+  const thoughts = view.filter((item) => item.kind === "thinking");
+  assert.deepEqual(thoughts.map((item) => item.turn), [1, 2], "分组仍按消息边界");
+  assert.deepEqual(thoughts.map((item) => item.eventTurn), [undefined, 15], "第二轮拿到绝对回合号");
+  const tools = view.filter((item) => item.kind === "tool");
+  assert.deepEqual(tools.map((item) => item.eventTurn), [undefined, 15]);
+});
+
+test("边界不完整（实时丢 message_start）时退回事件分轮，不把多轮并成一轮", () => {
+  const items = buildRunTimeline({
+    blocks: [
+      { type: "message_boundary", id: "m1" },
+      { type: "tool", id: "t1", toolCallId: "c1", name: "read", input: "a.md", done: true },
+      { type: "tool", id: "t2", toolCallId: "c2", name: "read", input: "b.md", done: true },
+    ],
+  });
+  // 只有 1 个边界，但事件显示两轮：边界缺了后一条，按事件分轮。
+  const view = assignTimelineTurns(items, [
+    ev("turn_started"), ev("tool_start", { toolCallId: "c1", name: "read" }),
+    ev("turn_started"), ev("tool_start", { toolCallId: "c2", name: "read" }),
+  ]);
+  const tools = view.filter((item) => item.kind === "tool");
+  assert.deepEqual(tools.map((item) => item.turn), [1, 2]);
+});
+
+test("边界与事件回合冲突（同块含两个绝对回合/回合倒退）时退回事件分轮", () => {
+  const items = buildRunTimeline({
+    blocks: [
+      { type: "message_boundary", id: "m1" },
+      { type: "tool", id: "t1", toolCallId: "c1", name: "read", input: "a.md", done: true },
+      { type: "tool", id: "t2", toolCallId: "c2", name: "read", input: "b.md", done: true },
+      { type: "message_boundary", id: "m2" },
+      { type: "tool", id: "t3", toolCallId: "c3", name: "read", input: "c.md", done: true },
+      { type: "message_boundary", id: "m3" },
+    ],
+  });
+  // 边界数(3) >= 事件回合数(3)，但第一块里 c1=第 2 轮、c2=第 1 轮：边界错位，不能信边界。
+  const view = assignTimelineTurns(items, [
+    ev("tool_start", { toolCallId: "c1", name: "read", turnIndex: 2 }),
+    ev("tool_start", { toolCallId: "c2", name: "read", turnIndex: 1 }),
+    ev("tool_start", { toolCallId: "c3", name: "read", turnIndex: 3 }),
+  ]);
+  const tools = view.filter((item) => item.kind === "tool");
+  assert.deepEqual(tools.map((item) => item.turn), [2, 1, 3], "退回事件模式，保留绝对回合号");
+});
+
+// ---------- 思考行耗时（计划 2026-12-07-007 D10） ----------
+console.log("\n▶ 思考行耗时文案（D10）");
+
+test("有回合时长：本回合耗时 N 秒 / N 分 M 秒 / 不到 1 秒", () => {
+  assert.equal(thinkingTimeText({ durationMs: 7000, fallbackText: "483 字" }), "本回合耗时 7 秒");
+  assert.equal(thinkingTimeText({ durationMs: 192000, fallbackText: "483 字" }), "本回合耗时 3 分 12 秒");
+  assert.equal(thinkingTimeText({ durationMs: 400, fallbackText: "483 字" }), "本回合耗时 不到 1 秒");
+});
+
+test("取不到时长：回退既有文案，不编造数字", () => {
+  assert.equal(thinkingTimeText({ durationMs: null, fallbackText: "483 字" }), "483 字");
+  assert.equal(thinkingTimeText({ fallbackText: "483 字" }), "483 字");
+  assert.equal(thinkingTimeText({ durationMs: Number.NaN, fallbackText: "12 字" }), "12 字");
+  assert.equal(turnElapsedText(null), "");
+  assert.equal(turnElapsedText(-1), "");
+});
+
+test("回合耗时来源：turn_started → turn_ended 的时间戳差", () => {
+  const turns = reduceTurnMetrics([
+    { type: "turn_started", at: at(0), data: {} },
+    { type: "turn_ended", at: at(7), data: { toolCount: 1 } },
+    { type: "turn_started", at: at(10), data: {} },
+    { type: "turn_ended", at: at(130), data: { toolCount: 2 } },
+  ]);
+  assert.equal(turns.length, 2);
+  assert.equal(turns[0].durationMs, 7000);
+  assert.equal(turns[1].durationMs, 120000);
+  assert.equal(thinkingTimeText({ durationMs: turns[1].durationMs }), "本回合耗时 2 分");
+});
+
+test("回合耗时索引：有 turnIndex 时用服务端绝对回合号（长 Run 窗口从第 N 轮开始）", () => {
+  const turns = reduceTurnMetrics([
+    { type: "turn_started", at: at(0), data: { turnIndex: 14 } },
+    { type: "turn_ended", at: at(7), data: { turnIndex: 14, toolCount: 1 } },
+    { type: "turn_started", at: at(10), data: { turnIndex: 15 } },
+    { type: "turn_ended", at: at(20), data: { turnIndex: 15, toolCount: 2 } },
+  ]);
+  assert.deepEqual(turns.map((turn) => turn.index), [14, 15], "不能按窗口序号 1..k 编号");
+  assert.equal(turns[0].durationMs, 7000);
+  assert.equal(turns[1].durationMs, 10000);
 });
 
 console.log(failed ? "\n✗ 有失败用例" : "\n✓ 全部通过");

@@ -39,6 +39,7 @@ import MiniMapPreview from "./components/MiniMapPreview.jsx";
 // 桌面标题栏（ADR 0044 P5）：Proma 壳 frameless 窗口的窗口控制承接，浏览器形态不渲染
 import 桌面标题栏 from "./components/桌面标题栏.jsx";
 import { createDocTab, createViewTab, createDesignTab, designTabId, createChartTab, createSubagentTab, openCanvasTab, closeCanvasTab, reorderCanvasTabs, loadCanvasState, saveCanvasState, saveCanvasWidth, docTabId, canvasToolMeta, chartToolMeta, chartActivityTarget } from "./画布状态.js";
+import { loadSessionDocs, saveSessionDocs, clearSessionDocs, copySessionDocs, sessionDocKey } from "./会话画布记忆.js";
 import { sideDrawerAllowed } from "./画布抽屉.js";
 import { useTheme } from "./theme.jsx";
 import { loadUIState, saveUIState } from "./persist-ui.js";
@@ -512,6 +513,13 @@ export default function App() {
   const pendingActiveCanvasIdRef = useRef("");
   const openDocRef = useRef(null);
   const canvasTabsRef = useRef([]);
+  const canvasActiveIdRef = useRef("");
+  // 会话级预览记忆：切换/刷新前用它把「当前会话打开了哪些预览」落盘。
+  const currentSessionIdRef = useRef(null);
+  const threadIdRef = useRef("");
+  // 当前页面真正打开着的会话键（会话 id / 新会话 thread）。刷新后它是空的：
+  // 不能用 localStorage 里的旧 thread 去持久化，否则会用空白画布覆盖目标会话的预览记忆。
+  const activeSessionKeyRef = useRef("");
   // 2026-11-29 P0（切片 D）：UI 自操作总线与最新界面状态快照。
   const uiActionBusRef = useRef(null);
   const uiStateRef = useRef({});
@@ -668,6 +676,29 @@ export default function App() {
   useEffect(() => {
     canvasTabsRef.current = canvasTabs;
   }, [canvasTabs]);
+
+  useEffect(() => { canvasActiveIdRef.current = canvasActiveId; }, [canvasActiveId]);
+
+  /**
+   * 把当前会话的文档预览快照写入 localStorage。
+   * 调用点：切会话/新建会话之前、页面隐藏/刷新时；只存文档标签，不存正文。
+   */
+  const persistSessionDocs = useCallback((keyOverride) => {
+    const key = String(keyOverride || activeSessionKeyRef.current || "").trim();
+    if (!key) return;
+    saveSessionDocs(key, { tabs: canvasTabsRef.current, activeId: canvasActiveIdRef.current });
+  }, []);
+
+  // 刷新/关闭页面时补一次：文档预览是用户切回会话时期望看到的内容，不能只靠切会话时保存。
+  useEffect(() => {
+    const onHide = () => persistSessionDocs();
+    window.addEventListener("pagehide", onHide);
+    window.addEventListener("beforeunload", onHide);
+    return () => {
+      window.removeEventListener("pagehide", onHide);
+      window.removeEventListener("beforeunload", onHide);
+    };
+  }, [persistSessionDocs]);
 
   // 工具展示映射（verb / icon）：唯一事实源是服务端 工具元数据.presentation，
   // 经 /api/harness/tools 下发。拉取失败静默，工具卡回落 ChatPanel 内置映射。
@@ -1081,6 +1112,9 @@ export default function App() {
   // 2026-11-09 空白页事故——下方 useCallback / useEffect 的依赖数组在渲染期读取该变量，
   // 声明在其后会触发 TDZ（Cannot access 'currentSessionId' before initialization）。
   const [currentSessionId, setCurrentSessionId] = useState(null);
+  // 会话级预览记忆的键跟随这两个状态；放这里同步 ref，避免在声明前引用（TDZ）。
+  useEffect(() => { currentSessionIdRef.current = currentSessionId; }, [currentSessionId]);
+  useEffect(() => { threadIdRef.current = threadId; }, [threadId]);
 
   // 地图预览：`+` 菜单/开始页的手动入口。
   // 2026-12-07-006 §4.3：会话未绑定时不再灰掉，改为只读预览工作区最近项目；
@@ -1298,6 +1332,8 @@ export default function App() {
     const targetWorkspace = requested || currentWorkspaceRef.current || currentWorkspace;
     if (newSessionInFlightRef.current) return null;
     newSessionInFlightRef.current = true;
+    // 新建会话会清空右侧预览：先记住当前会话打开了哪些文档，切回时可恢复。
+    persistSessionDocs();
     // 导航代际（交互 8）：与工作区切换、选择历史共享同一条失效边界，
     // await 返回后若用户已经做了别的导航，这次结果必须丢弃。
     const generation = ++navGenerationRef.current;
@@ -1335,6 +1371,7 @@ export default function App() {
     // 立刻触发一次全量 JSONL 扫描，阻塞刚完成的界面切换。
     window.setTimeout(() => refreshSessions(), 600);
     setThreadId(next);
+    activeSessionKeyRef.current = next;
     localStorage.setItem("oaw_thread_id", next);
     setHistoryMessages(null);
     setHistoryThreadId(null);
@@ -1378,7 +1415,7 @@ export default function App() {
     return created;
     // 不把 refreshFiles / refreshSessions 列入依赖：它们在下方才声明，依赖数组在
     // 渲染期求值会命中 TDZ；两者都是依赖稳定的 useCallback，闭包捕获始终有效。
-  }, [clientId, currentWorkspace, projects]);
+  }, [clientId, currentWorkspace, projects, persistSessionDocs]);
 
   const setScopeStatus = useCallback((scope, status) => {
     setLoadStatus((prev) => (prev[scope] === status ? prev : { ...prev, [scope]: status }));
@@ -2318,6 +2355,32 @@ export default function App() {
   }, [clientId, threadId, currentWorkspace]);
   openDocRef.current = open;
 
+  /**
+   * 恢复某个会话上次打开的文档预览（2026-12-08）。
+   *
+   * 只处理 doc 标签：先移除当前会话的文档标签，再逐个用 `open()` 重新取内容，
+   * 这样刷新/切回后右侧预览与切走前一致。文件已被删除时 `open()` 走既有提示，
+   * 不会把坏标签留在界面上。
+   */
+  const restoreSessionDocs = useCallback(async (session, workspaceOverride, threadOverride) => {
+    const key = String(session?.id || "");
+    if (!key) return;
+    activeSessionKeyRef.current = key;
+    const saved = loadSessionDocs(key);
+    // 先清掉上一个会话的文档标签（非文档标签属于工作区工具，保留）。
+    setCanvasTabs((prev) => prev.filter((tab) => tab.kind !== "doc"));
+    setCanvasActiveId((prev) => (String(prev || "").startsWith("doc:") ? "" : prev));
+    if (!saved.docs.length) return;
+    const cwd = workspaceOverride || session?.cwd || currentWorkspaceRef.current || currentWorkspace;
+    for (const doc of saved.docs) {
+      try {
+        await openDocRef.current?.(doc.name, threadOverride || session?.threadId, cwd);
+      } catch {}
+    }
+    // `open()` 会把最后打开的文档设为激活；恢复用户当时激活的那个。
+    if (saved.activeId) setCanvasActiveId(saved.activeId);
+  }, []);
+
   useEffect(() => {
     if (!pendingDocRestoreRef.current.length || !currentWorkspace || !openDocRef.current) return;
     const names = [...pendingDocRestoreRef.current];
@@ -2466,6 +2529,8 @@ export default function App() {
 
   // 点击历史会话：加载该会话的消息记录，并尝试打开关联文件
   const handleSelectSession = useCallback(async (session) => {
+    // 切走前先保存当前会话打开了哪些预览；切回时按会话恢复（2026-12-08）。
+    persistSessionDocs();
     // 会话切换：重置右栏“改动/产物”的 runId 与范围，
     // 避免上一个会话的“本轮产物”污染到当前会话（用户反馈的跨会话污染）。
     setChangesRunId("");
@@ -2584,6 +2649,11 @@ export default function App() {
       } : null);
       setCurrentSessionId(session.id);
       setThreadId(conversationId);
+      // 右侧预览跟随会话：恢复该会话上次打开的文档标签（刷新/切回同一形态）。
+      // 放在 setCurrentSessionId 之后：水合完成后画布恢复/地图预览逻辑不会再覆盖它。
+      void restoreSessionDocs(session, resumedWorkspace, conversationId);
+      // 会话切换后强制刷新产物面板：即使面板在切换前已打开，也要按新 sessionId 重读。
+      setArtifactVersion((value) => value + 1);
       // 恢复该会话记录的地图项目与视口（header 由 /api/sessions 列表或详情带回）。
       setMapContexts((prev) => ({
         ...prev,
@@ -2679,7 +2749,7 @@ export default function App() {
       // 无论成功/失败都结束骨架屏（成功路径已提前置 false，这里兜住提前 return 与异常）。
       if (loadSeq === sessionLoadSeqRef.current) setHistoryLoading(false);
     }
-  }, [clientId, currentWorkspace, open, refreshProjects, openCanvasView, openDesignCanvas]);
+  }, [clientId, currentWorkspace, open, refreshProjects, openCanvasView, openDesignCanvas, persistSessionDocs, restoreSessionDocs]);
 
   // stream_resync 快照兜底（2026-11-30 P3）：对话流回放窗口不连续时，从持久
   // JSONL 重建当前会话的消息基线（分页拉全 + 一次性 setHistoryMessages 原子替换）。
@@ -3170,7 +3240,17 @@ export default function App() {
 
   // ChatPanel 上报 pi 会话 id → 持久化（刷新后恢复当前对话）
   const handleSessionChange = useCallback((id) => {
-    if (id) setCurrentSessionId(id);
+    if (!id) return;
+    const previousKey = sessionDocKey(currentSessionIdRef.current, threadIdRef.current);
+    if (previousKey && previousKey !== id) {
+      // 新会话首次落盘拿到 sessionId：把草稿期打开的预览迁到正式会话键，
+      // 否则切走再切回时这段预览会丢。
+      saveSessionDocs(previousKey, { tabs: canvasTabsRef.current, activeId: canvasActiveIdRef.current });
+      copySessionDocs(previousKey, id);
+      clearSessionDocs(previousKey);
+    }
+    activeSessionKeyRef.current = id;
+    setCurrentSessionId(id);
   }, []);
 
   // ===== 界面状态固化（localStorage）=====

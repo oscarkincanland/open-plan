@@ -333,8 +333,18 @@ try {
   // 正常逐字显示，同时要能在短时间内追上没有 token 的 assistant_final。
   assert.equal(计算展示字符数({ remaining: 30, elapsedMs: 20, reducedMotion: true }), 30);
   assert.ok(计算展示字符数({ remaining: 30, elapsedMs: 20 }) >= 1);
-  assert.equal(计算展示字符数({ remaining: 10, elapsedMs: 16 }), 2, "常规回复应比旧版 52 字符/秒更快显示");
-  assert.ok(计算展示字符数({ remaining: 800, elapsedMs: 16 }) >= 20);
+  // 2026-12-08：常速由 90 字/秒调慢到 55（用户反馈逐字感消失——模型输出 104 字/秒
+  // 快于打字机，积压总是触发全速追赶）。这里改为断言「逐字可感知」的速率区间，
+  // 不再写死某一帧的精确字数，避免后续微调节奏就必须改测试。
+  {
+    const perFrame = 计算展示字符数({ remaining: 10, elapsedMs: 16 });
+    assert.ok(perFrame >= 1 && perFrame < 2, `常规回复应逐字揭示（16ms 约 1 字），实际 ${perFrame}`);
+    // 常速区间校验：用小于追赶阈值的积压量，避免被 catch-up 路径接管。
+    // 积压 20 字、窗口 0.6s → catchUp≈34 < 55，走常速路径。
+    const smallBurst = 计算展示字符数({ remaining: 20, elapsedMs: 1000 });
+    assert.ok(smallBurst >= 15 && smallBurst <= 25, `常速应在 55 字/秒附近，实际 ${smallBurst}`);
+  }
+  assert.ok(计算展示字符数({ remaining: 800, elapsedMs: 16 }) >= 20, "大积压仍要追赶，不能无限拖慢");
 
   // A3（2026-12-07-004）：流式清理不能破坏代码块/行内代码/表格。
   assert.equal(stripStreamingMarkdown("## 标题\n**重点**\n- 列表"), "标题\n重点\n列表");

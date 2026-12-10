@@ -34,6 +34,22 @@
   --file-archive: #b8862f;
   --file-other: #6b7280;
   --file-icon-fg: #ffffff;
+  /* 子代理角色头像（2026-12-08，方案 2026-12-08-001）：语义类别 → 角色色。
+     颜色 = 角色，不承载状态；状态由卡片竖条与状态文字承担。
+     5 个常规角色复用 --file-* / --accent-warm 的既有色值（令牌名与文件类型色
+     语义隔离，避免同一令牌被两种语义共用），两个流水线内部角色为新增色值。 */
+  --subagent-scout: #1f9c9c;
+  --subagent-planner: #8a63d2;
+  --subagent-reviewer: #3b77e0;
+  --subagent-verifier: #2e9e5b;
+  --subagent-worker: #e8792f;
+  --subagent-pipeline-planner: #9c4bbd;
+  --subagent-pipeline-writer: #2f6f5e;
+  /* 头像前景：奶白脸 + 深炭眼 */
+  --subagent-face: #f6ece0;
+  --subagent-eye: #2b2b33;
+  /* 腮红：淡粉装饰，静态 opacity .28 弱化；暗色主题取偏暖的粉，亮色主题略深 */
+  --subagent-blush: #e8a08a;
   /* 源码高亮（CodeMirror / 只读源码视图） */
   --code-keyword: #c792ea;
   --code-string: #a8d08d;
@@ -692,6 +708,34 @@ select::placeholder, input::placeholder, textarea::placeholder { color: var(--mu
 .file-type-icon[data-kind="archive"] { --file-tone: var(--file-archive); }
 .file-type-icon[data-kind="folder"] { --file-tone: var(--accent); background: transparent; color: var(--accent); }
 .file-type-icon.small { border-radius: 4px; }
+/* 子代理角色头像（2026-12-08，方案 2026-12-08-001，DESIGN §5.9.1）：
+   扁平实色底 + 奶白软陶机器人脸，与 .file-type-icon 同构。
+   映射载体在本文件：组件只输出 data-role，颜色解析全走 CSS，JS 侧不持映射表。
+   基础规则带兜底（未知角色回落 scout），与后端 resolveRole 归一方向一致。 */
+.subagent-avatar {
+  --subagent-tone: var(--subagent-scout);
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 5px;
+  overflow: hidden;
+  line-height: 1;
+  user-select: none;
+}
+.subagent-avatar[data-role="scout"] { --subagent-tone: var(--subagent-scout); }
+.subagent-avatar[data-role="planner"] { --subagent-tone: var(--subagent-planner); }
+.subagent-avatar[data-role="reviewer"] { --subagent-tone: var(--subagent-reviewer); }
+.subagent-avatar[data-role="verifier"] { --subagent-tone: var(--subagent-verifier); }
+.subagent-avatar[data-role="worker"] { --subagent-tone: var(--subagent-worker); }
+.subagent-avatar[data-role="pipeline_planner"] { --subagent-tone: var(--subagent-pipeline-planner); }
+.subagent-avatar[data-role="pipeline_writer"] { --subagent-tone: var(--subagent-pipeline-writer); }
+/* SVG 表现属性不解析 var()，颜色一律经 CSS 规则施加（见方案 2026-12-08-001 步骤 3） */
+.subagent-avatar .sa-base { fill: var(--subagent-tone); }
+.subagent-avatar .sa-face { fill: var(--subagent-face); }
+.subagent-avatar .sa-eye { fill: var(--subagent-eye); }
+/* 腮红：淡粉，弱化处理（静态 .28），不抢深色眼与角色底色的视觉层级 */
+.subagent-avatar .sa-blush { fill: var(--subagent-blush); }
 /* 新建项目表单：路径行（输入 + 选择文件夹/新建文件夹）与已存在项目提示 */
 .project-create-path-row { display: flex; gap: 6px; align-items: center; }
 .project-create-path-row .sp-input { flex: 1; min-width: 0; }
@@ -1591,7 +1635,7 @@ html[data-marquee-style="static"] .message-process-fold.run-activity-fold.is-liv
   background: var(--surface);
 }
 .msg-action.copied { color: var(--success); }
-/* 消息头（作者 + 时间，Proma MessageHeader 风格） */
+/* 消息头（2026-12-08）：不再显示模型/时间/「已运行」，只承载失败与中断徽记。 */
 .msg-header {
   display: flex;
   align-items: center;
@@ -1599,11 +1643,6 @@ html[data-marquee-style="static"] .message-process-fold.run-activity-fold.is-liv
   font-size: 10px;
   padding: 0 2px;
 }
-.msg-author { font-family: var(--font-emphasis); font-weight: 600; color: var(--muted); }
-.msg-time { font-size: 10px; color: var(--dim); font-variant-numeric: tabular-nums; }
-/* 运行中的用时/当前动作（2026-11-07）：放在固定高度的消息头，结算时消失不会让内容上跳。
-   字号由下方「字号下限」统一抬到 12px（见 .msg-main :is(...) 列表）。 */
-.msg-run-elapsed { margin-left: auto; color: var(--muted); font-variant-numeric: tabular-nums; }
 .msg-streaming-status {
   display: inline-flex;
   align-self: flex-start;
@@ -9531,6 +9570,17 @@ button.msg-reference-chip:hover { background: color-mix(in srgb, var(--accent) 1
   --file-archive: #a8770f;
   --file-other: #5f6673;
   --file-icon-fg: #ffffff;
+  /* 子代理角色头像（亮色主题：加深一档保证浅底上可辨） */
+  --subagent-scout: #0f8f8f;
+  --subagent-planner: #7b4fd6;
+  --subagent-reviewer: #2f6fed;
+  --subagent-verifier: #1f8a4c;
+  --subagent-worker: #d9730d;
+  --subagent-pipeline-planner: #8a3fa8;
+  --subagent-pipeline-writer: #2a6154;
+  --subagent-face: #fdf6ec;
+  --subagent-eye: #23232b;
+  --subagent-blush: #d98b73;
   /* 源码高亮（亮色主题：加深一档保证对比） */
   --code-keyword: #7c3aed;
   --code-string: #1a7f37;
@@ -9746,8 +9796,6 @@ button.msg-reference-chip:hover { background: color-mix(in srgb, var(--accent) 1
 .center-chat-slot .msg { position: relative; gap: 0; }
 /* 2026-11-04：消息极简化，不再渲染头像；用户气泡靠右，助手正文占满内容列。 */
 .center-chat-slot .msg-header { min-height: 22px; gap: 6px; }
-.center-chat-slot .msg-author { font-size: 11px; }
-.center-chat-slot .msg-time { font-size: 10px; }
 .center-chat-slot .msg.user .bubble {
   max-width: 100%;
   padding: 11px 15px;
@@ -10021,8 +10069,9 @@ button.msg-reference-chip:hover { background: color-mix(in srgb, var(--accent) 1
 .subagent-card.completed { border-left-color: var(--success); }
 .subagent-card.failed, .subagent-card.cancelled { border-left-color: var(--warning); }
 .subagent-card-head { display: flex; align-items: center; gap: 8px; width: 100%; padding: 9px 10px; border: 0; color: var(--text); background: transparent; text-align: left; cursor: pointer; }
-.subagent-card-icon { display: grid; place-items: center; width: 22px; height: 22px; flex: 0 0 auto; border-radius: var(--radius-md); color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, transparent); }
-.subagent-card.completed .subagent-card-icon { color: var(--success); background: color-mix(in srgb, var(--success) 10%, transparent); }
+/* 子代理卡片图标位：底色改由角色头像承担（方案 2026-12-08-001），此处只留布局，
+   不再写 color/background，避免青底盖住角色色。 */
+.subagent-card-icon { display: grid; place-items: center; width: 22px; height: 22px; flex: 0 0 auto; border-radius: var(--radius-md); }
 .subagent-card-title { display: grid; min-width: 0; flex: 1; gap: 2px; }
 .subagent-card-title strong { font-size: 11px; }
 .subagent-card-title small { overflow: hidden; color: var(--muted); font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }
@@ -10101,7 +10150,8 @@ button.msg-reference-chip:hover { background: color-mix(in srgb, var(--accent) 1
 .preview-subagent-panel { flex: 1; overflow-y: auto; display: grid; align-content: start; gap: 10px; padding: 12px; }
 .subagent-detail-head { display: grid; gap: 6px; padding-bottom: 10px; border-bottom: 1px solid var(--border); }
 .subagent-detail-title { display: flex; align-items: center; gap: 6px; font-size: 12px; }
-.subagent-detail-icon { display: grid; place-items: center; width: 20px; height: 20px; border-radius: 6px; color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, transparent); }
+/* 子代理详情图标位：同卡片位，底色交给角色头像，只留布局。 */
+.subagent-detail-icon { display: grid; place-items: center; width: 20px; height: 20px; border-radius: 6px; }
 .subagent-detail-status { display: inline-flex; align-items: center; gap: 5px; margin-left: auto; color: var(--muted); font-size: 10px; }
 .subagent-detail-status.running i { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); animation: pulse var(--pulse-fast) ease-in-out infinite; }
 .subagent-detail-status.completed { color: var(--success); }
@@ -10109,16 +10159,12 @@ button.msg-reference-chip:hover { background: color-mix(in srgb, var(--accent) 1
 .subagent-detail-task { color: var(--dim); font-size: 11px; line-height: 1.5; }
 .subagent-detail-meta { display: flex; gap: 5px; color: var(--muted); font-size: 10px; }
 .subagent-detail-empty { padding: 20px 12px; color: var(--muted); font-size: 11px; text-align: center; }
-.subagent-detail-timeline { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
-.sa-detail-item { display: grid; gap: 4px; padding: 8px 9px; border: 1px solid var(--border); border-radius: 8px; background: color-mix(in srgb, var(--panel2-bg) 60%, transparent); }
-.sa-detail-item.thinking { border-left: 2px solid var(--muted); }
-.sa-detail-item.text { border-left: 2px solid var(--accent); }
-.sa-detail-item.tool { border-left: 2px solid var(--border); }
-.sa-detail-item.tool-result.error { border-left-color: var(--error); }
-.sa-detail-label { display: inline-flex; align-items: center; gap: 5px; color: var(--muted); font-size: 10px; }
+/* 子代理详情轨迹（2026-12-08-002）：复用会话流的 .tl-list / .tl-row 时间线体系，
+   与主 SSE 同一套渲染；此处只保留只读轨迹特有的细节块样式。 */
+.sa-detail-timeline { margin: 0; }
 .sa-detail-text { color: var(--text); font-size: 11px; line-height: 1.55; white-space: pre-wrap; }
-.sa-detail-item.thinking .sa-detail-text { color: var(--muted); font-style: italic; }
 .sa-detail-code { margin: 0; max-height: 220px; overflow: auto; padding: 7px 8px; border-radius: 6px; background: color-mix(in srgb, var(--body-bg) 55%, transparent); color: var(--dim); font-size: 10px; line-height: 1.5; white-space: pre-wrap; word-break: break-word; }
+.sa-detail-code.error { color: var(--error); }
 @media (max-width: 900px) { .integration-layout { grid-template-columns: 1fr; } .integration-body { padding: 18px; } }
 @media (max-width: 560px) { .integration-body { padding: 12px; } .integration-panel { padding: 12px; } .integration-switch span { display: none; } .integration-card-meta, .integration-tools, .integration-card-actions { margin-left: 0; } }
 @media (max-width: 560px) { .pi-ecosystem-intro { grid-template-columns: 1fr; padding: 12px; } .pi-ecosystem-links { justify-content: flex-start; } .pi-catalog-search { flex-direction: column; } .pi-selected-row { align-items: flex-start; flex-wrap: wrap; } .pi-selected-row > span { flex: 1 1 100%; } }
@@ -11878,8 +11924,18 @@ button.composer-token-label:hover { color: var(--accent); text-decoration: under
 /* 5) 地图：画布有合理最小宽度，工具栏在窄屏进入文档流，不遮盖图面 */
 .map-toolbar { flex-wrap: wrap; max-width: calc(100% - 20px); row-gap: 6px; }
 @media (max-width: 1024px) {
-  .map-viewer { overflow-x: auto; }
-  .map-canvas { min-width: 480px; }
+  /* 2026-12-08-001：窄屏地图优先——顶栏不再让位给对话栏（保留 wrap/visible，
+     避免 overflow 裁掉项目/视图下拉菜单），主体不再预留对话栏宽度，
+     对话栏改为顶栏下方浮层并跟随视口限宽；画布跟随中栏，不再强制 480px。 */
+  .mp-shared-chat .mp-topbar { width: 100%; gap: 3px; padding: 4px 6px; }
+  .mp-shared-chat .mp-body { padding-right: 0; }
+  .center-chat-slot.map-mode {
+    top: var(--map-topbar-h);
+    width: min(var(--map-chat-w), calc(100vw - 48px));
+    min-width: min(300px, calc(100vw - 48px));
+  }
+  .map-viewer { overflow-x: hidden; }
+  .map-canvas { min-width: 0; }
   .map-toolbar {
     position: static;
     margin: 8px 10px 0;
@@ -12419,7 +12475,7 @@ button.run-result-chip:hover { border-color: var(--accent); color: var(--accent)
   .subagent-card, .subagent-card-title strong, .subagent-card-title small,
   .subagent-card-status, .subagent-card-toolcount, .subagent-tool,
   .subagent-thinking, .subagent-task, .subagent-tools, .subagent-verdict,
-  .sa-detail-label, .sa-detail-text, .sa-detail-code, .sa-detail-checklist,
+  .sa-detail-text, .sa-detail-code, .sa-detail-checklist,
   .subagent-open-detail, .subagent-detail-status, .subagent-detail-task,
   .subagent-detail-meta, .subagent-detail-empty,
   .pipeline-card-title small, .pipeline-card-status, .pipeline-stage-info b,
@@ -12427,7 +12483,7 @@ button.run-result-chip:hover { border-color: var(--accent); color: var(--accent)
   .pipeline-deliverable b, .pipeline-open,
   .browser-steps-card, .browser-steps-card .bsc-chip, .browser-steps-card .bsc-preview,
   .browser-steps-card .bsc-error, .browser-steps-card .bsc-url,
-  .run-result-action, .msg-streaming-status, .msg-streaming-elapsed, .msg-run-elapsed,
+  .run-result-action, .msg-streaming-status, .msg-streaming-elapsed,
   .final-answer-missing, .final-answer-missing p, .fam-title, .fam-actions,
   .run-metrics, .run-turns-row, .execution-flow-item, .execution-flow-item time,
   .execution-flow-next, .execution-flow-chevron, .ac-head, .tl-turn-sep
@@ -12435,6 +12491,17 @@ button.run-result-chip:hover { border-color: var(--accent); color: var(--accent)
 /* 本轮用量（DESIGN §6.1：用量可放总结页脚；折叠头只留用时与步数） */
 .tl-metrics { margin: 4px 0 1px; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
 .msg.assistant .msg-main .tl-metrics { max-width: var(--msg-content-max); }
+/* 2026-12-08：运行中的产物只是「正在产出」提示，不展开文件清单（产物卡等 run 结束再出）。
+   与 .tl-metrics 同一行内小字口径，不加框、不加底色，避免抢结论区的视觉重量。 */
+.tl-artifacts-producing {
+  margin: 6px 0 1px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.msg.assistant .msg-main .tl-artifacts-producing { max-width: var(--msg-content-max); }
 @keyframes tl-row-in { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
 
 /* 折叠头（规范 §2.1 + ADR 0014）：折叠的是过程，答案与可执行动作留在折叠体外。
@@ -12674,7 +12741,7 @@ button.run-result-chip:hover { border-color: var(--accent); color: var(--accent)
   line-height: 1.6;
   color: var(--muted);
 }
-[data-transcript-v3="1"] .tl-detail { margin-left: 22px; }
+[data-transcript-v3="1"] .tl-detail { margin-left: 24px; }
 /* 工具卡去外框、去行间横线（2026-11-18-005 用户口径：SSE 过程流不显示横向分割线） */
 [data-transcript-v3="1"] .tool-card {
   border: 0 !important;
@@ -12738,11 +12805,15 @@ button.run-result-chip:hover { border-color: var(--accent); color: var(--accent)
 [data-transcript-v3="1"] .tl-list:not(.tl-list-replies) .textblock .flow-stream-text {
   color: var(--text);
 }
-/* v3：折叠体内旁白左缘与思考/工具明细正文同轴（2026-11-20-003 修订计划 2026-11-19-001）——
-   基线的 padding-left:38px 锚定旧卡片列；行式化后曾对齐组头标签轴（--tl-lead 44px），
-   用户实测读感是「正文轴」（思考/工具明细 .tl-detail 均为 22px），按用户截图箭头定为准。 */
+/* v3：折叠体内旁白左缘与思考/工具行文字同轴（2026-12-08 用户口径：全部左对齐）——
+   统一网格 = 16px 图标列 + 8px 间隙 = 24px；旁白、轮计数行、轮摘要行、工具行、思考行
+   的文字都从 24px 起排，图标/状态符从 0 起排。 */
 [data-transcript-v3="1"] .tl-list:not(.tl-list-replies) .textblock {
-  padding: 2px 8px 4px 22px;
+  padding: 2px 8px 4px 24px;
+}
+/* 运行中多段旁白相邻时留出段间距（此前每块首末段外边距归零，几段话会挤成一团）。 */
+[data-transcript-v3="1"] .tl-list:not(.tl-list-replies) .textblock + .textblock {
+  margin-top: 6px;
 }
 
 /* 过程组（阶段 5）：组头摘要 + 组体缩进；只有显隐，不做高度动画 */
@@ -12810,6 +12881,224 @@ button.run-result-chip:hover { border-color: var(--accent); color: var(--accent)
   margin-left: 0;
   padding-left: 0;
 }
+/* 组体高度驱动（计划 2026-12-07-001）：组级收起/展开由折叠驱动写内联 height，
+   必须 overflow:hidden + min-height:0 才能裁剪内容而非溢出
+   （规范 §2.1「v3 用内联高度 0 + overflow:hidden」；复审 P0-B）。 */
+[data-transcript-v3="1"] .tl-group-body {
+  min-height: 0;
+  overflow: hidden;
+}
+
+/* ===== 滚动活动栈（计划 2026-12-07-001 批次 1b，对标 zcode 录屏）=====
+   简洁模式运行中：已完成批次不堆积，只有一条活动行原地滚动替换——
+   旧行向上滑出淡出、新行自下滑入。只动 transform/opacity（规范 §8.1 红线）；
+   定义在统一动效闸门之前，闸门命中时被 1ms 压平（信息不丢）。 */
+[data-transcript-v3="1"] .tl-live-stack { display: grid; gap: 1px; padding: 2px 0; }
+[data-transcript-v3="1"] .tl-live-row {
+  transition: opacity var(--dur-base) var(--ease-out), transform var(--dur-base) var(--ease-out);
+}
+[data-transcript-v3="1"] .tl-live-row.is-leaving { opacity: 0; transform: translateY(-6px); }
+[data-transcript-v3="1"] .tl-live-row.is-entering { animation: tl-live-row-in var(--dur-base) var(--ease-out) both; }
+@keyframes tl-live-row-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+/* 滚动活动栈按轮挂载后与轮计数行同轴（24px：图标列 16 + 间隙 8）；全局「已 N 步」入口已移除（010）。 */
+[data-transcript-v3="1"] .tl-turn-block .tl-live-stack { padding: 2px 0 2px 24px; }
+/* Run 级活动行直接挂在 .tl-list 下（2026-12-08）：不再额外加 24px 缩进，
+   命令行图标列与轮摘要图标列同一起点（0），文字与旁白/摘要文字同轴（24px）。 */
+[data-transcript-v3="1"] .tl-list > .tl-live-stack { padding: 2px 0; }
+/* 单活动行内容（2026-12-08 视频复刻）：一行「图标 + 标签 + 渐变详情 + 可选耗时」。
+   详情用 TextShimmer 做文字渐变流动，右侧 mask 渐隐；固定单行高度让上下滚动替换稳定。 */
+[data-transcript-v3="1"] .tl-live-activity {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 26px;
+  padding: 1px 0;
+  font-size: 13px;
+  line-height: 1.5;
+}
+[data-transcript-v3="1"] .tl-live-activity-icon {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--muted);
+}
+[data-transcript-v3="1"] .tl-live-activity-label {
+  flex: none;
+  color: var(--text);
+  font-weight: 400;
+}
+[data-transcript-v3="1"] .tl-live-activity-detail {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  color: var(--muted);
+  -webkit-mask-image: linear-gradient(to right, #000 0%, #000 68%, transparent 100%);
+  mask-image: linear-gradient(to right, #000 0%, #000 68%, transparent 100%);
+}
+[data-transcript-v3="1"] .tl-live-activity-size,
+[data-transcript-v3="1"] .tl-live-activity-time {
+  flex: none;
+  color: var(--dim);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+[data-transcript-v3="1"] .tl-live-activity-time { margin-left: auto; }
+/* 运行中活动行的左右光影（2026-12-08 用户口径，对标 zcode）：**只有确实在运行的条目**
+   才挂扫光；工具结束退场 / 离场行不扫。低透明度，不遮挡文字。动画沿用 activity-marquee-sweep。 */
+[data-transcript-v3="1"] .tl-live-row { position: relative; overflow: hidden; }
+[data-transcript-v3="1"] .tl-live-row.is-running::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 38%;
+  pointer-events: none;
+  opacity: .16;
+  background: linear-gradient(90deg, transparent 0%, var(--activity-marquee-a) 44%, var(--activity-marquee-b) 58%, transparent 100%);
+  background-repeat: no-repeat;
+  animation: activity-marquee-sweep var(--activity-marquee-duration) linear infinite;
+}
+/* v3 工具行去掉重复的 12px chevron 占位：图标列直接起于容器左缘，
+   与轮摘要行 / 思考行共用同一 24px 文字网格（2026-12-08 用户口径「全部左对齐」）。 */
+[data-transcript-v3="1"] .tool-chevron-lead { display: none; }
+/* 轮明细内的行统一贴齐容器左缘（防止任何外层/历史规则把命令行的图标列推右）。 */
+[data-transcript-v3="1"] .tl-turn-body .tool-header,
+[data-transcript-v3="1"] .tl-turn-body .tl-row-head,
+[data-transcript-v3="1"] .tl-live-stack .tool-header,
+[data-transcript-v3="1"] .tl-live-stack .tl-row-head { padding-left: 0; margin-left: 0; }
+
+/* ===== 批次 1c（用户 2026-12-07 口径）：过程区与正文左缘对齐 =====
+   去掉 v3 列表缩进与 chevron 预留列（行尾 chev 与悬停色阶承担展开指示），
+   折叠头状态点 / 组头状态点 / 行图标 / 行文字四缘对齐到正文左缘。 */
+[data-transcript-v3="1"] .tl-list { padding-left: 0; }
+[data-transcript-v3="1"] .tl-chev { display: none; }
+[data-transcript-v3="1"] .tl-group-chev-lead { display: none; }
+[data-transcript-v3="1"] .run-fold-head { padding-left: 0; }
+
+/* 展开行级联滑入（对标滚动活动栈的滚动感）：仅用户主动展开时由 RunFoldBar /
+   ProcessGroup 挂 is-revealing，每行 40ms 递增、上限 6 项（第 7 行起同批出现）；
+   挂载/历史回放不播（R5）；一次性动画不占持续动画预算，闸门命中时自动压平。 */
+[data-transcript-v3="1"] .run-fold.is-revealing .tl-list > *,
+[data-transcript-v3="1"] .tl-group.is-revealing .tl-group-body > * {
+  animation: tl-row-in var(--dur-base) var(--ease-out) both;
+}
+[data-transcript-v3="1"] .run-fold.is-revealing .tl-list > *:nth-child(2),
+[data-transcript-v3="1"] .tl-group.is-revealing .tl-group-body > *:nth-child(2) { animation-delay: 40ms; }
+[data-transcript-v3="1"] .run-fold.is-revealing .tl-list > *:nth-child(3),
+[data-transcript-v3="1"] .tl-group.is-revealing .tl-group-body > *:nth-child(3) { animation-delay: 80ms; }
+[data-transcript-v3="1"] .run-fold.is-revealing .tl-list > *:nth-child(4),
+[data-transcript-v3="1"] .tl-group.is-revealing .tl-group-body > *:nth-child(4) { animation-delay: 120ms; }
+[data-transcript-v3="1"] .run-fold.is-revealing .tl-list > *:nth-child(5),
+[data-transcript-v3="1"] .tl-group.is-revealing .tl-group-body > *:nth-child(5) { animation-delay: 160ms; }
+[data-transcript-v3="1"] .run-fold.is-revealing .tl-list > *:nth-child(n+6),
+[data-transcript-v3="1"] .tl-group.is-revealing .tl-group-body > *:nth-child(n+6) { animation-delay: 200ms; }
+
+/* ===== 轮旁白 / 轮摘要行（计划 2026-12-07-010，2026-12-08 第六轮 ZCode 1:1）=====
+   每轮「旁白 → 计数/摘要行」同块：旁白是这一轮的小总结，渲染在计数行上方；
+   旁白与计数行同为 400 字重，只用颜色深浅分层（旁白 --text / 计数行 --muted），
+   不再用加粗区分“小结”和“运行命令行”（用户 2026-12-08 新口径）。
+   旁白与工具/思考行共用 24px 网格（图标列 16px + 间隙 8px）；
+   轮块之间留 12px；不画左竖线；轮明细由折叠驱动写内联 height。 */
+[data-transcript-v3="1"] .tl-turn-narration .textblock {
+  padding: 2px 8px 4px 24px;
+  margin: 2px 0 0;
+}
+/* 选择器必须带 .tl-list:not(.tl-list-replies) 前缀：既有过程旁白规则
+   （13px / --muted）优先级更高，不带前缀会被压回 13px，旁白与计数行拉不开层级。 */
+[data-transcript-v3="1"] .tl-list:not(.tl-list-replies) .tl-turn-narration .textblock .markdown-body {
+  font-size: 14px;
+  font-weight: 400;
+  line-height: 1.7;
+  color: var(--text);
+}
+[data-transcript-v3="1"] .tl-list:not(.tl-list-replies) .tl-turn-narration .textblock .flow-stream-text {
+  font-weight: 400;
+  color: var(--text);
+}
+[data-transcript-v3="1"] .tl-turn-block { display: block; }
+[data-transcript-v3="1"] .tl-turn-block:not(:first-child) { margin-top: 12px; }
+[data-transcript-v3="1"] .tl-turn-summary {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px 10px;
+  width: 100%;
+  min-height: 28px;
+  padding: 2px 0;
+  margin: 0;
+  border: 0;
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 1.5;
+  text-align: left;
+  cursor: pointer;
+  transition: color var(--dur-fast) var(--ease-out);
+}
+[data-transcript-v3="1"] .tl-turn-summary:hover { color: var(--accent); }
+[data-transcript-v3="1"] .tl-turn-summary:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+[data-transcript-v3="1"] .tl-turn-stat { display: inline-flex; align-items: center; gap: 8px; min-width: 0; }
+[data-transcript-v3="1"] .tl-turn-stat-icon {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--muted);
+}
+[data-transcript-v3="1"] .tl-turn-stat-sep { color: var(--dim); font-weight: 400; margin-right: -4px; }
+[data-transcript-v3="1"] .tl-turn-stat-text { min-width: 0; }
+/* 展开指示常显（弱）→ 悬停/展开加强：摘要行可点的可发现性（2026-12-08 用户口径）。 */
+[data-transcript-v3="1"] .tl-turn-chev {
+  flex: none;
+  display: inline-flex;
+  color: inherit;
+  opacity: .45;
+  transition: transform var(--dur-fast) var(--ease-out), opacity var(--dur-fast) var(--ease-out);
+}
+[data-transcript-v3="1"] .tl-turn-summary:hover .tl-turn-chev,
+[data-transcript-v3="1"] .tl-turn.open .tl-turn-chev { opacity: 1; }
+[data-transcript-v3="1"] .tl-turn.open .tl-turn-chev { transform: rotate(90deg); }
+[data-transcript-v3="1"] .tl-turn-body {
+  border-left: 0;
+  margin-left: 0;
+  padding-left: 0;
+  min-height: 0;
+  overflow: hidden;
+  transition: transform var(--dur-base) var(--ease-out);
+}
+/* 批次 D：轮关闭时上一轮明细向上滑出（-6px + 淡出），与滚动活动栈离场同参。 */
+[data-transcript-v3="1"] .tl-turn-body.is-folding { transform: translateY(-6px); }
+/* 批次 C：完成瞬间色阶过渡（只动 color，不动布局）——
+   运行态 --text 落到完成态 --muted 时不再硬切，动词「正在执行 → 已执行」同步淡下去。 */
+[data-transcript-v3="1"] .tl-turn-body .tl-row-head {
+  transition: color var(--dur-fast) var(--ease-out), background-color var(--dur-fast) var(--ease-out);
+}
+[data-transcript-v3="1"] .tl-turn-body .tl-verb,
+[data-transcript-v3="1"] .tl-turn-body .tl-obj,
+[data-transcript-v3="1"] .tl-turn-body .tool-header,
+[data-transcript-v3="1"] .tl-turn-body .tool-phrase {
+  transition: color var(--dur-fast) var(--ease-out);
+}
+/* 新轮摘要自下滑入（复用 tl-live-row-in）；历史回放与首次挂载不播（R5）。 */
+[data-transcript-v3="1"] .tl-turn.is-entering { animation: tl-live-row-in var(--dur-base) var(--ease-out) both; }
+/* 轮明细展开级联（沿用批次 1c：40ms 递增、上限 6 行）。 */
+[data-transcript-v3="1"] .tl-turn.is-revealing .tl-turn-body > * {
+  animation: tl-row-in var(--dur-base) var(--ease-out) both;
+}
+[data-transcript-v3="1"] .tl-turn.is-revealing .tl-turn-body > *:nth-child(2) { animation-delay: 40ms; }
+[data-transcript-v3="1"] .tl-turn.is-revealing .tl-turn-body > *:nth-child(3) { animation-delay: 80ms; }
+[data-transcript-v3="1"] .tl-turn.is-revealing .tl-turn-body > *:nth-child(4) { animation-delay: 120ms; }
+[data-transcript-v3="1"] .tl-turn.is-revealing .tl-turn-body > *:nth-child(5) { animation-delay: 160ms; }
+[data-transcript-v3="1"] .tl-turn.is-revealing .tl-turn-body > *:nth-child(n+6) { animation-delay: 200ms; }
 
 /* 运行态渐变文字流（计划 2026-11-18-005）：单元素，无文字副本、无位移。
    写法复用跑马灯 shine 的既有实现：同时守卫 background-clip:text 与 color-mix，
@@ -13046,6 +13335,57 @@ html[data-boot-state="timeout"] .oaw-boot-timeout { display: block; }
 }
 @keyframes oaw-browser-dot { 0%, 100% { opacity: .35; } 50% { opacity: 1; } }
 
+/* 2026-12-07-006 §4.2：agent 正在写图表时的活动条（复用创作画布的呼吸点语义）。
+   持续动画宿主必须先于统一动效闸门定义（动效治理测试校验），故从图表段移到此处。 */
+.chart-agent-activity { display: flex; align-items: center; gap: 8px; padding: 7px 10px; border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--border)); border-radius: var(--radius-md); background: color-mix(in srgb, var(--accent) 8%, transparent); color: var(--text); font-size: 12px; }
+.chart-agent-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); animation: dot-breathe-soft var(--pulse-base) ease-in-out infinite; }
+
+/* ==========================================================================
+   子代理角色头像动效（2026-12-08-002，DESIGN §5.9.1）
+   让头像"活起来"：眨眼 + 视线跟随 + 天线轻摆 + 呼吸浮动。
+   持续动画宿主必须先于统一动效闸门定义（动效治理测试校验），故置于本处。
+   - 只动 transform / opacity（会话流前端规范 §8.1 红线），不动画颜色与尺寸；
+   - 静止态只保留极轻微呼吸，.is-live（子代理执行中）才开启眨眼与视线跟随；
+   - 闸门命中（系统减少动效 / 产品"关闭动效"）时全部落定为静态，形状信息不丢。
+   ========================================================================== */
+.subagent-avatar .sa-head { animation: sa-face-breathe var(--pulse-slow) ease-in-out infinite; transform-box: fill-box; transform-origin: 50% 100%; }
+.subagent-avatar .sa-antenna { animation: sa-antenna-sway var(--pulse-base) ease-in-out infinite; transform-box: fill-box; transform-origin: 50% 100%; }
+/* 工作态才眨眼与左右看：静止态不打扰阅读。
+   基础规则先声明宿主（闸门与动效治理测试按选择器字面校验），工作态再叠加动画。 */
+.subagent-avatar .sa-gaze { animation: none; }
+.subagent-avatar .sa-eye { animation: none; }
+.subagent-avatar.is-live .sa-gaze { animation: sa-gaze-shift var(--pulse-slow) ease-in-out infinite; }
+.subagent-avatar.is-live .sa-eye { animation: sa-eye-blink var(--pulse-base) ease-in-out infinite; }
+/* 腮红是纯装饰，静止态就淡到几乎不可见，避免 14px 下糊成一团 */
+.subagent-avatar .sa-blush { opacity: .28; animation: none; }
+.subagent-avatar.is-live .sa-blush { animation: sa-blush-flush var(--pulse-base) ease-in-out infinite; }
+@keyframes sa-face-breathe {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-.35px); }
+}
+@keyframes sa-antenna-sway {
+  0%, 100% { transform: rotate(-3deg); }
+  50% { transform: rotate(3deg); }
+}
+@keyframes sa-gaze-shift {
+  0%, 100% { transform: translateX(0); }
+  25% { transform: translateX(.5px); }
+  50% { transform: translateX(-.5px); }
+  75% { transform: translateX(.4px); }
+}
+@keyframes sa-eye-blink {
+  0%, 88%, 100% { transform: scaleY(1); }
+  91%, 94% { transform: scaleY(.12); }
+}
+@keyframes sa-blush-flush {
+  0%, 100% { opacity: .22; }
+  50% { opacity: .42; }
+}
+/* 克制档：关掉眨眼与视线跟随（最"动"的两项），保留呼吸与天线轻摆 */
+[data-motion-level="calm"] .subagent-avatar.is-live .sa-gaze,
+[data-motion-level="calm"] .subagent-avatar.is-live .sa-eye,
+[data-motion-level="calm"] .subagent-avatar .sa-blush { animation: none; }
+
 /* ==========================================================================
    P3 · 统一动效闸门与一次性反馈（动效治理）
    命中条件（二者任一，属性写在 <html> 上）：
@@ -13095,10 +13435,17 @@ html[data-boot-state="timeout"] .oaw-boot-timeout { display: block; }
   .oaw-boot-glow,
   .oaw-boot-bar-flow,
   .browser-panel.agent-active,
-  .browser-agent-pill i
+  .browser-agent-pill i,
+  .chart-agent-dot,
+  .subagent-avatar .sa-head,
+  .subagent-avatar .sa-antenna,
+  .subagent-avatar .sa-gaze,
+  .subagent-avatar .sa-eye,
+  .subagent-avatar .sa-blush
 ) { animation: none !important; }
 :is([data-reduce-motion="1"], [data-motion-level="off"]) .thinking-process-inline.is-streaming .thinking-text::after,
-:is([data-reduce-motion="1"], [data-motion-level="off"]) .message-process-fold.run-activity-fold.is-live > summary::after { animation: none !important; }
+:is([data-reduce-motion="1"], [data-motion-level="off"]) .message-process-fold.run-activity-fold.is-live > summary::after,
+:is([data-reduce-motion="1"], [data-motion-level="off"]) [data-transcript-v3="1"] .tl-live-row.is-running::after { animation: none !important; }
 
 /* 2) 装饰性入场：弹层/面板/批注徽标/结果卡/文件高亮 */
 :is([data-reduce-motion="1"], [data-motion-level="off"]) :is(
@@ -14397,6 +14744,9 @@ html[data-boot-state="timeout"] .oaw-boot-timeout { display: block; }
   cursor: pointer;
 }
 .canvas-plus-menu button:hover { background: var(--selected); color: var(--accent); }
+/* 2026-12-07-006 §4.3：禁用的菜单项要有明确视觉与光标，不能只在 hover 时仍高亮。 */
+.canvas-plus-menu button:disabled { opacity: .45; cursor: not-allowed; }
+.canvas-plus-menu button:disabled:hover { background: transparent; color: var(--muted); }
 .canvas-plus-menu .canvas-plus-search { color: var(--muted); }
 .canvas-plus-menu .canvas-plus-search kbd { margin-left: auto; font-size: 10px; color: var(--dim); }
 .canvas-plus-sep { height: 1px; margin: 4px 2px; background: var(--border); }

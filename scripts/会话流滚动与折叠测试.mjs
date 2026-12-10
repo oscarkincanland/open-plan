@@ -30,12 +30,25 @@ const {
   planScrollTop,
   capOneShotShift,
   framePercentile,
+  foldVisibleInViewport,
+  runFoldBatch,
+  enqueueFold,
+  FOLD_QUEUE_MAX_ANIMATED,
 } = await import(pathToFileURL(path.join(ROOT, "client", "src", "会话流", "折叠驱动.js")).href);
 
 let failed = 0;
 function test(name, fn) {
   try {
     fn();
+    console.log(`  ✓ ${name}`);
+  } catch (error) {
+    failed = 1;
+    console.error(`  ✗ ${name}: ${error.message}`);
+  }
+}
+async function testAsync(name, fn) {
+  try {
+    await fn();
     console.log(`  ✓ ${name}`);
   } catch (error) {
     failed = 1;
@@ -260,6 +273,183 @@ test("ChatPanel 接线：wheel 仅上滚中断；onScroll/回到底部/恢复 ef
   assert.match(restore, /restoreFollow\(/, "切会话恢复应走 restoreFollow");
   assert.match(source, /oaw:scroll-intent-lock/, "折叠补偿应经事件桥接冻结意图");
   assert.match(source, /oaw:follow-repin/, "行展开/收起应经事件桥接重挂跟尾（展开不打断跟底）");
+});
+
+console.log("\n▶ 组级折叠视口保护与详细模式（计划 2026-12-07-001 批次 1a）");
+
+test("组完全在视口下方时不补偿，视口内/上方补偿，非法输入按可见处理", () => {
+  assert.equal(foldVisibleInViewport({ anchorTop: 500, viewportHeight: 400 }), false, "组顶在可视区底之下 → 不可见");
+  assert.equal(foldVisibleInViewport({ anchorTop: 400, viewportHeight: 400 }), false, "恰好贴住底缘 → 不可见");
+  assert.equal(foldVisibleInViewport({ anchorTop: 399, viewportHeight: 400 }), true, "组顶在可视区内 → 可见");
+  assert.equal(foldVisibleInViewport({ anchorTop: -50, viewportHeight: 400 }), true, "组在视口上方 → 可见（需补偿保持阅读位置）");
+  assert.equal(foldVisibleInViewport({}), true, "非法输入按可见处理（宁可多补，不跳过）");
+});
+
+test("ProcessGroup 接线：视口保护 + 详细模式门控；ChatPanel 读取 processGroupDetail 开关", () => {
+  const pg = fs.readFileSync(path.join(ROOT, "client", "src", "components", "会话流", "ProcessGroup.jsx"), "utf8").replace(/\r\n/g, "\n");
+  assert.match(pg, /foldVisibleInViewport\(/, "折叠前应做视口保护判定（组在视口下方不补偿）");
+  assert.match(pg, /if \(detailMode \|\| !autoFold\) return;/, "详细模式 / 轮内组不得自动收起");
+  assert.match(pg, /detailMode && !prevDetailRef\.current/, "详细模式切换时应把已收起的组展开");
+  assert.match(pg, /enqueueFold\(/, "组级收起应走折叠驱动的共享串行队列");
+  const chat = fs.readFileSync(path.join(ROOT, "client", "src", "components", "ChatPanel.jsx"), "utf8");
+  assert.match(chat, /flag\("processGroupDetail"\)/, "ChatPanel 应读取过程组详细开关");
+  assert.match(chat, /detailMode=\{processGroupDetail\}/, "应把详细模式透传给 ProcessGroup");
+});
+
+test("简洁运行态滚动活动行接线（Run 级 + 只显示运行中，2026-12-08）", () => {
+  const stack = fs.readFileSync(path.join(ROOT, "client", "src", "components", "会话流", "LiveActivityStack.jsx"), "utf8").replace(/\r\n/g, "\n");
+  assert.match(stack, /is-leaving/, "旧行离场（向上滑出淡出）");
+  assert.match(stack, /is-entering/, "新行进场（自下滑入）");
+  assert.match(stack, /previous === undefined/, "首次挂载不播动画（R5）");
+  assert.match(stack, /currentId === previousId/, "条目 id 不变（流式增长）不触发动画");
+  assert.match(stack, /isRunningItem\(current\) \? " is-running"/, "只有运行中的当前行挂 is-running（扫光条件）");
+  const chat = fs.readFileSync(path.join(ROOT, "client", "src", "components", "ChatPanel.jsx"), "utf8");
+  assert.match(chat, /<LiveActivityStack/, "简洁运行态渲染滚动活动行");
+  assert.match(chat, /const liveCompact = Boolean\(transcriptV3 && !processGroupDetail && isTaskLive && runTimelineSegments\)/, "仅 v3+非详细+运行中生效");
+  // 2026-12-08：活动行提到 Run 级、跨轮不卸载；取最新过程条目（思考/工具/完成态），
+  // 运行中才扫光，完成条目静态保留到下一条替换。
+  assert.match(chat, /const liveStackItems = isTaskLive[\s\S]{0,400}?pickLiveStackItems/, "取最新过程条目（含思考与完成态）");
+  assert.match(chat, /key="run-live"/, "活动行 key 固定（跨轮不重挂）");
+  assert.match(chat, /items=\{liveStackItems\}/, "活动行使用 Run 级过程条目");
+  assert.match(chat, /className="tl-live-activity"/, "活动行是单行紧凑结构（视频复刻）");
+  assert.match(chat, /tl-live-activity-detail/, "详情右侧渐隐 + 文字渐变");
+  assert.match(chat, /<TextShimmer active=\{Boolean\(shimmer\)\}>/, "运行中详情使用 TextShimmer 文字渐变");
+  // 2026-12-08：写入类工具在 tool_start 之前按 deltaLength 累计 +N 字符，避免写大文件像卡住。
+  assert.match(chat, /publishPendingToolProgress\(\{ toolCallId: id, name, chars: 0, phase \}\)/, "toolcall_delta 累计字符数");
+  assert.match(chat, /takePendingToolProgress\(data\.toolCallId\)/, "tool_start 接管流式字符数");
+  assert.match(chat, /writeChars: toolContentChars\(data\.name, data\.input\)/, "写入内容长度写入工具块");
+  assert.match(chat, /className="tl-live-activity-size"/, "活动行显示 +N 字符");
+  assert.doesNotMatch(chat, /showAllSteps|showLiveStack = Boolean/, "全局「已 N 步」入口与按轮挂载已移除");
+  const styles = fs.readFileSync(path.join(ROOT, "client", "src", "styles.css"), "utf8");
+  assert.match(styles, /\.tl-live-activity-size/, "字符计数样式存在");
+  assert.match(styles, /@keyframes tl-live-row-in/, "进场关键帧存在");
+  assert.match(styles, /\.tl-live-row\.is-leaving \{ opacity: 0; transform: translateY\(-6px\); \}/, "旧行向上滑出淡出");
+  assert.match(styles, /\.tl-live-row\.is-running::after/, "扫光只挂在运行中的行");
+  assert.doesNotMatch(styles, /\.tl-live-row:last-child::after/, "旧的无条件扫光已移除");
+});
+
+test("批次 1c：左对齐 + 组头类别计数 + 展开行级联滑入", () => {
+  const styles = fs.readFileSync(path.join(ROOT, "client", "src", "styles.css"), "utf8");
+  assert.match(styles, /\[data-transcript-v3="1"\] \.tl-list \{\s*padding-left: 0;\s*\}/, "v3 过程列表与正文左缘对齐");
+  assert.match(styles, /\[data-transcript-v3="1"\] \.tl-chev \{ display: none; \}/, "v3 行内 chevron 不占位");
+  assert.match(styles, /\[data-transcript-v3="1"\] \.tl-group-chev-lead \{ display: none; \}/, "v3 组头 chevron 预留列不占位");
+  assert.match(styles, /\[data-transcript-v3="1"\] \.run-fold-head \{ padding-left: 0; \}/, "折叠头与正文左缘对齐");
+  assert.match(styles, /\.run-fold\.is-revealing \.tl-list > \*/, "整轮展开挂行级联动画");
+  assert.match(styles, /\.tl-group\.is-revealing \.tl-group-body > \*/, "组展开挂行级联动画");
+  assert.match(styles, /animation-delay: 200ms; \}/, "级联上限 6 项（第 6 行起 200ms）");
+  const pg = fs.readFileSync(path.join(ROOT, "client", "src", "components", "会话流", "ProcessGroup.jsx"), "utf8");
+  assert.doesNotMatch(pg, /\{count\} 次/, "组头不再渲染右侧总数徽标（计数汇总进文案）");
+  const rfb = fs.readFileSync(path.join(ROOT, "client", "src", "components", "会话流", "RunFoldBar.jsx"), "utf8");
+  assert.match(rfb, /setRevealing\(true\)/, "整轮展开触发行级联动画");
+});
+
+console.log("\n▶ 轮级折叠（计划 2026-12-07-007 批次 A/C/D）");
+
+test("串行队列提取到折叠驱动并导出；ProcessGroup 不再自建队列", () => {
+  const driver = fs.readFileSync(path.join(ROOT, "client", "src", "会话流", "折叠驱动.js"), "utf8").replace(/\r\n/g, "\n");
+  assert.match(driver, /export const FOLD_QUEUE_MAX_ANIMATED = 3;/, "队列上限应在折叠驱动里导出");
+  assert.match(driver, /export function enqueueFold\(job\)/, "串行队列入口应导出，组级与轮级共用");
+  assert.equal(FOLD_QUEUE_MAX_ANIMATED, 3);
+  assert.equal(typeof enqueueFold, "function");
+  const pg = fs.readFileSync(path.join(ROOT, "client", "src", "components", "会话流", "ProcessGroup.jsx"), "utf8").replace(/\r\n/g, "\n");
+  assert.doesNotMatch(pg, /groupFoldChain|groupFoldQueueDepth|enqueueGroupFold/, "ProcessGroup 不得再自建一份队列（重复事实源）");
+  const turn = fs.readFileSync(path.join(ROOT, "client", "src", "components", "会话流", "ProcessTurnSummary.jsx"), "utf8").replace(/\r\n/g, "\n");
+  assert.match(turn, /enqueueFold\(/, "轮级收起应走同一条串行队列");
+  assert.match(turn, /foldVisibleInViewport\(/, "轮级收起应做视口保护");
+  assert.match(turn, /hidden", "until-found"/, "收起态保留 Cmd+F 命中");
+  assert.match(turn, /aria-expanded=\{open\}/, "计数行暴露展开态");
+  assert.match(turn, /is-folding/, "收起时挂离场类（向上滑出）");
+});
+
+await testAsync("串行队列：排队按序执行，超上限直接落定", async () => {
+  const order = [];
+  const jobs = [0, 1, 2, 3].map((index) => enqueueFold(({ animated }) => {
+    order.push({ index, animated });
+    return new Promise((resolve) => setTimeout(resolve, 5));
+  }));
+  assert.equal(jobs.length, 4);
+  // 第 4 个入队时深度已达上限 → 立即落定（不进链、不播动画），前三个按入队顺序串行执行。
+  await new Promise((resolve) => setTimeout(resolve, 80));
+  assert.deepEqual(order.map((entry) => entry.index), [3, 0, 1, 2], "溢出项立即落定，其余按入队顺序串行");
+  assert.deepEqual(order.map((entry) => entry.animated), [false, true, true, true], "只有排队项播动画");
+});
+
+await testAsync("capOneShotShift 已接入 runFoldBatch：一次性收起最多补半屏", async () => {
+  const bodyEl = { style: {}, getBoundingClientRect: () => ({ height: 600, top: 0 }) };
+  const scroller = { scrollTop: 800, clientHeight: 400, getBoundingClientRect: () => ({ top: 0 }) };
+  await runFoldBatch({ bodyEl, scroller, reducedMotion: true });
+  assert.equal(scroller.scrollTop, 600, "600px 收起在 400px 视口里只补 200px（半屏上限）");
+  assert.equal(bodyEl.style.height, "0px", "折叠体高度仍收到底（只 cap 补偿，不 cap 高度）");
+
+  const small = { style: {}, getBoundingClientRect: () => ({ height: 120, top: 0 }) };
+  const smallScroller = { scrollTop: 500, clientHeight: 400, getBoundingClientRect: () => ({ top: 0 }) };
+  await runFoldBatch({ bodyEl: small, scroller: smallScroller, reducedMotion: true });
+  assert.equal(smallScroller.scrollTop, 380, "未超半屏时全额补偿");
+});
+
+test("ChatPanel 按轮渲染接线 + 两行结构 + 思考行耗时文案（007 + 010）", () => {
+  const chat = fs.readFileSync(path.join(ROOT, "client", "src", "components", "ChatPanel.jsx"), "utf8");
+  assert.match(chat, /import ProcessTurnSummary from "\.\/会话流\/ProcessTurnSummary\.jsx";/, "应引入轮摘要组件");
+  assert.match(chat, /mergeSimilarTurns\(groupTimelineByTurn\(items\)\)/, "应按轮切块并做相邻合并");
+  // 2026-12-08 会话持久化（方案 A）：历史 Run 事件懒加载 + 缓存 + 轮次恢复。
+  assert.match(chat, /import \{ loadRunEvents, peekRunEvents \} from "\.\.\/会话流\/Run事件缓存\.js";/, "引入 Run 事件缓存");
+  assert.match(chat, /const runEventCandidates = useMemo/, "计算可见窗口内待加载 Run");
+  assert.match(chat, /loadRunEvents\(String\(runId \|\| ""\), \(id\) => getRun\(id\)\.then/, "按 runId 懒加载 Run 详情事件");
+  assert.match(chat, /runEvents=\{peekRunEvents\(m\.runId\)\}/, "Message 按 runId 读取缓存事件");
+  assert.match(chat, /function Message\(\{[\s\S]{0,900}?runEvents = null/, "Message 接收 runEvents 回退");
+  assert.match(chat, /onNeedRunEvents=\{requestRunEvents\}/, "Message 接收展开时懒加载回调");
+  assert.match(chat, /onFirstOpen=\{requestRunEventsOnOpen\}/, "老轮首次展开触发 Run 事件加载");
+  assert.match(chat, /const requestRunEvents = useCallback/, "展开懒加载入口存在");
+  assert.match(chat, /const timelineEventsSource = timelinePath[\s\S]{0,700}?runEvents/, "事件源回退到缓存 Run 事件");
+  assert.match(chat, /countText: turnCallCountText\(block\.processItems\)/, "计数行文案来自工具调用计数");
+  assert.match(chat, /summary: turnSummaryText\(block\.processItems\)/, "摘要行文案来自三档归并");
+  assert.match(chat, /const isNarration = \(item\) => item\?\.kind === "text"[\s\S]{0,160}?isNarrationText\(item\.text\)/, "短进度播报才做轮旁白直铺");
+  assert.match(chat, /const narrationItems = block\.textItems\.filter\(isNarration\)/, "每轮旁白单独取出");
+  assert.match(chat, /const bodyItems = block\.items\.filter\(\(item\) => !isNarration\(item\)\)/, "结构化文本留在轮明细，避免中段结论重复");
+  assert.match(chat, /segments: buildProcessSegments\(bodyItems, \{ running: false \}\)/, "轮明细按过程条目重算且组头不显示 active");
+  assert.match(chat, /renderTimelineSegment\(segment, \{ autoFold: false \}\)/, "轮内组不再自动收起（折叠单位上移到轮）");
+  assert.match(chat, /const hasSummaryLine = Boolean\(countText \|\| summaryParts\.length\)/, "纯思考轮也有计数摘要行（思考 N 次）");
+  assert.match(chat, /defaultOpen=\{!settled \? false : undefined\}/, "活动轮默认收起（用单活动行表达），完成后保持折叠");
+  assert.match(chat, /const liveStackItems = isTaskLive[\s\S]{0,600}?activeDetailOpen[\s\S]{0,300}?pendingProgressItem/, "活动轮展开时仅保留流式写入进度");
+  assert.match(chat, /const showLiveActivity = Boolean\(isTaskLive && liveStackItems\.length > 0\)/, "活动行有内容才渲染（详细模式也显示写入进度）");
+  assert.match(chat, /activeDetailOpen = turnManualOpenRef\.current\.get\(lastTurnKey\) === true/, "活动轮默认收起、手动展开后才隐藏活动行");
+  assert.match(chat, /manualKeys\.forEach\(\(memberKey\) => turnManualOpenRef\.current\.set/, "手动状态按轮存储（合并块写全部成员）");
+  assert.match(chat, /thinkingTimeTextOf\(item\)/, "思考行耗时应走回合时长");
+  // 2026-12-08 第六轮（ZCode 1:1）：旁白在计数行上方；运行中加粗，不再堆到消息末尾。
+  assert.match(chat, /className=\{`tl-turn-narration\$\{isTaskLive \? " is-live" : ""\}`\}/, "旁白容器按运行态加 is-live");
+  assert.ok(
+    chat.indexOf("narrationItems.map(renderTimelineItem)") < chat.indexOf("<ProcessTurnSummary"),
+    "每轮旁白渲染在计数/摘要行之前",
+  );
+  assert.match(chat, /headless=\{!autoFold\}/, "轮内组不渲染组头（避免与摘要重复）");
+  const pgFile = fs.readFileSync(path.join(ROOT, "client", "src", "components", "会话流", "ProcessGroup.jsx"), "utf8").replace(/\r\n/g, "\n");
+  assert.match(pgFile, /if \(headless\)/, "ProcessGroup 支持 headless（轮内只渲染组体）");
+  const turn = fs.readFileSync(path.join(ROOT, "client", "src", "components", "会话流", "ProcessTurnSummary.jsx"), "utf8").replace(/\r\n/g, "\n");
+  assert.match(turn, /className="tl-turn-summary"[\s\S]{0,60}?aria-expanded=\{open\}/, "摘要行即折叠入口");
+  assert.match(turn, /summaryParts\.length > 0 \?/, "摘要行由结构化分档渲染（每档带图标）");
+  // 摘要行本身可点（2026-12-08 用户口径：「已修改 N 文件」要能展开），同时保留收尾位置。
+  assert.match(turn, /className="tl-turn-summary"\s+aria-expanded=\{open\}/, "摘要行本身可展开/收起");
+  assert.ok(
+    turn.indexOf('className="tl-turn-summary"') < turn.indexOf("tl-turn-body${folding"),
+    "摘要行在轮明细之前（摘要即折叠入口）",
+  );
+  assert.match(turn, /className="tl-turn-stat-icon"/, "摘要行每档带图标");
+  assert.match(turn, /STAT_ICONS = Object\.freeze\(\{ think: "brain", read: "eye", exec: "terminal", write: "edit", tools: "tool" \}\)/, "思考/三档/兜底图标复用既有 Icon 库");
+  assert.doesNotMatch(turn, /liveText|liveSlot|tl-turn-live/, "活动行已上移到 Run 级（组件不再内嵌活动行）");
+  const styles = fs.readFileSync(path.join(ROOT, "client", "src", "styles.css"), "utf8");
+  assert.match(styles, /\[data-transcript-v3="1"\] \.tl-turn-body \{[\s\S]{0,160}?border-left: 0;/, "轮明细不画左竖线（D3）");
+  assert.match(styles, /\[data-transcript-v3="1"\] \.tl-turn-summary \{[\s\S]{0,360}?font-size: 13px;[\s\S]{0,60}?font-weight: 400;/, "计数/摘要行 13px + 400（不加粗，让位给小节旁白）");
+  assert.match(styles, /\[data-transcript-v3="1"\] \.tl-list:not\(\.tl-list-replies\) \.tl-turn-narration \.textblock \.markdown-body \{[\s\S]{0,120}?font-size: 14px;[\s\S]{0,80}?font-weight: 400;/, "旁白 14px / 400（与计数行同字重，仅颜色分层）");
+  assert.doesNotMatch(styles, /\.tl-turn-narration\.is-live[\s\S]{0,200}?font-weight: 600/, "不再用 600 字重区分运行中旁白");
+  assert.match(styles, /\[data-transcript-v3="1"\] \.tl-turn-summary:focus-visible \{ outline: 2px solid var\(--accent\);/, "摘要行作为按钮提供焦点样式");
+  assert.doesNotMatch(styles, /\.tl-turn-count \{/, "旧「计数行」按钮已合并进摘要行（单一折叠入口）");
+  assert.doesNotMatch(styles, /\.tl-turn-live \{/, "活动行行尾「正在执行命令」已随 Run 级活动行移除");
+  assert.match(styles, /\[data-transcript-v3="1"\] \.tl-turn-stat-icon \{[\s\S]{0,160}?width: 16px;/, "摘要行图标列 16px");
+  assert.match(styles, /\[data-transcript-v3="1"\] \.tool-chevron-lead \{ display: none; \}/, "v3 工具行不占 chevron 列（全部左对齐）");
+  assert.match(styles, /\.tl-live-row\.is-running::after \{[\s\S]{0,320}?activity-marquee-sweep/, "只有运行中的活动行挂左右光影");
+  assert.match(styles, /\[data-transcript-v3="1"\] \.tl-turn-block:not\(:first-child\) \{ margin-top: 12px; \}/, "轮块之间留 12px 间距（结束后不挤在一起）");
+  assert.match(styles, /\.tl-turn-body\.is-folding \{ transform: translateY\(-6px\); \}/, "上一轮明细向上滑出");
+  assert.match(styles, /\.tl-turn\.is-entering \{ animation: tl-live-row-in/, "新轮摘要自下滑入");
 });
 
 console.log(failed ? "\n✗ 会话流滚动与折叠测试存在失败项\n" : "\n✓ 会话流滚动与折叠测试全部通过\n");

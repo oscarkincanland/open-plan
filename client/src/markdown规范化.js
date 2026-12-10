@@ -91,6 +91,44 @@ export function toChineseNumber(value) {
 }
 
 /**
+ * 补全被截断的 Markdown 结构（2026-12-08，结论区逐字揭示用）。
+ *
+ * 背景：揭示期若直接渲染半截 Markdown，未闭合的 `**`、围栏、表格会让排版中途跳版
+ * （先看到字面量 `**重`，下一帧整段突然变粗；表格少一列就散架）。
+ * 这里只在**渲染副本**上补齐结构，不改变真实文本：
+ *   - 未闭合的围栏 ``` / ~~~ → 补一个闭合围栏；
+ *   - 未闭合的行内代码 `…` → 补反引号；
+ *   - 未闭合的加粗 `**…` / 删除线 `~~…` → 补闭合标记；
+ *   - 末行是半个表格行（有 `|` 但未换行结束）→ 原样保留，由渲染器按 GFM 处理。
+ *
+ * 只在揭示过程中调用；揭示完成后的正式渲染不走这里，保证最终排版与文本严格一致。
+ */
+export function closeUnterminatedMarkdown(source) {
+  const text = String(source ?? "");
+  if (!text) return text;
+  let out = text;
+
+  // 围栏代码块：统计行首围栏数量，奇数则补一个闭合围栏（用与开头相同或默认 ```）。
+  const fences = out.match(/^\s*(```|~~~)/gm) || [];
+  if (fences.length % 2 === 1) {
+    const opener = (fences[fences.length - 1].match(/```|~~~/)?.[0]) || "```";
+    out = `${out}\n${opener}`;
+  }
+
+  // 行内代码：反引号奇偶不平就补一个（排除已成对的部分）。
+  const inlineTicks = (out.replace(/```[\s\S]*?```/g, "").match(/`/g) || []).length;
+  if (inlineTicks % 2 === 1) out += "`";
+
+  // 加粗 / 删除线：只看非代码部分，标记数为奇数就补齐。
+  const prose = out.replace(/```[\s\S]*?```/g, "").replace(/`[^`]*`/g, "");
+  const countOf = (marker) => (prose.split(marker).length - 1);
+  if (countOf("**") % 2 === 1) out += "**";
+  if (countOf("~~") % 2 === 1) out += "~~";
+
+  return out;
+}
+
+/**
  * 给二级 / 三级标题自动编号（2026-11-09，2026-11-19 增补 h3）。
  *
  * 背景：用户多次要求结论出现「一、二、三、四」的分节编号，但纯靠提示词不可靠

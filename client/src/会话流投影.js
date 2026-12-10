@@ -244,8 +244,15 @@ export function buildRunTimeline({ blocks = [], trace = null } = {}) {
     return `${id}-${seq}`;
   };
   for (const block of Array.isArray(blocks) ? blocks : []) {
-    if (!block || block.type === "message_boundary") continue;
+    if (!block) continue;
     const id = String(block.id || block.toolCallId || `${block.type}:${items.length}`);
+    // 消息边界 = 一个模型回合（Pi 每条 assistant 消息对应一次 turn_start）。
+    // 保留成 turn-divider 条目：轮次归属优先用它，而不是依赖可能被事件窗口裁掉的
+    // turn_started（2026-12-08 刷新后轮次挤在一起的根因）。
+    if (block.type === "message_boundary") {
+      items.push({ kind: "turn-divider", id: uniqueId(id), boundary: true, blockId: id });
+      continue;
+    }
     switch (block.type) {
       case "thinking": {
         // 兼容 Pi 的 thinking 字段与旧前端写入的 text 字段；空思考块不渲染
@@ -332,7 +339,10 @@ export function buildRunTimeline({ blocks = [], trace = null } = {}) {
         startMissing: !!tool.startMissing,
       },
     }));
-    items.splice(lastToolIdx + 1, 0, ...synthesized);
+    // R0（计划 2026-12-07-001）：blocks 尚无工具项（lastToolIdx === -1）时不能插到最前——
+    // 那会把既有过程组的首个成员顶掉，组 id 随之漂移、React key 变化导致 ProcessGroup
+    // 重挂载（用户展开状态丢失）。此时改为追加到末尾。
+    items.splice(lastToolIdx >= 0 ? lastToolIdx + 1 : items.length, 0, ...synthesized);
   }
   return items;
 }
@@ -360,13 +370,15 @@ export function summarizeTimeline(items = []) {
  *
  * @param {Array} items buildRunTimeline 的产物
  * @param {Array} events 本轮事件（含 turn_started / tool_start）
- * @returns {Array} 每个条目带 `turn`，并在轮次变化处插入 `kind:"turn-divider"`；
- *                  无轮次信息（单轮 / 旧服务端）时原样返回，不插入分隔行。
+ * @returns {Array} 每个条目带 `turn`（计划 2026-12-07-007 批次 A：轮摘要与思考时长
+ *                  都要按条目取归属），多轮时在轮次变化处插入 `kind:"turn-divider"`；
+ *                  无轮次信息（旧服务端 / 事件被截断到看不见 turn_started）时原样返回。
  */
 export function assignTimelineTurns(items = [], events = []) {
   const list = Array.isArray(items) ? items : [];
   if (!list.length) return list;
   const turnByTool = new Map();
+  const turnStartedIndexes = new Set();
   let turn = 0;
   let sawTurnStarted = false;
   for (const event of Array.isArray(events) ? events : []) {
@@ -374,17 +386,80 @@ export function assignTimelineTurns(items = [], events = []) {
     if (type === "turn_started") {
       turn += 1;
       sawTurnStarted = true;
+      // 只统计服务端给的显式回合号；null 不计数，避免 SSE 回放与 Run 完整事件
+      // 双份 turn_started 把门槛抬高，反而退回事件模式。
+      const explicitTurn = Number(event?.data?.turnIndex);
+      if (Number.isFinite(explicitTurn) && explicitTurn > 0) turnStartedIndexes.add(explicitTurn);
       continue;
     }
     if (type === "tool_start") {
       const id = String(event?.data?.toolCallId || "");
-      if (id) turnByTool.set(id, Math.max(1, turn));
+      // 2026-12-08：服务端把回合号直接写进 tool_start。长 Run 的早期
+      // turn_started 会被 800 条事件上限 / 回放窗口裁掉，单条工具事件仍能
+      // 自证属于哪一轮，避免刷新后所有轮次退化成一整块。
+      const explicit = Number(event?.data?.turnIndex);
+      const turnIndex = Number.isFinite(explicit) && explicit > 0 ? explicit : Math.max(1, turn);
+      if (id) turnByTool.set(id, turnIndex);
     }
   }
-  // 单轮或无轮次信息：不分组（保持既有「一条直铺时间流」的形态）。
-  if (!sawTurnStarted || turn < 2 || !turnByTool.size) return list;
+  // 消息边界（Pi 每条 assistant 消息 = 一个模型回合）是轮次的第一事实源：
+  // 它随消息块持久化，刷新/切会话后不会像事件窗口那样被裁掉。
+  // 但实时流可能丢 message_start 导致边界不完整；此时若事件里的回合更多，
+  // 说明边界缺了，退回避难所（事件模式），避免把多轮并成一轮。
+  const boundaryCount = list.filter((item) => item?.kind === "turn-divider" && item.boundary === true).length;
+  const eventTurnCount = Math.max(new Set([...turnByTool.values()]).size, turnStartedIndexes.size);
+  const hasBoundary = boundaryCount > 0 && boundaryCount >= eventTurnCount;
+  if (hasBoundary) {
+    const out = [];
+    const eventTurnsByLocal = new Map();
+    let localTurn = 0;
+    for (const item of list) {
+      if (item?.kind === "turn-divider") {
+        localTurn = localTurn ? localTurn + 1 : 1;
+        out.push({ ...item, turn: localTurn });
+        continue;
+      }
+      if (!localTurn) localTurn = 1;
+      const next = { ...item, turn: localTurn };
+      if (item?.kind === "tool") {
+        const id = String(item.block?.toolCallId || item.block?.id || "");
+        const eventTurn = id ? turnByTool.get(id) : null;
+        if (Number.isFinite(eventTurn)) {
+          if (!eventTurnsByLocal.has(localTurn)) eventTurnsByLocal.set(localTurn, new Map());
+          const counter = eventTurnsByLocal.get(localTurn);
+          counter.set(eventTurn, (counter.get(eventTurn) || 0) + 1);
+        }
+      }
+      out.push(next);
+    }
+    // 本地轮号只用于分组；事件里的绝对回合号留给「本回合耗时」等指标。
+    const eventTurnByLocal = new Map();
+    let boundaryValid = true;
+    let previousEventTurn = -Infinity;
+    for (const [localTurnKey, counter] of [...eventTurnsByLocal.entries()].sort((a, b) => a[0] - b[0])) {
+      // 同一块里出现两个服务端回合号 = 边界缺了/错位；不能按边界分块。
+      if (counter.size > 1) { boundaryValid = false; break; }
+      const [eventTurn] = counter.keys();
+      // 回合号必须随本地轮单调不减；倒退说明边界重复或乱序。
+      if (eventTurn < previousEventTurn) { boundaryValid = false; break; }
+      previousEventTurn = eventTurn;
+      eventTurnByLocal.set(localTurnKey, eventTurn);
+    }
+    if (boundaryValid) {
+      return out.map((item) => {
+        if (item?.kind === "turn-divider") return item;
+        const eventTurn = eventTurnByLocal.get(item.turn);
+        return eventTurn == null
+          ? { ...item, turnSource: "boundary" }
+          : { ...item, turnSource: "boundary", eventTurn };
+      });
+    }
+  }
+  // 无轮次信息：不分组（保持既有「一条直铺时间流」的形态），也不写 turn。
+  if (!sawTurnStarted && !turnByTool.size) return list;
 
   const assigned = list.map((item) => {
+    if (item?.kind === "turn-divider") return { item, turn: Number(item.turn) || null, keep: true };
     if (item?.kind !== "tool") return { item, turn: null };
     const id = String(item.block?.toolCallId || item.block?.id || "");
     const turnIndex = id ? turnByTool.get(id) : null;
@@ -404,15 +479,21 @@ export function assignTimelineTurns(items = [], events = []) {
     if (entry.turn) lastTurn = entry.turn;
     else if (lastTurn) entry.turn = lastTurn;
   }
+  // 完全没有工具映射（单轮纯文本 / tool_start 被事件上限滚掉）：统一归第 1 轮，
+  // 让轮摘要与思考时长仍能拿到归属；此时不会插入分隔行（只有一轮）。
+  for (const entry of assigned) if (!entry.turn) entry.turn = 1;
 
+  // 分隔行只在多轮时插入（单轮保持「一条直铺时间流」的原形态）。
+  const multiTurn = assigned.some((entry) => entry.turn > 1);
   const out = [];
   let currentTurn = null;
   for (const entry of assigned) {
-    if (entry.turn && entry.turn !== currentTurn) {
+    if (entry.keep) { out.push(entry.item); continue; }
+    if (multiTurn && entry.turn !== currentTurn) {
       currentTurn = entry.turn;
       out.push({ kind: "turn-divider", id: `turn-divider-${entry.turn}`, turn: entry.turn });
     }
-    out.push(entry.item);
+    out.push({ ...entry.item, turn: entry.turn });
   }
   return out;
 }

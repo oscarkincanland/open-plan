@@ -1,7 +1,15 @@
 import React from "react";
 import Icon from "./Icon.jsx";
+import 子代理头像 from "./子代理头像.jsx";
+import TimelineRow from "./会话流/TimelineRow.jsx";
+import 跑马灯文本 from "./跑马灯文本.jsx";
+import { toolIdentity } from "../事件展示.js";
+import { toolPhrase } from "../工具展示.js";
+import { foldToolPairs, toolArgText } from "../会话流/子代理轨迹折叠.js";
 
-const ROLE_TEXT = { scout: "资料探索", reviewer: "审阅", planner: "方案拆解", verifier: "独立核验", worker: "执行" };
+// 角色标签与 ChatPanel.jsx 的 roleText 对齐（含两个流水线内部角色，
+// 方案 2026-12-08-001 步骤 4：缺这两个键会让详情面板出现「角色色头像 + 只读任务」错配）。
+const ROLE_TEXT = { scout: "资料探索", reviewer: "审阅", planner: "方案拆解", verifier: "独立核验", worker: "执行", pipeline_planner: "规划结构", pipeline_writer: "撰写正文" };
 const STATUS_TEXT = { running: "执行中", completed: "已完成", failed: "失败", cancelled: "已取消", planned: "已编排" };
 const VERDICT_TEXT = { pass: "核验通过", revise: "核验需修订", fail: "核验不通过" };
 
@@ -9,7 +17,7 @@ const VERDICT_TEXT = { pass: "核验通过", revise: "核验需修订", fail: "�
 function synthesizeTranscript(block, tools) {
   const entries = [];
   for (const tool of tools) {
-    entries.push({ kind: "tool_call", toolName: tool.name || "read", toolCallId: tool.toolCallId, args: tool.args || "" });
+    entries.push({ kind: "tool_call", toolName: tool.name || "read", toolCallId: tool.toolCallId, args: tool.args || "", status: tool.status, isError: tool.isError === true });
     if (tool.status === "done") entries.push({ kind: "tool_result", toolCallId: tool.toolCallId, isError: tool.isError === true, result: tool.result || "" });
   }
   const tail = block.summary || block.preview || "";
@@ -17,38 +25,76 @@ function synthesizeTranscript(block, tools) {
   return entries;
 }
 
+/**
+ * 工具行动词：与主 SSE 流**同一事实源**（`工具展示.js` 的 `toolPhrase`）——
+ * 服务端 `presentation.verb` 优先，回落内置映射。此前误用 `过程分组.js` 的组头汇总词表
+ * （「已读取文件」），与主流的「读取文件 <路径>」不是一回事。
+ */
+function toolVerbOf(toolName, input, done) {
+  return toolPhrase(toolName, input, done);
+}
+
+/**
+ * 子代理轨迹的一行（方案 2026-12-08-002）：
+ * 复用主 SSE 流的 `TimelineRow`（chevron + 语义图标 + 动作词 + 对象摘要 + 耗时 + 状态点），
+ * 工具图标走 `toolIdentity`、动作词走 `过程分组.js` 的统一动词表 —— 与会话流同一套渲染，
+ * 不再是第二份实现。差异仅在「只读轨迹」：不提供点击动作（无审批、无文件跳转）。
+ */
 function TimelineItem({ item }) {
   const kind = item?.kind;
   if (kind === "thinking") {
+    const text = String(item.text || "");
+    const tail = text.replace(/\s+/g, " ").trim();
+    const preview = tail.length > 60 ? `…${tail.slice(-60)}` : tail;
     return (
-      <li className="sa-detail-item thinking">
-        <span className="sa-detail-label"><Icon name="brain" size={12} /> 思考</span>
-        <div className="sa-detail-text">{item.text}</div>
-      </li>
+      <TimelineRow
+        icon="brain"
+        verb="思考"
+        obj={preview ? <span className="tl-think-preview"><跑马灯文本 text={preview} active title={tail} /></span> : "内部推理"}
+        objTitle={tail || "内部推理"}
+        timeText={`${text.length.toLocaleString()} 字`}
+        state="ok"
+        className="tl-row-think"
+      >
+        <div className="tl-thinking-text">{text}</div>
+      </TimelineRow>
     );
   }
   if (kind === "text") {
+    const text = String(item.text || "");
     return (
-      <li className="sa-detail-item text">
-        <span className="sa-detail-label"><Icon name="comment" size={12} /> 回复</span>
-        <div className="sa-detail-text">{item.text}</div>
-      </li>
+      <TimelineRow icon="comment" verb="回复" obj={text.replace(/\s+/g, " ").trim().slice(0, 60) || "输出"} objTitle={text} state="ok">
+        <div className="sa-detail-text">{text}</div>
+      </TimelineRow>
     );
   }
   if (kind === "tool_call") {
+    const toolName = item.toolName || "工具";
+    const done = item.done === true;
+    const isError = item.isError === true;
+    const args = item.args ? String(item.args) : "";
+    // 动词自带对象摘要（「读取文件 <路径>」），与主流工具行一致；这里 obj 只放工具名。
+    const verb = toolVerbOf(toolName, toolArgText(item.args), done);
     return (
-      <li className="sa-detail-item tool">
-        <span className="sa-detail-label"><Icon name="tool" size={12} /> 调用 {item.toolName || "工具"}</span>
-        {item.args ? <pre className="sa-detail-code">{String(item.args)}</pre> : null}
-      </li>
+      <TimelineRow
+        icon={toolIdentity(toolName).icon}
+        verb={verb}
+        obj={toolName}
+        objTitle={args || toolName}
+        state={isError ? "err" : done ? "ok" : "run"}
+      >
+        {args ? <pre className="sa-detail-code">{args}</pre> : null}
+        {item.result ? <pre className={`sa-detail-code ${isError ? "error" : ""}`}>{String(item.result)}</pre> : null}
+      </TimelineRow>
     );
   }
+  // 孤儿结果（没有配对的调用）：仍要显示，不能静默丢内容。
   if (kind === "tool_result") {
+    const isError = item.isError === true;
     return (
-      <li className={`sa-detail-item tool-result ${item.isError ? "error" : ""}`}>
-        <span className="sa-detail-label"><Icon name={item.isError ? "close" : "check"} size={12} /> 结果</span>
-        {item.result ? <pre className="sa-detail-code">{String(item.result)}</pre> : null}
-      </li>
+      <TimelineRow icon={isError ? "close" : "check"} verb={isError ? "出错" : "已完成"} obj="工具结果" state={isError ? "err" : "ok"}>
+        {item.result ? <pre className={`sa-detail-code ${isError ? "error" : ""}`}>{String(item.result)}</pre> : null}
+      </TimelineRow>
     );
   }
   return null;
@@ -56,7 +102,7 @@ function TimelineItem({ item }) {
 
 /**
  * 子代理详情：在右侧预览面板展示某个子 Agent 的完整过程
- * （思考 / 回复 / 工具调用与结果），实时与回放共用同一数据（block.transcript）。
+ * （思考 / 回复 / 工具调用与结果），实时与回放共用同一份数据（block.transcript）。
  */
 export default function 子代理详情面板({ block }) {
   if (!block) {
@@ -69,20 +115,22 @@ export default function 子代理详情面板({ block }) {
   const roleText = ROLE_TEXT[block.role] || "只读任务";
   const statusText = STATUS_TEXT[block.status] || "执行中";
   const tools = Array.isArray(block.tools) ? block.tools : [];
-  const transcript = Array.isArray(block.transcript) && block.transcript.length
+  const rawTranscript = Array.isArray(block.transcript) && block.transcript.length
     ? block.transcript
     : synthesizeTranscript(block, tools);
+  const transcript = foldToolPairs(rawTranscript);
+  const toolCount = transcript.filter((item) => item.kind === "tool_call").length;
   return (
     <div className="preview-subagent-panel">
       <div className="subagent-detail-head">
         <div className="subagent-detail-title">
-          <span className="subagent-detail-icon"><Icon name="flow" size={14} /></span>
+          <span className="subagent-detail-icon"><子代理头像 role={block.role} size={18} state={block.status === "running" ? "running" : ""} /></span>
           <strong>子 Agent · {roleText}</strong>
           <span className={`subagent-detail-status ${block.status || "running"}`}>{block.status === "running" ? <i /> : null}{statusText}</span>
         </div>
         {block.task ? <div className="subagent-detail-task">{block.task}</div> : null}
         <div className="subagent-detail-meta">
-          <span>{tools.length} 次工具调用</span>
+          <span>{toolCount} 次工具调用</span>
           <span>·</span>
           <span>{transcript.filter((item) => item.kind === "thinking").length ? "含思考过程" : "无思考内容"}</span>
         </div>
@@ -106,9 +154,9 @@ export default function 子代理详情面板({ block }) {
       {transcript.length === 0 ? (
         <div className="subagent-detail-empty">子 Agent 尚未产生可展示的过程。</div>
       ) : (
-        <ol className="subagent-detail-timeline">
+        <div className="tl-list sa-detail-timeline">
           {transcript.map((item, index) => <TimelineItem key={`${item.kind}-${item.toolCallId || index}`} item={item} />)}
-        </ol>
+        </div>
       )}
     </div>
   );

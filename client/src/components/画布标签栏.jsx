@@ -217,7 +217,7 @@ export default function 画布标签栏({
               type="button"
               role="menuitem"
               disabled={!showMapPreview}
-              title={showMapPreview ? "打开当前会话的地图预览" : "当前会话未绑定地图项目"}
+              title={showMapPreview ? "打开地图预览（会话未绑定时只读预览工作区最近项目）" : "当前工作区没有地图项目"}
               onClick={() => run("mapPreview")}
             >
               <Icon name="map" size={13} /> 地图预览

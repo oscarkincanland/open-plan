@@ -157,7 +157,13 @@ const 跑子进程 = (开) => {
   const 输出 = execFileSync(process.execPath, ["--input-type=module", "-e", 子脚本], {
     cwd: ROOT,
     encoding: "utf8",
-    env: { ...process.env, ...(开 ? { OAW_EVENT_SCHEMA_CHECK: "1" } : {}) },
+    // 2026-12-07：运行开关默认值已是 true，且 eventSchemaCheck 会被 QODER_ALIGN 兜住；
+    // "关"分支必须同时显式置 0，否则 A/B 永远测的是开启路径。
+    env: {
+      ...process.env,
+      OAW_EVENT_SCHEMA_CHECK: 开 ? "1" : "0",
+      ...(开 ? {} : { OAW_QODER_ALIGN: "0" }),
+    },
   });
   const i = 输出.indexOf("___RESULT___");
   assert.ok(i >= 0, "子进程未返回结果：" + 输出.slice(-200));
@@ -172,8 +178,8 @@ test("端到端 A/B：开关打开时非法负载计数 1（合法负载不计�
   assert.deepEqual(违规[0].missing, ["output"]);
 });
 
-test("端到端 A/B：默认关时同一非法负载不产生任何告警", () => {
-  assert.deepEqual(跑子进程(false), [], "默认关时不应产生任何校验告警（行为与基线一致）");
+test("端到端 A/B：显式关闭（OAW_EVENT_SCHEMA_CHECK=0）时同一非法负载不产生任何告警", () => {
+  assert.deepEqual(跑子进程(false), [], "关闭时不应产生任何校验告警（行为与基线一致）");
 });
 
 console.log(failed ? "\n事件负载结构校验测试：存在失败" : "\n事件负载结构校验测试：全部通过");

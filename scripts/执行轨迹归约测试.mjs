@@ -269,7 +269,7 @@ test("summarizeTurnMetrics / turnMetricsText 给出本轮合计", () => {
     ev("stats", { tokens: { inputTokens: 262, outputTokens: 292, cacheReadTokens: 183936, context: 184198 } }, 10),
     ev("turn_ended", { toolCount: 1 }, 20),
     ev("turn_started", {}, 30),
-    ev("stats", { tokens: { inputTokens: 120, outputTokens: 980, cacheReadTokens: 184000, context: 185000 } }, 40),
+    ev("stats", { tokens: { inputTokens: 120, outputTokens: 980, cacheReadTokens: 184000, cacheWriteTokens: 500, context: 185000 } }, 40),
     ev("turn_ended", { toolCount: 0 }, 50),
   ]);
   const totals = summarizeTurnMetrics(turns);
@@ -277,12 +277,14 @@ test("summarizeTurnMetrics / turnMetricsText 给出本轮合计", () => {
   assert.equal(totals.input, 382);
   assert.equal(totals.output, 1272);
   assert.equal(totals.cacheRead, 367936);
+  assert.equal(totals.cacheWrite, 500, "缓存写要进合计，否则明细加总对不上 total");
   assert.equal(totals.context, 185000, "上下文取最后一轮实测值，不做合计");
   const text = turnMetricsText(totals, { durationMs: 60000 });
   assert.match(text, /用时 1 分/, "文案应含本轮用时");
   assert.match(text, /2 轮/);
   assert.match(text, /输入 382 tokens/);
   assert.match(text, /输出 1\.3k tokens/);
+  assert.match(text, /缓存写 500 tokens/, "有缓存写时必须展示，避免明细缺口");
   assert.equal(formatTokenCount(292), "292");
   assert.equal(formatTokenCount(1234), "1.2k");
   assert.equal(formatTokenCount(184198), "184k");

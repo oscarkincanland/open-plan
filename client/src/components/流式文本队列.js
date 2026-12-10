@@ -14,12 +14,28 @@ export const RHYTHM_PAUSE = Object.freeze({ strong: 120, soft: 50 });
 const RHYTHM_STRONG_STOP = /[。！？!?…]/u;
 const RHYTHM_SOFT_STOP = /[，,、；;：:]/u;
 
+/**
+ * 逐字节奏参数（2026-12-08 用户反馈「打字机效果没有了」后调慢）。
+ *
+ * 实测：模型输出约 104 字/秒，而原常速 90 字/秒 + 追赶窗口 0.24s，
+ * 意味着积压一旦超过 0.24s 就全速追平——文字总是被瞬间铺满，
+ * 逐字感完全消失（模拟验证：常速 ≥70 时追赶占比 0%，播放时长恒等于到达时长）。
+ *
+ * 现在：常速 55 字/秒 + 追赶窗口 0.6s。
+ *   - 常速降低 → 逐字可见；
+ *   - 窗口加大（0.24 → 0.6）→ 小幅积压不再立刻触发全速追赶，允许短暂落后再追上；
+ *   - 仍保留追赶兜底：积压超过 0.6s 时全速，动画永不无限拖慢任务。
+ * 实测 311 字的一轮从 2.99s 变为约 3.9s，既有可感知逐字又不过度拖延。
+ */
+export const TYPEWRITER_NORMAL_PER_SECOND = 55;
+export const TYPEWRITER_CATCH_UP_WINDOW_SECONDS = 0.6;
+
 export function 计算展示字符数({ remaining = 0, elapsedMs = 16, reducedMotion = false, pending = "", state = null } = {}) {
   const total = Math.max(0, Number(remaining) || 0);
   if (!total) return 0;
   if (reducedMotion) return total;
-  const normalPerSecond = 90;
-  const catchUpPerSecond = Math.ceil(total / 0.24);
+  const normalPerSecond = TYPEWRITER_NORMAL_PER_SECOND;
+  const catchUpPerSecond = Math.ceil(total / TYPEWRITER_CATCH_UP_WINDOW_SECONDS);
   const rate = Math.max(normalPerSecond, catchUpPerSecond);
   const catchingUp = catchUpPerSecond > normalPerSecond;
   let budgetMs = Math.max(1, elapsedMs);

@@ -61,6 +61,9 @@ export default function 图表工作台({
   slug = "",
   workspace = "",
   refreshToken = 0,
+  refreshHint = null,
+  agentBusy = false,
+  agentTool = "",
   onDirtyChange,
   onTitleChange,
   onCreated,
@@ -287,8 +290,12 @@ export default function 图表工作台({
       setRemoteNotice(section === "data" ? "dataset" : section === "board" ? "board" : "chart");
       return;
     }
-    // 无本地修改：静默重拉当前视图
+    // 无本地修改：静默重拉当前视图 + 清单（2026-12-07-006 §4.2：
+    // 旧实现只重拉当前对象，agent 新建的图表不会出现在左侧清单里）。
     setReloadTick((tick) => tick + 1);
+    void loadSummary();
+    const hintChartId = String(refreshHint?.chartId || "");
+    if (hintChartId && section === "chart") setActiveChartId(hintChartId);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [refreshToken]);
 
@@ -715,6 +722,12 @@ export default function 图表工作台({
             >
               <Icon name="plus" size={13} />
             </button>
+          </div>
+        ) : null}
+        {agentBusy ? (
+          <div className="chart-agent-activity" role="status" aria-live="polite">
+            <span className="chart-agent-dot" aria-hidden="true" />
+            Agent 正在编辑{agentTool ? `：${agentTool}` : "图表工作台"}…
           </div>
         ) : null}
         {remoteNotice ? (

@@ -6,6 +6,21 @@ export const ATTACHMENT_ALLOWED_EXT = /\.(docx|xlsx|pptx|md|markdown|txt|pdf|htm
 const AUDIO_EXT = /\.(mp3|wav|m4a)$/i;
 const VIDEO_EXT = /\.(mp4|webm|mov)$/i;
 
+// 从 paste 事件取所有文件（图片与非图片）：优先 clipboardData.items（带 getAsFile），
+// 回退 clipboardData.files。纯文本粘贴两者均为空，交回浏览器默认行为。
+// Windows 浏览器把「资源管理器复制的文件」放进 files/items（kind=file），因此
+// Word/PPT/Excel 可直接 Ctrl+V 进输入框；后续仍由 handleFiles 按白名单与上限分流。
+export function clipboardFiles(event) {
+  const data = event?.clipboardData;
+  if (!data) return [];
+  const fromItems = Array.from(data.items || [])
+    .filter((item) => item?.kind === "file")
+    .map((item) => item.getAsFile?.())
+    .filter(Boolean);
+  if (fromItems.length) return fromItems;
+  return Array.from(data.files || []);
+}
+
 // 媒体分类：video / audio / document（图片走 images 通道，不经过这里）
 export function mediaKindFor(name = "") {
   const value = String(name || "");

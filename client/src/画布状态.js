@@ -122,6 +122,48 @@ export function canvasToolMeta(data) {
   };
 }
 
+/**
+ * chart_* / board_* / data_* 工具活动元数据（2026-12-07，方案 2026-12-07-006 §4.2）：
+ * 与 canvasToolMeta 同款，从工具入参里取工作台 slug 与当前对象 id，
+ * 供标签呼吸点与工作台「Agent 正在编辑」条使用。
+ */
+export function chartToolMeta(data) {
+  const raw = data?.input;
+  let input = raw;
+  if (typeof raw === "string") {
+    try { input = JSON.parse(raw); } catch { input = null; }
+  }
+  return {
+    slug: String(input?.slug || data?.slug || ""),
+    chartId: String(input?.chartId || input?.id || data?.chartId || ""),
+    datasetId: String(input?.datasetId || input?.id || data?.datasetId || ""),
+    boardId: String(input?.boardId || input?.id || data?.boardId || ""),
+    tool: String(data?.name || data?.toolName || ""),
+  };
+}
+
+/**
+ * 图表活动目标解析（2026-12-07，对抗审查 P1-1）。
+ *
+ * 关键事实：tool_end 载荷没有 input，slug 无法从事件本身解析；必须在 tool_start
+ * 时按 toolCallId 记住 slug，tool_end 再取回。否则活动条会一直挂到 Run 结束。
+ * 纯函数，便于用真实事件形状单测。
+ *
+ * @returns {{slug:string, wildcard:boolean, toolCallId:string, tool:string, chartId:string, nextCallSlug:string}}
+ */
+export function chartActivityTarget(data = {}, { active = true, callSlug = "" } = {}) {
+  const meta = chartToolMeta(data);
+  const toolCallId = String(data?.toolCallId || "");
+  if (meta.slug) {
+    return { ...meta, slug: meta.slug, wildcard: false, toolCallId, nextCallSlug: active ? meta.slug : "" };
+  }
+  // start 时没有 slug（chart_write 省略 slug，由 title 生成）→ 只能按 thread 兜底；
+  // end 时优先用 start 记下的 slug，没有则继续兜底，交给 Run 终态收口。
+  if (active) return { ...meta, slug: "", wildcard: true, toolCallId, nextCallSlug: "" };
+  const remembered = String(callSlug || "");
+  return { ...meta, slug: remembered, wildcard: !remembered, toolCallId, nextCallSlug: "" };
+}
+
 export function createSubagentTab(block = {}) {  const childId = String(block?.id || block?.childId || "");
   return {
     id: `subagent:${childId || Math.random().toString(36).slice(2)}`,

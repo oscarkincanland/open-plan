@@ -508,9 +508,17 @@ export function reduceTurnMetrics(events = []) {
     const at = event?.at || null;
     const data = event?.data || {};
     switch (String(event?.type || "")) {
-      case "turn_started":
-        turns.push({ index: turns.length + 1, startedAt: at, endedAt: null, toolCount: null, tokens: null });
+      case "turn_started": {
+        // 有服务端绝对回合号时用它建索引：长 Run 的事件窗口可能从第 N 轮开始，
+        // 若这里按窗口序号 1..k 编号，会与 tool_start.turnIndex / 思考行的
+        // eventTurn 对不上，导致“本回合耗时”显示成别的回合或退回字数。
+        const explicit = Number(data.turnIndex);
+        turns.push({
+          index: Number.isFinite(explicit) && explicit > 0 ? explicit : turns.length + 1,
+          startedAt: at, endedAt: null, toolCount: null, tokens: null,
+        });
         break;
+      }
       case "stats": {
         const tokens = normalizeTurnTokens(data.tokens || data.usage);
         if (!tokens) break;
@@ -610,6 +618,9 @@ export function turnMetricsText(totals, { durationMs = null } = {}) {
   if (Number.isFinite(totals.input)) parts.push(`输入 ${formatTokenCount(totals.input)} tokens`);
   if (Number.isFinite(totals.output)) parts.push(`输出 ${formatTokenCount(totals.output)} tokens`);
   if (Number.isFinite(totals.cacheRead) && totals.cacheRead > 0) parts.push(`缓存读 ${formatTokenCount(totals.cacheRead)} tokens`);
+  // 2026-12-07（方案 2026-12-07-006 §4.1）：缓存写此前只进 total、不进明细，
+  // 导致明细加总与「本轮 tok」对不上；有值时一并展示。
+  if (Number.isFinite(totals.cacheWrite) && totals.cacheWrite > 0) parts.push(`缓存写 ${formatTokenCount(totals.cacheWrite)} tokens`);
   return parts.join(" · ");
 }
 
@@ -622,6 +633,27 @@ export function formatDuration(ms) {
   if (minutes < 60) return seconds ? `${minutes} 分 ${seconds} 秒` : `${minutes} 分`;
   const hours = Math.floor(minutes / 60);
   return `${hours} 小时 ${minutes % 60} 分`;
+}
+
+/**
+ * 回合耗时文案（计划 2026-12-07-007 D10）：不足 1 秒写「不到 1 秒」，其余复用 formatDuration。
+ * 取不到有效毫秒数时返回空串——调用方据此回退到既有文案，不编造数字。
+ */
+export function turnElapsedText(ms) {
+  if (ms === null || ms === undefined || ms === "") return "";
+  const value = Number(ms);
+  if (!Number.isFinite(value) || value < 0) return "";
+  if (value < 1000) return "不到 1 秒";
+  return formatDuration(value);
+}
+
+/**
+ * 思考行耗时文案（D10）：有回合时长写「本回合耗时 N」，取不到回退既有文案（如「483 字」）。
+ * 「思考持续了 N 秒」在不改事件契约的前提下拿不到（thinking 事件不落 run.events），故改口径。
+ */
+export function thinkingTimeText({ durationMs = null, fallbackText = "" } = {}) {
+  const elapsed = turnElapsedText(durationMs);
+  return elapsed ? `本回合耗时 ${elapsed}` : String(fallbackText || "");
 }
 
 /**

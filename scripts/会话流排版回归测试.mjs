@@ -189,11 +189,11 @@ await test("历史轮用 runSummary / 消息起止时间兜底", () => {
   assert.match(traceSource, /Date\.parse\(message\?\.startedAt/);
 });
 
-await test("结束后用时进折叠头，不再单占一行、也不再进总结 cap", () => {
-  // 2026-11-07：运行中的用时并入消息头（固定高度），结算时不产生高度跳变；
-  // compact/嵌入式隐藏消息头时才回落到独立行。
-  assert.match(chatPanel, /isTaskLive && runElapsedText && !showTimelineSummary && \(\s*\n\s*<span className="msg-run-elapsed">/);
-  assert.match(chatPanel, /\{runElapsedText && hideHeader && !showTimelineSummary && <div className="tl-elapsed">/);
+await test("运行中不显示消息头/已运行行；结束后用时进折叠头", () => {
+  // 2026-12-08 用户口径：助手消息头（模型/时间/已运行·当前动作）整个去掉，
+  // 只保留失败/中断徽记；运行进度由 Run 级活动行与输入区圆环表达。
+  assert.doesNotMatch(chatPanel, /msg-run-elapsed/);
+  assert.doesNotMatch(chatPanel, /runElapsedText/);
   assert.match(chatPanel, /elapsedMs: runElapsedMs/);
   assert.match(projection, /`\$\{headText\} · 用时 \$\{formatDuration\(ms\)\}`/);
   assert.doesNotMatch(summaryBlock, /elapsedMs/, "总结块不再接收耗时");
@@ -383,9 +383,9 @@ await test("已决 ask / 已决审批折叠为时间流一行，可展开回看"
   );
 });
 
-await test("运行中显示「当前：动作」，结束后在总结页脚显示用量", () => {
-  assert.match(chatPanel, /summarizeTimeline\(runTimeline\)\.runningLabel/);
-  assert.match(chatPanel, /· 当前：\$\{runningLabel\}/);
+await test("运行中不显示「当前：动作」，结束后在总结页脚显示用量（2026-12-08）", () => {
+  assert.doesNotMatch(chatPanel, /runningLabel/);
+  assert.doesNotMatch(chatPanel, /· 当前：/);
   assert.match(chatPanel, /className="tl-metrics"/);
   assert.match(styles, /\.tl-metrics \{[^}]*?font-size: 12px/);
 });
@@ -461,25 +461,27 @@ await test("已完成轮次内缺终态的工具行中性显示（2026-11-17-001
   assert.match(styles, /\.tool-icon\.unknown \{ color: var\(--dim\); animation: none; \}/, "未结转图标不得跑动画");
 });
 
-await test("v3 折叠体内旁白与思考/工具明细正文同轴（2026-11-20-003 修订）", () => {
-  // 2026-11-19-001：旁白曾对齐组头标签轴（--tl-lead 44px）；2026-11-20-003 按用户截图口径
-  // 修订为「正文轴」——与思考/工具明细 .tl-detail（22px）同轴。
-  assert.match(styles, /\[data-transcript-v3="1"\] \.tl-list:not\(\.tl-list-replies\) \.textblock \{\s*padding: 2px 8px 4px 22px;\s*\}/, "v3 折叠体内旁白左内边距应为 22px（明细正文轴）");
+await test("v3 折叠体内旁白与工具/思考行文字同轴（2026-12-08 统一 24px 网格）", () => {
+  // 2026-11-19-001：旁白曾对齐组头标签轴（--tl-lead 44px）；2026-11-20-003 改为 22px 正文轴；
+  // 2026-12-08（计划 010 跟进）按用户口径统一为 24px 网格：16px 图标列 + 8px 间隙，
+  // 旁白 / 轮计数行 / 轮摘要行 / 工具行 / 思考行的文字全部左对齐。
+  assert.match(styles, /\[data-transcript-v3="1"\] \.tl-list:not\(\.tl-list-replies\) \.textblock \{\s*padding: 2px 8px 4px 24px;\s*\}/, "v3 折叠体内旁白左内边距应为 24px（统一网格）");
+  assert.match(styles, /\[data-transcript-v3="1"\] \.tl-detail \{ margin-left: 24px; \}/, "明细正文与统一网格同轴 24px");
 });
 
-await test("过程行三层左缘网格（2026-11-19-001；--tl-lead 令牌已随 2026-11-20-003 移除）", () => {
+await test("过程行三层左缘网格（2026-11-19-001；2026-12-08 统一 24px）", () => {
   // 2026-11-20-003：旁白改对齐明细正文轴，--tl-lead（定义与引用）一并移除，防止死令牌回流。
   assert.doesNotMatch(styles, /--tl-lead:/, "--tl-lead 令牌定义应已移除");
   assert.doesNotMatch(styles, /var\(--tl-lead\)/, "--tl-lead 引用应已移除");
-  // 组头：12px chevron 占位 + 16px 圆点槽 + gap 8
+  // 组头：12px chevron 占位 + 16px 圆点槽 + gap 8（基线保留；v3 下 chevron 列不占位）
   assert.match(styles, /\[data-transcript-v3="1"\] \.tl-group-head \{[^}]*?gap: 8px;/, "组头 gap 应为 8px");
-  assert.match(styles, /\[data-transcript-v3="1"\] \.tl-group-chev-lead \{ flex: 0 0 12px; width: 12px; \}/, "组头需 12px chevron 占位");
   assert.match(styles, /\[data-transcript-v3="1"\] \.tl-group-dot-slot \{[^}]*?width: 16px;[^}]*?height: 16px;/, "圆点需包进 16px 居中槽");
   assert.match(styles, /\[data-transcript-v3="1"\] \.tl-group-dot \{[^}]*?margin-left: 0;/, "圆点不再自带 margin-left");
-  // 工具行：12px 占位 + 状态/语义并入 16px 图标列
-  assert.match(styles, /\.tool-chevron-lead \{ flex: 0 0 12px; width: 12px; \}/, "工具行需 12px chevron 占位");
+  // 工具行：v3 去掉 12px chevron 占位，图标列直接起于容器左缘（与轮计数行/思考行同一 24px 文字网格）
+  assert.match(styles, /\.tool-chevron-lead \{ flex: 0 0 12px; width: 12px; \}/, "基线工具行仍保留 12px chevron 占位");
+  assert.match(styles, /\[data-transcript-v3="1"\] \.tool-chevron-lead \{ display: none; \}/, "v3 工具行不占 chevron 列（全部左对齐）");
   assert.match(styles, /\[data-transcript-v3="1"\] \.tool-header \{[^}]*?gap: 8px;/, "工具行 gap 应为 8px");
-  assert.match(chatPanel, /\{v3 && <span className="tool-chevron-lead" aria-hidden="true" \/>\}/, "v3 工具行应渲染左侧占位");
+  assert.match(chatPanel, /\{v3 && <span className="tool-chevron-lead" aria-hidden="true" \/>\}/, "v3 工具行仍渲染占位节点（由 CSS 收起）");
   // 完成态/失败态语义图标与运行态 spinner 共用同一图标列
   assert.match(chatPanel, /tool-icon \$\{done \? \(isError \? "err" : ""\)/, "v3 图标列应同时承担状态与语义");
 });

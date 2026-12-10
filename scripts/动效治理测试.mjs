@@ -139,7 +139,9 @@ const 期望持续动画 = [
   "mp-spin", "oaw-agent-glow", "oaw-agent-pulse", "oaw-agent-tab-glow", "oaw-strip-shimmer",
   "oaw-boot-flow", "oaw-boot-glow", "oaw-boot-orbit",
   "oaw-browser-breathe", "oaw-browser-dot",
-  "pulse", "pulse-status", "pulse-status-soft", "session-pulse", "spin", "streaming-label-breathe", "thinking-caret-blink", "task-orb-spin", "tl-shimmer-flow",
+  "pulse", "pulse-status", "pulse-status-soft", "sa-antenna-sway", "sa-blush-flush",
+  "sa-eye-blink", "sa-face-breathe", "sa-gaze-shift",
+  "session-pulse", "spin", "streaming-label-breathe", "thinking-caret-blink", "task-orb-spin", "tl-shimmer-flow",
 ];
 assert.deepEqual(
   [...无限动画].sort(),
@@ -151,7 +153,7 @@ assert.deepEqual(
 const 持续动画宿主 = {
   spin: [".loading-spinner", ".icon-loading"],
   blink: [".typing", ".run-summary-dot.running"],
-  "dot-breathe-soft": [".efp-pulse", ".tl-state.run", ".streaming-dot"],
+  "dot-breathe-soft": [".efp-pulse", ".tl-state.run", ".streaming-dot", ".chart-agent-dot"],
   pulse: [".tool-icon.run"],
   "brain-pulse": [".brain-core.running .brain-core-dot", ".browser-status.loading i"],
   "pulse-status": [".conversation-status.working i", ".browser-connection.offline i", ".execution-flow-live i"],
@@ -161,7 +163,7 @@ const 持续动画宿主 = {
   "marquee-scroll": [".marquee-inner"],
   "marquee-shine": [".marquee-text"],
   "marquee-neon": [".marquee-text"],
-  "activity-marquee-sweep": [".message-process-fold.run-activity-fold.is-live > summary::after"],
+  "activity-marquee-sweep": [".message-process-fold.run-activity-fold.is-live > summary::after", ".tl-live-row"],
   "thinking-caret-blink": [".thinking-process-inline.is-streaming .thinking-text::after"],
   "mp-spin": [".mp-spin"],
   "oaw-agent-pulse": [".canvas-tab-agent", ".oaw-canvas-deck-agent", ".map-canvas-activity-dot"],
@@ -175,6 +177,11 @@ const 持续动画宿主 = {
   "oaw-boot-flow": [".oaw-boot-bar-flow"],
   "task-orb-spin": [".task-orb.running .task-orb-ring"],
   "tl-shimmer-flow": [".tl-shimmer"],
+  "sa-face-breathe": [".subagent-avatar .sa-head"],
+  "sa-antenna-sway": [".subagent-avatar .sa-antenna"],
+  "sa-gaze-shift": [".subagent-avatar .sa-gaze"],
+  "sa-eye-blink": [".subagent-avatar .sa-eye"],
+  "sa-blush-flush": [".subagent-avatar .sa-blush"],
 };
 const 宿主清单 = new Set();
 for (const 宿主们 of Object.values(持续动画宿主)) for (const 宿主 of 宿主们) 宿主清单.add(宿主);
