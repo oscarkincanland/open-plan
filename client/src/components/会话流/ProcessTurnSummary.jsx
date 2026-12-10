@@ -190,7 +190,9 @@ export default function ProcessTurnSummary({
         repinFollow();
         return;
       }
-      void animateFold(node);
+      // 2026-12-10（审计 SSE-P1-3）：必须把动画 Promise 交回串行队列，
+      // 否则 enqueueFold 会在动画未结束时放行下一条，多个折叠体同时改 scrollTop。
+      return animateFold(node);
     });
   }, [settled, running, open, detailMode]);
 

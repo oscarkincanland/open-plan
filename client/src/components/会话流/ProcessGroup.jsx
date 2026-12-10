@@ -182,7 +182,8 @@ export default function ProcessGroup({
         repinFollow();
         return;
       }
-      void animateFold(node);
+      // 2026-12-10（审计 SSE-P1-3）：交回动画 Promise，保证组级折叠串行。
+      return animateFold(node);
     });
   }, [settled, running, open, detailMode, autoFold]);
 

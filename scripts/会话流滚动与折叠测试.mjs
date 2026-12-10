@@ -392,9 +392,10 @@ test("ChatPanel 按轮渲染接线 + 两行结构 + 思考行耗时文案（007 
   assert.match(chat, /import ProcessTurnSummary from "\.\/会话流\/ProcessTurnSummary\.jsx";/, "应引入轮摘要组件");
   assert.match(chat, /mergeSimilarTurns\(groupTimelineByTurn\(items\)\)/, "应按轮切块并做相邻合并");
   // 2026-12-08 会话持久化（方案 A）：历史 Run 事件懒加载 + 缓存 + 轮次恢复。
-  assert.match(chat, /import \{ loadRunEvents, peekRunEvents \} from "\.\.\/会话流\/Run事件缓存\.js";/, "引入 Run 事件缓存");
+  // 2026-12-10（审计 SSE-P1-6）：导入清空入口；加载器改为 async 以过滤运行中 Run。
+  assert.match(chat, /import \{ loadRunEvents, peekRunEvents, clearRunEventsCache \} from "\.\.\/会话流\/Run事件缓存\.js";/, "引入 Run 事件缓存");
   assert.match(chat, /const runEventCandidates = useMemo/, "计算可见窗口内待加载 Run");
-  assert.match(chat, /loadRunEvents\(String\(runId \|\| ""\), \(id\) => getRun\(id\)\.then/, "按 runId 懒加载 Run 详情事件");
+  assert.match(chat, /loadRunEvents\(String\(runId \|\| ""\), async \(id\) => \{/, "按 runId 懒加载 Run 详情事件");
   assert.match(chat, /runEvents=\{peekRunEvents\(m\.runId\)\}/, "Message 按 runId 读取缓存事件");
   assert.match(chat, /function Message\(\{[\s\S]{0,900}?runEvents = null/, "Message 接收 runEvents 回退");
   assert.match(chat, /onNeedRunEvents=\{requestRunEvents\}/, "Message 接收展开时懒加载回调");
@@ -409,7 +410,9 @@ test("ChatPanel 按轮渲染接线 + 两行结构 + 思考行耗时文案（007 
   assert.match(chat, /segments: buildProcessSegments\(bodyItems, \{ running: false \}\)/, "轮明细按过程条目重算且组头不显示 active");
   assert.match(chat, /renderTimelineSegment\(segment, \{ autoFold: false \}\)/, "轮内组不再自动收起（折叠单位上移到轮）");
   assert.match(chat, /const hasSummaryLine = Boolean\(countText \|\| summaryParts\.length\)/, "纯思考轮也有计数摘要行（思考 N 次）");
-  assert.match(chat, /defaultOpen=\{!settled \? false : undefined\}/, "活动轮默认收起（用单活动行表达），完成后保持折叠");
+  // 2026-12-10（审计 SSE-P1-5）：活动轮不再无条件收起——详细模式必须展开明细，
+  // 简洁模式仍收起并由 Run 级单活动行表达。
+  assert.match(chat, /defaultOpen=\{!settled \? Boolean\(processGroupDetail\) : undefined\}/, "活动轮简洁模式收起、详细模式展开；完成后保持折叠");
   assert.match(chat, /const liveStackItems = isTaskLive[\s\S]{0,600}?activeDetailOpen[\s\S]{0,300}?pendingProgressItem/, "活动轮展开时仅保留流式写入进度");
   assert.match(chat, /const showLiveActivity = Boolean\(isTaskLive && liveStackItems\.length > 0\)/, "活动行有内容才渲染（详细模式也显示写入进度）");
   assert.match(chat, /activeDetailOpen = turnManualOpenRef\.current\.get\(lastTurnKey\) === true/, "活动轮默认收起、手动展开后才隐藏活动行");
@@ -450,6 +453,33 @@ test("ChatPanel 按轮渲染接线 + 两行结构 + 思考行耗时文案（007 
   assert.match(styles, /\[data-transcript-v3="1"\] \.tl-turn-block:not\(:first-child\) \{ margin-top: 12px; \}/, "轮块之间留 12px 间距（结束后不挤在一起）");
   assert.match(styles, /\.tl-turn-body\.is-folding \{ transform: translateY\(-6px\); \}/, "上一轮明细向上滑出");
   assert.match(styles, /\.tl-turn\.is-entering \{ animation: tl-live-row-in/, "新轮摘要自下滑入");
+});
+
+test("审计 D0：未提交缺陷收口（SSE-P0-3/4/5、P1-3/5/6）", () => {
+  const chat = fs.readFileSync(path.join(ROOT, "client", "src", "components", "ChatPanel.jsx"), "utf8").replace(/\r\n/g, "\n");
+  // SSE-P0-3：权威终稿后缀必须累加，不能覆盖未揭示缓冲。
+  assert.match(chat, /state\.pending \+= gap\.missing;/, "权威后缀累加（不丢未揭示正文）");
+  // SSE-P0-4：Markdown 低频重解析 + 用户上滑立即停止跟随。
+  assert.match(chat, /setRenderShown\(next\)/, "揭示期独立低频渲染进度");
+  assert.match(chat, /now - lastParseAtRef\.current >= 90/, "Markdown 约 90ms 才重解析一次");
+  assert.match(chat, /if \(top \+ 2 < lastTop\) stopped = true;/, "用户上滑即停止强制跟底");
+  assert.doesNotMatch(chat, /frames < 60/, "移除每帧重建的 60 帧贴底循环");
+  // SSE-P0-5：分组消息对象按引用缓存；工具进度只传活动锚点。
+  assert.match(chat, /groupedMessageCache/, "分组消息按引用缓存");
+  assert.match(chat, /pendingToolProgress=\{isExecutionAnchor \? pendingToolProgress : null\}/, "工具进度只传给活动锚点");
+  // SSE-P1-3：折叠动画 Promise 交回串行队列。
+  const turn = fs.readFileSync(path.join(ROOT, "client", "src", "components", "会话流", "ProcessTurnSummary.jsx"), "utf8").replace(/\r\n/g, "\n");
+  const group = fs.readFileSync(path.join(ROOT, "client", "src", "components", "会话流", "ProcessGroup.jsx"), "utf8").replace(/\r\n/g, "\n");
+  assert.match(turn, /return animateFold\(node\);/, "轮级折叠交回 Promise");
+  assert.match(group, /return animateFold\(node\);/, "组级折叠交回 Promise");
+  // SSE-P1-5：详细模式下运行轮默认展开。
+  assert.match(chat, /defaultOpen=\{!settled \? Boolean\(processGroupDetail\) : undefined\}/, "详细模式运行轮默认展开");
+  // SSE-P1-6：Run 缓存失败可重试、切工作区清空、null 不缓存。
+  const bar = fs.readFileSync(path.join(ROOT, "client", "src", "components", "会话流", "RunFoldBar.jsx"), "utf8").replace(/\r\n/g, "\n");
+  assert.match(bar, /firstOpenRef\.current = false;/, "加载失败后允许再次展开重试");
+  assert.match(chat, /clearRunEventsCache\(\); \}, \[workspace\]\);/, "切工作区清空 Run 事件缓存");
+  const cache = fs.readFileSync(path.join(ROOT, "client", "src", "会话流", "Run事件缓存.js"), "utf8").replace(/\r\n/g, "\n");
+  assert.match(cache, /if \(raw == null\) return null;/, "null 结果不写缓存");
 });
 
 console.log(failed ? "\n✗ 会话流滚动与折叠测试存在失败项\n" : "\n✓ 会话流滚动与折叠测试全部通过\n");

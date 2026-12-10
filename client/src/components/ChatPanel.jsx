@@ -46,7 +46,7 @@ import ProcessGroup from "./会话流/ProcessGroup.jsx";
 import ProcessTurnSummary from "./会话流/ProcessTurnSummary.jsx";
 import LiveActivityStack from "./会话流/LiveActivityStack.jsx";
 import { buildProcessSegments, groupCallCount, groupTimelineByTurn, isRunningItem, itemDetail, mergeSimilarTurns, pickLiveStackItems, turnCallCountText, turnSummaryParts, turnSummaryText } from "../会话流/过程分组.js";
-import { loadRunEvents, peekRunEvents } from "../会话流/Run事件缓存.js";
+import { loadRunEvents, peekRunEvents, clearRunEventsCache } from "../会话流/Run事件缓存.js";
 import TextShimmer from "../会话流/TextShimmer.jsx";
 import { createScrollIntent, restoreFollow, FOLLOW_THRESHOLD_GRAY } from "../会话流/滚动意图.js";
 import RunFoldBar from "./会话流/RunFoldBar.jsx";
@@ -148,6 +148,18 @@ const DEFAULT_CONTEXT_WINDOW = 128000;
 const PI_COMPACTION_RESERVE_TOKENS = 16384;
 const PI_COMPACTION_KEEP_RECENT_TOKENS = 20000;
 const LIVE_RUN_STATUSES = new Set(["running", "queued", "waiting_user", "recovering", "cancel_requested", "finishing"]);
+
+// 2026-12-10（审计 SSE-P0-5）：Run 分组后的消息对象按「首条消息 + 参与消息引用」缓存。
+// 每个 token / 工具进度都会触发 ChatPanel 重渲染；若每次 render 都新建 m，
+// React.memo 的 `previous.m === next.m` 永远不成立，整屏历史消息会被击穿。
+const groupedMessageCache = new WeakMap();
+function sameGroupingSignature(previous, next) {
+  if (!Array.isArray(previous) || !Array.isArray(next) || previous.length !== next.length) return false;
+  for (let i = 0; i < previous.length; i += 1) {
+    if (previous[i] !== next[i]) return false;
+  }
+  return true;
+}
 // 提问卡片的时间窗口兜底（服务端 ASK_TIMEOUT_MS = 24 小时，正常由事件里的 expiresAt 给出）：
 // 缺少 expiresAt 时按同一口径计时，到期把卡片置为已超时，不再留下点得动却必然 404 的死卡片。
 // 2026-11-23：30 分钟 → 24 小时（用户拍板「一直等待」，与 askAssumeTimeoutMs 对齐）。
@@ -802,6 +814,9 @@ export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "
   // 供非渲染事件（重试复用气泡、终态清理）同步读取最新消息，避免依赖异步 state。
   const messagesRef = useRef([]);
   useEffect(() => { messagesRef.current = messages; }, [messages]);
+  // 2026-12-10（审计 SSE-P1-6）：切工作区后 Run 事件可能来自另一套数据根，
+  // 缓存必须清空，避免同名 runId 命中旧工作区的事件。
+  useEffect(() => { clearRunEventsCache(); }, [workspace]);
   const [messageWindowSize, setMessageWindowSize] = useState(MAX_VISIBLE_MESSAGES);
   // 草稿按 thread 恢复（交互 3）：模块导航会卸载本组件，重挂载时从缓存取回未发送内容。
   const [input, setInput] = useState(() => readDraft(threadId));
@@ -2711,9 +2726,10 @@ export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "
       // 权威全文与它同粒度，用已揭示长度去裁剪会落到错误偏移。
       const gap = 计算权威文本缺口(text, state.fullText);
       if (gap.mode === "suffix") {
-        // 权威全文以已入队文本为前缀：只排队缺失后缀。
-        // 用赋值而非累加——缺口已是相对 fullText 的完整缺失段，累加会重复缓冲里的字符。
-        state.pending = gap.missing;
+        // 权威全文以已入队文本为前缀：只补缺失后缀。
+        // 2026-12-10（审计 SSE-P0-3）：pending 里可能还有相对 fullText 的未揭示字符，
+        // gap.missing 只是 fullText 之外的新增段；赋值会蒸发未揭示正文，必须累加。
+        state.pending += gap.missing;
       } else if (gap.mode === "replay") {
         // 气泡还没有任何已显示文本：允许从权威全文清空重播。
         // 断线重连或缺失 token 时宁可从最终文本重放，也不能保留截断回复。
@@ -6486,13 +6502,25 @@ case "runtime_connecting":
   const [, setRunEventsVersion] = useState(0);
   // 统一的 Run 事件加载入口：懒加载效果与「展开老轮」都走这里，缓存/去重由模块负责。
   const fetchRunEvents = useCallback((runId) => (
-    loadRunEvents(String(runId || ""), (id) => getRun(id).then((result) => result?.run || null))
+    loadRunEvents(String(runId || ""), async (id) => {
+      const result = await getRun(id);
+      const run = result?.run || null;
+      // 2026-12-10（审计 SSE-P1-6）：运行中的 Run 只由实时流负责，
+      // 中途事件不写缓存冒充终态；加载失败返回 null，由缓存层拒绝缓存。
+      if (!run || LIVE_RUN_STATUSES.has(String(run.status || ""))) return null;
+      return run;
+    })
   ), []);
   const requestRunEvents = useCallback((runId) => {
     const id = String(runId || "");
-    if (!id || peekRunEvents(id)) return;
-    void fetchRunEvents(id).then((events) => {
-      if (Array.isArray(events)) setRunEventsVersion((version) => version + 1);
+    if (!id) return Promise.reject(new Error("empty run id"));
+    const cached = peekRunEvents(id);
+    if (cached) return Promise.resolve(cached);
+    return fetchRunEvents(id).then((events) => {
+      // 失败（null）向上抛，RunFoldBar 据此允许再次展开重试。
+      if (!Array.isArray(events)) throw new Error("run events unavailable");
+      setRunEventsVersion((version) => version + 1);
+      return events;
     });
   }, [fetchRunEvents]);
   const runEventCandidates = useMemo(() => {
@@ -6743,27 +6771,36 @@ case "runtime_connecting":
               // 运行中的 Run 在会话 JSONL 里会按回合落多条 assistant 消息：扁平化时
               // 必须保留消息边界（每条 assistant 消息 = 一个模型回合），刷新/切会话后
               // 轮次归属才能脱离易被裁剪的事件窗口（2026-12-08 轮次挤在一起根因）。
-              const blocks = [];
-              let historyTurnCount = 0;
-              for (const { message } of runItems) {
-                if (message.role !== "assistant") continue;
-                const messageBlocks = Array.isArray(message.blocks) ? message.blocks : [];
-                if (!messageBlocks.length) continue;
-                const firstIsBoundary = messageBlocks[0]?.type === "message_boundary";
-                const lastIsBoundary = blocks[blocks.length - 1]?.type === "message_boundary";
-                if (blocks.length && !firstIsBoundary && !lastIsBoundary) {
-                  historyTurnCount += 1;
-                  blocks.push({ type: "message_boundary", id: `history-boundary:${originalMessage.runId}:${historyTurnCount}` });
-                }
-                blocks.push(...messageBlocks);
-              }
               const eventFinalText = [...(Array.isArray(runSummaryForGroup?.events) ? runSummaryForGroup.events : [])]
                 .reverse().find((event) => event?.type === "assistant_final" && String(event?.data?.text || "").trim())?.data?.text || "";
               const latestAssistant = assistantMessages[assistantMessages.length - 1] || m;
               const authoritativeFinalText = [...assistantMessages].reverse().find((message) => String(message.authoritativeFinalText || "").trim())?.authoritativeFinalText
                 || runSummaryForGroup?.finalText
                 || eventFinalText;
-              m = { ...latestAssistant, runId: originalMessage.runId, blocks, authoritativeFinalText };
+              // 2026-12-10（审计 SSE-P0-5）：输入未变就复用上一份 m（含 blocks），
+              // 让 memo 比较器能按引用命中，历史消息不随 token/进度重渲染。
+              const signature = [firstIndex, runSummaryForGroup, authoritativeFinalText, ...runItems.map((item) => item.message)];
+              const cachedGrouping = groupedMessageCache.get(originalMessage);
+              if (cachedGrouping && sameGroupingSignature(cachedGrouping.signature, signature)) {
+                m = cachedGrouping.value;
+              } else {
+                const blocks = [];
+                let historyTurnCount = 0;
+                for (const { message } of runItems) {
+                  if (message.role !== "assistant") continue;
+                  const messageBlocks = Array.isArray(message.blocks) ? message.blocks : [];
+                  if (!messageBlocks.length) continue;
+                  const firstIsBoundary = messageBlocks[0]?.type === "message_boundary";
+                  const lastIsBoundary = blocks[blocks.length - 1]?.type === "message_boundary";
+                  if (blocks.length && !firstIsBoundary && !lastIsBoundary) {
+                    historyTurnCount += 1;
+                    blocks.push({ type: "message_boundary", id: `history-boundary:${originalMessage.runId}:${historyTurnCount}` });
+                  }
+                  blocks.push(...messageBlocks);
+                }
+                m = { ...latestAssistant, runId: originalMessage.runId, blocks, authoritativeFinalText };
+                groupedMessageCache.set(originalMessage, { signature, value: m });
+              }
             }
             // 兜底：没有 runId/未被分组消费的提醒消息同样不渲染（例如终态后才到达的收尾提醒）。
             if (isInternalHarnessMessage(m)) return null;
@@ -6805,7 +6842,7 @@ case "runtime_connecting":
                     <span>模型切换为 <b>{modelDisplayName(roundModel)}</b></span>
                   </div>
                 )}
-                <MemoMessage m={m} index={visibleStart + firstIndex} prevRole={visibleMessages[firstIndex - 1]?.role} model={roundModel || model} clientId={clientId} threadId={threadId} sessionId={sessionId} workspace={workspace} isLastAssistant={m?.role === "assistant" && m.id === lastAssistantVisibleId} versionSwitching={versionSwitching} onOpenFile={onOpenFile} onMemoryApprove={handleMemoryApprove} onMemoryReject={handleMemoryReject} onRollbackRun={handleRollbackRun} onOpenRunChanges={onOpenRunChanges} onOpenRunArtifacts={onOpenRunArtifacts} onOpenSubagent={onOpenSubagent} onAskAnswered={handleMessageAskAnswered} onAskExpired={markAskExpired} onApprovalResolved={markApprovalResolved} onResend={handleMessageResend} onEditMessage={handleEditMessage} onForkMessage={handleForkMessage} onRegenerate={handleRegenerateMessage} onSwitchVersion={handleSwitchVersion} onToggleTool={toggleToolExpanded} expandedToolIds={expandedToolIds} runSummary={runSummary} executionFlow={executionFlow} runEvents={peekRunEvents(m.runId)} pendingToolProgress={pendingToolProgress} onNeedRunEvents={requestRunEvents} onOpenSettings={onOpenSettings} unifiedComposer={composerUnified} />
+                <MemoMessage m={m} index={visibleStart + firstIndex} prevRole={visibleMessages[firstIndex - 1]?.role} model={roundModel || model} clientId={clientId} threadId={threadId} sessionId={sessionId} workspace={workspace} isLastAssistant={m?.role === "assistant" && m.id === lastAssistantVisibleId} versionSwitching={versionSwitching} onOpenFile={onOpenFile} onMemoryApprove={handleMemoryApprove} onMemoryReject={handleMemoryReject} onRollbackRun={handleRollbackRun} onOpenRunChanges={onOpenRunChanges} onOpenRunArtifacts={onOpenRunArtifacts} onOpenSubagent={onOpenSubagent} onAskAnswered={handleMessageAskAnswered} onAskExpired={markAskExpired} onApprovalResolved={markApprovalResolved} onResend={handleMessageResend} onEditMessage={handleEditMessage} onForkMessage={handleForkMessage} onRegenerate={handleRegenerateMessage} onSwitchVersion={handleSwitchVersion} onToggleTool={toggleToolExpanded} expandedToolIds={expandedToolIds} runSummary={runSummary} executionFlow={executionFlow} runEvents={peekRunEvents(m.runId)} pendingToolProgress={isExecutionAnchor ? pendingToolProgress : null} onNeedRunEvents={requestRunEvents} onOpenSettings={onOpenSettings} unifiedComposer={composerUnified} />
               </React.Fragment>
             );
            }); })()}
@@ -8051,68 +8088,84 @@ function SettledAnswerSlot({ text, onOpenFile, artifacts, cwd, follow = true }) 
   // 结论区要的是稳定匀速，因此按 TYPEWRITER_NORMAL_PER_SECOND 自行推进，
   // 并对超长终稿设上限时长，避免 3000 字要播一分多钟。
   const [shown, setShown] = useState(() => (shouldReveal ? 0 : total));
+  // 2026-12-10（审计 SSE-P0-4）：进度与 Markdown 解析解耦。
+  // shown 逐帧推进用于字符计数；renderShown 约每 90ms 才更新一次，
+  // 中间帧沿用同一棵 Markdown 元素树（useMemo 命中），不再 60fps 全量重解析。
+  const [renderShown, setRenderShown] = useState(() => (shouldReveal ? 0 : total));
+  const lastParseAtRef = useRef(0);
   useEffect(() => {
     if (!shouldReveal) {
       setShown(total);
+      setRenderShown(total);
       return undefined;
     }
     const perSecond = TYPEWRITER_NORMAL_PER_SECOND;
     // 上限 12 秒：超过则提速，保证长终稿不会让人干等。
     const durationMs = Math.min(12000, Math.max(400, (total / perSecond) * 1000));
     const startedAt = performance.now();
+    lastParseAtRef.current = startedAt;
     let raf = 0;
     const tick = (now) => {
       const ratio = Math.min(1, (now - startedAt) / durationMs);
       const next = Math.min(total, Math.round(total * ratio));
       setShown(next);
+      // 完成时必刷；其余帧按 90ms 节流重解析。
+      if (next >= total || now - lastParseAtRef.current >= 90) {
+        lastParseAtRef.current = now;
+        setRenderShown(next);
+      }
       if (ratio < 1) raf = requestAnimationFrame(tick);
     };
     raf = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(raf);
   }, [shouldReveal, total]);
-  // 揭示走完后切静态 Markdown。放 effect 里而不是渲染期 setState，避免同帧重复渲染。
+  // 揭示走完（或终稿长度在揭示中变化）后切静态 Markdown；
+  // 条件不再依赖 shouldReveal，保证 revealing 一定会收敛。
   useEffect(() => {
-    if (shouldReveal && total > 0 && shown >= total) setRevealing(false);
-  }, [shouldReveal, shown, total]);
+    if (revealing && total > 0 && shown >= total) setRevealing(false);
+  }, [revealing, shown, total]);
   useLayoutEffect(() => {
     if (!follow) return undefined;
     const el = ref.current;
     if (!el) return undefined;
     const scroller = el.closest(".chat-body");
     if (!scroller) return undefined;
-    const toBottom = () => { scroller.scrollTop = scroller.scrollHeight; };
-    // 同步贴底一次；Markdown/KaTeX/字体继续撑高时用 rAF 保持约 1s，再停。
+    let stopped = false;
+    let lastTop = scroller.scrollTop;
+    const toBottom = () => { if (!stopped) scroller.scrollTop = scroller.scrollHeight; };
+    // 同步贴底一次；其后由 ResizeObserver 在内容增高时补底。
     toBottom();
-    let raf = 0;
-    let frames = 0;
-    const hold = () => {
-      toBottom();
-      frames += 1;
-      if (frames < 60) raf = requestAnimationFrame(hold);
-    };
-    raf = requestAnimationFrame(hold);
     let observer = null;
     try {
       observer = new ResizeObserver(toBottom);
       observer.observe(el);
     } catch {}
-    const timer = window.setTimeout(() => { toBottom(); observer?.disconnect(); }, 1000);
-    return () => {
-      cancelAnimationFrame(raf);
-      window.clearTimeout(timer);
-      observer?.disconnect();
+    // 用户上滑即交还滚动控制权，不再整段揭示期间锁死滚动条。
+    const onScroll = () => {
+      const top = scroller.scrollTop;
+      if (top + 2 < lastTop) stopped = true;
+      lastTop = top;
     };
-    // 揭示期间内容持续增高：跟随进度重新贴底（只对跟底用户生效）。
-  }, [follow, revealing, shown]);
+    scroller.addEventListener("scroll", onScroll, { passive: true });
+    return () => {
+      observer?.disconnect();
+      scroller.removeEventListener("scroll", onScroll);
+    };
+    // 只在揭示态变化时建立跟随，不再依赖逐帧 shown 重建观察器。
+  }, [follow, revealing]);
+  // 揭示片段的 Markdown 元素树按 renderShown 缓存：中间帧不重建 DOM，排版不闪烁。
+  const revealSlice = currentText.slice(0, renderShown);
+  const revealNode = useMemo(() => (
+    <div data-final-revealing="true"><SafeMarkdown text={closeUnterminatedMarkdown(revealSlice)} onOpenFile={onOpenFile} artifacts={artifacts} cwd={cwd} /></div>
+  ), [revealSlice, onOpenFile, artifacts, cwd]);
   return (
     <div className="tl-list tl-list-replies" data-final-answer-slot="true" data-final-settle-follow={String(follow)} ref={ref}>
       <div className="textblock flow-markdown assistant-final-answer">
         {revealing
-          // 2026-12-08（用户要求）：揭示期也按 Markdown 渲染，让标题/粗体/列表逐字出现，
-          // 而不是先看到裸文本再整体跳版。为避免半截结构抖动（`**重` 突然变粗、
-          // 表格少列散架），先把可见片段的结构补齐再交给渲染器；补齐只作用于渲染副本，
-          // 不改真实文本，揭示完成后的正式渲染仍用原始 text。
-          ? <div data-final-revealing="true"><SafeMarkdown text={closeUnterminatedMarkdown(String(text || "").slice(0, shown))} onOpenFile={onOpenFile} artifacts={artifacts} cwd={cwd} /></div>
+          // 2026-12-08（用户要求）：揭示期也按 Markdown 渲染，让标题/粗体/列表逐字出现。
+          // 2026-12-10（审计 SSE-P0-4）：改用低频重解析的元素树（revealNode），
+          // 中间帧沿用上一份 DOM，不再每帧全量解析。
+          ? revealNode
           : <SafeMarkdown text={text} onOpenFile={onOpenFile} artifacts={artifacts} numberSections cwd={cwd} />}
       </div>
     </div>
@@ -8626,7 +8679,7 @@ function Message({ m, model, onToggleTool, expandedToolIds = EMPTY_TOOL_IDS, onO
             settled={settled}
             live={isTaskLive}
             detailMode={processGroupDetail}
-            defaultOpen={!settled ? false : undefined}
+            defaultOpen={!settled ? Boolean(processGroupDetail) : undefined}
             userOpen={turnManualOpenRef.current.get(manualKey)}
             onManualToggle={(key, next) => {
               // 手动状态按轮存储：合并块写入全部成员轮，拆分重组时状态不丢。

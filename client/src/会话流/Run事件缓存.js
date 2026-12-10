@@ -76,6 +76,9 @@ export function loadRunEvents(runId, loader) {
   const task = Promise.resolve()
     .then(() => loader(id))
     .then((raw) => {
+      // 2026-12-10（审计 SSE-P1-6）：null 表示“当前不可加载”（运行中/请求失败），
+      // 不能把它缓存成空数组，否则首次失败会永久锁死为“无事件”。
+      if (raw == null) return null;
       const events = Array.isArray(raw) ? raw : (Array.isArray(raw?.events) ? raw.events : []);
       rememberRunEvents(id, events);
       return events;

@@ -59,11 +59,20 @@ export default function RunFoldBar({
 
   // 首次展开（或默认展开）时按需加载 Run 事件：最近 3 个由 ChatPanel 预取，
   // 更老的轮次展开到这里才拉，避免首屏一次拉全部历史。
+  // 2026-12-10（审计 SSE-P1-6）：加载失败要允许再次展开重试，不能一次失败就永久锁死。
+  const onFirstOpenRef = useRef(onFirstOpen);
+  onFirstOpenRef.current = onFirstOpen;
   useEffect(() => {
-    if (!open || !onFirstOpen || firstOpenRef.current) return;
+    if (!open || firstOpenRef.current) return undefined;
+    const handler = onFirstOpenRef.current;
+    if (typeof handler !== "function") return undefined;
     firstOpenRef.current = true;
-    onFirstOpen();
-  }, [open, onFirstOpen]);
+    let alive = true;
+    Promise.resolve()
+      .then(() => handler())
+      .catch(() => { if (alive) firstOpenRef.current = false; });
+    return () => { alive = false; };
+  }, [open]);
 
   // v3：收起态由内联高度控制，展开态交回 CSS 自然高度。
   // 这里只管高度/透明度；hidden 属性由下一个 effect 单独负责（避免动画期间被 display:none 掐断）。
