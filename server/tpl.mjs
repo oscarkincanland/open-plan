@@ -13,7 +13,9 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const ROOT = path.resolve(__dirname, "..", "..");
+// 2026-12-10（审计 B0-9）：模板 relPath 一律相对项目根解析。
+// 旧实现把仓库父目录当作第二根，既 404 又允许越界读取模板目录之外的文件。
+const ROOT = path.resolve(__dirname, ".."); // 项目根
 const PROJECT_DIR = path.resolve(__dirname, ".."); // 项目根（templates/ 在其下）
 
 // ── 模版分类定义（只保留源目录真实存在的分类） ──
@@ -127,15 +129,12 @@ export function getTemplatesByCategory(categoryId) {
 }
 
 export function resolveTemplatePath(relPath) {
-  // 模板可能相对工作目录（ROOT，_报告模板 等）或项目根（PROJECT_DIR，templates/），双根尝试
-  let absPath;
-  if (path.isAbsolute(relPath)) {
-    absPath = relPath;
-  } else {
-    const c1 = path.join(ROOT, relPath);
-    const c2 = path.join(PROJECT_DIR, relPath);
-    absPath = fs.existsSync(c1) ? c1 : fs.existsSync(c2) ? c2 : c1;
-  }
+  // 2026-12-10（审计 B0-9）：只允许项目根内的相对路径；
+  // 绝对路径/盘符/`..` 一律拒绝，消除父目录越界读取。
+  const raw = String(relPath || "").replace(/\\/g, "/").replace(/^\/+/, "");
+  if (!raw || raw.includes("..") || path.isAbsolute(raw) || /^[a-zA-Z]:/.test(raw)) return null;
+  const absPath = path.resolve(PROJECT_DIR, raw);
+  if (absPath !== PROJECT_DIR && !absPath.startsWith(PROJECT_DIR + path.sep)) return null;
   if (!fs.existsSync(absPath)) return null;
   try { if (!fs.statSync(absPath).isFile()) return null; } catch { return null; }
   return absPath;

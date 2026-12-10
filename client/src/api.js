@@ -104,8 +104,8 @@ export const searchFiles = (query, limit = 200, workspace = "") => {
 export const uploadFile = (name, base64, workspace = "") => api("/api/files/upload", { method: "POST", body: JSON.stringify(workspace ? { name, base64, workspace } : { name, base64 }) });
 export const deleteFile = (name, workspace = "") => api("/api/files/delete", { method: "POST", body: JSON.stringify(workspace ? { name, workspace } : { name }) });
 export const openDoc = (name) => api(`/api/doc/${encodeURIComponent(name)}`);
-export const saveCells = (name, sheet, cells) =>
-  api(`/api/doc/${encodeURIComponent(name)}/cells`, { method: "POST", body: JSON.stringify({ sheet, cells }) });
+export const saveCells = (name, sheet, cells, workspace = "") =>
+  api(`/api/doc/${encodeURIComponent(name)}/cells`, { method: "POST", body: JSON.stringify({ sheet, cells, ...(workspace ? { workspace } : {}) }) });
 
 export const agentAuth = () => api("/api/agent/auth");
 export const agentAuthSave = (provider, key) =>

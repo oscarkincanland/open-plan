@@ -85,7 +85,9 @@ await test("Windows 脚本包含过滤器与多选开关", () => {
   const script = buildWindowsPickFilesScript({ prompt: "选择文件", multiple: true, extensions: ["docx"] });
   assert.match(script, /OpenFileDialog/);
   assert.match(script, /\*\.docx/);
-  assert.match(script, /Multiselect = \$\(true\)/);
+  // 2026-12-10（审计）：PowerShell 布尔字面量是 $true；旧断言把 $() 子表达式错误固化成了预期。
+  assert.match(script, /Multiselect = \$true/);
+  assert.doesNotMatch(script, /Multiselect = \$\(true\)/);
   assert.match(buildWindowsPickFolderScript({ prompt: "选目录" }), /FolderBrowserDialog/);
 });
 

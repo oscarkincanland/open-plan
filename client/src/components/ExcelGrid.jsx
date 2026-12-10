@@ -2,11 +2,10 @@ import React, { useEffect, useRef, useState } from "react";
 import Spreadsheet from "x-data-spreadsheet";
 import "x-data-spreadsheet/dist/xspreadsheet.css";
 import { saveCells } from "../api.js";
+import { cellRef, toZeroBasedRows } from "../表格索引.js";
 import Icon from "./Icon.jsx";
 
-function indexToCol(i) { let s = ""; while (i > 0) { const r = (i - 1) % 26; s = String.fromCharCode(65 + r) + s; i = Math.floor((i - r) / 26); } return s; }
-
-export default function ExcelGrid({ name, sheets, grids, officeHtmlUrl = "", onDirtyChange }) {
+export default function ExcelGrid({ name, sheets, grids, officeHtmlUrl = "", onDirtyChange, workspace = "" }) {
   const hostRef = useRef(null);
   const [spread, setSpread] = useState(null);
   const [saving, setSaving] = useState(false);
@@ -38,11 +37,11 @@ export default function ExcelGrid({ name, sheets, grids, officeHtmlUrl = "", onD
     if (!spread || !hasSheets) return;
     const allSheets = sheetNames.map((s) => ({
       name: s,
-      rows: grids?.[s]?.rows || grids?.[s] || {},
+      rows: toZeroBasedRows(grids?.[s]?.rows || grids?.[s] || {}),
     }));
     initialRef.current = {};
     for (const s of sheetNames) {
-      initialRef.current[s] = JSON.parse(JSON.stringify(grids?.[s]?.rows || grids?.[s] || {}));
+      initialRef.current[s] = JSON.parse(JSON.stringify(toZeroBasedRows(grids?.[s]?.rows || grids?.[s] || {})));
     }
     spread.loadData(allSheets);
     setDirty(false);
@@ -81,7 +80,8 @@ export default function ExcelGrid({ name, sheets, grids, officeHtmlUrl = "", onD
         for (const ci of new Set([...Object.keys(cur), ...Object.keys(ini)])) {
           const cv = cur[ci]?.text ?? "";
           const iv = ini[ci]?.text ?? "";
-          if (cv !== iv) cells.push({ ref: indexToCol(Number(ci)) + ri, value: cv });
+          // 0-based 索引 → Excel 1-based 引用：首行/首列也必须落在 A1。
+          if (cv !== iv) cells.push({ ref: cellRef(Number(ri), Number(ci)), value: cv });
         }
       }
       if (cells.length) changedBySheet[sname] = cells;
@@ -91,7 +91,7 @@ export default function ExcelGrid({ name, sheets, grids, officeHtmlUrl = "", onD
     setSaving(true);
     try {
       for (const [sname, cells] of Object.entries(changedBySheet)) {
-        await saveCells(name, sname, cells);
+        await saveCells(name, sname, cells, workspace);
       }
       setMsg(`saved ${total} cells`);
       setDirty(false);

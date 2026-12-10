@@ -29,6 +29,7 @@ import {
   previewStateFromError,
 } from "../client/src/文件地址.js";
 import { extractPreviewNonce, injectPreviewIdentityMessage } from "../server/预览身份注入.mjs";
+import { routeParam, safeDecode } from "../server/路径解码.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, "..");
@@ -364,5 +365,18 @@ assert.match(officeSource, /OfficeCLI 渲染失败（退出码/, "renderHtml 非
 assert.match(officeSource, /相对资源引用/, "应检查相对资源引用（临时副本删除后可能失效）");
 assert.match(officeSource, /"--out", outFile/, "renderHtml 应用文件输出，绕开 stdout/JSON 大小上限（254MB 样本实测）");
 console.log("  ✓ D03 PPT 渲染队列与资源释放契约");
+// B0-4（2026-12-10 审计）：带 % 的文件名不得被二次解码抛 URIError。
+console.log("\n▶ 路径解码（% 文件名）");
+await test("routeParam 原样返回；safeDecode 对非法序列保留原文", () => {
+  assert.equal(routeParam("增长100%报告.docx"), "增长100%报告.docx");
+  assert.equal(safeDecode("增长100%报告.docx"), "增长100%报告.docx");
+  assert.equal(safeDecode("%E6%8A%A5%E5%91%8A.docx"), "报告.docx");
+  assert.equal(safeDecode("%ZZ"), "%ZZ");
+});
+await test("index.mjs 不再对路由参数做 decodeURIComponent", () => {
+  const index = read("server/index.mjs");
+  assert.doesNotMatch(index, /decodeURIComponent\(req\.params\[0\]\)/);
+  assert.match(index, /routeParam\(req\.params\[0\]\)/);
+});
 console.log(failed ? "\n预览身份测试：失败" : "\n预览身份测试：通过");
 process.exit(failed ? 1 : 0);

@@ -933,7 +933,7 @@ function DocContent({ doc, loading, onRefresh, onSendToAgent, onInsertContext, o
             />
           </div>
         )}
-        {doc.kind === "xlsx" && <ExcelGrid name={doc.name} sheets={doc.sheets} grids={doc.grids} officeHtmlUrl={urls.html} onDirtyChange={onDirtyChange} />}
+        {doc.kind === "xlsx" && <ExcelGrid name={doc.name} sheets={doc.sheets} grids={doc.grids} officeHtmlUrl={urls.html} onDirtyChange={onDirtyChange} workspace={doc.identity?.workspaceId || doc.identity?.cwd || ""} />}
         {doc.kind === "cad" && <CadViewer doc={doc} />}
         {doc.kind === "htmlfile" && !sourceMode && (
           <div className="docframe-container">

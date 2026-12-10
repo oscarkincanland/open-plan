@@ -144,7 +144,7 @@ export function buildWindowsPickFilesScript({ prompt = "选择要打开的文件
     "$dialog = New-Object System.Windows.Forms.OpenFileDialog",
     `$dialog.Title = ${JSON.stringify(prompt)}`,
     `$dialog.Filter = ${JSON.stringify(filter)}`,
-    `$dialog.Multiselect = $(${multiple ? "true" : "false"})`,
+    `$dialog.Multiselect = ${multiple ? "$true" : "$false"}`,
     "$result = $dialog.ShowDialog($owner)",
     "$owner.Close()",
     "if ($result -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $dialog.FileNames | ForEach-Object { Write-Output $_ } }",

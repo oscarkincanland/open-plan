@@ -6,6 +6,8 @@ import os from "node:os";
 import v8 from "node:v8";
 import { fileURLToPath } from "node:url";
 import { listWorkspace, searchWorkspace, filePath, safeName, WORKSPACE_DIR, CLIENT_DIST, OFFICECLI, AGENT_DIR, getWorkspace, setWorkspace, normalizeWorkspace, resolvePath, PROJECT_DIR, listFileRoots, addFileRoot, removeFileRoot, resolveExternalPath, getHiddenWorkspaces, hideWorkspace, isInside } from "./workspace.mjs";
+// 2026-12-10（审计 B0-4）：路由参数已由 Express 解码，统一走显式解码入口。
+import { routeParam, safeDecode } from "./路径解码.mjs";
 import { computeChatWindowStart } from "./会话窗口.mjs";
 import { listSkillCatalog } from "./技能目录.mjs";
 import { parseRequires, probeSkillDeps, probePythonPath } from "./技能依赖.mjs";
@@ -235,7 +237,7 @@ function tokenMatches(candidate) {
 function readCookie(req, name) {
   const raw = req.get("cookie") || "";
   const pair = raw.split(";").map((item) => item.trim()).find((item) => item.startsWith(`${name}=`));
-  return pair ? decodeURIComponent(pair.slice(name.length + 1)) : "";
+  return pair ? safeDecode(pair.slice(name.length + 1)) : "";
 }
 
 function setAuthCookie(res) {
@@ -704,7 +706,7 @@ function annotationsPath(fileName, workspace) {
 }
 
 app.get(/^\/api\/doc\/([^\/]+)\/annotations$/, (req, res) => {
-  const fileName = decodeURIComponent(req.params[0]);
+  const fileName = routeParam(req.params[0]);
   const requestedCwd = requestedPreviewWorkspace(req);
   const p = annotationsPath(fileName, requestedCwd);
   const identity = previewFileIdentity(fileName, requestedCwd);
@@ -717,7 +719,7 @@ app.get(/^\/api\/doc\/([^\/]+)\/annotations$/, (req, res) => {
 });
 
 app.post(/^\/api\/doc\/([^\/]+)\/annotations$/, (req, res) => {
-  const fileName = decodeURIComponent(req.params[0]);
+  const fileName = routeParam(req.params[0]);
   const requestedCwd = requestedPreviewWorkspace(req);
   const p = annotationsPath(fileName, requestedCwd);
   if (!p) return res.status(400).json({ error: "invalid name" });
@@ -732,19 +734,10 @@ app.post(/^\/api\/doc\/([^\/]+)\/annotations$/, (req, res) => {
 
 // 模板文件流（HTML 首页 iframe 渲染；相对资源基于 templates/ 解析）
 app.get(/^\/api\/templates\/file\/(.+)$/, (req, res) => {
-  const raw = decodeURIComponent(req.params[0]);
-  // 兼容绝对路径 relPath（tpl 扫描结果）：截取 templates/ 之后的部分
-  const marker = "templates/";
-  const idx = raw.indexOf(marker);
-  const relPath = idx >= 0 ? raw.slice(idx) : raw;
-  if (!relPath || relPath.includes("..") || relPath.startsWith("/")) {
-    return res.status(400).json({ error: "invalid path" });
-  }
-  // 模板可能位于项目根 templates/ 或工作目录（_报告模板 等），双根尝试
-  const TPL_ROOT = path.resolve(__dirname, "..", ".."); // F:\Claude code本地文件（工作目录）
-  const candidates = [path.join(PROJECT_DIR, relPath), path.join(TPL_ROOT, relPath)];
-  const abs = candidates.find((p) => p.startsWith(path.join(PROJECT_DIR, "templates")) || p.startsWith(path.join(TPL_ROOT, "_")));
-  if (!abs || !fs.existsSync(abs) || !fs.statSync(abs).isFile()) {
+  const raw = routeParam(req.params[0]);
+  // 2026-12-10（审计 B0-9）：唯一根 = 项目根；不再拼仓库父目录，也不放行绝对路径。
+  const abs = tpl.resolveTemplatePath(raw);
+  if (!abs) {
     return res.status(404).json({ error: "file not found" });
   }
   const ext = path.extname(abs).toLowerCase();
@@ -754,14 +747,10 @@ app.get(/^\/api\/templates\/file\/(.+)$/, (req, res) => {
 });
 
 // 模板文件下载路由
-const TPL_ROOT = path.resolve(__dirname, "..", ".."); // F:\Claude code本地文件
 app.get(/^\/api\/templates\/files\/(.+)$/, (req, res) => {
-  const relPath = req.params[0]; // 正则捕获组
-  if (!relPath || relPath.includes("..") || relPath.startsWith("/") || /^[A-Z]:/i.test(relPath)) {
-    return res.status(400).json({ error: "invalid path" });
-  }
-  const abs = path.join(TPL_ROOT, relPath);
-  if (!fs.existsSync(abs) || !fs.statSync(abs).isFile()) {
+  // 2026-12-10（审计 B0-9）：与 file 路由同一解析器，消除父目录越界。
+  const abs = tpl.resolveTemplatePath(routeParam(req.params[0]));
+  if (!abs) {
     return res.status(404).json({ error: "file not found" });
   }
   res.sendFile(abs);
@@ -795,7 +784,7 @@ app.get(/^\/api\/map\/data\/([^/]+)\/style\.json$/, (req, res) => {
 // agent/reports 等内部文件一并暴露给同源页面。这里只放行可公开的地图资源。
 const MAP_DATA_ALLOW = /^\/(?:[A-Za-z0-9][A-Za-z0-9_-]{0,63})\/(?:tiles\/[A-Za-z0-9_-]+\/[^{}]+|layers\/[^/]+\.(?:geojson|json))$/;
 app.use("/api/map/data", (req, res, next) => {
-  const pathname = decodeURIComponent(String(req.path || "").split("?")[0]);
+  const pathname = safeDecode(String(req.path || "").split("?")[0]);
   if (!MAP_DATA_ALLOW.test(pathname)) {
     return res.status(404).json({ error: "map data not found" });
   }
@@ -1423,7 +1412,7 @@ app.post("/api/files/delete", async (req, res) => {
 
 // 原始文件流（供前端 docx-preview/pptxviewjs 渲染，正则路由避免吞参数）
 app.get(/^\/api\/doc\/(.+)\/raw$/, (req, res) => {
-  const fileName = decodeURIComponent(req.params[0]);
+  const fileName = routeParam(req.params[0]);
   const requestedCwd = requestedPreviewWorkspace(req);
   const p = resolvePath(fileName, requestedCwd);
   if (!p) return res.status(404).json({ error: "not found" });
@@ -1471,7 +1460,7 @@ app.get(/^\/api\/doc\/(.+)\/raw$/, (req, res) => {
 
 // docx → 纯文本（供 agent 在无 officecli 环境读取 docx 内容）
 app.get(/^\/api\/doc\/(.+)\/text$/, async (req, res) => {
-  const fileName = decodeURIComponent(req.params[0]);
+  const fileName = routeParam(req.params[0]);
   const requestedCwd = requestedPreviewWorkspace(req);
   const p = resolvePath(fileName, requestedCwd);
   if (!p || !/\.docx$/i.test(p)) return res.status(404).json({ error: "not found" });
@@ -1493,7 +1482,7 @@ app.get(/^\/api\/doc\/(.+)\/text$/, async (req, res) => {
 
 // open document
 app.get(/^\/api\/doc\/(.+)$/, async (req, res, next) => {
-  const fileName = decodeURIComponent(req.params[0]);
+  const fileName = routeParam(req.params[0]);
   if (/(?:^|\/)(?:raw|text|html|comments|watch|outline)(?:\/stop)?$/.test(fileName)) return next();
   // 支持按调用方指定的工作区解析（产物可能属于其他工作区，不能只看全局当前工作区）
   const requestedCwd = requestedPreviewWorkspace(req);
@@ -1590,7 +1579,7 @@ ${detail ? `<div class="err">渲染引擎信息：${String(detail).replace(/[<>&
 
 // rendered html for docx/pptx (iframe target)
 app.get(/^\/api\/doc\/(.+)\/html$/, async (req, res) => {
-  const fileName = decodeURIComponent(req.params[0]);
+  const fileName = routeParam(req.params[0]);
   const requestedCwd = requestedPreviewWorkspace(req);
   const p = resolvePath(fileName, requestedCwd);
   if (!p) return res.status(404).send("not found");
@@ -1624,7 +1613,7 @@ function cleanQuoted(value) {
 }
 
 app.get(/^\/api\/doc\/(.+)\/comments$/, async (req, res) => {
-  const fileName = decodeURIComponent(req.params[0]);
+  const fileName = routeParam(req.params[0]);
   const requestedCwd = requestedPreviewWorkspace(req);
   const p = resolvePath(fileName, requestedCwd);
   if (!p) return res.status(404).json({ error: "not found" });
@@ -1694,7 +1683,7 @@ app.get(/^\/api\/doc\/(.+)\/comments$/, async (req, res) => {
 });
 
 app.get(/^\/api\/doc\/(.+)\/watch$/, async (req, res) => {
-  const fileName = decodeURIComponent(req.params[0]);
+  const fileName = routeParam(req.params[0]);
   const requestedCwd = requestedPreviewWorkspace(req);
   const p = resolvePath(fileName, requestedCwd);
   if (!p) return res.status(404).json({ error: "not found" });
@@ -1709,7 +1698,7 @@ app.get(/^\/api\/doc\/(.+)\/watch$/, async (req, res) => {
 
 // 停止某文件的 watch
 app.post(/^\/api\/doc\/(.+)\/watch\/stop$/, (req, res) => {
-  const fileName = decodeURIComponent(req.params[0]);
+  const fileName = routeParam(req.params[0]);
   const requestedCwd = requestedPreviewWorkspace(req);
   const p = resolvePath(fileName, requestedCwd);
   if (p) stopWatch(p);
@@ -1718,8 +1707,10 @@ app.post(/^\/api\/doc\/(.+)\/watch\/stop$/, (req, res) => {
 
 // apply xlsx cell edits (batch)
 app.post(/^\/api\/doc\/(.+)\/cells$/, async (req, res) => {
-  const fileName = decodeURIComponent(req.params[0]);
-  const p = resolvePath(fileName);
+  const fileName = routeParam(req.params[0]);
+  // 2026-12-10（审计 B0-6）：前端补传 workspace；未传时回退 query cwd / 当前工作区。
+  const requested = normalizeWorkspace(String(req.body?.workspace || "")) || requestedPreviewWorkspace(req) || getWorkspace();
+  const p = resolvePath(fileName, requested);
   if (!p) return res.status(404).json({ error: "not found" });
   const { sheet, cells } = req.body || {};
   if (!sheet || !Array.isArray(cells) || !cells.length) return res.status(400).json({ error: "bad payload" });
@@ -1729,9 +1720,9 @@ app.post(/^\/api\/doc\/(.+)\/cells$/, async (req, res) => {
     return { command: "set", path: `/${sheet}/${ref[0]}`, props: { value: String(c.value ?? "") } };
   }).filter(Boolean);
   try {
-    const r = await withWriteLockAsync({ workspace: getWorkspace(), targetPath: p, runId: `ui_${crypto.randomUUID()}`, kind: "office_ui" }, () => batch(p, commands));
+    const r = await withWriteLockAsync({ workspace: requested, targetPath: p, runId: `ui_${crypto.randomUUID()}`, kind: "office_ui" }, () => batch(p, commands));
     if (r.json?.error || (r.code != null && Number(r.code) !== 0) || r.json?.data?.results?.some((item) => item.error)) {
-      return respondWorkspaceFileError(req, res, normalizeOfficeFailure(new Error(r.stderr || r.text || r.json?.error || "Excel 单元格保存失败"), commands, r, { workspace: getWorkspace() }));
+      return respondWorkspaceFileError(req, res, normalizeOfficeFailure(new Error(r.stderr || r.text || r.json?.error || "Excel 单元格保存失败"), commands, r, { workspace: requested }));
     }
     res.json({ ok: !r.json?.error, result: r.json || r.text });
   } catch (e) {
@@ -1810,7 +1801,7 @@ app.post("/api/doc/edit", async (req, res) => {
 
 // 保存前端编辑后的 docx（base64 内容直接写回文件）
 app.post(/^\/api\/doc\/([^\/]+)\/raw-save$/, (req, res) => {
-  const fileName = decodeURIComponent(req.params[0]);
+  const fileName = routeParam(req.params[0]);
   const requestedCwd = requestedPreviewWorkspace(req);
   const p = resolvePath(fileName, requestedCwd);
   if (!p) return res.status(404).json({ error: "not found" });
@@ -1831,7 +1822,7 @@ app.post(/^\/api\/doc\/([^\/]+)\/raw-save$/, (req, res) => {
 
 // 获取 docx 标题大纲（供目录导航栏；前端优先用渲染后 DOM 提取，此接口为兜底）
 app.get(/^\/api\/doc\/([^\/]+)\/outline$/, async (req, res) => {
-  const fileName = decodeURIComponent(req.params[0]);
+  const fileName = routeParam(req.params[0]);
   const requestedCwd = requestedPreviewWorkspace(req);
   const p = resolvePath(fileName, requestedCwd);
   if (!p) return res.status(404).json({ error: "not found" });
@@ -2454,6 +2445,8 @@ app.get("/api/agent/diagnostics", async (req, res) => {
     authProviders,
     authErrors: getCredentialErrors(),
     network: piRuntimeManager.networkDiagnostics(),
+    // 2026-12-10（审计 SUB-P0-4）：模型配置校验错误（thinkingLevelMap:null 等）不再静默。
+    modelConfig: piRuntimeManager.modelRuntimeDiagnostics(),
     // bash 能力快照：可用性、实际使用的 shell 与来源（自动探测 / Pi settings.json / 环境变量）。
     // 这台机器的 bash 曾经被误判为不可用，诊断接口能一眼看出当前用的是哪个 shell。
     environment: { bash: bashEnvironmentInfo() },

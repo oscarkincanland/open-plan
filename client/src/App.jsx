@@ -4135,7 +4135,7 @@ export default function App() {
         />
         </DeferredModule>
         <DeferredModule label={activeModule === "mcp" ? "MCP" : "Pi 插件"}>
-        <IntegrationsCenter kind={activeModule === "mcp" ? "mcp" : "pi"} open={activeModule === "mcp" || activeModule === "piPlugins"} onClose={closeExternalModules} />
+        <IntegrationsCenter kind={activeModule === "mcp" ? "mcp" : "piPlugins"} open={activeModule === "mcp" || activeModule === "piPlugins"} onClose={closeExternalModules} />
         </DeferredModule>
         </>
         </div>

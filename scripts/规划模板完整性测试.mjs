@@ -16,7 +16,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { getCategories, getTemplatesByCategory } from "../server/tpl.mjs";
+import { getCategories, getTemplatesByCategory, resolveTemplatePath } from "../server/tpl.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const MATERIAL = path.join(ROOT, "templates", "traffic-material");
@@ -253,6 +253,25 @@ check("每个分类都有真实模板（无空分类）", () => {
 check("规划素材库分类收录 14 份 markdown", () => {
   const items = getTemplatesByCategory("sucaiku");
   assert.equal(items.length, 14, `规划素材库应 14 条，实际 ${items.length}`);
+});
+
+check("模板路径只在项目根内解析（父目录/绝对路径/.. 全部拒绝）", () => {
+  const sample = getTemplatesByCategory("htmlppt")[0];
+  assert.ok(sample, "应有 HTML 模板样本");
+  const abs = resolveTemplatePath(sample.relPath);
+  assert.ok(abs && abs.startsWith(ROOT), "项目内模板应可解析");
+  assert.equal(resolveTemplatePath("../../package.json"), null, "不得越过项目根");
+  assert.equal(resolveTemplatePath("templates/../package.json"), null, "不得用 .. 穿越");
+  assert.equal(resolveTemplatePath("C:/Windows/win.ini"), null, "不得读盘符绝对路径");
+  assert.equal(resolveTemplatePath("/etc/passwd"), null, "不得读根路径");
+});
+
+check("模板路由与前端 URL 不再拼父目录、不再整串编码", () => {
+  const index = fs.readFileSync(path.join(ROOT, "server", "index.mjs"), "utf8");
+  assert.doesNotMatch(index, /path\.resolve\(__dirname, "\.\.", "\.\."\)/, "不得把仓库父目录当模板根");
+  assert.match(index, /tpl\.resolveTemplatePath\(raw\)/, "file 路由走统一解析器");
+  const ui = fs.readFileSync(path.join(ROOT, "client", "src", "components", "TemplateLibrary.jsx"), "utf8");
+  assert.match(ui, /split\("\/"\)\.map\(encodeURIComponent\)\.join\("\/"\)/, "逐段编码保留斜杠");
 });
 
 console.log(`\n通过 ${passed.length} 项`);
