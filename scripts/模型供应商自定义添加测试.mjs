@@ -105,7 +105,9 @@ check("POST /api/agent/model-configs 支持任意 provider + 多模型", () => {
 });
 check("模型能力 vision/reasoning 由服务端保留", () => {
   // 2026-11-29 P0：模型字段归一化迁到 server/模型参数.mjs；保存仍走同一 POST。
-  assert.match(server, /mergeModelParamsList\(\[\], models\.slice\(0, 100\)\)/);
+  // 2026-12-10（审计 SUB-P1-6）：保存上限 200；归一化只在保存路由做一次。
+  assert.match(server, /models\.slice\(0, 200\)/);
+  assert.match(server, /mergeModelParamsList\(previous\.models, input\.models\)/);
   const params = read("server/模型参数.mjs");
   assert.match(params, /reasoning = normalizeBoolean\(source\.reasoning, base\.reasoning !== false\)/);
   assert.match(params, /input: modelInput/);

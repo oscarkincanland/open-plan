@@ -77,6 +77,9 @@ export function loadBuiltinCatalog() {
       } : null,
     },
     models: (Array.isArray(provider.models) ? provider.models : []).map((model) => ({
+      // 2026-12-10（审计 SUB-P0-1）：保留模型级 api/baseUrl/maxTokens/cost 等字段，
+      // 否则非内置（models.dev）供应商一键导入后只能拿到被削平的 16k/单协议定义。
+      ...model,
       id: String(model.id || ""),
       name: String(model.name || model.id || ""),
       contextWindow: Number(model.contextWindow) > 0 ? Math.floor(Number(model.contextWindow)) : null,
@@ -247,6 +250,13 @@ function modelIndex() {
   return index;
 }
 
+/** 按 ID 查合并目录中的供应商（含 source: builtin / models-dev）。 */
+export function findBuiltinProvider(id) {
+  const key = String(id || "").trim();
+  if (!key) return null;
+  return loadMergedCatalog().providers.find((item) => item.id === key) || null;
+}
+
 /** 按模型 ID 查内置能力；查不到返回 null。支持 "openai/gpt-4o" 这类带前缀的写法。 */
 export function findBuiltinModel(modelId) {
   const index = modelIndex();
@@ -269,24 +279,39 @@ export function buildBuiltinImport(id, options = {}) {
   const wanted = Array.isArray(options.modelIds) && options.modelIds.length
     ? new Set(options.modelIds.map(String))
     : null;
+  // 2026-12-10（审计 SUB-P0-1）：Pi 内置供应商的完整定义（多协议 api/baseUrl、
+  // compat、headers、thinkingLevelMap、maxTokens、cost）在 SDK 包里，不在本目录快照中。
+  // 一键导入只写凭据与启用状态，绝不写 models[]；用户勾选的模型子集对内置商不生效
+  // （Pi 不提供“禁用单个内置模型”的 schema，删除内置模型反而会让整条定义消失）。
+  const builtin = provider.source === "builtin";
   const models = (wanted ? provider.models.filter((model) => wanted.has(model.id)) : provider.models)
     .slice(0, 200)
     .map((model) => ({
       id: model.id,
       name: model.name || model.id,
+      ...(model.api ? { api: model.api } : {}),
+      ...(model.baseUrl ? { baseUrl: model.baseUrl } : {}),
       ...(model.contextWindow ? { contextWindow: model.contextWindow } : {}),
+      ...(model.maxTokens ? { maxTokens: model.maxTokens } : {}),
       reasoning: model.reasoning,
       input: model.vision ? ["text", "image"] : ["text"],
+      ...(model.cost && typeof model.cost === "object" ? { cost: model.cost } : {}),
+      ...(model.compat && typeof model.compat === "object" ? { compat: model.compat } : {}),
+      ...(model.headers && typeof model.headers === "object" ? { headers: model.headers } : {}),
+      ...(model.thinkingLevelMap && typeof model.thinkingLevelMap === "object" ? { thinkingLevelMap: model.thinkingLevelMap } : {}),
       enabled: true,
     }));
-  if (!models.length) throw new Error("没有可导入的模型");
+  if (!builtin && !models.length) throw new Error("没有可导入的模型");
   return {
     provider: provider.id,
     name: options.name ? String(options.name).slice(0, 160) : provider.name,
     api: provider.api,
     baseUrl: options.baseUrl ? String(options.baseUrl).trim().replace(/\/+$/, "") : provider.baseUrl,
     enabled: options.enabled !== false,
-    models,
+    builtin,
+    // 内置商不写 models[]；catalogModelCount 只用于导入结果文案。
+    models: builtin ? [] : models,
+    catalogModelCount: provider.models.length,
     auth: provider.auth,
   };
 }

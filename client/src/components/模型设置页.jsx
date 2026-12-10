@@ -845,8 +845,8 @@ export default function 模型设置页({
             <div className="model-detail-card-head"><strong>接入供应商</strong><span>{providerDescription(provider)}</span></div>
             {oauth && (
               <div className="model-detail-hint">
-                账号登录（订阅制）：在终端执行 <code>pi auth login {provider.id}</code> 后回到这里刷新目录即可。
-                <button type="button" className="btn-xs" onClick={() => navigator.clipboard?.writeText(`pi auth login ${provider.id}`).catch(() => {})}>复制命令</button>
+                账号登录（订阅制）：规聚读取自己的凭据文件，不读 <code>~/.pi</code>。可先用本地 Pi 完成登录，再点右上角「配置导入与凭据」→「从本地 Pi 导入配置」；也可直接在下方填 API Key。
+                <button type="button" className="btn-xs" onClick={() => navigator.clipboard?.writeText(`pi auth login ${provider.id}`).catch(() => {})}>复制 Pi 登录命令</button>
               </div>
             )}
             <label className="model-field">
@@ -1119,6 +1119,8 @@ export default function 模型设置页({
             </>
           )}
           <button type="button" className="btn-sm" onClick={refreshModelCatalog}><Icon name="refresh" size={12} /> 刷新模型</button>
+          {/* 2026-12-10（审计 SUB-P1-4）：本地 Pi 导入/凭据管理此前没有任何 UI 入口。 */}
+          <button type="button" className="btn-sm" onClick={openMaintenance}><Icon name="lock" size={12} /> 配置导入与凭据</button>
         </div>
       </div>
       {message && <div className="model-page-message" role="status">{message}</div>}

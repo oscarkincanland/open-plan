@@ -164,7 +164,7 @@ check("模型页保留新字段并接入抽屉", () => {
 check("服务端保存以旧条目为基底合并", () => {
   assert.match(indexSource, /mergeModelParamsList\(previous\.models, input\.models\)/);
   assert.match(indexSource, /model\.api \|\| input\.api/);
-  assert.match(indexSource, /publicModelParams\(model\)/);
+  assert.match(indexSource, /publicModelParams\(merged\)/);
 });
 
 check("存量迁移：清理 thinkingLevelMap:null，且损坏文件不被覆盖", () => {

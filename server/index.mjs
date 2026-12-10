@@ -105,7 +105,7 @@ import { normalizeModelId } from "./模型标识.mjs";
 import { mergeModelParamsList, publicModelParams } from "./模型参数.mjs";
 import { requestUiAction, settleUiAction, takePendingUiAction } from "./界面操作.mjs";
 import { diagnoseModelProvider } from "./模型诊断.mjs";
-import { builtinProviderDetail, builtinProviderList, buildBuiltinImport, findBuiltinModel, invalidateMergedCatalog } from "./供应商目录.mjs";
+import { builtinProviderDetail, builtinProviderList, buildBuiltinImport, findBuiltinModel, findBuiltinProvider, invalidateMergedCatalog } from "./供应商目录.mjs";
 import { fetchModelsDevCatalog, readModelsDevCache, writeModelsDevCache } from "./模型目录dev.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -1883,9 +1883,9 @@ function validateModelConfigInput(input = {}) {
   if (!MODEL_CONFIG_APIS.has(api)) throw new Error("不支持的供应商协议");
   const models = Array.isArray(input.models) ? input.models : [];
   if (!models.length) throw new Error("至少配置一个模型");
-  // 2026-11-29 P0：9 个常用参数统一走模型参数归一化；未编辑字段在保存时以旧条目
-  // 为基底合并（POST /api/agent/model-configs），这里只做输入校验。
-  const normalizedModels = mergeModelParamsList([], models.slice(0, 100));
+  // 2026-12-10（审计 SUB-P1-6）：这里只做上限截断，归一化留给保存路由以旧条目为基底
+  // 做一次；此前两次 mergeModelParamsList 会让用户清空的参数被旧值复活。
+  const normalizedModels = models.slice(0, 200);
   return {
     provider,
     name: String(input.name || provider).trim().slice(0, 160) || provider,
@@ -1898,28 +1898,71 @@ function validateModelConfigInput(input = {}) {
   };
 }
 
+function hasCredential(credential) {
+  return Boolean(credential?.key || credential?.token || credential?.secret || credential?.access || credential?.refresh);
+}
+
+/** 模型行投影：配置里有 models 用配置；内置商没有 models 时用 SDK 目录，并叠加 modelOverrides。 */
+function publicModelsFor(value, builtin) {
+  const source = Array.isArray(value?.models) && value.models.length
+    ? value.models
+    : (builtin?.models || []);
+  const overrides = value?.modelOverrides && typeof value.modelOverrides === "object" ? value.modelOverrides : {};
+  return source.map((model) => {
+    const merged = { ...model, ...(overrides[model.id] || {}) };
+    return {
+      id: merged.id,
+      name: merged.name || merged.id,
+      contextWindow: Number(merged.contextWindow || merged.contextLength || 0) || null,
+      reasoning: merged.reasoning !== false,
+      enabled: merged.enabled !== false,
+      // 2026-11-29 P0：常用参数抽屉需要的字段；input 为事实源，vision 为派生兼容字段。
+      ...publicModelParams(merged),
+    };
+  });
+}
+
 function publicModelConfigs() {
   const config = readModelsConfig() || {};
   const auth = listAuth() || {};
   const credentialErrors = getCredentialErrors();
-  return Object.entries(config.providers || {}).map(([provider, value]) => ({
-    provider,
-    name: value?.name || provider,
-    api: value?.api || "openai-completions",
-    baseUrl: value?.baseUrl || "",
-    enabled: value?.enabled !== false,
-    keyConfigured: Boolean(auth[provider]?.key || auth[provider]?.token || auth[provider]?.secret),
-    authError: credentialErrors[provider]?.message || null,
-    models: (Array.isArray(value?.models) ? value.models : []).map((model) => ({
-      id: model.id,
-      name: model.name || model.id,
-      contextWindow: Number(model.contextWindow || model.contextLength || 0) || null,
-      reasoning: model.reasoning !== false,
-      enabled: model.enabled !== false,
-      // 2026-11-29 P0：常用参数抽屉需要的字段；input 为事实源，vision 为派生兼容字段。
-      ...publicModelParams(model),
-    })),
-  }));
+  const configured = new Set();
+  const rows = Object.entries(config.providers || {}).map(([provider, value]) => {
+    configured.add(provider);
+    const builtin = findBuiltinProvider(provider);
+    const isBuiltin = builtin?.source === "builtin";
+    return {
+      provider,
+      name: value?.name || builtin?.name || provider,
+      api: value?.api || builtin?.api || "openai-completions",
+      baseUrl: value?.baseUrl || builtin?.baseUrl || "",
+      enabled: value?.enabled !== false,
+      // 2026-12-10（审计 SUB-P0-1）：内置商不写 models[]，模型清单来自 SDK 目录。
+      builtin: isBuiltin,
+      keyConfigured: hasCredential(auth[provider]),
+      authError: credentialErrors[provider]?.message || null,
+      models: publicModelsFor(value, isBuiltin ? builtin : null),
+    };
+  });
+  // 2026-12-10（审计 SUB-P1-4）：内置商只写凭据时没有配置条目，
+  // 只要凭据存在（API Key 或 OAuth access/refresh）就应在设置页可见。
+  for (const [provider, credential] of Object.entries(auth)) {
+    if (configured.has(provider) || !hasCredential(credential)) continue;
+    const builtin = findBuiltinProvider(provider);
+    if (!builtin || builtin.source !== "builtin") continue;
+    rows.push({
+      provider,
+      name: builtin.name,
+      api: builtin.api,
+      baseUrl: builtin.baseUrl,
+      enabled: true,
+      builtin: true,
+      keyConfigured: true,
+      authError: credentialErrors[provider]?.message || null,
+      models: publicModelsFor({}, builtin),
+    });
+  }
+  return rows;
 }
 
 app.get("/api/models", async (_req, res) => {
@@ -1972,28 +2015,52 @@ app.post("/api/agent/model-configs", async (req, res) => {
     const config = readModelsConfig() || {};
     const providers = config.providers && typeof config.providers === "object" ? config.providers : {};
     const previous = providers[input.provider] && typeof providers[input.provider] === "object" ? providers[input.provider] : {};
-    // 2026-11-29 P0：以旧条目为基底合并，保留 cost / headers / compat / inputLimits /
-    // promptCache / samplingParamsByThinkingLevel 等未编辑字段；模型级 api/baseUrl 已存在时
-    // 不被 provider 级值覆盖（套餐模型需要逐模型协议）。
-    const mergedModels = mergeModelParamsList(previous.models, input.models).map((model) => ({
-      ...model,
-      api: model.api || input.api,
-      baseUrl: model.baseUrl || input.baseUrl,
-    }));
-    writeModelsConfig({
-      ...config,
-      providers: {
-        ...providers,
-        [input.provider]: {
-          ...previous,
-          name: input.name,
-          api: input.api,
-          baseUrl: input.baseUrl,
-          enabled: input.enabled,
-          models: mergedModels,
+    const builtin = findBuiltinProvider(input.provider);
+    if (builtin?.source === "builtin") {
+      // 2026-12-10（审计 SUB-P0-1）：内置商编辑只写 modelOverrides（+ 非默认 baseUrl），
+      // 绝不写 models[]/api——Pi 会整条替换内置定义，多协议与 compat 会被销毁。
+      const overrides = {};
+      for (const model of input.models) {
+        if (!model?.id) continue;
+        const entry = {};
+        for (const key of ["name", "reasoning", "thinkingLevelMap", "input", "contextWindow", "maxTokens", "samplingParams", "cost", "headers", "compat"]) {
+          if (model[key] !== undefined) entry[key] = model[key];
+        }
+        if (Object.keys(entry).length) overrides[String(model.id)] = entry;
+      }
+      const next = { ...previous };
+      delete next.models;
+      delete next.api;
+      if (Object.keys(overrides).length) next.modelOverrides = overrides;
+      else delete next.modelOverrides;
+      if (input.baseUrl && input.baseUrl !== builtin.baseUrl) next.baseUrl = input.baseUrl;
+      else delete next.baseUrl;
+      const providersNext = { ...providers };
+      // 没有任何需要落盘的覆盖时删掉空条目；凭据在 auth 存储，不受影响。
+      if (next.modelOverrides || next.baseUrl) providersNext[input.provider] = next;
+      else delete providersNext[input.provider];
+      writeModelsConfig({ ...config, providers: providersNext });
+    } else {
+      const mergedModels = mergeModelParamsList(previous.models, input.models).map((model) => ({
+        ...model,
+        api: model.api || input.api,
+        baseUrl: model.baseUrl || input.baseUrl,
+      }));
+      writeModelsConfig({
+        ...config,
+        providers: {
+          ...providers,
+          [input.provider]: {
+            ...previous,
+            name: input.name,
+            api: input.api,
+            baseUrl: input.baseUrl,
+            enabled: input.enabled,
+            models: mergedModels.slice(0, 200),
+          },
         },
-      },
-    });
+      });
+    }
     if (input.apiKey) await setApiKey(input.provider, input.apiKey);
     else if (input.clearApiKey) await removeApiKey(input.provider);
     piRuntimeManager.resetModelRuntime();
@@ -2055,7 +2122,9 @@ app.post("/api/agent/model-configs/fetch-models", async (req, res) => {
     target = `${url}/models`;
   }
   if (!/^https?:\/\//i.test(target)) return res.status(400).json({ ok: false, error: "接口地址必须以 http:// 或 https:// 开头", code: "MODELS_FETCH_INVALID_URL" });
-  const adapter = createPiNetworkAdapter();
+  const adapter = createPiNetworkAdapter(loadNetworkSettings());
+  // 2026-12-10（审计 SUB-P1-3）：请求结束关闭连接池，避免每次拉目录泄漏 dispatcher。
+  res.on("finish", () => { try { adapter.close?.(); } catch {} });
   try {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 15000);
@@ -2191,27 +2260,37 @@ app.post("/api/agent/provider-catalog/import", async (req, res) => {
     const config = readModelsConfig() || {};
     const providers = config.providers && typeof config.providers === "object" ? config.providers : {};
     const previous = providers[built.provider] && typeof providers[built.provider] === "object" ? providers[built.provider] : {};
-    const previousModels = Array.isArray(previous.models) ? previous.models : [];
-    const merged = previousModels.map((model) => ({ ...model }));
+    let nextProvider;
     let added = 0;
-    for (const model of built.models) {
-      const index = merged.findIndex((item) => item?.id === model.id);
-      if (index >= 0) {
-        // 保留用户对已有模型的编辑（名称、上下文、能力开关）
-        merged[index] = { ...model, ...merged[index], name: merged[index].name || model.name };
-      } else {
-        merged.push(model);
-        added += 1;
+    if (built.builtin) {
+      // 2026-12-10（审计 SUB-P0-1）：内置供应商只写启用状态与凭据。
+      // Pi 会整条替换同 id 的 models 定义；写 models[]（尤其被削平的）会销毁
+      // 多协议 api/baseUrl、compat、headers、thinkingLevelMap、maxTokens、cost。
+      nextProvider = { ...previous, name: built.name, baseUrl: built.baseUrl, enabled: built.enabled };
+      delete nextProvider.models;
+      delete nextProvider.api;
+    } else {
+      const previousModels = Array.isArray(previous.models) ? previous.models : [];
+      const merged = previousModels.map((model) => ({ ...model }));
+      for (const model of built.models) {
+        const index = merged.findIndex((item) => item?.id === model.id);
+        if (index >= 0) {
+          // 保留用户对已有模型的编辑（名称、上下文、能力开关）
+          merged[index] = { ...model, ...merged[index], name: merged[index].name || model.name };
+        } else {
+          merged.push(model);
+          added += 1;
+        }
       }
+      nextProvider = {
+        ...previous,
+        name: built.name,
+        api: built.api,
+        baseUrl: built.baseUrl,
+        enabled: built.enabled,
+        models: merged.slice(0, 200),
+      };
     }
-    const nextProvider = {
-      ...previous,
-      name: built.name,
-      api: built.api,
-      baseUrl: built.baseUrl,
-      enabled: built.enabled,
-      models: merged.slice(0, 200),
-    };
     delete nextProvider.apiKey;
     delete nextProvider.api_key;
     writeModelsConfig({ ...config, providers: { ...providers, [built.provider]: nextProvider } });
@@ -2219,9 +2298,11 @@ app.post("/api/agent/provider-catalog/import", async (req, res) => {
     if (apiKey) await setApiKey(built.provider, apiKey);
     let defaultModel = null;
     if (req.body?.setDefault === true) {
-      const target = String(req.body?.defaultModel || built.models[0].id);
-      writeDefaultModel({ provider: built.provider, model: target });
-      defaultModel = `${built.provider}/${target}`;
+      const target = String(req.body?.defaultModel || (built.models[0]?.id) || "");
+      if (target) {
+        writeDefaultModel({ provider: built.provider, model: target });
+        defaultModel = `${built.provider}/${target}`;
+      }
     }
     piRuntimeManager.resetModelRuntime();
     agentManager.invalidateModelCatalogCache();
@@ -2229,8 +2310,9 @@ app.post("/api/agent/provider-catalog/import", async (req, res) => {
       ok: true,
       provider: built.provider,
       name: built.name,
+      builtin: built.builtin,
       added,
-      total: nextProvider.models.length,
+      total: built.builtin ? built.catalogModelCount : nextProvider.models.length,
       keyConfigured: Boolean(apiKey) || Boolean(publicModelConfigs().find((item) => item.provider === built.provider)?.keyConfigured),
       defaultModel,
       loginMethods: built.auth,
@@ -2906,23 +2988,34 @@ app.get("/api/agent/plans", (_req, res) => {
 });
 
 app.get("/api/agent/plans/models", async (req, res) => {
+  const adapter = createPiNetworkAdapter(loadNetworkSettings());
   try {
-    const models = await planCatalog.fetchPlanModels(String(req.query.planId || ""));
+    // 2026-12-10（审计 SUB-P1-5）：透传 apiKey 与网络适配器；此前既不带 Key
+    // 也不走手动代理，需要鉴权或代理的套餐永远拉不到目录。
+    const models = await planCatalog.fetchPlanModels(String(req.query.planId || ""), {
+      apiKey: String(req.query.apiKey || ""),
+      fetchImpl: adapter.fetch,
+    });
     res.json({ models });
   } catch (error) {
     res.status(502).json({ error: error.message, code: "PLAN_MODELS_FAILED" });
+  } finally {
+    try { adapter.close?.(); } catch {}
   }
 });
 
 app.post("/api/agent/plans/apply", async (req, res) => {
+  const adapter = createPiNetworkAdapter(loadNetworkSettings());
   try {
-    const result = await planCatalog.applyPlan(req.body || {});
+    const result = await planCatalog.applyPlan({ ...(req.body || {}), fetchImpl: adapter.fetch });
     if (!result.ok) return res.status(400).json(result);
     piRuntimeManager.resetModelRuntime();
     agentManager.invalidateModelCatalogCache();
     res.json({ ...result, status: getConfigStatus() });
   } catch (error) {
     res.status(500).json({ ok: false, error: error.message, code: "PLAN_APPLY_FAILED" });
+  } finally {
+    try { adapter.close?.(); } catch {}
   }
 });
 
@@ -2974,8 +3067,18 @@ app.patch("/api/agent/network-settings", (req, res) => {
     if (!["direct", "system", "manual"].includes(mode)) return res.status(400).json({ error: "连接方式必须是 direct、system 或 manual", code: "NETWORK_MODE_INVALID" });
     const current = readNetworkSettings();
     const keepExistingProxy = req.body?.keepExistingProxy === true;
-    if (mode === "manual" && !String(req.body?.proxyUrl || "").trim() && !(keepExistingProxy && current.hasProxy)) {
+    const proxyUrlInput = String(req.body?.proxyUrl || "").trim();
+    if (mode === "manual" && !proxyUrlInput && !(keepExistingProxy && current.hasProxy)) {
       return res.status(400).json({ error: "手动代理模式需要填写代理地址", code: "PROXY_REQUIRED" });
+    }
+    // 2026-12-10（审计 SUB-P1-3）：proxyUrl 必须是 http(s)://host:port；
+    // 旧实现不校验，填 127.0.0.1:7890 会在 new ProxyAgent 时抛 Invalid URL。
+    if (proxyUrlInput) {
+      let parsedProxy = null;
+      try { parsedProxy = new URL(proxyUrlInput); } catch { parsedProxy = null; }
+      if (!parsedProxy || !["http:", "https:"].includes(parsedProxy.protocol)) {
+        return res.status(400).json({ error: "代理地址必须以 http:// 或 https:// 开头（如 http://127.0.0.1:7890）", code: "PROXY_URL_INVALID" });
+      }
     }
     const saved = saveNetworkSettings(req.body || {}, { preserveProxy: keepExistingProxy });
     const runtime = piRuntimeManager.updateNetworkSettings(loadNetworkSettings());

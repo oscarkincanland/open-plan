@@ -1054,9 +1054,17 @@ const THINKING_LEVEL_ORDER = Object.freeze(["off", "minimal", "low", "medium", "
 
 /** 返回模型真实支持的档位；没有 thinkingLevelMap 时按 Pi 标准七档返回。 */
 export function thinkingLevelsFor(model) {
+  if (model?.reasoning === false) return ["off"];
   const map = model?.thinkingLevelMap;
-  if (!map || typeof map !== "object") return model?.reasoning === false ? ["off"] : [...THINKING_LEVEL_ORDER];
-  return THINKING_LEVEL_ORDER.filter((level) => map[level] !== null && map[level] !== undefined);
+  if (!map || typeof map !== "object") return [...THINKING_LEVEL_ORDER];
+  // 2026-12-10（审计 SUB-P1-1）：Pi 的 thinkingLevelMap 是稀疏的——
+  // off/minimal/low/medium/high 缺省即支持，只有显式 null 才是不支持；
+  // xhigh/max 属 opt-in，必须显式出现在 map 里才开放。
+  const levels = ["off", "minimal", "low", "medium", "high"].filter((level) => map[level] !== null);
+  for (const level of ["xhigh", "max"]) {
+    if (map[level] !== null && map[level] !== undefined) levels.push(level);
+  }
+  return levels;
 }
 
 /**
@@ -1066,16 +1074,23 @@ export function thinkingLevelsFor(model) {
  */
 export function resolveThinkingLevel(model, requested = "low") {
   const wanted = THINKING_LEVEL_ORDER.includes(String(requested)) ? String(requested) : "low";
+  if (model?.reasoning === false) return "off";
   const map = model?.thinkingLevelMap;
-  if (!map || typeof map !== "object") return model?.reasoning === false ? "off" : wanted;
-  if (map[wanted] !== null && map[wanted] !== undefined) return wanted;
-  if (wanted === "medium" || wanted === "minimal" || wanted === "xhigh" || wanted === "max") {
-    if (map.low !== null && map.low !== undefined) return "low";
+  if (!map || typeof map !== "object") return wanted;
+  // 2026-12-10（审计 SUB-P1-1）：基础五档缺省即支持（显式 null 才降级），
+  // xhigh/max 必须显式声明，避免稀疏 map 把用户请求的 low/medium 抬到 max。
+  if (map[wanted] === null) {
+    // 显式不支持：向下找最近的支持档位。
+  } else if (["off", "minimal", "low", "medium", "high"].includes(wanted)) {
+    return wanted;
+  } else if (map[wanted] !== undefined) {
+    return wanted;
   }
-  for (const level of THINKING_LEVEL_ORDER) {
-    if (map[level] !== null && map[level] !== undefined) return level;
+  for (const level of ["high", "medium", "low", "minimal", "off"]) {
+    // 基础五档缺省即支持：只有显式 null 才跳过。
+    if (map[level] !== null) return level;
   }
-  return model?.reasoning === false ? "off" : "low";
+  return "off";
 }
 
 /** 本地 Pi 的模型来源：models-store + models.json + auth.json。 */
@@ -9132,8 +9147,8 @@ promptWithContext(clientId, text, images = [], effort, references = [], runConte
       throw error;
     }
     const runtime = await this.modelRuntime();
-    const model = runtime.getModel(provider, id)
-      || localStoredModels().find((item) => item.provider === provider && item.id === id);
+    const model = applyModelCompatibility(runtime.getModel(provider, id))
+      || applyModelCompatibility(localStoredModels().find((item) => item.provider === provider && item.id === id));
     if (!model) {
       const error = new Error("模型未找到：" + value);
       error.code = "MODEL_NOT_FOUND";
@@ -9185,8 +9200,8 @@ const result = await piRuntimeManager.probeModel(model, options);
     const [provider, ...idParts] = candidate.id.split("/");
     const id = idParts.join("/");
     const runtime = await this.modelRuntime();
-    const model = runtime.getModel(provider, id)
-      || localStoredModels().find((item) => item.provider === provider && item.id === id);
+    const model = applyModelCompatibility(runtime.getModel(provider, id))
+      || applyModelCompatibility(localStoredModels().find((item) => item.provider === provider && item.id === id));
     if (!model) return null;
     await piRuntimeManager.setModel(entry.runtimeId, entry.session, model);
     entry.modelFallbackSpec = candidate.id;
@@ -9229,7 +9244,9 @@ async listModelCatalog({ maxAgeMs = MODEL_CATALOG_CACHE_MS } = {}) {
         provider: m.provider,
         gateway: gatewayByProvider.get(m.provider) || "",
         name: m.name || m.id,
-        vision: !!m.vision,
+        // 2026-12-10（审计 B1-P2）：input 是事实源；只读 m.vision 会把
+        // 只声明 input:["text","image"] 的模型误报成不支持识图。
+        vision: Boolean(m.vision) || (Array.isArray(m.input) && m.input.includes("image")),
         available: availableKeys.has(`${m.provider}/${m.id}`) && !authError,
         ...(authError ? { authError: authError.message } : {}),
         ...(thinkingLevelsFor(m).length ? { thinkingLevels: thinkingLevelsFor(m) } : {}),
@@ -9304,26 +9321,40 @@ export function listAuth() {
   return readCredentials();
 }
 
-/** 保存/更新 provider 的 API Key（写规聚配置中的凭据文件 + 运行时注入） */
+/** 保存/更新 provider 的 API Key（Pi 原生 AuthStorage 带锁持久化 + 运行时注入） */
 export async function setApiKey(provider, key) {
-  const auth = listAuth();
-  auth[provider] = { type: "api_key", key: String(key).trim() };
-  writeCredentials(auth);
+  const trimmed = String(key).trim();
   clearInvalidCredential(provider);
   agentManager.invalidateModelCatalogCache();
   try {
     const mr = await agentManager.modelRuntime();
-    await mr.setRuntimeApiKey(provider, String(key).trim(), { allowNetwork: false });
-  } catch { /* 运行时注入失败不阻断保存 */ }
-  return { ok: true, providers: Object.keys(auth) };
+    // 2026-12-10（审计 SUB-P1-2）：setRuntimeApiKey 只写内存 override；
+    // 持久化必须走 credentials.modify（AuthStorage 带锁写盘）。
+    await mr.credentials.modify(provider, () => ({ type: "api_key", key: trimmed }));
+    await mr.setRuntimeApiKey(provider, trimmed, { allowNetwork: false });
+  } catch {
+    // 运行时不可用时不丢用户输入：退回原有文件写入（下次创建运行时读取）。
+    const auth = listAuth();
+    auth[provider] = { type: "api_key", key: trimmed };
+    writeCredentials(auth);
+  }
+  return { ok: true, providers: Object.keys(listAuth()) };
 }
 
 /** 删除 provider 的 API Key */
 export async function removeApiKey(provider) {
-  const auth = listAuth();
-  if (auth[provider]) delete auth[provider];
-  writeCredentials(auth);
   clearInvalidCredential(provider);
+  try {
+    const runtime = await agentManager.modelRuntime();
+    await runtime.credentials?.delete?.(provider);
+    await runtime.removeRuntimeApiKey?.(provider, { allowNetwork: false });
+  } catch { /* 运行时未就绪时由下次创建自然缺失 */ }
+  // 运行时删除失败/未就绪时仍要清掉文件条目。
+  const auth = listAuth();
+  if (auth[provider]) {
+    delete auth[provider];
+    writeCredentials(auth);
+  }
   piRuntimeManager.resetModelRuntime();
   agentManager.invalidateModelCatalogCache();
   return { ok: true, providers: Object.keys(auth) };
