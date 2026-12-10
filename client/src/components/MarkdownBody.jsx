@@ -53,7 +53,8 @@ function loadHeavyPlugins() {
     heavyPluginsPromise = Promise.all([
       import("rehype-katex"),
       import("rehype-highlight"),
-      import("highlight.js/styles/github-dark.css"),
+      // 2026-12-10（审计 UI-P0-3）：高亮配色改由 styles.css 的 --code-* 令牌提供，
+      // 不再加载 github-dark.css（亮色下会白底白字）。
       import("katex/dist/katex.min.css"),
     ])
       .then(([katexModule, highlightModule]) => ({

@@ -134,13 +134,14 @@ for (const 名称 of 全部关键帧) {
   if (动画声明.some((d) => /infinite/.test(d) && 命中.test(d.replace(/^animation\s*:/, " ")))) 无限动画.add(名称);
 }
 const 期望持续动画 = [
+  // 2026-12-10（审计 B4）：持续动画从 31 种收敛到 21 种。
+  // 启动层 3 种、浏览器 2 种、头像 3 种（保留眨眼/视线）、跑马灯 1 种、
+  // 柔和状态 1 种改为有限次数（只播 1–3 次），不再计入持续动画。
   "activity-marquee-sweep", "blink", "brain-pulse", "dot-breathe-soft",
-  "marquee-neon", "marquee-scroll", "marquee-shine",
+  "marquee-scroll", "marquee-shine",
   "mp-spin", "oaw-agent-glow", "oaw-agent-pulse", "oaw-agent-tab-glow", "oaw-strip-shimmer",
-  "oaw-boot-flow", "oaw-boot-glow", "oaw-boot-orbit",
-  "oaw-browser-breathe", "oaw-browser-dot",
-  "pulse", "pulse-status", "pulse-status-soft", "sa-antenna-sway", "sa-blush-flush",
-  "sa-eye-blink", "sa-face-breathe", "sa-gaze-shift",
+  "pulse", "pulse-status",
+  "sa-eye-blink", "sa-gaze-shift",
   "session-pulse", "spin", "streaming-label-breathe", "thinking-caret-blink", "task-orb-spin", "tl-shimmer-flow",
 ];
 assert.deepEqual(
@@ -157,12 +158,10 @@ const 持续动画宿主 = {
   pulse: [".tool-icon.run"],
   "brain-pulse": [".brain-core.running .brain-core-dot", ".browser-status.loading i"],
   "pulse-status": [".conversation-status.working i", ".browser-connection.offline i", ".execution-flow-live i"],
-  "pulse-status-soft": [".execution-flow-live i", ".streaming-dot .open-plan-logo-petal"],
   "streaming-label-breathe": [".msg-streaming-label"],
   "session-pulse": [".session-item .session-indicator", ".project-session-open > i"],
   "marquee-scroll": [".marquee-inner"],
   "marquee-shine": [".marquee-text"],
-  "marquee-neon": [".marquee-text"],
   "activity-marquee-sweep": [".message-process-fold.run-activity-fold.is-live > summary::after", ".tl-live-row"],
   "thinking-caret-blink": [".thinking-process-inline.is-streaming .thinking-text::after"],
   "mp-spin": [".mp-spin"],
@@ -170,18 +169,10 @@ const 持续动画宿主 = {
   "oaw-agent-glow": [".oaw-canvas-board.agent-editing .oaw-canvas-board-scale", ".oaw-canvas-status.agent-live"],
   "oaw-agent-tab-glow": [".canvas-tab.agent-editing"],
   "oaw-strip-shimmer": [".oaw-canvas-strip-skeleton"],
-  "oaw-boot-orbit": [".oaw-boot-ring"],
-  "oaw-browser-breathe": [".browser-panel.agent-active"],
-  "oaw-browser-dot": [".browser-agent-pill i"],
-  "oaw-boot-glow": [".oaw-boot-glow"],
-  "oaw-boot-flow": [".oaw-boot-bar-flow"],
   "task-orb-spin": [".task-orb.running .task-orb-ring"],
   "tl-shimmer-flow": [".tl-shimmer"],
-  "sa-face-breathe": [".subagent-avatar .sa-head"],
-  "sa-antenna-sway": [".subagent-avatar .sa-antenna"],
   "sa-gaze-shift": [".subagent-avatar .sa-gaze"],
   "sa-eye-blink": [".subagent-avatar .sa-eye"],
-  "sa-blush-flush": [".subagent-avatar .sa-blush"],
 };
 const 宿主清单 = new Set();
 for (const 宿主们 of Object.values(持续动画宿主)) for (const 宿主 of 宿主们) 宿主清单.add(宿主);

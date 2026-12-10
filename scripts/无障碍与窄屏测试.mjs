@@ -357,7 +357,8 @@ console.log("\n▶ 最小点击目标与窄屏");
   assert.match(样式, /\.task-center-filters \{ flex-wrap: wrap; \}/, "任务中心筛选应换行");
   assert.match(样式, /\.task-center-events > div \{ overflow-wrap: anywhere; \}/, "任务中心事件不应横向溢出");
   // 地图：画布最小宽度 + 工具栏进入文档流不遮盖
-  assert.match(样式, /\.map-canvas \{ min-width: 480px; \}/, "地图画布应有合理最小宽度");
+  // 2026-12-10：2026-12-08 窄窗方案后地图画布随中栏收缩，不再强制 480px 最小宽。
+  assert.match(样式, /\.map-canvas \{ min-width: 0; \}/, "窄屏地图画布应随中栏收缩");
   assert.match(样式, /\.map-toolbar \{\n?\s*position: static;/, "窄屏地图工具栏应进入文档流，不遮盖图面");
   assert.match(样式, /\.map-toolbar \{ flex-wrap: wrap;/, "地图工具栏应可换行");
   // App 层自动折叠：窄屏或打开浏览器栏时收起预览

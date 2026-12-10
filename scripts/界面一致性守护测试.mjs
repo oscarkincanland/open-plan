@@ -24,6 +24,9 @@ const 反馈白名单 = path.join(SRC, "components", "Feedback.jsx");
  */
 const 色值白名单 = new Map([
   ["client/src/components/AgentMarket.jsx", { 数量: 1, 理由: "智能体默认头像色（持久化数据）" }],
+  // 2026-12-10：地图图层/分析主题色板，写入 MapLibre paint 与导出 SVG 属性，
+  // var() 在 Canvas/导出层不可用；与 LayerPanel/MapPanel 同属数据色板。
+  ["client/src/地图/色板.js", { 数量: 95, 理由: "地图图层/分析主题色板（MapLibre paint 与导出色值）" }],
   ["client/src/components/DocxViewer.jsx", { 数量: 31, 理由: "文档字体/高亮色板（用户可选数据）" }],
   ["client/src/components/KnowledgeGraph.jsx", { 数量: 21, 理由: "知识图谱分类色板" }],
   ["client/src/components/LayerPanel.jsx", { 数量: 37, 理由: "图层配色方案与默认 paint" }],

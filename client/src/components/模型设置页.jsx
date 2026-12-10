@@ -345,9 +345,9 @@ export default function 模型设置页({
     setProbeMsg("");
   };
 
-  // 线框图统一状态徽标：●已连通 / ○未配置 / ⚠认证失败。
+  // 线框图统一状态徽标：●已连通 / ○未配置 / 认证失败。
   const providerStatus = (config) => {
-    if (authErrors[config.provider] || config.authError) return { tone: "warn", label: "⚠认证失败", title: authErrors[config.provider]?.message || config.authError || "" };
+    if (authErrors[config.provider] || config.authError) return { tone: "warn", label: "认证失败", title: authErrors[config.provider]?.message || config.authError || "" };
     if (config.keyConfigured === false || (auth[config.provider] === undefined && config.keyConfigured !== true)) return { tone: "muted", label: "○未配置", title: "尚未配置 API Key" };
     return { tone: "ok", label: "●已连通", title: "凭据与模型配置已保存" };
   };
@@ -389,7 +389,7 @@ export default function 模型设置页({
     try {
       const result = await diagnoseAgentModel(provider, modelId, null, 8000);
       setDiagState({ running: false, result, error: "" });
-      setProbeMsg(`${provider} ${result.ok ? "✅" : "⚠"} ${result.totalMs}ms`);
+      setProbeMsg(`${provider} ${result.ok ? "通过" : "异常"} ${result.totalMs}ms`);
     } catch (error) {
       setDiagState({ running: false, result: null, error: `体检失败 · ${error.message}` });
       setProbeMsg(`体检失败 · ${error.message}`);
@@ -965,7 +965,7 @@ export default function 模型设置页({
                     {model.vision && <span className="sp-badge">图片</span>}
                     {model.reasoning !== false && <span className="sp-badge">思考</span>}
                     <button type="button" className="btn-xs" onClick={() => probe(draft.provider, model.id)} disabled={!model.id || Boolean(probingKey)}>{probingKey === modelKey ? "测试中…" : "测连接"}</button>
-                    {modelProbe && <small className={`model-probe-inline ${modelProbe.running ? "" : modelProbe.ok ? "ok" : "warn"}`} title={modelProbe.running ? "正在测试" : modelProbe.ok ? `连接成功 · ${modelProbe.latencyMs}ms` : (modelProbe.message || "连接失败")}>{modelProbe.running ? "测试中…" : modelProbe.ok ? `✅ ${modelProbe.latencyMs}ms` : "⚠ 失败"}</small>}
+                    {modelProbe && <small className={`model-probe-inline ${modelProbe.running ? "" : modelProbe.ok ? "ok" : "warn"}`} title={modelProbe.running ? "正在测试" : modelProbe.ok ? `连接成功 · ${modelProbe.latencyMs}ms` : (modelProbe.message || "连接失败")}>{modelProbe.running ? "测试中…" : modelProbe.ok ? `${modelProbe.latencyMs}ms` : "失败"}</small>}
                     <button type="button" className="btn-xs" onClick={() => setParamIndex(index)}>参数</button>
                     <button type="button" className="btn-icon danger" onClick={() => setDraft((value) => value ? { ...value, models: value.models.filter((_, modelIndex) => modelIndex !== index) } : value)} disabled={draft.models.length <= 1} aria-label={`移除 ${model.id || "模型"}`} title="移除模型"><Icon name="trash" size={12} /></button>
                   </div>
@@ -1009,7 +1009,7 @@ export default function 模型设置页({
   );
   const defaultProviderId = String(defaultModel || "").split("/")[0];
   const lastProbeText = diagState.result
-    ? `${diagState.result.provider} ${diagState.result.ok ? "✅" : "⚠"} ${diagState.result.totalMs}ms`
+    ? `${diagState.result.provider} ${diagState.result.ok ? "通过" : "异常"} ${diagState.result.totalMs}ms`
     : (probeMsg || "尚未体检");
 
   // 线框图 Board B：左侧供应商 master 列表（复用既有 .model-page-nav / .model-nav-item 样式）。
@@ -1083,7 +1083,7 @@ export default function 模型设置页({
             <div className="model-wire-timeline">
               {diagState.result.steps.map((step) => (
                 <div key={step.id} className={`model-wire-step ${step.ok ? "ok" : "warn"}`}>
-                  <span>{step.ok ? "✅" : "❌"}</span>
+                  <span>{step.ok ? <Icon name="check" size={12} /> : <Icon name="close" size={12} />}</span>
                   <strong>{step.label}</strong>
                   <small>{typeof step.ms === "number" ? `${step.ms}ms` : ""}</small>
                   <span>{step.detail}</span>
