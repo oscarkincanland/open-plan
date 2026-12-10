@@ -451,10 +451,11 @@ export function 创建执行句柄(初始依赖 = {}) {
       const cancelRequestedHere = deps.runs.getRun(run.id)?.status === "cancel_requested"
         || Boolean(entry?.cancelRequested)
         || Boolean(entry?.abortRequestedAt && Date.now() - entry.abortRequestedAt < 120000);
+      // 2026-12-10（审计 SSE-P1-2）：用户中断的 aborted 由 agent 的中断收尾
+      // （emitAbortedOnce，带幂等 + 排空）统一发；这里抢发会产生第二条 aborted，
+      // 还会绕过排空让在途 token 被前端 generation 守卫丢弃。
       const userAborted = cancelRequestedHere && isAbortLikeError(diagnostic.message);
-      if (entry && userAborted) {
-        deps.emit(entry, "aborted", { runId: run?.id || null, reason: "用户请求中断" });
-      } else if (entry) {
+      if (entry && !userAborted) {
         deps.emit(entry, "agent_error", { message: diagnostic.message, code: diagnostic.errorCode || e?.code || null, category: diagnostic.errorCategory || null, providerStatus: diagnostic.providerStatus || null, runId: run?.id || null, requestId, retryable: diagnostic.retryable });
       }
       // 失败前已生成的权威文本也写入 run 记录，供前端断线兜底渲染

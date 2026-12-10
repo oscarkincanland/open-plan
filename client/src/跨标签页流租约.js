@@ -58,6 +58,10 @@ export function createGlobalEventsLease({ onStart, onStop, onEvent } = {}) {
   let leader = false;
   let heartbeat = null;
   let checker = null;
+  // 2026-12-10（审计 SSE-P1-4）：后台标签页的定时器会被浏览器节流到 8–60s，
+  // 持有 leader 时心跳迟到 → 租约过期 → 前台标签页抢回 → 后台再抢，周期震荡。
+  // 规则改为：只有可见标签页参与选举；隐藏时主动 resign，可见时重新 claim。
+  const isHidden = () => typeof document !== "undefined" && document.visibilityState === "hidden";
 
   const post = (message) => { try { channel.postMessage(message); } catch {} };
   const announce = () => post({ type: "leader", tabId: TAB_ID, at: Date.now() });
@@ -99,11 +103,23 @@ export function createGlobalEventsLease({ onStart, onStop, onEvent } = {}) {
     return false;
   };
   const maybePromote = () => {
-    if (stopped || leader) return;
+    if (stopped || leader || isHidden()) return;
     const current = readLease();
     if (!current || Date.now() - Number(current.at || 0) > LEASE_MS) {
       if (claim()) becomeLeader();
     }
+  };
+
+  const onVisibility = () => {
+    if (isHidden()) {
+      if (leader) {
+        clearLease();
+        post({ type: "resign", tabId: TAB_ID });
+        stepDown();
+      }
+      return;
+    }
+    maybePromote();
   };
 
   channel.onmessage = (event) => {
@@ -134,8 +150,9 @@ export function createGlobalEventsLease({ onStart, onStop, onEvent } = {}) {
   };
   window.addEventListener("storage", onStorage);
   window.addEventListener("pagehide", onPageHide);
+  document.addEventListener("visibilitychange", onVisibility);
 
-  if (claim()) becomeLeader();
+  if (!isHidden() && claim()) becomeLeader();
   checker = setInterval(maybePromote, CHECK_MS);
 
   const handle = {
@@ -151,6 +168,7 @@ export function createGlobalEventsLease({ onStart, onStop, onEvent } = {}) {
       heartbeat = null;
       window.removeEventListener("storage", onStorage);
       window.removeEventListener("pagehide", onPageHide);
+      document.removeEventListener("visibilitychange", onVisibility);
       if (leader) clearLease();
       stepDown();
       try { channel.close(); } catch {}

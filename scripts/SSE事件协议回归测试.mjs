@@ -107,6 +107,28 @@ test("全部为生命周期事件时退回 FIFO 且不超限", () => {
   assert.equal(channel.history[0].id, 4);
 });
 
+test("中间 delta 被淘汰时用 maxEvictedId 判定截断（ADR 0055）", () => {
+  const channel = { history: [], seq: 0, historyLimit: 10, maxEvictedId: 0 };
+  const push = (type) => pushChannelEvent(channel, { id: ++channel.seq, type, at: new Date().toISOString(), data: {} });
+  push("turn_started");
+  for (let i = 0; i < 30; i += 1) push("token");
+  // 首条仍是 1（生命周期没被挤掉），但中间的 token 已被淘汰。
+  assert.equal(channel.history[0].id, 1);
+  assert.ok(channel.maxEvictedId > 1, `应记录被淘汰的最大 id，实际 ${channel.maxEvictedId}`);
+  const earliestId = Math.max(channel.history[0].id, channel.maxEvictedId);
+  assert.equal(isHistoryTruncated({ lastId: 1, earliestId }), true, "中间 delta 被淘汰也必须触发重同步");
+  assert.equal(isHistoryTruncated({ lastId: earliestId - 1, earliestId }), false, "紧邻已淘汰边界不误报");
+});
+
+test("生命周期 FIFO 淘汰也记录 maxEvictedId", () => {
+  const channel = { history: [], seq: 0, historyLimit: 5, maxEvictedId: 0 };
+  for (let i = 0; i < 8; i += 1) {
+    pushChannelEvent(channel, { id: ++channel.seq, type: "turn_started", at: new Date().toISOString(), data: {} });
+  }
+  assert.equal(channel.history[0].id, 4);
+  assert.equal(channel.maxEvictedId, 3, "FIFO 淘汰的 1..3 都要记入");
+});
+
 test("默认上限为 4000 且与协议版本一致", () => {
   assert.equal(CHANNEL_HISTORY_LIMIT, 4000);
   assert.equal(PROTOCOL_VERSION, 2);
@@ -134,6 +156,8 @@ test("截断时发送 stream_resync", () => {
 
 test("通道创建携带 streamId 并保护生命周期事件", () => {
   assert.match(agentSource, /streamId: createStreamId\(\)/);
+  assert.match(agentSource, /maxEvictedId: 0/, "通道必须初始化已淘汰水位");
+  assert.match(serverSource, /maxEvictedId/, "截断判定必须读取已淘汰水位");
   assert.ok(agentSource.split("pushChannelEvent(").length >= 3, "emit 与 emitChannelSafe 都应使用受保护写入");
 });
 

@@ -48,10 +48,18 @@ export function resolveReplayCursor({ clientStreamId = "", channelStreamId = "",
 export function pushChannelEvent(channel, event) {
   channel.history.push(event);
   const limit = Number(channel.historyLimit) > 0 ? Number(channel.historyLimit) : CHANNEL_HISTORY_LIMIT;
+  // 2026-12-10（审计 SSE-P1-1）：记录被淘汰的最大事件 id。
+  // 只靠 history[0].id 判断截断会漏报：淘汰的是中间 delta 时，首条 id 仍是 1，
+  // 断线重连不会触发 stream_resync，静默丢掉片段。
+  const evictAt = (index) => {
+    const [removed] = channel.history.splice(index, 1);
+    const removedId = Number(removed?.id || 0);
+    if (removedId > Number(channel.maxEvictedId || 0)) channel.maxEvictedId = removedId;
+  };
   while (channel.history.length > limit) {
     const deltaIndex = channel.history.findIndex((item) => DELTA_EVENT_TYPES.has(item?.type));
-    if (deltaIndex >= 0) channel.history.splice(deltaIndex, 1);
-    else channel.history.shift();
+    if (deltaIndex >= 0) evictAt(deltaIndex);
+    else evictAt(0);
   }
 }
 

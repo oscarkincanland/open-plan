@@ -2999,7 +2999,7 @@ export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "
     let watchdogTimer = null;
     // 对话流是核心长连接（必需）：申请槽位时若超预算会顶掉可放弃的面板流，
     // 保证"切工作区/切会话"这类控制面请求永远有槽位可用。
-    const slot = acquireStream("chat", { essential: true, priority: 1, label: "对话流" });
+    let slot = acquireStream("chat", { essential: true, priority: 1, label: "对话流" });
 
     const streamKey = `${clientId}::${threadId || ""}`;
     const isCurrentGeneration = () => (
@@ -3042,6 +3042,9 @@ export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "
       if (!isCurrentGeneration()) return;
       // P1-4：预算不足时不建连——否则会形成"不进预算表、却占同源连接"的黑流，
       // 更容易把浏览器 6 槽占满，反过来让控制面请求（含 resume）排队超时。
+      // 2026-12-10（审计 SSE-P0-2）：slot 必须可重新申请；旧实现是 const，
+      // 首次拿不到就每 1.5s 空转重试，会话永久卡在「连接中…」。
+      if (!slot) slot = acquireStream("chat", { essential: true, priority: 1, label: "对话流" });
       if (!slot) {
         if (!reconnectTimer) {
           reconnectTimer = setTimeout(() => { reconnectTimer = null; connect(); }, 1500);
@@ -5500,6 +5503,9 @@ case "runtime_connecting":
         }),
       });
       if (!mountedRef.current) return;
+      // 2026-12-10（审计 SSE-P0-6）：POST 返回时若已切到别的会话，
+      // 不能把本会话的 runId/sessionId 写进当前会话（串页）。
+      if (referencesThreadRef.current !== threadId) return;
       const d = await res.json().catch(() => ({}));
       if (d.model && d.model !== model) {
         setModel(d.model);
@@ -5678,7 +5684,12 @@ case "runtime_connecting":
     const [next, ...rest] = queueRef.current;
     updateQueue(rest);
     // agent_end 事件先于服务端 prompt finally 到达，留出收尾时间再发下一条，避免被误判为 steer。
-    window.setTimeout(() => send(undefined, { force: true, payload: { ...next, status: "sending" } }), 450);
+    // 2026-12-10（审计 SSE-P0-6）：延时期间切了会话就不要再发旧队列的消息。
+    const queuedThread = threadId;
+    window.setTimeout(() => {
+      if (referencesThreadRef.current !== queuedThread) return;
+      send(undefined, { force: true, payload: { ...next, status: "sending" } });
+    }, 450);
   };
 
   const handleMemoryApprove = async (id) => {
@@ -9738,7 +9749,7 @@ function SubagentCard({ block, onOpenDetail }) {
   return (
     <section className={`subagent-card ${block.status || "running"}`} aria-label={`子 Agent：${subjectText}`}>
       <button type="button" className="subagent-card-head" onClick={() => setExpanded((value) => !value)} aria-expanded={expanded}>
-        <span className="subagent-card-icon"><子代理头像 role={block.role} size={18} state={block.status === "running" ? "running" : ""} /></span>
+        <span className="subagent-card-icon"><子代理头像 role={block.role} size={18} state={block.status} /></span>
         <span className="subagent-card-title"><strong>子 Agent · {subjectText}</strong><small>{block.activity || "隔离上下文 · 不继承主对话"}</small></span>
         {tools.length > 0 && <span className="subagent-card-toolcount">{runningTools ? `${tools.length} 个工具 · ${runningTools} 进行中` : `${tools.length} 个工具`}</span>}
         <span className="subagent-card-status">{block.status === "running" && <i />} {statusText}</span>

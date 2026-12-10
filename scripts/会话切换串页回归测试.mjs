@@ -15,11 +15,20 @@
  *
  * 用法：npm run test:session-leak   （服务不可达时退出码 2 = 跳过，与 ui-smoke 约定一致）
  */
+import fs from "node:fs";
 import path from "node:path";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 
 const PROJECT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+// 静态守卫（审计 SSE-P0-6）：send/flushQueued 返回时必须校验当前会话，
+// 否则快速切换会话会把 A 的 runId/sessionId 写进 B。
+{
+  const chat = fs.readFileSync(path.join(PROJECT_DIR, "client", "src", "components", "ChatPanel.jsx"), "utf8");
+  if (!/referencesThreadRef\.current !== threadId\) return;/.test(chat)) throw new Error("send() 缺少 threadId 守卫");
+  if (!/const queuedThread = threadId;/.test(chat)) throw new Error("flushQueued 缺少 threadId 守卫");
+  if (!/let slot = acquireStream\("chat"/.test(chat)) throw new Error("流预算 slot 必须可重新申请");
+}
 const BASE = process.env.OAW_LEAK_BASE || "http://127.0.0.1:3002";
 const WORKSPACE = process.env.OAW_LEAK_WORKSPACE || path.join(PROJECT_DIR, "office-workspace");
 

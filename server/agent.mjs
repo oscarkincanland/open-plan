@@ -7032,7 +7032,7 @@ execute: async (_toolCallId, params, signal) => {
 
     // event channel with history for SSE replay
     // streamId 是通道代际：Runtime/会话重建后序号从 1 重新开始，前端据此重置游标。
-    const channel = { streamId: createStreamId(), history: [], seq: 0, historyLimit: CHANNEL_HISTORY_LIMIT, emitter: new EventEmitter() };
+    const channel = { streamId: createStreamId(), history: [], seq: 0, maxEvictedId: 0, historyLimit: CHANNEL_HISTORY_LIMIT, emitter: new EventEmitter() };
     // 回合级 Run 归属：Pi 回调里的事件属于“当前回合”。排队任务接管时会先切换
     // entry.activeRunId，如果收尾事件（turn_ended/message_end）此时才到达，就会被
     // 记到新 Run 名下，造成两个 Run 的 start/end 配对断裂。这里按回合记录归属：
@@ -7061,6 +7061,9 @@ execute: async (_toolCallId, params, signal) => {
         try { ev.canonical = canonicalFromEnvelope(ev); } catch {}
       }
       pushChannelEvent(channel, ev);
+      // 2026-12-10（审计 SSE-P1-2）：主 emit 也要记录最近投递时刻，
+      // 否则中断排空只看到 emitChannelSafe 的时间，会把持续在途的 token 当成静默。
+      channel.lastEmitAt = Date.now();
       channel.emitter.emit("event", ev);
       // 落 Run 记录的事件类型由 server/事件注册表.mjs 的 runEvent 字段决定（单一事实源）；
       // 此前这里是 19 个类型的内联白名单，新增事件容易只登记一处而漏记。
@@ -7940,6 +7943,12 @@ promptWithContext(clientId, text, images = [], effort, references = [], runConte
     entry.cancelRequested = false;
     entry.abortRequestedAt = 0;
     entry.abortedEmittedRunId = null;
+    // 2026-12-10（审计 SSE-P1-2）：上一轮的中断排空定时器不能跨轮存活，
+    // 否则它会在新 Run 里补发旧的 aborted。
+    if (entry.drainTimer) {
+      clearTimeout(entry.drainTimer);
+      entry.drainTimer = null;
+    }
     entry.runStopCache = false;
     entry.runStopCheckedAt = 0;
     entry.officeLockFailures = new Map();
@@ -9430,6 +9439,7 @@ function emitAbortedOnce(entry, reason = "") {
   }
   const drainMaxMs = Math.max(100, Number(RUNTIME_FLAGS.qoderDrainMaxMs) || 1500);
   const drainQuietMs = Math.max(50, Number(RUNTIME_FLAGS.qoderDrainQuietMs) || 300);
+  if (entry.drainTimer) clearTimeout(entry.drainTimer);
   emitChannelSafe(entry, "run_draining", { runId, reason, quietMs: drainQuietMs, maxMs: drainMaxMs });
   const startedAt = Date.now();
   const settle = () => {

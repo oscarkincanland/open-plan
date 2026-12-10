@@ -13,18 +13,18 @@
  *     跨标签页流租约.js 的 leader 选举也复用它，避免两个模块各写一份 window.name。
  */
 
-/** SSE 查询参数 tab= 用的标签页 id（sessionStorage，刷新后稳定）。 */
+/** SSE 查询参数 tab= 用的标签页 id（2026-12-10 审计 SSE-P1-4）。
+ *
+ * 旧实现用 sessionStorage：浏览器「复制标签页」会克隆 sessionStorage，
+ * 两个标签页拿到同一个 tabId，服务端流去重与 /stream/close 会互相误杀。
+ * 改为每个页面加载生成一次 crypto.randomUUID：刷新换新 id，但不会跨标签页共享。
+ */
+let cachedTabId = "";
 export function getTabId() {
-  try {
-    let id = sessionStorage.getItem("oaw_tab_id");
-    if (!id) {
-      id = "tab-" + Math.random().toString(36).slice(2, 10);
-      sessionStorage.setItem("oaw_tab_id", id);
-    }
-    return id;
-  } catch {
-    return "tab-default";
-  }
+  if (cachedTabId) return cachedTabId;
+  const uuid = globalThis.crypto?.randomUUID?.() || `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+  cachedTabId = `tab-${uuid}`;
+  return cachedTabId;
 }
 
 /** 跨标签页流配额登记用的标签页 id（window.name，按浏览上下文隔离）。 */

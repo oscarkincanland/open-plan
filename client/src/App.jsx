@@ -1906,8 +1906,13 @@ export default function App() {
         }
       } catch {}
     };
+    let connecting = false;
     const connect = async () => {
-      if (cancelled || !leaderActive) return;
+      // 2026-12-10（审计 SSE-P0-2）：connect 内有 await；重连定时器与租约
+      // 晋升可能重入，旧实现会同时建出两条 EventSource（僵尸流泄漏连接槽）。
+      if (cancelled || !leaderActive || connecting) return;
+      connecting = true;
+      try {
       if (!slot) slot = acquireStream("agent-events", { essential: true, priority: 2, label: "全局事件流" });
       let cursor = eventCursorRef.current;
       if (!localStorage.getItem(cursorKey)) {
@@ -1950,6 +1955,9 @@ export default function App() {
         } catch {}
       });
       source.onerror = scheduleReconnect;
+      } finally {
+        connecting = false;
+      }
     };
     let lease = null;
     const startLeaderStream = () => {

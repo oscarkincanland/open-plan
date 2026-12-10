@@ -78,8 +78,9 @@ test("服务端：幂等令牌在最前面置位（第二条收尾路径不重�
   assert.ok(令牌 < 基线, "幂等令牌必须先于分支置位，否则并发收尾会重复排空");
 });
 
-test("开关：qoderDrainOnAbort 默认关，数值位默认 1500 / 300 且已下发", () => {
-  assert.ok(/qoderDrainOnAbort: readFlag\("OAW_QODER_DRAIN_ON_ABORT"\)/.test(开关), "缺少 qoderDrainOnAbort 开关");
+test("开关：qoderDrainOnAbort 默认随族开关（当前开），数值位默认 1500 / 300 且已下发", () => {
+  // 2026-12-10（审计 B0-3）：子开关改为「显式值优先，族开关只定默认值」。
+  assert.ok(/qoderDrainOnAbort: readFlagDefault\("OAW_QODER_DRAIN_ON_ABORT", QODER_ALIGN\)/.test(开关), "缺少 qoderDrainOnAbort 开关");
   assert.ok(开关.includes("qoderDrainOnAbort: RUNTIME_FLAGS.qoderDrainOnAbort,"), "快照未下发 qoderDrainOnAbort");
   assert.ok(/qoderDrainMaxMs: readPositiveInt\("OAW_QODER_DRAIN_MAX_MS", 1500\)/.test(开关), "排空上限默认值应为 1500");
   assert.ok(/qoderDrainQuietMs: readPositiveInt\("OAW_QODER_DRAIN_QUIET_MS", 300\)/.test(开关), "静默阈值默认值应为 300");
@@ -99,6 +100,14 @@ test("前端：收到 run_draining 且开关打开时显示「正在收尾」", 
 
 test("前端：事件时间线保留 run_draining 文案", () => {
   assert.ok(展示.includes('case "run_draining": return "正在收尾'), "事件展示缺少 run_draining 文案");
+});
+
+test("主 emit 记录 lastEmitAt；执行句柄不抢发 aborted；drainTimer 跨轮清理（审计 SSE-P1-2）", () => {
+  const agent = 读取("server", "agent.mjs");
+  const handle = 读取("server", "执行句柄.mjs");
+  assert.ok(/pushChannelEvent\(channel, ev\);[\s\S]{0,240}channel\.lastEmitAt = Date\.now\(\);/.test(agent), "主 emit 必须刷新 lastEmitAt");
+  assert.ok(!handle.includes('deps.emit(entry, "aborted"'), "执行句柄不得抢发 aborted（绕开幂等与排空）");
+  assert.ok(/if \(entry\.drainTimer\) \{[\s\S]{0,100}clearTimeout\(entry\.drainTimer\)/.test(agent), "新一轮必须清理上一轮排空定时器");
 });
 
 console.log(failed ? "\n中断排空测试：存在失败" : "\n中断排空测试：全部通过");

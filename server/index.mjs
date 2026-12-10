@@ -6354,8 +6354,9 @@ app.post("/api/agent/stream/close", (req, res) => {
   // 否则迟到/并发的 close 会把同标签页刚建立的新流误杀，形成"被踢→重连"抖动。
   const candidates = listServerStreams()
     .filter((s) => s.path === "/api/agent/stream" && s.client === client && (s.thread || "") === thread);
-  const scopedByTab = tab ? candidates.filter((s) => String(s.tab || "") === tab) : [];
-  const pool = scopedByTab.length ? scopedByTab : candidates;
+  // 2026-12-10（审计 SSE-P1-4）：带了 tab 就只在该标签页内关流。
+  // 旧实现匹配不到时回退全池，会误杀另一个标签页的流（跨页互踢）。
+  const pool = tab ? candidates.filter((s) => String(s.tab || "") === tab) : candidates;
   const victim = pool
     .filter((s) => Number(s.idleMs || 0) >= 800)
     .sort((a, b) => b.ageMs - a.ageMs)[0];
@@ -6468,7 +6469,10 @@ app.get("/api/agent/stream", async (req, res) => {
     const bytes = Buffer.byteLength(String(chunk));
     if (queuedBytes + bytes > queueMaxBytes) {
       // 队列超限：收束连接，交由前端重连 + 事件回放补齐，避免内存无界增长。
+      // 2026-12-10（审计 SSE-P0-1）：只 cleanup 不销毁 socket 时，浏览器 EventSource
+      // 会空挂到看门狗超时（≥20s）才重连，期间一直占连接槽。
       cleanup();
+      try { res.destroy(); } catch {}
       return false;
     }
     writeQueue.push({ chunk, bytes });
@@ -6531,7 +6535,11 @@ try {
     lastId: requestedCursor,
     channelSeq: Number(entry.channel.seq || 0),
   });
-  const earliestId = entry.channel.history.length ? Number(entry.channel.history[0].id || 0) : 0;
+  // 2026-12-10（审计 SSE-P1-1，ADR 0055）：截断判定取「历史首条」与「已淘汰最大 id」的较大者。
+  const earliestId = Math.max(
+    entry.channel.history.length ? Number(entry.channel.history[0].id || 0) : 0,
+    Number(entry.channel.maxEvictedId || 0),
+  );
   const latestId = Number(entry.channel.seq || 0);
   // 游标之后的事件如果已经被增量淘汰策略丢弃，回放将不完整，需要明确告知前端重同步。
   const historyTruncated = isHistoryTruncated({ lastId, earliestId });
