@@ -2,13 +2,14 @@
 /**
  * 模型常用参数抽屉（P0，2026-11-29）：
  * 1. normalizeModelParams 只归一化 9 个常用字段，未编辑字段从旧条目保留；
- * 2. thinkingLevelMap 语义：缺省/空 = 供应商默认，null = 不支持；
+ * 2. thinkingLevelMap 语义：缺省 = 供应商默认，空对象 = 默认，null = 清空该键（不得落盘）；
  * 3. input 为事实源，vision 只作兼容别名；
  * 4. 非法值与原型污染被拒绝；
  * 5. 前端模型页保留新字段并接入抽屉（源码契约）。
  */
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -17,6 +18,7 @@ import {
   publicModelParams,
   THINKING_LEVELS,
 } from "../server/模型参数.mjs";
+import { getPiConfigPaths, migrateModelsConfigNullThinkingLevelMap } from "../server/Pi配置管理.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const read = (relativePath) => fs.readFileSync(path.join(ROOT, relativePath), "utf8");
@@ -86,13 +88,14 @@ check("旧条目的 cost / headers / compat / inputLimits / promptCache 原样�
   assert.equal(model.samplingParams.temperature, 0.2);
 });
 
-check("thinkingLevelMap：缺省保留旧值；空对象=默认；null=不支持", () => {
+check("thinkingLevelMap：缺省保留旧值；空对象=默认；null=删除该键（审计 SUB-P0-4）", () => {
   const withMap = normalizeModelParams({ id: "m", thinkingLevelMap: { high: "H" } }, { id: "m" });
   assert.deepEqual(withMap.thinkingLevelMap, { high: "H" });
   const empty = normalizeModelParams({ id: "m" }, { id: "m", thinkingLevelMap: {} });
   assert.deepEqual(empty.thinkingLevelMap, {});
-  const none = normalizeModelParams({ id: "m" }, { id: "m", thinkingLevelMap: null });
-  assert.equal(none.thinkingLevelMap, null);
+  // null 是“清空”信号：不能把 null 写进 models.json（Pi 会整份拒绝）。
+  const none = normalizeModelParams({ id: "m", thinkingLevelMap: { high: "H" } }, { id: "m", thinkingLevelMap: null });
+  assert.equal(Object.prototype.hasOwnProperty.call(none, "thinkingLevelMap"), false);
   const perLevelNull = normalizeModelParams(null, { id: "m", thinkingLevelMap: { max: null, [THINKING_LEVELS[1]]: "MIN" } });
   assert.deepEqual(perLevelNull.thinkingLevelMap, { max: null, minimal: "MIN" });
 });
@@ -162,6 +165,30 @@ check("服务端保存以旧条目为基底合并", () => {
   assert.match(indexSource, /mergeModelParamsList\(previous\.models, input\.models\)/);
   assert.match(indexSource, /model\.api \|\| input\.api/);
   assert.match(indexSource, /publicModelParams\(model\)/);
+});
+
+check("存量迁移：清理 thinkingLevelMap:null，且损坏文件不被覆盖", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "oaw-models-migrate-"));
+  try {
+    const paths = getPiConfigPaths(tmp);
+    fs.mkdirSync(path.dirname(paths.modelsPath), { recursive: true });
+    fs.writeFileSync(paths.modelsPath, JSON.stringify({
+      providers: { p: { models: [{ id: "a", thinkingLevelMap: null }, { id: "b", thinkingLevelMap: { high: "H" } }] } },
+    }));
+    const result = migrateModelsConfigNullThinkingLevelMap({ dir: tmp });
+    assert.equal(result.migrated, true);
+    assert.equal(result.changed, 1);
+    const after = JSON.parse(fs.readFileSync(paths.modelsPath, "utf8"));
+    assert.equal(Object.prototype.hasOwnProperty.call(after.providers.p.models[0], "thinkingLevelMap"), false);
+    assert.deepEqual(after.providers.p.models[1].thinkingLevelMap, { high: "H" });
+    // 损坏文件：只报告，不覆盖原字节（避免把坏文件清成空对象）。
+    fs.writeFileSync(paths.modelsPath, "{ broken");
+    const bad = migrateModelsConfigNullThinkingLevelMap({ dir: tmp });
+    assert.equal(bad.migrated, false);
+    assert.equal(fs.readFileSync(paths.modelsPath, "utf8"), "{ broken");
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 });
 
 check("抽屉样式存在且走令牌", () => {

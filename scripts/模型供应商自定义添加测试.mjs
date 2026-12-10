@@ -39,7 +39,8 @@ function check(name, fn) {
 
 console.log("▶ D1 自定义供应商入口");
 check("模型页提供 startBlankProvider 空白草稿", () => {
-  assert.match(page, /const startBlankProvider = \(\) => \{/);
+  // 2026-12-10（审计 SUB-P0-2 同批）：入口改为 async（拉取供应商模板）。
+  assert.match(page, /const startBlankProvider = async \(\) => \{/);
   assert.match(page, /setSelection\(\{ type: "new", id: "" \}\)/);
   assert.match(page, /models: \[\]/);
 });

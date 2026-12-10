@@ -20,7 +20,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { AGENT_DIR, PROJECT_DIR } from "./workspace.mjs";
 import { RUNTIME_FLAGS } from "./运行开关.mjs";
-import { getPiConfigPaths, loadNetworkSettings, readCredentials as readConfigCredentials, writeCredentials as writeConfigCredentials } from "./Pi配置管理.mjs";
+import { getPiConfigPaths, loadNetworkSettings, migrateModelsConfigNullThinkingLevelMap, readCredentials as readConfigCredentials, writeCredentials as writeConfigCredentials } from "./Pi配置管理.mjs";
 import { atomicWriteJson, ensureDirectory, readJsonFile } from "./持久化工具.mjs";
 import {
   classifyPiError,
@@ -213,6 +213,7 @@ export class PiRuntimeManager {
     this.networkSettings = resolvePiNetworkSettings(Object.keys(network || {}).length ? network : loadNetworkSettings());
     this.networkAdapterInstance = null;
     this.modelRuntimePromise = null;
+    this.modelRuntimeError = "";
     this.records = loadRuntimeRecordsFrom(recordFile);
     this.agentLimiter = new AsyncLimiter(positiveInteger(agentConcurrency, DEFAULT_AGENT_CONCURRENCY), "agent");
     this.officeLimiter = new AsyncLimiter(positiveInteger(officeConcurrency, DEFAULT_OFFICE_CONCURRENCY), "officecli");
@@ -247,17 +248,40 @@ export class PiRuntimeManager {
   modelRuntime() {
     if (!this.modelRuntimePromise) {
       const paths = getPiConfigPaths(AGENT_DIR);
+      // 2026-12-10（审计 SUB-P0-4）：Pi 会整份拒绝含 thinkingLevelMap:null 的配置。
+      // 首次创建运行时前做一次存量迁移；迁移失败不阻断启动（保留原文件）。
+      try {
+        const migration = migrateModelsConfigNullThinkingLevelMap({ dir: AGENT_DIR });
+        if (migration.migrated) {
+          console.warn(`[Pi运行时] 已清理 ${migration.changed} 条 thinkingLevelMap:null，避免整份模型配置被丢弃`);
+        }
+      } catch (error) {
+        console.warn("[Pi运行时] 模型配置迁移失败：", error?.message || error);
+      }
       this.modelRuntimePromise = ModelRuntime.create({
         authPath: paths.authPath,
         modelsPath: paths.modelsPath,
         modelsStorePath: paths.modelsStorePath,
         credentials: localCredentialStore(),
+      }).then((runtime) => {
+        // 2026-12-10（审计 SUB-P0-4）：之前从未检查配置校验错误，
+        // 整份 models.json 被丢弃时界面只表现为“模型全消失”。这里记录并透出。
+        const configError = typeof runtime?.getError === "function" ? runtime.getError() : null;
+        this.modelRuntimeError = configError ? String(configError?.message || configError) : "";
+        if (this.modelRuntimeError) console.error(`[Pi运行时] 模型配置未生效：${this.modelRuntimeError}`);
+        return runtime;
       }).catch((error) => {
         this.modelRuntimePromise = null;
+        this.modelRuntimeError = String(error?.message || error);
         throw error;
       });
     }
     return this.modelRuntimePromise;
+  }
+
+  /** 模型配置校验诊断（/api/status 透出，便于定位“模型全消失”）。 */
+  modelRuntimeDiagnostics() {
+    return { error: this.modelRuntimeError || null, loaded: Boolean(this.modelRuntimePromise) };
   }
 
   resetModelRuntime() {

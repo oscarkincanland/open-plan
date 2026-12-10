@@ -44,8 +44,13 @@ const GROUP_LIMIT = 6;
 /** Pi 内置库默认只展示前 4 项，其余由「全部展开」展开（线框图 §二）。 */
 const MODEL_API_OPTIONS = [
   ["openai-completions", "OpenAI Chat Completions"],
+  ["openai-responses", "OpenAI Responses"],
   ["anthropic-messages", "Anthropic Messages"],
-  ["openai-codex-responses", "OpenAI Responses"],
+  ["google-generative-ai", "Google Gemini"],
+  ["mistral-conversations", "Mistral"],
+  // 2026-12-10（审计 SUB-P0-6）：Codex 协议只用于 ChatGPT OAuth；
+  // 普通 API Key 会被当作 JWT 解析 accountId，必须与「OpenAI Responses」区分标注。
+  ["openai-codex-responses", "OpenAI Codex（仅 ChatGPT OAuth）"],
 ];
 // 线框图文案：列表副标题统一用「OpenAI 兼容 / Anthropic 协议 / OAuth」这类用户能读懂的说法。
 const PROTOCOL_LABELS = {
@@ -392,7 +397,11 @@ export default function 模型设置页({
   };
 
   const saveConfig = async (overrideDraft = null) => {
-    const current = overrideDraft || draft;
+    // 2026-12-10（审计 SUB-P0-2）：按钮曾直接 onClick={saveConfig}，把 React 事件
+    // 当作草稿对象传入后 current.provider 为 undefined，点击即抛 TypeError。
+    // 只接受带 provider 字符串的草稿；其余（事件对象/null）回退到当前 draft。
+    const useOverride = overrideDraft && typeof overrideDraft.provider === "string";
+    const current = useOverride ? overrideDraft : draft;
     if (!current || busy) return;
     if (!current.provider.trim()) { setMessage("请先填写供应商 ID"); return; }
     // 2026-11-11-002：新建时若 ID 已存在，转为打开现有配置，避免静默覆盖。
@@ -920,7 +929,7 @@ export default function 模型设置页({
               <label className="model-check-row model-check-row-inline"><input type="checkbox" checked={draft.enabled !== false} onChange={(event) => setDraft((value) => ({ ...value, enabled: event.target.checked }))} /><span className="model-check-name">启用供应商</span></label>
             </div>
             <div className="model-detail-footer">
-              <button type="button" className="btn-sm primary" onClick={saveConfig} disabled={Boolean(busy)}>{busy === "save" ? "保存中…" : "保存配置"}</button>
+              <button type="button" className="btn-sm primary" onClick={() => saveConfig()} disabled={Boolean(busy)}>{busy === "save" ? "保存中…" : "保存配置"}</button>
             </div>
           </section>
           <section className="model-detail-card">

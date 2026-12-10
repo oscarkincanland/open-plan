@@ -170,7 +170,11 @@ export function normalizeModelParams(previous, input = {}) {
   else delete next.contextWindow;
   if (maxTokens) next.maxTokens = maxTokens;
   else delete next.maxTokens;
-  if (thinkingLevelMap !== undefined) next.thinkingLevelMap = thinkingLevelMap;
+  // 2026-12-10（审计 SUB-P0-4）：Pi 的 models.json 是整份 TypeBox 校验，
+  // 任意模型写入 thinkingLevelMap: null 会让整份配置被静默丢弃。
+  // 前端“清空思考档位”以 null 表达，这里改为删除该键（不写 null）。
+  if (thinkingLevelMap === null) delete next.thinkingLevelMap;
+  else if (thinkingLevelMap !== undefined) next.thinkingLevelMap = thinkingLevelMap;
   if (Object.keys(samplingParams).length || base.samplingParams !== undefined) next.samplingParams = samplingParams;
   // vision 只是旧客户端兼容别名：input 已是事实源，不再写回 vision。
   delete next.vision;
