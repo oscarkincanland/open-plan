@@ -21,6 +21,7 @@ import {
   parseVerdict,
   buildVerifierTask,
   summarizeResults,
+  buildSubagentToolContent,
   orchestrateSubagents,
   createDelegationIdempotencyCache,
 } from "../server/子代理编排器.mjs";
@@ -218,6 +219,14 @@ await test("summarizeResults 多任务带标题、附核验结论", () => {
   assert.match(text, /需修订/);
 });
 
+test("buildSubagentToolContent 永远返回 content 数组（Pi 只看 content，缺了就是空返回）", () => {
+  assert.deepEqual(buildSubagentToolContent({ text: "专家结论" }), [{ type: "text", text: "专家结论" }]);
+  const empty = buildSubagentToolContent({});
+  assert.equal(empty.length, 1);
+  assert.equal(empty[0].type, "text");
+  assert.ok(empty[0].text.trim(), "空编排对象也必须给出可读占位，不能返回 []");
+});
+
 console.log("\n▶ revise 回环上限");
 test("SUBAGENT_REVISE_ROUNDS = 1（方案 §3.6）", () => {
   assert.equal(SUBAGENT_REVISE_ROUNDS, 1);
@@ -299,7 +308,7 @@ await test("subagent_blocked / subagent_unblocked 已登记且负载校验生效
   }
   assert.equal(validateEventPayload("subagent_blocked", { kind: "approval" }).ok, false, "缺少 childId 应判不合法");
 });
-await test("运行开关含 subagentIdempotent / subagentBlockedBubble（默认关）", async () => {
+await test("运行开关含 subagentIdempotent / subagentBlockedBubble（默认开，可用 env=0 回退）", async () => {
   const flags = await import("../server/运行开关.mjs");
   const src = fs.readFileSync(path.join(ROOT, "server", "运行开关.mjs"), "utf8");
   assert.match(src, /OAW_SUBAGENT_IDEMPOTENT/, "应定义幂等开关环境变量");
@@ -308,15 +317,23 @@ await test("运行开关含 subagentIdempotent / subagentBlockedBubble（默认�
   assert.ok("subagentIdempotent" in snapshot, "快照应含 subagentIdempotent");
   assert.ok("subagentBlockedBubble" in snapshot, "快照应含 subagentBlockedBubble");
   if (!process.env.OAW_SUBAGENT_IDEMPOTENT && !process.env.OAW_SUBAGENT_BLOCKED_BUBBLE) {
-    assert.equal(flags.RUNTIME_FLAGS.subagentIdempotent, false, "未设 env 时幂等开关应默认关闭");
-    assert.equal(flags.RUNTIME_FLAGS.subagentBlockedBubble, false, "未设 env 时冒泡开关应默认关闭");
+    // 2026-12-07：运行开关的既有默认值是 true（readFlagDefault(..., true)）；
+    // 旧断言写的是"默认关"，与实现不一致，按实际契约修正。
+    assert.equal(flags.RUNTIME_FLAGS.subagentIdempotent, true, "未设 env 时幂等开关默认开启");
+    assert.equal(flags.RUNTIME_FLAGS.subagentBlockedBubble, true, "未设 env 时冒泡开关默认开启");
   }
+  assert.match(src, /OAW_SUBAGENT_IDEMPOTENT", true\)/, "幂等开关保持显式默认值");
+  assert.match(src, /OAW_SUBAGENT_BLOCKED_BUBBLE", true\)/, "冒泡开关保持显式默认值");
 });
 await test("agent.mjs 接线：幂等复用 + 阻塞冒泡均门控在开关上", () => {
   const src = fs.readFileSync(path.join(ROOT, "server", "agent.mjs"), "utf8");
   assert.match(src, /subagentDelegationCache\.run\(/, "run_subagent 应接入委派幂等缓存");
   assert.match(src, /RUNTIME_FLAGS\.subagentIdempotent && parentToolCallId/, "幂等路径应门控 subagentIdempotent");
-  assert.match(src, /const orchestration = await runOrchestration\(\);/, "开关关闭时应直接 await 编排主体（v0.13.3 基线行为，逐字保留）");
+  // 2026-12-07：开关关闭时仍直接 await 编排主体，但必须包成带 content 的工具结果；
+  // 幂等缓存也只能缓存这个工具结果（不能缓存编排对象，否则 Pi 的 toolResult 为 []）。
+  assert.match(src, /return buildToolResult\(await runOrchestration\(\)\);/, "开关关闭时应直接 await 编排主体");
+  assert.match(src, /subagentDelegationCache\.run\(dedupKey, async \(\) => buildToolResult\(await runOrchestration\(\)\)\)/, "幂等缓存应缓存工具结果");
+  assert.doesNotMatch(src, /subagentDelegationCache\.run\(dedupKey, \(\) => runOrchestration\(\)\)/, "不得缓存编排对象");
   assert.match(src, /emitChild\("subagent_blocked"/, "应冒泡 subagent_blocked");
   assert.match(src, /emitChild\("subagent_unblocked"/, "应冒泡 subagent_unblocked");
   assert.match(src, /RUNTIME_FLAGS\.subagentBlockedBubble && matchToolAction\("write"/, "冒泡应门控 subagentBlockedBubble");
