@@ -124,7 +124,7 @@ export default function 子代理详情面板({ block }) {
     <div className="preview-subagent-panel">
       <div className="subagent-detail-head">
         <div className="subagent-detail-title">
-          <span className="subagent-detail-icon"><子代理头像 role={block.role} size={18} state={block.status === "running" ? "running" : ""} /></span>
+          <span className="subagent-detail-icon"><子代理头像 role={block.role} size={18} state={block.status} /></span>
           <strong>子 Agent · {roleText}</strong>
           <span className={`subagent-detail-status ${block.status || "running"}`}>{block.status === "running" ? <i /> : null}{statusText}</span>
         </div>
