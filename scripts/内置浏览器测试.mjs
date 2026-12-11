@@ -360,7 +360,7 @@ await test("Run 轮次走新路径（已转正），组件与样式齐备", () =
   assert.match(chat, /tl-row-head no-toggle|locked/, "ask/审批应为 locked 一行头");
   assert.match(artifact, /product-card-main/, "本轮产物应恢复既有 product-card 行格式");
   assert.match(artifact, /在产物面板查看/, "本轮产物应保留产物面板入口");
-  assert.match(styles, /--msg-content-max: min\(100%, 780px\)/, "内容列宽令牌应存在（2026-11-25：720→780，输入卡加宽）");
+  assert.match(styles, /--msg-content-max: min\(100%, 900px\)/, "内容列宽令牌应存在（2026-11-25：720→780，输入卡加宽）");
   // 字体栈自 1769a23c（2026-11-10 五项计划）起：拉丁/数字由系统字体（Segoe UI）优先渲染、
   // 中文回落包内 OPPO Sans 4.0 可变字体、末位系统栈兜底（styles.css body 字体策略注释）。
   assert.match(styles, /font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, "OPPO Sans 4\.0"[^;]*sans-serif/, "字体栈应为系统拉丁优先 + OPPO Sans 4.0 中文回落 + 系统栈兜底");

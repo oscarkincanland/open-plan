@@ -82,7 +82,7 @@
   /* 加粗字体栈：拉丁字母/数字由系统字体（Segoe UI）承担，与系统界面观感一致；
      中文回落 OPPO Sans 4.0（100–700 可变字体，600 为真实字重，不需要合成加粗）。
      保留系统栈兜底，字体加载失败时仍能显示清晰加粗。 */
-  --font-emphasis: "Segoe UI Variable Text", "Segoe UI", "OPPO Sans 4.0", system-ui, "Microsoft YaHei UI", "PingFang SC", "Hiragino Sans GB", sans-serif;
+  --font-emphasis: "Segoe UI Variable Text", "Segoe UI", system-ui, "OPPO Sans 4.0", "Microsoft YaHei UI", "PingFang SC", "Hiragino Sans GB", sans-serif;
   /* 全局滚动条宽度（见下方 ::-webkit-scrollbar）；输入框宽度用它抵消消息区滚动条占位 */
   --scrollbar-w: 8px;
   --chat-min: 280px;
@@ -235,7 +235,7 @@ html, body, #root { height: 100%; }
  *   代码、路径、参数仍走独立等宽栈（见 .markdown-body code / pre）。
  */
 body {
-  font-family: "Segoe UI Variable Text", "Segoe UI", "OPPO Sans 4.0", system-ui, "Microsoft YaHei UI", "PingFang SC", "Hiragino Sans GB", -apple-system, BlinkMacSystemFont, sans-serif;
+  font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, "OPPO Sans 4.0", "Microsoft YaHei UI", "PingFang SC", "Hiragino Sans GB", -apple-system, BlinkMacSystemFont, sans-serif;
   font-size: var(--font-base);
   line-height: 1.7;
   letter-spacing: 0.01em;
