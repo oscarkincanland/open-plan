@@ -21,7 +21,8 @@ import { hostBridge } from "./宿主.js";
  * 原生视图的 CDP 桥修好后再恢复 `Boolean(bridge?.isDesktop && bridge?.browser)`。
  */
 export function 是内嵌浏览器视图() {
-  return false;
+  const bridge = hostBridge();
+  return Boolean(bridge?.isDesktop && bridge?.browser);
 }
 
 /** 会话键：与 server/内置浏览器.mjs 的 browserSessionKey 保持一致（client::thread）。 */

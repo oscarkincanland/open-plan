@@ -2751,7 +2751,7 @@ app.get("/api/browser/state", (req, res) => {
   const thread = String(req.query.thread || "");
   const key = browserModule.browserSessionKey(client, thread);
   const session = browserModule.getBrowserSession(key);
-  res.json({ ok: true, state: session ? session.stateView() : { active: false, url: "", title: "", loading: false, hasFrame: false, device: null, devices: browserModule.BROWSER_DEVICE_PRESETS.map((item) => ({ ...item })), ownership: { owner: "agent", reason: "", leaseExpiresAt: 0, secondsRemaining: 0 } } });
+  res.json({ ok: true, state: session ? session.stateView() : { active: false, url: "", title: "", loading: false, hasFrame: false, driver: "system", device: null, devices: browserModule.BROWSER_DEVICE_PRESETS.map((item) => ({ ...item })), ownership: { owner: "agent", reason: "", leaseExpiresAt: 0, secondsRemaining: 0 } } });
 });
 
 app.post("/api/browser/open", async (req, res) => {

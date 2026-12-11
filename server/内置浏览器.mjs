@@ -35,18 +35,81 @@ const NAV_SETTLE_POLL_MS = 200;
 // 比对比 URL 更可靠：重定向、跨域跳转都不会误判成"上一份文档已就绪"。
 const NAV_DOC_PROBE = "({ ready: document.readyState, origin: Number(performance.timeOrigin) || 0 })";
 const NAV_CONTENT_PROBE = "(() => { const body = document.body; const text = body ? body.innerText : ''; return text.length + ':' + (body ? body.getElementsByTagName('*').length : 0); })()";
-const FRAME_BROADCAST_INTERVAL_MS = Math.max(40, Number(process.env.OAW_BROWSER_FRAME_INTERVAL) || 120);
 // 帧流预算：以「面板可读」为先，限制质量/采样/最大边长，并给单帧设字节上限，
 // 避免每帧几百 KB 的 JPEG 把 SSE、React 和浏览器主线程一起拖垮。
 // 2026-11-06 基线调优（docs/plans/2026-11-06-001 T2）：面板实际显示宽度远小于 1600，
 // quality 70 + 1600 宽会让内容密集页单帧达到 140–240KB（11fps ≈ 30Mbps 文本流）。
-// 新基线 quality 55 / maxWidth 1280：带宽约降一半，字号仍可读；
+// 2026-12-10 视口适配：帧采样按设备尺寸动态计算，交互期 70ms、静止 250ms；
 // 如需更高画质可用 OAW_BROWSER_FRAME_QUALITY / OAW_BROWSER_FRAME_MAX_WIDTH 覆盖。
+const FRAME_INTERACTION_INTERVAL_MS = Math.max(40, Number(process.env.OAW_BROWSER_FRAME_INTERVAL) || 60);
+const FRAME_IDLE_INTERVAL_MS = Math.max(FRAME_INTERACTION_INTERVAL_MS, Number(process.env.OAW_BROWSER_FRAME_IDLE_INTERVAL) || 250);
 const FRAME_QUALITY = Math.min(100, Math.max(40, Number(process.env.OAW_BROWSER_FRAME_QUALITY) || 55));
-const FRAME_EVERY_NTH = Math.max(1, Number(process.env.OAW_BROWSER_FRAME_EVERY_NTH) || 2);
-const FRAME_MAX_WIDTH = Math.max(640, Number(process.env.OAW_BROWSER_FRAME_MAX_WIDTH) || 1280);
-const FRAME_MAX_HEIGHT = Math.max(480, Number(process.env.OAW_BROWSER_FRAME_MAX_HEIGHT) || 900);
+const FRAME_EVERY_NTH = Math.max(1, Number(process.env.OAW_BROWSER_FRAME_EVERY_NTH) || 1);
+const FRAME_MAX_WIDTH = Math.max(640, Number(process.env.OAW_BROWSER_FRAME_MAX_WIDTH) || 1600);
+const FRAME_MAX_HEIGHT = Math.max(480, Number(process.env.OAW_BROWSER_FRAME_MAX_HEIGHT) || 1600);
 const MAX_FRAME_BYTES = Math.max(120_000, Number(process.env.OAW_BROWSER_FRAME_MAX_BYTES) || 900_000);
+
+// 视口预设：服务端是唯一事实来源，前端只消费 state.devices，不维护第二份宽高。
+export const BROWSER_DEVICE_PRESETS = [
+  { id: "responsive", label: "自适应", width: 0, height: 0, dpr: 1, mobile: false, touch: false },
+  { id: "desktop", label: "桌面", width: 1440, height: 900, dpr: 1, mobile: false, touch: false },
+  { id: "tablet", label: "平板", width: 820, height: 1180, dpr: 2, mobile: true, touch: true },
+  { id: "mobile", label: "手机", width: 390, height: 844, dpr: 2, mobile: true, touch: true },
+];
+
+function clampNumber(value, min, max) {
+  return Math.min(max, Math.max(min, value));
+}
+
+/**
+ * 归一化视口输入：preset + orientation + responsive 面板尺寸。
+ * 任何情况下都不把 0 传给 Emulation；非法 preset 回退 responsive。
+ */
+export function normalizeBrowserViewport(input = {}, fallback = VIEWPORT) {
+  const requested = String(input?.preset || "responsive");
+  const preset = BROWSER_DEVICE_PRESETS.find((item) => item.id === requested) || BROWSER_DEVICE_PRESETS[0];
+  const orientation = String(input?.orientation || "").toLowerCase() === "landscape" ? "landscape" : "portrait";
+  if (preset.id === "responsive") {
+    const width = clampNumber(Math.round(Number(input?.width) || Number(fallback?.width) || VIEWPORT.width), 320, MAX_CAPTURE.width);
+    const height = clampNumber(Math.round(Number(input?.height) || Number(fallback?.height) || VIEWPORT.height), 240, MAX_CAPTURE.height);
+    return {
+      preset: preset.id,
+      label: preset.label,
+      width,
+      height,
+      dpr: 1,
+      mobile: width < 600,
+      touch: Boolean(input?.touch),
+      orientation,
+    };
+  }
+  const landscape = orientation === "landscape";
+  return {
+    preset: preset.id,
+    label: preset.label,
+    width: landscape ? preset.height : preset.width,
+    height: landscape ? preset.width : preset.height,
+    dpr: preset.dpr,
+    mobile: preset.mobile,
+    touch: preset.touch,
+    orientation,
+  };
+}
+
+/** 帧采样预算：按设备 CSS 尺寸 × DPR 计算，受 FRAME_MAX_* 上限约束。 */
+export function deviceFrameBudget(device = {}) {
+  const width = clampNumber(Number(device.width) || VIEWPORT.width, 320, MAX_CAPTURE.width);
+  const height = clampNumber(Number(device.height) || VIEWPORT.height, 240, MAX_CAPTURE.height);
+  const dpr = clampNumber(Number(device.dpr) || 1, 1, 3);
+  return {
+    maxWidth: clampNumber(Math.round(width * dpr), 320, FRAME_MAX_WIDTH),
+    maxHeight: clampNumber(Math.round(height * dpr), 240, FRAME_MAX_HEIGHT),
+    quality: FRAME_QUALITY,
+    everyNthFrame: FRAME_EVERY_NTH,
+    intervalMs: FRAME_INTERACTION_INTERVAL_MS,
+    idleIntervalMs: FRAME_IDLE_INTERVAL_MS,
+  };
+}
 const SUBSCRIBER_WATCHDOG_MS = 1500; // 面板空白时的恢复巡检间隔
 const SCREENCAST_RETRY_MS = 4000; // 推流恢复的最小重试间隔
 const FIRST_FRAME_GRACE_MS = 1200; // 启动推流后等待首帧的宽限期
@@ -71,7 +134,7 @@ const USER_TAKEOVER_LEASE_MS = Math.max(30_000, Number(process.env.OAW_BROWSER_U
 
 /** 真正的用户操作才算接管：布局同步(resize)、列表查询(tabs) 不算。 */
 export const BROWSER_USER_ACTION_SET = new Set([
-  "click", "pointer", "wheel", "type", "key", "scroll", "navigate", "back", "reload", "tab_new", "tab_switch", "tab_close",
+  "click", "pointer", "touch", "wheel", "type", "key", "scroll", "navigate", "back", "reload", "tab_new", "tab_switch", "tab_close",
 ]);
 
 /** 归一化归属状态：lease 过期即自动回到 Agent，避免用户断线后永久锁死。 */
@@ -374,37 +437,33 @@ export async function resetBrowserSession(key) {
   return { profileDir, killed, cleared };
 }
 
-/** 页面内快照脚本：给可交互元素编号并输出语义清单 + 正文。 */
+/** 页面内快照脚本：给可交互元素编号并输出语义清单 + 正文。
+ * 注意：原生 WebContentsView 下 getComputedStyle/getBoundingClientRect/innerText
+ * 与 setAttribute 同脚本组合会卡死渲染进程；这里只用 offsetParent + textContent。 */
 const SNAPSHOT_SCRIPT = `(() => {
   const SELECTOR = 'a,button,input,textarea,select,[role="button"],[role="link"],[role="textbox"],[role="searchbox"],[contenteditable="true"],[onclick]';
-  const isVisible = (el) => {
-    const rect = el.getBoundingClientRect();
-    if (rect.width < 2 || rect.height < 2) return false;
-    const style = getComputedStyle(el);
-    return style.display !== 'none' && style.visibility !== 'hidden' && style.opacity !== '0';
-  };
   document.querySelectorAll('[data-oaw-ref]').forEach((el) => el.removeAttribute('data-oaw-ref'));
   const lines = [];
   let counter = 0;
   for (const el of document.querySelectorAll(SELECTOR)) {
     if (counter >= 140) break;
-    if (!isVisible(el)) continue;
+    if (el.offsetParent === null && el.tagName !== 'BODY') continue;
     counter += 1;
     const ref = 'e' + counter;
     el.setAttribute('data-oaw-ref', ref);
     const tag = el.tagName.toLowerCase();
-    const role = el.getAttribute('role') || (tag === 'a' ? 'link' : tag === 'button' ? 'button' : tag === 'input' ? (el.type || 'input') : tag);
+    const role = el.getAttribute('role') || (tag === 'a' ? 'link' : tag === 'button' ? 'button' : tag);
     const isField = tag === 'input' || tag === 'textarea' || tag === 'select';
     const rawName = isField
       ? (el.value || el.getAttribute('aria-label') || el.placeholder || el.title || el.name || '')
-      : (el.innerText || el.getAttribute('aria-label') || el.title || '');
+      : (el.textContent || el.getAttribute('aria-label') || el.title || '');
     const name = String(rawName).replace(/\\s+/g, ' ').trim().slice(0, 90);
     let extra = '';
     if (tag === 'a' && el.href) extra = ' → ' + String(el.href).slice(0, 140);
     else if ((tag === 'input' || tag === 'textarea') && el.value) extra = ' 值:"' + String(el.value).slice(0, 40) + '"';
     lines.push('[' + ref + '] ' + role + ' "' + name + '"' + extra);
   }
-  const bodyText = String(document.body ? document.body.innerText : '').replace(/\\n{3,}/g, '\\n\\n').trim().slice(0, 5000);
+  const bodyText = String(document.body ? document.body.textContent : '').replace(/\\n{3,}/g, '\\n\\n').trim().slice(0, 5000);
   return { url: location.href, title: document.title, elements: lines, text: bodyText };
 })()`;
 
@@ -700,7 +759,41 @@ class BrowserSession {
     this.actionLog = [];
     this.actionTotal = 0;
     this.actionSites = [];
-    this.state = { active: false, url: "about:blank", title: "", loading: false, phase: "", viewport: { ...VIEWPORT }, startedAt: null, error: null, navigation: null };
+    // 视口/帧预算：preset 变化时才重启 screencast，交互期临时升帧率。
+    this.frameBudget = deviceFrameBudget({ width: VIEWPORT.width, height: VIEWPORT.height, dpr: 1 });
+    this.interactionUntil = 0;
+    this.idleTimer = null;
+    this.viewportSeq = 0;
+    this.touchEnabled = false;
+    // 驱动：embedded = 桌面 WebContentsView 原生渲染；system = 外部 Edge/Chrome + 帧流。
+    this.driver = currentBrowserDriver() === "embedded" ? "embedded" : "system";
+    this.state = {
+      active: false,
+      url: "about:blank",
+      title: "",
+      loading: false,
+      phase: "",
+      viewport: { ...VIEWPORT },
+      device: normalizeBrowserViewport({ preset: "responsive", width: VIEWPORT.width, height: VIEWPORT.height, touch: false }),
+      startedAt: null,
+      error: null,
+      navigation: null,
+    };
+  }
+
+  currentFrameInterval() {
+    const budget = this.frameBudget || deviceFrameBudget(this.state.device);
+    return Date.now() < (this.interactionUntil || 0) ? budget.intervalMs : budget.idleIntervalMs;
+  }
+
+  /** 交互后 1.5s 内升到交互帧率，随后自动回落到静止帧率。 */
+  boostFrameRate() {
+    this.interactionUntil = Date.now() + 1500;
+    if (this.idleTimer) clearTimeout(this.idleTimer);
+    this.idleTimer = setTimeout(() => {
+      this.idleTimer = null;
+      this.interactionUntil = 0;
+    }, 1500);
   }
 
   queueFrameBroadcast(frame) {
@@ -714,7 +807,7 @@ class BrowserSession {
       const next = this.pendingFrame;
       this.pendingFrame = null;
       if (next) broadcast(this.key, "frame", next);
-    }, FRAME_BROADCAST_INTERVAL_MS);
+    }, this.currentFrameInterval());
   }
 
   clearFrameBroadcast() {
@@ -734,14 +827,15 @@ class BrowserSession {
     if (this.embedded) return true;
     if (!this.cdp || !this.state.active) return false;
     this.lastScreencastAttemptAt = Date.now();
+    const budget = this.frameBudget || deviceFrameBudget(this.state.device);
     try { await this.cdp.send("Page.stopScreencast"); } catch {}
     try {
       await this.cdp.send("Page.startScreencast", {
         format: "jpeg",
-        quality: FRAME_QUALITY,
-        maxWidth: FRAME_MAX_WIDTH,
-        maxHeight: FRAME_MAX_HEIGHT,
-        everyNthFrame: FRAME_EVERY_NTH,
+        quality: budget.quality,
+        maxWidth: budget.maxWidth,
+        maxHeight: budget.maxHeight,
+        everyNthFrame: budget.everyNthFrame,
         maxFramesInFlight: 2,
       });
       this.screencastOn = true;
@@ -780,7 +874,8 @@ class BrowserSession {
     if (!this.cdp || !this.state.active || this.capturing) return null;
     this.capturing = true;
     try {
-      const result = await this.cdp.send("Page.captureScreenshot", { format: "jpeg", quality: FRAME_QUALITY });
+      const budget = this.frameBudget || deviceFrameBudget(this.state.device);
+      const result = await this.cdp.send("Page.captureScreenshot", { format: "jpeg", quality: budget.quality });
       const data = result?.data || "";
       if (!data) return null;
       this.lastFrameAt = Date.now();
@@ -842,6 +937,9 @@ class BrowserSession {
     this.watchdogTimer = null;
     if (this.firstFrameTimer) clearTimeout(this.firstFrameTimer);
     this.firstFrameTimer = null;
+    if (this.idleTimer) clearTimeout(this.idleTimer);
+    this.idleTimer = null;
+    this.interactionUntil = 0;
   }
 
   /** 当前归属（lease 过期自动回到 Agent）。 */
@@ -868,6 +966,7 @@ class BrowserSession {
   markUserActivity(action) {
     const value = String(action || "");
     if (!BROWSER_USER_ACTION_SET.has(value)) return;
+    this.boostFrameRate();
     this.takeover(`用户正在操作（${value}）`);
   }
 
@@ -891,6 +990,16 @@ class BrowserSession {
 
   /** 列出所有页面标签（id/标题/URL/是否激活）。按 targetId 去重，避免弹窗被发现两次。 */
   async fetchTargets() {
+    if (this.embedded) {
+      const host = getEmbeddedBrowserHost();
+      if (!host || typeof host.listTabs !== "function") return [];
+      try {
+        const list = await host.listTabs(this.key);
+        return (Array.isArray(list) ? list : []).filter((item) => item?.id);
+      } catch {
+        return [];
+      }
+    }
     if (!this.port) return [];
     try {
       const response = await fetch(`http://127.0.0.1:${this.port}/json/list`, { signal: AbortSignal.timeout(2500) });
@@ -909,11 +1018,13 @@ class BrowserSession {
   /** 刷新标签列表并向面板广播（防抖合并）。 */
   async refreshTabs() {
     const targets = await this.fetchTargets();
+    const activeId = this.activeTargetId || targets.find((item) => item.active)?.id || "";
+    if (activeId) this.activeTargetId = activeId;
     const tabs = targets.map((item) => ({
       id: item.id,
       title: String(item.title || "").trim() || String(item.url || "").replace(/^https?:\/\//, "").slice(0, 40) || "新标签页",
       url: item.url || "",
-      active: item.id === this.activeTargetId,
+      active: item.id === activeId,
       // 有 opener 归属的页面通常是 window.open / target=_blank 新建；仅作展示提示。
       openerId: this.targetOpeners.get(item.id) || "",
     }));
@@ -939,6 +1050,13 @@ class BrowserSession {
     await this.ensureStarted();
     // about:blank 是浏览器内置空白页，不走 http/https 校验
     const target = String(url || "").trim() === "about:blank" ? "about:blank" : normalizeNavUrl(url);
+    if (this.embedded) {
+      const host = getEmbeddedBrowserHost();
+      if (!host?.newTab) throw new Error("桌面宿主未提供标签页能力");
+      const created = await host.newTab(this.key, target);
+      await this.switchToTarget(created.tabId);
+      return { tabId: created.tabId, url: created.url || target };
+    }
     const endpoint = `http://127.0.0.1:${this.port}/json/new?${encodeURIComponent(target)}`;
     // 新版 Edge/Chrome 要求 PUT
     let created = null;
@@ -960,6 +1078,33 @@ class BrowserSession {
 
   /** 切换到指定标签页（重连 CDP 到该页面）。 */
   async switchToTarget(targetId) {
+    if (this.embedded) {
+      const host = getEmbeddedBrowserHost();
+      if (!host?.switchTab || !host?.attach) throw new Error("桌面宿主未提供标签页切换能力");
+      const info = await host.switchTab(this.key, targetId);
+      try { this.cdp?.close(); } catch {}
+      this.cdp = null;
+      this.clearFrameBroadcast();
+      this.frame = null;
+      const transport = await host.attach(this.key);
+      this.cdp = transport;
+      await this.cdp.ready;
+      await this.cdp.send("Page.enable");
+      await this.cdp.send("Runtime.enable");
+      this.bindPageEvents();
+      if (this.state.device) {
+        try { await this.applyEmulation(this.state.device); } catch {}
+      }
+      this.activeTargetId = info.tabId || targetId;
+      this.state.url = info.url || this.state.url;
+      this.state.title = "";
+      this.state.loading = false;
+      this.state.active = true;
+      this.state.error = null;
+      this.emitState();
+      this.scheduleTabsRefresh(80);
+      return this.stateView();
+    }
     const targets = await this.fetchTargets();
     const target = targets.find((item) => item.id === targetId);
     if (!target) throw new Error("标签页不存在或已关闭");
@@ -969,10 +1114,15 @@ class BrowserSession {
     this.clearFrameBroadcast();
     this.frame = null;
     await this.connectToTarget(target);
+    // Emulation 是页面级设置：切到新标签后必须重放当前设备视口。
+    if (this.state.device) {
+      try { await this.applyEmulation(this.state.device); } catch {}
+    }
     this.activeTargetId = targetId;
     this.state.url = target.url || this.state.url;
     this.state.title = target.title || this.state.title;
     this.state.loading = false;
+    if (this.subscriberCount > 0) this.captureFrame().catch(() => {});
     this.emitState();
     this.scheduleTabsRefresh(80);
     return this.stateView();
@@ -982,6 +1132,17 @@ class BrowserSession {
   async closeTab(targetId) {
     const targets = await this.fetchTargets();
     if (targets.length <= 1) throw new Error("至少保留一个标签页");
+    if (this.embedded) {
+      const host = getEmbeddedBrowserHost();
+      if (!host?.closeTab) throw new Error("桌面宿主未提供标签页能力");
+      const result = await host.closeTab(this.key, targetId);
+      if (result.activeTabId) await this.switchToTarget(result.activeTabId);
+      else {
+        this.state.active = false;
+        this.emitState();
+      }
+      return { closed: targetId };
+    }
     await fetch(`http://127.0.0.1:${this.port}/json/close/${targetId}`, { signal: AbortSignal.timeout(3000) }).catch(() => {});
     await sleep(400);
     if (targetId === this.activeTargetId) {
@@ -1010,12 +1171,19 @@ class BrowserSession {
     await this.ensureStarted();
     let clientWidth = VIEWPORT.width;
     let clientHeight = VIEWPORT.height;
-    try {
-      const metrics = await this.cdp.send("Page.getLayoutMetrics");
-      const viewport = metrics.cssLayoutViewport || {};
-      if (viewport.clientWidth) clientWidth = Number(viewport.clientWidth);
-      if (viewport.clientHeight) clientHeight = Number(viewport.clientHeight);
-    } catch {}
+    if (this.embedded) {
+      // 内嵌视图不做 Page.getLayoutMetrics 往返（debugger 同类命令已实测可能无应答）；
+      // 设备仿真后的 CSS 视口即 state.viewport，由 resize/Emulation 维护。
+      clientWidth = Number(this.state.viewport?.width) || clientWidth;
+      clientHeight = Number(this.state.viewport?.height) || clientHeight;
+    } else {
+      try {
+        const metrics = await this.cdp.send("Page.getLayoutMetrics");
+        const viewport = metrics.cssLayoutViewport || {};
+        if (viewport.clientWidth) clientWidth = Number(viewport.clientWidth);
+        if (viewport.clientHeight) clientHeight = Number(viewport.clientHeight);
+      } catch {}
+    }
     const nx = Number(payload.nx);
     const ny = Number(payload.ny);
     if (Number.isFinite(nx) && Number.isFinite(ny)) {
@@ -1030,26 +1198,70 @@ class BrowserSession {
     return { x: Math.round(x), y: Math.round(y) };
   }
 
-  async resize(width, height) {
-    await this.ensureStarted();
-    const next = {
-      width: Math.max(320, Math.min(MAX_CAPTURE.width, Math.round(Number(width) || VIEWPORT.width))),
-      height: Math.max(240, Math.min(MAX_CAPTURE.height, Math.round(Number(height) || VIEWPORT.height))),
-    };
-    const previous = this.state.viewport || VIEWPORT;
-    if (previous.width === next.width && previous.height === next.height) return this.stateView();
+  /** 把设备视口下发到当前 CDP 目标（页面级；切标签后需要重放）。 */
+  async applyEmulation(device = this.state.device || {}) {
+    if (!this.cdp) return;
+    const viewport = this.state.viewport || VIEWPORT;
+    const width = Math.max(320, Math.round(Number(device.width) || viewport.width));
+    const height = Math.max(240, Math.round(Number(device.height) || viewport.height));
+    const dpr = Math.min(3, Math.max(1, Number(device.dpr) || 1));
+    const touch = Boolean(device.touch);
+    const screenOrientation = device.orientation === "landscape"
+      ? { type: "landscapePrimary", angle: 90 }
+      : { type: "portraitPrimary", angle: 0 };
     await this.cdp.send("Emulation.setDeviceMetricsOverride", {
-      width: next.width,
-      height: next.height,
-      deviceScaleFactor: 1,
-      mobile: false,
-      screenWidth: next.width,
-      screenHeight: next.height,
+      width,
+      height,
+      deviceScaleFactor: dpr,
+      mobile: Boolean(device.mobile),
+      screenWidth: width,
+      screenHeight: height,
+      screenOrientation,
     });
-    this.state.viewport = next;
+    if (this.touchEnabled !== touch) {
+      try {
+        await this.cdp.send("Emulation.setTouchEmulationEnabled", {
+          enabled: touch,
+          maxTouchPoints: touch ? 5 : 0,
+        });
+        this.touchEnabled = touch;
+      } catch {}
+    }
+  }
+
+  /**
+   * 应用视口。兼容旧调用 resize(width, height) 与新调用 resize({ preset, orientation, width, height, touch })。
+   * 设备仿真统一在这里下发；桌面宿主 setBounds 不再重复发 Emulation。
+   */
+  async resize(input = {}, heightArg) {
+    await this.ensureStarted();
+    const payload = input && typeof input === "object" ? input : { width: input, height: heightArg };
+    const seq = ++this.viewportSeq;
+    const previous = this.state.viewport || VIEWPORT;
+    const next = normalizeBrowserViewport(payload, previous);
+    const previousDevice = this.state.device;
+    const deviceChanged = !previousDevice
+      || previousDevice.preset !== next.preset
+      || previousDevice.orientation !== next.orientation
+      || previousDevice.mobile !== next.mobile
+      || previousDevice.touch !== next.touch
+      || previousDevice.dpr !== next.dpr;
+    if (previous.width === next.width && previous.height === next.height && !deviceChanged) return this.stateView();
+    await this.applyEmulation(next);
+    // 快速切换 preset 时，旧请求返回后不得覆盖新视口。
+    if (seq !== this.viewportSeq) return this.stateView();
+    this.state.viewport = { width: next.width, height: next.height };
+    this.state.device = next;
+    const budget = deviceFrameBudget(next);
+    const maxChanged = !this.frameBudget
+      || this.frameBudget.maxWidth !== budget.maxWidth
+      || this.frameBudget.maxHeight !== budget.maxHeight;
+    this.frameBudget = budget;
+    this.boostFrameRate();
+    if (maxChanged && this.screencastOn) this.startScreencast().catch(() => {});
     // resize 后先发一张与新 viewport 匹配的帧，避免前端短暂拿旧帧尺寸计算点击坐标。
     try {
-      const result = await this.cdp.send("Page.captureScreenshot", { format: "jpeg", quality: 90 });
+      const result = await this.cdp.send("Page.captureScreenshot", { format: "jpeg", quality: budget.quality });
       const data = result.data || "";
       if (data) {
         this.frame = { data, at: Date.now(), width: next.width, height: next.height };
@@ -1070,6 +1282,11 @@ class BrowserSession {
       // T5：长等待细分阶段（navigating | settling | waiting-condition），前端显示“在等什么”
       phase: this.state.phase || "",
       viewport: this.state.viewport,
+      // 视口契约：device 为当前设备，devices 为服务端预设（前端不维护第二份宽高）。
+      device: this.state.device || null,
+      devices: BROWSER_DEVICE_PRESETS.map((item) => ({ ...item })),
+      // 画面来源：embedded=原生视图（无帧流）；system=外部浏览器 + 帧流。
+      driver: this.driver,
       frameSize: this.frame ? { width: this.frame.width || null, height: this.frame.height || null } : null,
       error: this.state.error,
       navigation: this.state.navigation || null,
@@ -1108,6 +1325,8 @@ class BrowserSession {
    * 复活面板已存在但此前从未收到事件的 agent-action 渲染路径（内置浏览器面板.jsx agentAction）。
    */
   emitAgentAction(action) {
+    // Agent 操作同样进入交互帧率窗口，避免“Agent 点击后画面半秒不动”。
+    this.boostFrameRate();
     const safe = action && typeof action === "object" && action.url
       ? { ...action, url: redactApiToken(action.url) }
       : action;
@@ -1117,6 +1336,18 @@ class BrowserSession {
   /** 探活：复用外部实例时没有 exit 事件可依赖，必须主动确认 CDP 连接仍可用。 */
   async probeAlive() {
     if (!this.state.active) return false;
+    if (this.embedded) {
+      if (!this.cdp) return false;
+      try {
+        await Promise.race([
+          this.cdp.send("Runtime.evaluate", { expression: "1", returnByValue: true }),
+          new Promise((_, reject) => { setTimeout(() => reject(new Error("probe timeout")), 2500); }),
+        ]);
+        return true;
+      } catch {
+        return false;
+      }
+    }
     try {
       if (this.cdp) {
         await Promise.race([
@@ -1139,21 +1370,42 @@ class BrowserSession {
     if (currentBrowserDriver() === "embedded") {
       const host = getEmbeddedBrowserHost();
       if (host) {
-        const transport = await host.attach(this.key);
-        this.cdp = transport;
-        this.embedded = true;
-        await this.cdp.ready;
-        await this.cdp.send("Page.enable");
-        await this.cdp.send("Runtime.enable");
-        this.state.active = true;
-        this.state.startedAt = this.state.startedAt || new Date().toISOString();
-        this.state.error = null;
-        this.frame = null;
-        this.emitState();
-        this.scheduleTabsRefresh(100);
-        return;
+        try {
+          const transport = await host.attach(this.key);
+          this.cdp = transport;
+          this.embedded = true;
+          this.driver = "embedded";
+          await this.cdp.ready;
+          // 预检：1×1 可见视图 + did-finish-load 后 Page.enable 仍超时，则回退 system。
+          await Promise.race([
+            (async () => {
+              await this.cdp.send("Page.enable");
+              await this.cdp.send("Runtime.enable");
+            })(),
+            new Promise((_, reject) => setTimeout(() => reject(new Error("Page.enable 超时（3s）")), 3000)),
+          ]);
+          this.bindPageEvents();
+          this.state.active = true;
+          this.state.startedAt = this.state.startedAt || new Date().toISOString();
+          this.state.error = null;
+          this.frame = null;
+          this.emitState();
+          this.scheduleTabsRefresh(100);
+          return;
+        } catch (error) {
+          try { await host.detach(this.key); } catch {}
+          try { this.cdp?.close(); } catch {}
+          this.cdp = null;
+          this.embedded = false;
+          this.driver = "system";
+          this.state.active = false;
+          this.state.error = `原生视图启动失败，已回退帧流：${String(error?.message || error)}`;
+          this.emitState();
+        }
       }
     }
+    this.embedded = false;
+    this.driver = "system";
     if (this.state.active && await this.probeAlive()) return;
     if (this.state.active) {
       // 进程已死但状态还挂着（复用的外部实例被强杀时没有 exit 事件）：
@@ -1341,26 +1593,9 @@ class BrowserSession {
     });
   }
 
-  async connectToTarget(target) {
-    // 新版 Chromium 的页面级 websocket 在部分 Windows 环境中能握手但不返回
-    // Page.enable 响应。使用浏览器级 websocket + flatten attach 是 DevTools
-    // 自身的连接方式，兼容 Edge/Chrome 新版，也为多标签切换保留清晰的会话边界。
-    let version = null;
-    try {
-      const response = await fetch(`http://127.0.0.1:${this.port}/json/version`, { signal: AbortSignal.timeout(2500) });
-      version = await response.json();
-    } catch {}
-    const browserWs = version?.webSocketDebuggerUrl;
-    if (!browserWs) throw new Error("浏览器 CDP 端点缺少浏览器级 websocket");
-    this.cdp = new CdpConnection(browserWs);
-    await this.cdp.ready;
-    this.targetWatcher = false;
-    this.installTargetWatcher();
-    const attached = await this.cdp.send("Target.attachToTarget", { targetId: target.id, flatten: false });
-    if (!attached?.sessionId) throw new Error("浏览器 CDP 未能 attach 当前标签页");
-    this.cdp.sessionId = attached.sessionId;
-    await this.cdp.send("Page.enable");
-    await this.cdp.send("Runtime.enable");
+  /** 绑定页面事件（外部 CDP 与 Electron debugger 共用）。 */
+  bindPageEvents() {
+    if (!this.cdp) return;
     this.cdp.on("Page.screencastFrame", (params) => {
       this.lastFrameAt = Date.now();
       this.frame = {
@@ -1390,12 +1625,35 @@ class BrowserSession {
       // 面板会停在旧画面/空白，这里保证加载完成后一定刷新。
       this.captureFrame().catch(() => {});
     });
-    // 帧流参数见上方常量；服务端以约 8fps（120ms 节流）广播最新帧，避免每个 CDP 帧都挤占 SSE 与 React。
+  }
+
+  async connectToTarget(target) {
+    // 新版 Chromium 的页面级 websocket 在部分 Windows 环境中能握手但不返回
+    // Page.enable 响应。使用浏览器级 websocket + flatten attach 是 DevTools
+    // 自身的连接方式，兼容 Edge/Chrome 新版，也为多标签切换保留清晰的会话边界。
+    let version = null;
+    try {
+      const response = await fetch(`http://127.0.0.1:${this.port}/json/version`, { signal: AbortSignal.timeout(2500) });
+      version = await response.json();
+    } catch {}
+    const browserWs = version?.webSocketDebuggerUrl;
+    if (!browserWs) throw new Error("浏览器 CDP 端点缺少浏览器级 websocket");
+    this.cdp = new CdpConnection(browserWs);
+    await this.cdp.ready;
+    this.targetWatcher = false;
+    this.installTargetWatcher();
+    const attached = await this.cdp.send("Target.attachToTarget", { targetId: target.id, flatten: false });
+    if (!attached?.sessionId) throw new Error("浏览器 CDP 未能 attach 当前标签页");
+    this.cdp.sessionId = attached.sessionId;
+    await this.cdp.send("Page.enable");
+    await this.cdp.send("Runtime.enable");
+    this.bindPageEvents();
     await this.startScreencast();
     if (target.id) this.activeTargetId = target.id;
     this.state.active = true;
     this.state.startedAt = this.state.startedAt || new Date().toISOString();
-    this.state.error = null;
+    // 原生视图回退原因要保留给用户看；普通启动成功仍清空旧错误。
+    if (!String(this.state.error || "").startsWith("原生视图启动失败")) this.state.error = null;
     this.emitState();
     this.scheduleTabsRefresh(100);
   }
@@ -1409,6 +1667,10 @@ class BrowserSession {
 
   async evaluate(expression) {
     await this.ensureStarted();
+    // Electron 宿主：复杂 DOM 脚本走 executeJavaScript（debugger Runtime.evaluate 会死锁）。
+    if (this.embedded && typeof this.cdp?.executeJavaScript === "function") {
+      return this.cdp.executeJavaScript(expression);
+    }
     const result = await this.cdp.send("Runtime.evaluate", { expression, returnByValue: true });
     if (result.exceptionDetails) throw new Error(result.exceptionDetails.text || "页面脚本执行失败");
     return result.result?.value;
@@ -1515,6 +1777,13 @@ class BrowserSession {
     return value || { url: this.state.url, title: this.state.title, elements: [], text: "" };
   }
 
+  /** 单指轻触（touch 设备）；touchEnd 的 touchPoints 按 CDP 约定传空数组。 */
+  async tapPoint(point) {
+    const touchPoint = { x: point.x, y: point.y, id: 1, radiusX: 1, radiusY: 1, force: 1 };
+    await this.cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [touchPoint] });
+    await this.cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  }
+
   async click(ref) {
     const safe = String(ref || "").trim();
     if (!/^e\d+$/.test(safe)) throw new Error(`无效的元素编号：${ref}（请先 browser_snapshot 获取）`);
@@ -1536,9 +1805,13 @@ class BrowserSession {
       ny: point.y / Math.max(1, this.state.viewport.height),
       text: box.text,
     });
-    await this.cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: point.x, y: point.y, button: "none", clickCount: 0 });
-    await this.cdp.send("Input.dispatchMouseEvent", { type: "mousePressed", x: point.x, y: point.y, button: "left", clickCount: 1 });
-    await this.cdp.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: point.x, y: point.y, button: "left", clickCount: 1 });
+    if (this.state.device?.touch) {
+      await this.tapPoint(point);
+    } else {
+      await this.cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: point.x, y: point.y, button: "none", clickCount: 0 });
+      await this.cdp.send("Input.dispatchMouseEvent", { type: "mousePressed", x: point.x, y: point.y, button: "left", clickCount: 1 });
+      await this.cdp.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: point.x, y: point.y, button: "left", clickCount: 1 });
+    }
     await sleep(600);
     // 交互场景的稳定窗给短一些：多数点击只是局部刷新，不值得等满默认窗口。
     await this.waitForLoad(8000, { previousOrigin, settleMs: 1200, sameDocumentGraceMs: 800 }).catch(() => {});
@@ -1701,6 +1974,12 @@ class BrowserSession {
     broadcast(this.key, "closed", {});
     try { this.cdp?.close(); } catch {}
     this.cdp = null;
+    if (this.embedded) {
+      const host = getEmbeddedBrowserHost();
+      try { await host?.detach?.(this.key); } catch {}
+      this.embedded = false;
+      this.driver = "system";
+    }
     this.child = null;
     try { fs.rmSync(this.portFile, { force: true }); } catch {}
     if (port) {
@@ -1801,11 +2080,14 @@ export async function browserSnapshot(key) {
 /** 交互后补一帧：保证面板与页面同步，不依赖 CDP 推流是否健康（推流静默失效时也能刷新）。 */
 function syncFrameSoon(session, delay = 60) {
   if (!session || session.subscriberCount <= 0) return;
+  // 推流正常时不再额外截整帧：screencast 会推变化帧，重复截图只会增加编码与带宽。
+  if (session.screencastOn) return;
   setTimeout(() => { session.captureFrame().catch(() => {}); }, delay);
 }
 
 function shouldSyncFrame(action, payload = {}) {
   if (action === "pointer") return String(payload.phase || "") === "up";
+  if (action === "touch") return ["tap", "end", "up"].includes(String(payload.phase || "tap"));
   return ["click", "wheel", "type", "key", "scroll", "navigate", "back", "reload", "tab_new", "tab_switch", "tab_close"].includes(action);
 }
 
@@ -2126,15 +2408,33 @@ async function dispatchBrowserUserInput(session, action, payload = {}) {
   if (action === "navigate") return session.navigate(payload.url);
   if (action === "click") {
     const point = await session.resolvePoint(payload);
-    await session.cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: point.x, y: point.y, button: "none", clickCount: 0 });
-    await session.cdp.send("Input.dispatchMouseEvent", { type: "mousePressed", x: point.x, y: point.y, button: "left", clickCount: 1, buttons: 1 });
-    await session.cdp.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: point.x, y: point.y, button: "left", clickCount: 1, buttons: 0 });
-    return { clicked: point };
+    const useTouch = Boolean(session.state.device?.touch) && payload.pointerType !== "mouse";
+    if (useTouch) {
+      await session.tapPoint(point);
+    } else {
+      await session.cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: point.x, y: point.y, button: "none", clickCount: 0 });
+      await session.cdp.send("Input.dispatchMouseEvent", { type: "mousePressed", x: point.x, y: point.y, button: "left", clickCount: 1, buttons: 1 });
+      await session.cdp.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: point.x, y: point.y, button: "left", clickCount: 1, buttons: 0 });
+    }
+    return { clicked: point, touch: useTouch };
   }
   // 拖拽（滑块验证码、画布、文本选择等）：按下 → 多次移动 → 抬起
   if (action === "pointer") {
     const point = await session.resolvePoint(payload);
     const phase = String(payload.phase || "move");
+    const useTouch = payload.pointerType === "touch"
+      || (Boolean(session.state.device?.touch) && payload.pointerType !== "mouse");
+    if (useTouch) {
+      const touchPoint = { x: point.x, y: point.y, id: 1, radiusX: 1, radiusY: 1, force: 1 };
+      if (phase === "down") {
+        await session.cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [touchPoint] });
+      } else if (phase === "up") {
+        await session.cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+      } else {
+        await session.cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [touchPoint] });
+      }
+      return { pointer: phase, point, touch: true };
+    }
     if (phase === "down") {
       await session.cdp.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: point.x, y: point.y, button: "none", clickCount: 0 });
       await session.cdp.send("Input.dispatchMouseEvent", { type: "mousePressed", x: point.x, y: point.y, button: "left", clickCount: 1, buttons: 1 });
@@ -2145,7 +2445,24 @@ async function dispatchBrowserUserInput(session, action, payload = {}) {
     }
     return { pointer: phase, point };
   }
-  if (action === "resize") return session.resize(payload.width, payload.height);
+  if (action === "touch") {
+    const point = await session.resolvePoint(payload);
+    const phase = String(payload.phase || "tap");
+    if (phase === "tap") {
+      await session.tapPoint(point);
+      return { touch: "tap", point };
+    }
+    const touchPoint = { x: point.x, y: point.y, id: 1, radiusX: 1, radiusY: 1, force: 1 };
+    if (phase === "start" || phase === "down") {
+      await session.cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [touchPoint] });
+    } else if (phase === "end" || phase === "up") {
+      await session.cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    } else {
+      await session.cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [touchPoint] });
+    }
+    return { touch: phase, point };
+  }
+  if (action === "resize") return session.resize(payload);
   if (action === "wheel") {
     const point = await session.resolvePoint(payload);
     const deltaY = Math.max(-3000, Math.min(3000, Number(payload.deltaY) || 0));

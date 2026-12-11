@@ -46,7 +46,7 @@ function resolveTarget(draft) {
 export default function BrowserPanel({ clientId, threadId, visible = true, fullscreen = false, onToggleFullscreen }) {
   const [state, setState] = useState({ active: false, url: "", title: "", loading: false, viewport: { width: 1280, height: 800 }, hasFrame: false, ownership: null, actions: [], actionTotal: 0, actionSites: [] });
   const [tabs, setTabs] = useState([]);
-  const [frame, setFrame] = useState(null);
+  const [hasFrame, setHasFrame] = useState(false);
   const [frameSize, setFrameSize] = useState({ width: 0, height: 0 });
   const [urlDraft, setUrlDraft] = useState("");
   const [openDraft, setOpenDraft] = useState("");
@@ -60,40 +60,70 @@ export default function BrowserPanel({ clientId, threadId, visible = true, fulls
   const composingRef = useRef(false);
   const sourceRef = useRef(null);
   // 画面是否已出现：img 元素只在有帧后渲染，监听器必须等它挂载后再绑定；
-  // 用布尔值而不是 frame 字符串做依赖，避免每 100ms 一帧导致监听器反复重建、拖拽状态被重置。
-  const hasFrame = Boolean(frame);
+  // 用布尔值而不是帧字符串做依赖，避免每帧导致监听器反复重建、拖拽状态被重置。
   // 操作记录：只展示数据（站点 chip + 逐条动作），收起态不写摘要。
   const actions = Array.isArray(state.actions) ? state.actions : [];
   const actionSites = Array.isArray(state.actionSites) ? state.actionSites : [];
   const actionTotal = Number(state.actionTotal) || 0;
 
-  // T3：帧改走 Blob URL。data URL 每帧 200–330KB 字符串解析并整块替换；
-  // Blob URL 让浏览器走同源 blob 加载路径，旧对象在保留 3 帧（防闪白）后回收。
-  const [frameUrl, setFrameUrl] = useState(null);
+  // 帧流走 Blob URL + rAF 合并：每帧只更新 <img>.src，不再 setState，
+  // 避免 8–15fps 的帧数据触发整个面板 reconcile。
   const frameUrlBacklogRef = useRef([]);
-  useEffect(() => {
-    if (!frame) {
-      for (const url of frameUrlBacklogRef.current) URL.revokeObjectURL(url);
-      frameUrlBacklogRef.current = [];
-      setFrameUrl(null);
-      return undefined;
-    }
-    try {
-      const bytes = Uint8Array.from(atob(frame), (char) => char.charCodeAt(0));
-      const url = URL.createObjectURL(new Blob([bytes], { type: "image/jpeg" }));
+  const frameUrlRef = useRef(null);
+  const pendingFrameRef = useRef(null);
+  const pendingFrameUrlRef = useRef(null);
+  const frameRafRef = useRef(0);
+  const applyFrame = useCallback((base64) => {
+    if (!base64) return;
+    pendingFrameRef.current = base64;
+    if (frameRafRef.current) return;
+    frameRafRef.current = window.requestAnimationFrame(() => {
+      frameRafRef.current = 0;
+      const data = pendingFrameRef.current;
+      pendingFrameRef.current = null;
+      if (!data) return;
+      let url = "";
+      try {
+        const bytes = Uint8Array.from(atob(data), (char) => char.charCodeAt(0));
+        url = URL.createObjectURL(new Blob([bytes], { type: "image/jpeg" }));
+      } catch { return; }
       frameUrlBacklogRef.current.push(url);
-      setFrameUrl(url);
       while (frameUrlBacklogRef.current.length > 3) {
         URL.revokeObjectURL(frameUrlBacklogRef.current.shift());
       }
-    } catch {}
-    return undefined;
-  }, [frame]);
-  const frameSrc = frameUrl || (frame ? `data:image/jpeg;base64,${frame}` : null);
+      frameUrlRef.current = url;
+      if (imgRef.current) {
+        imgRef.current.src = url;
+      } else {
+        pendingFrameUrlRef.current = url;
+        setHasFrame(true);
+      }
+    });
+  }, []);
+  useEffect(() => {
+    if (!hasFrame) return;
+    const url = pendingFrameUrlRef.current;
+    if (!url) return;
+    pendingFrameUrlRef.current = null;
+    if (imgRef.current) imgRef.current.src = url;
+  }, [hasFrame]);
+  const clearFrames = useCallback(() => {
+    if (frameRafRef.current) window.cancelAnimationFrame(frameRafRef.current);
+    frameRafRef.current = 0;
+    pendingFrameRef.current = null;
+    pendingFrameUrlRef.current = null;
+    frameUrlRef.current = null;
+    for (const url of frameUrlBacklogRef.current) URL.revokeObjectURL(url);
+    frameUrlBacklogRef.current = [];
+    if (imgRef.current) imgRef.current.removeAttribute("src");
+    setHasFrame(false);
+  }, []);
 
   // 桌面宿主：页面由 Electron WebContentsView 原生渲染（ADR 0024 §6）。
   // 前端不再接收帧，改为把面板矩形与可见性上报给主进程；web 形态下全部为 no-op。
-  const 内嵌视图 = useMemo(() => 是内嵌浏览器视图(), []);
+  // 能力存在还不够：服务端 Page.enable 失败会回退 system，以 state.driver 为准。
+  const 内嵌能力 = useMemo(() => 是内嵌浏览器视图(), []);
+  const 内嵌视图 = 内嵌能力 && state.driver === "embedded";
   const 会话键 = useMemo(() => 浏览器会话键(clientId, threadId), [clientId, threadId]);
   useEffect(() => {
     if (!内嵌视图) return undefined;
@@ -108,8 +138,15 @@ export default function BrowserPanel({ clientId, threadId, visible = true, fulls
         y: Math.round(rect.top),
         width: Math.round(rect.width),
         height: Math.round(rect.height),
+        preset: state.device?.preset || "responsive",
+        deviceWidth: Number(state.device?.width) || 0,
+        deviceHeight: Number(state.device?.height) || 0,
+        dpr: Number(state.device?.dpr) || 1,
+        mobile: Boolean(state.device?.mobile),
+        touch: Boolean(state.device?.touch),
+        orientation: state.device?.orientation === "landscape" ? "landscape" : "portrait",
       };
-      const signature = `${payload.x},${payload.y},${payload.width},${payload.height}`;
+      const signature = `${payload.x},${payload.y},${payload.width},${payload.height},${payload.preset},${payload.deviceWidth},${payload.deviceHeight},${payload.dpr},${payload.mobile},${payload.touch},${payload.orientation}`;
       if (signature === last) return;
       last = signature;
       void 上报视图边界(会话键, payload);
@@ -129,24 +166,34 @@ export default function BrowserPanel({ clientId, threadId, visible = true, fulls
       window.removeEventListener("resize", schedule);
       window.removeEventListener("scroll", schedule, true);
     };
-  }, [内嵌视图, 会话键, state.active, fullscreen]);
+  }, [内嵌视图, 会话键, state.active, state.device?.height, state.device?.preset, state.device?.width, fullscreen]);
 
-  // 可见性同步：面板切走/页面隐藏时把原生视图一起藏起来，避免浮在其他页签之上
+  // 可见性同步：面板切走/页面隐藏/全屏遮罩出现时把原生视图藏起来，避免浮在弹层之上。
   useEffect(() => {
     if (!内嵌视图) return undefined;
     const sync = () => {
       const hidden = typeof document !== "undefined" && document.hidden;
-      void 设置视图可见(会话键, visible && !hidden && state.active);
+      const modal = typeof document !== "undefined" && document.querySelector(".pending-modal-mask, .fb-confirm-mask");
+      void 设置视图可见(会话键, visible && !hidden && !modal && state.active);
     };
     sync();
     document.addEventListener("visibilitychange", sync);
+    const observer = typeof MutationObserver !== "undefined"
+      ? new MutationObserver(sync)
+      : null;
+    if (observer) observer.observe(document.body, { childList: true, subtree: true });
     return () => {
       document.removeEventListener("visibilitychange", sync);
+      observer?.disconnect();
       void 设置视图可见(会话键, false);
     };
   }, [内嵌视图, 会话键, visible, state.active]);
-  // 卸载时兜底回收：帧流仍活跃时卸载组件，[frame] effect 的提前 return 不会触发清理
+  // 卸载时兜底回收：帧流仍活跃时卸载组件，rAF 与 Blob URL 都要清理。
   useEffect(() => () => {
+    if (frameRafRef.current) window.cancelAnimationFrame(frameRafRef.current);
+    frameRafRef.current = 0;
+    pendingFrameRef.current = null;
+    pendingFrameUrlRef.current = null;
     for (const url of frameUrlBacklogRef.current) URL.revokeObjectURL(url);
     frameUrlBacklogRef.current = [];
   }, []);
@@ -179,6 +226,22 @@ export default function BrowserPanel({ clientId, threadId, visible = true, fulls
     });
   }, [zoomKey]);
 
+  // 设备视口：按会话记忆（Emulation 作用于当前页面目标；切标签由服务端重放）。
+  // 预设列表由服务端 state.devices 下发，前端不维护第二份宽高。
+  const [viewportPreset, setViewportPreset] = useState("responsive");
+  const [viewportOrientation, setViewportOrientation] = useState("portrait");
+  const devices = Array.isArray(state.devices) ? state.devices : [];
+  const viewportToastTimerRef = useRef(null);
+  const viewportTouchedRef = useRef(false);
+  // 其他客户端改了设备时，本地未手动选择过则跟随服务端。
+  useEffect(() => {
+    if (viewportTouchedRef.current) return;
+    const preset = state.device?.preset;
+    if (!preset) return;
+    setViewportPreset(preset);
+    setViewportOrientation(state.device?.orientation === "landscape" ? "landscape" : "portrait");
+  }, [state.device?.orientation, state.device?.preset]);
+
   const addressEditingRef = useRef(false);
   const inputQueueRef = useRef(Promise.resolve());
 
@@ -199,7 +262,10 @@ export default function BrowserPanel({ clientId, threadId, visible = true, fulls
         const result = await browserState(clientId, threadId || "");
         if (!stopped && result?.state) {
           setState((previous) => ({ ...previous, ...result.state }));
-          if (result.state.frameSize) setFrameSize(result.state.frameSize);
+          if (result.state.frameSize) {
+            const { width, height } = result.state.frameSize;
+            setFrameSize((previous) => previous.width === width && previous.height === height ? previous : { width, height });
+          }
         }
       } catch {}
     };
@@ -226,7 +292,10 @@ export default function BrowserPanel({ clientId, threadId, visible = true, fulls
           const payload = JSON.parse(event.data || "{}");
           if (payload.type === "state") {
             setState((previous) => ({ ...previous, ...(payload.data || {}) }));
-            if (payload.data?.frameSize) setFrameSize(payload.data.frameSize);
+            if (payload.data?.frameSize) {
+              const { width, height } = payload.data.frameSize;
+              setFrameSize((previous) => previous.width === width && previous.height === height ? previous : { width, height });
+            }
           } else if (payload.type === "actions") {
             // 操作记录只推数据，不拼摘要句。
             setState((previous) => ({
@@ -238,8 +307,11 @@ export default function BrowserPanel({ clientId, threadId, visible = true, fulls
           } else if (payload.type === "tabs") {
             setTabs(Array.isArray(payload.data?.tabs) ? payload.data.tabs : []);
           } else if (payload.type === "frame" && payload.data?.data) {
-            setFrame(payload.data.data);
-            if (payload.data.width && payload.data.height) setFrameSize({ width: payload.data.width, height: payload.data.height });
+            applyFrame(payload.data.data);
+            if (payload.data.width && payload.data.height) {
+              const { width, height } = payload.data;
+              setFrameSize((previous) => previous.width === width && previous.height === height ? previous : { width, height });
+            }
           } else if (payload.type === "agent-action") {
             const data = payload.data || {};
             if (Number.isFinite(data.nx) && Number.isFinite(data.ny)) setAgentPoint({ nx: data.nx, ny: data.ny });
@@ -264,7 +336,7 @@ export default function BrowserPanel({ clientId, threadId, visible = true, fulls
               } catch {}
             }, 1200);
           } else if (payload.type === "closed") {
-            setFrame(null);
+            clearFrames();
             setFrameSize({ width: 0, height: 0 });
             setTabs([]);
             setAgentOperating(false);
@@ -304,7 +376,7 @@ export default function BrowserPanel({ clientId, threadId, visible = true, fulls
       slot?.release();
       setBrowserStreamState("idle");
     };
-  }, [clientId, threadId, visible]);
+  }, [applyFrame, clearFrames, clientId, threadId, visible]);
 
   // B3（OAW_BROWSER_ADAPTIVE_STREAM，默认关）：面板所在页面不可见或画布标签非激活时暂停推流，回可见即恢复。
   useEffect(() => {
@@ -329,6 +401,28 @@ export default function BrowserPanel({ clientId, threadId, visible = true, fulls
     inputQueueRef.current = run.catch(() => {});
     return run;
   }, [clientId, threadId]);
+
+  // 切换设备视口：只改 Emulation 视口，不重载页面；预设列表来自服务端。
+  const applyViewport = useCallback((preset, orientation = viewportOrientation) => {
+    const nextPreset = devices.some((item) => item.id === preset) ? preset : "responsive";
+    const nextOrientation = orientation === "landscape" ? "landscape" : "portrait";
+    viewportTouchedRef.current = true;
+    setViewportPreset(nextPreset);
+    setViewportOrientation(nextOrientation);
+    const rect = viewRef.current?.getBoundingClientRect();
+    const payload = { action: "resize", preset: nextPreset, orientation: nextOrientation };
+    if (nextPreset === "responsive") {
+      if (rect?.width) payload.width = Math.max(320, Math.floor(rect.width));
+      if (rect?.height) payload.height = Math.max(240, Math.floor(rect.height));
+      payload.touch = typeof window !== "undefined" && window.matchMedia?.("(pointer: coarse)")?.matches === true;
+    }
+    queueBrowserInput(payload).catch(() => {});
+    const meta = devices.find((item) => item.id === nextPreset);
+    const label = meta?.label || nextPreset;
+    setMessage(nextPreset === "responsive" ? "已切回自适应视口" : `${label} · ${nextOrientation === "landscape" ? "横屏" : "竖屏"}`);
+    if (viewportToastTimerRef.current) clearTimeout(viewportToastTimerRef.current);
+    viewportToastTimerRef.current = setTimeout(() => setMessage(""), 1500);
+  }, [devices, queueBrowserInput, viewportOrientation]);
 
   useEffect(() => {
     if (!addressEditingRef.current) setUrlDraft(state.url || "");
@@ -410,6 +504,8 @@ export default function BrowserPanel({ clientId, threadId, visible = true, fulls
   useEffect(() => {
     const node = viewRef.current;
     if (!node || !state.active || typeof ResizeObserver === "undefined") return undefined;
+    // 固定设备预设不跟随面板尺寸；切回自适应时再重新绑定。
+    if (viewportPreset !== "responsive") return undefined;
     let timer = null;
     let last = "";
     const resize = () => {
@@ -421,7 +517,13 @@ export default function BrowserPanel({ clientId, threadId, visible = true, fulls
       last = signature;
       if (timer) window.clearTimeout(timer);
       timer = window.setTimeout(() => {
-        queueBrowserInput({ action: "resize", width, height }).catch(() => {});
+        queueBrowserInput({
+          action: "resize",
+          preset: "responsive",
+          width,
+          height,
+          touch: typeof window !== "undefined" && window.matchMedia?.("(pointer: coarse)")?.matches === true,
+        }).catch(() => {});
       }, 120);
     };
     const observer = new ResizeObserver(resize);
@@ -431,55 +533,75 @@ export default function BrowserPanel({ clientId, threadId, visible = true, fulls
       observer.disconnect();
       if (timer) window.clearTimeout(timer);
     };
-  }, [queueBrowserInput, state.active]);
+  }, [queueBrowserInput, state.active, viewportPreset]);
 
-  // 鼠标接管：按下 → 拖动 → 抬起（支持滑块验证码/画布/文本选择；单击即按下+抬起）
-  const dragRef = useRef({ active: false, lastSentAt: 0 });
-  const sendPointer = useCallback((phase, point) => {
-    return queueBrowserInput({ action: "pointer", phase, nx: point.nx, ny: point.ny });
+  // 指针接管：鼠标走 pointer 动作，触控走 touch 动作；按下 → 拖动 → 抬起。
+  const dragRef = useRef({ active: false, pointerType: "mouse", lastSentAt: 0, pointerId: null });
+  const sendPointer = useCallback((phase, point, pointerType = "mouse") => {
+    if (pointerType === "touch") {
+      const touchPhase = phase === "down" ? "start" : phase === "up" ? "end" : "move";
+      return queueBrowserInput({ action: "touch", phase: touchPhase, nx: point.nx, ny: point.ny });
+    }
+    return queueBrowserInput({ action: "pointer", phase, pointerType: "mouse", nx: point.nx, ny: point.ny });
   }, [queueBrowserInput]);
   useEffect(() => {
     const img = imgRef.current;
     if (!img || !state.active) return undefined;
     const onDown = (event) => {
-      if (event.button !== 0) return;
-      img.focus({ preventScroll: true });
-      keyboardRef.current?.focus({ preventScroll: true });
+      if (event.pointerType === "mouse" && event.button !== 0) return;
       event.preventDefault();
-      // preventDefault 会阻止浏览器默认的聚焦行为；手动聚焦保证点击画面后键盘可直输
-      try { img.focus({ preventScroll: true }); } catch {}
+      // 触屏不抢键盘焦点，避免软键盘自动弹出；鼠标保持点击后可直输。
+      if (event.pointerType !== "touch") {
+        try { img.focus({ preventScroll: true }); keyboardRef.current?.focus({ preventScroll: true }); } catch {}
+      }
       const point = normalizedPoint(event);
       if (!point) return;
       dragRef.current.active = true;
+      dragRef.current.pointerType = event.pointerType || "mouse";
+      dragRef.current.pointerId = event.pointerId;
       dragRef.current.lastSentAt = Date.now();
-      sendPointer("down", point);
+      try { img.setPointerCapture?.(event.pointerId); } catch {}
+      sendPointer("down", point, dragRef.current.pointerType);
     };
     const onMove = (event) => {
       if (!dragRef.current.active) return;
+      if (dragRef.current.pointerId !== null && event.pointerId !== dragRef.current.pointerId) return;
       const now = Date.now();
-      if (now - dragRef.current.lastSentAt < 40) return; // 节流，避免刷屏
+      if (now - dragRef.current.lastSentAt < 24) return;
       const point = normalizedPoint(event);
       if (!point) return;
       dragRef.current.lastSentAt = now;
-      sendPointer("move", point);
+      sendPointer("move", point, dragRef.current.pointerType);
     };
     const onUp = (event) => {
       if (!dragRef.current.active) return;
+      if (dragRef.current.pointerId !== null && event.pointerId !== dragRef.current.pointerId) return;
       dragRef.current.active = false;
       const point = normalizedPoint(event);
-      if (point) sendPointer("up", point);
+      if (point) sendPointer("up", point, dragRef.current.pointerType);
+      try { img.releasePointerCapture?.(event.pointerId); } catch {}
+      dragRef.current.pointerId = null;
     };
-    img.addEventListener("mousedown", onDown);
-    window.addEventListener("mousemove", onMove);
-    window.addEventListener("mouseup", onUp);
-    return () => {
-      img.removeEventListener("mousedown", onDown);
-      window.removeEventListener("mousemove", onMove);
-      window.removeEventListener("mouseup", onUp);
+    const onCancel = (event) => {
+      if (!dragRef.current.active) return;
       dragRef.current.active = false;
+      const point = normalizedPoint(event);
+      if (point) sendPointer("up", point, dragRef.current.pointerType);
+      dragRef.current.pointerId = null;
     };
-    // 注意：不要把 frame 本身放进依赖（每 ~100ms 一帧会反复重建监听器、重置拖拽状态）；
-    // 用 hasFrame 布尔值：只在「第一帧出现/画面消失」时重新绑定一次。
+    img.addEventListener("pointerdown", onDown);
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onCancel);
+    return () => {
+      img.removeEventListener("pointerdown", onDown);
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onCancel);
+      dragRef.current.active = false;
+      dragRef.current.pointerId = null;
+    };
+    // 注意：不要把帧本身放进依赖（每帧重建监听器会重置拖拽状态）；用 hasFrame 布尔值。
   }, [state.active, hasFrame, normalizedPoint, sendPointer]);
 
   // 浏览器关闭 / 状态切到未启动时熄灭呼吸光（不依赖 browser_step_end）。
@@ -488,13 +610,13 @@ export default function BrowserPanel({ clientId, threadId, visible = true, fulls
   }, [state.active]);
 
   // 滚轮接管：把面板滚轮转发为页面滚动（节流合并，避免刷屏）
-  const wheelRef = useRef({ deltaX: 0, deltaY: 0, timer: null, point: null });
+  const wheelRef = useRef({ deltaX: 0, deltaY: 0, frame: null, point: null });
   useEffect(() => {
     const img = imgRef.current;
     if (!img || !state.active) return undefined;
     const flush = () => {
       const pending = wheelRef.current;
-      pending.timer = null;
+      pending.frame = null;
       if (!pending.point || (!pending.deltaX && !pending.deltaY)) return;
       const { deltaX, deltaY, point } = pending;
       pending.deltaX = 0;
@@ -515,12 +637,13 @@ export default function BrowserPanel({ clientId, threadId, visible = true, fulls
       pending.point = point;
       pending.deltaX += event.deltaX;
       pending.deltaY += event.deltaY;
-      if (!pending.timer) pending.timer = window.setTimeout(flush, 130);
+      if (!pending.frame) pending.frame = window.requestAnimationFrame(flush);
     };
     img.addEventListener("wheel", onWheel, { passive: false });
     return () => {
       img.removeEventListener("wheel", onWheel);
-      if (wheelRef.current.timer) window.clearTimeout(wheelRef.current.timer);
+      if (wheelRef.current.frame) window.cancelAnimationFrame(wheelRef.current.frame);
+      wheelRef.current.frame = null;
     };
   }, [state.active, hasFrame, queueBrowserInput, normalizedPoint, setZoom, zoom]);
 
@@ -604,7 +727,7 @@ export default function BrowserPanel({ clientId, threadId, visible = true, fulls
     setBusy(true);
     try {
       const result = await browserClose(clientId, threadId || "", { force: true });
-      setFrame(null);
+      clearFrames();
       setState((previous) => ({ ...previous, active: false }));
       setMessage(result?.closed ? "浏览器已关闭" : result?.message || "浏览器未关闭");
     } catch (error) {
@@ -694,7 +817,7 @@ export default function BrowserPanel({ clientId, threadId, visible = true, fulls
     return "运行中";
   }, [state.active, state.loading, state.phase]);
 
-  if (!state.active && !frame) {
+  if (!state.active && !hasFrame) {
     return (
       <div className="browser-panel browser-panel-idle">
         <div className="browser-idle-card">
@@ -763,6 +886,40 @@ export default function BrowserPanel({ clientId, threadId, visible = true, fulls
             spellCheck={false}
           />
         </form>
+        {devices.length > 0 && (
+          <>
+            <select
+              className="browser-device-select"
+              value={viewportPreset}
+              onChange={(event) => applyViewport(event.target.value, viewportOrientation)}
+              disabled={busy || !state.active}
+              title="网页视口预设"
+              aria-label="网页视口预设"
+            >
+              {devices.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}
+            </select>
+            {viewportPreset !== "responsive" && (
+              <button
+                type="button"
+                className="browser-orientation-toggle"
+                onClick={() => applyViewport(viewportPreset, viewportOrientation === "landscape" ? "portrait" : "landscape")}
+                disabled={busy}
+                title="切换横竖屏"
+              >
+                {viewportOrientation === "landscape" ? "横屏" : "竖屏"}
+              </button>
+            )}
+          </>
+        )}
+        {(viewportPreset === "mobile" || viewportPreset === "tablet") && !内嵌视图 && (
+          <button
+            type="button"
+            className="browser-keyboard-toggle"
+            onClick={() => keyboardRef.current?.focus({ preventScroll: true })}
+            disabled={busy}
+            title="打开键盘输入"
+          >键盘</button>
+        )}
         <span className={`browser-status ${state.loading ? "loading" : state.active ? "active" : ""}`} title={state.error || "浏览器连接状态"}>
           <i /> {statusText}
         </span>
@@ -838,29 +995,30 @@ export default function BrowserPanel({ clientId, threadId, visible = true, fulls
       {state.title && <div className="browser-title" title={state.title}>{state.title}</div>}
       <div ref={viewRef} className="browser-view" title="滚轮滚动 · Ctrl/Cmd+滚轮缩放 · 单击接管 · 按住拖动可操作滑块">
         {zoom !== 1 && <span className="browser-zoom-badge" title="Ctrl/Cmd+0 重置缩放">{Math.round(zoom * 100)}%</span>}
-        <textarea
-          ref={keyboardRef}
-          className="browser-keyboard-capture"
-          aria-label="网页键盘输入"
-          tabIndex={-1}
-          onInput={(event) => flushKeyboardText(event.currentTarget)}
-          onCompositionStart={() => { composingRef.current = true; }}
-          onCompositionEnd={(event) => {
-            composingRef.current = false;
-            flushKeyboardText(event.currentTarget);
-          }}
-          onKeyDown={handleKeyboardKeyDown}
-        />
+        {!内嵌视图 && (
+          <textarea
+            ref={keyboardRef}
+            className="browser-keyboard-capture"
+            aria-label="网页键盘输入"
+            tabIndex={-1}
+            onInput={(event) => flushKeyboardText(event.currentTarget)}
+            onCompositionStart={() => { composingRef.current = true; }}
+            onCompositionEnd={(event) => {
+              composingRef.current = false;
+              flushKeyboardText(event.currentTarget);
+            }}
+            onKeyDown={handleKeyboardKeyDown}
+          />
+        )}
         {内嵌视图 ? (
           // 桌面宿主（ADR 0024 §6）：页面由 Electron WebContentsView 原生绘制在这个矩形里，
           // 前端不再接收帧，只上报矩形与可见性。下面的占位块保证布局高度正确。
           <div className="browser-embedded-host" aria-label="内嵌浏览器视图">
             <span>页面由原生视图渲染（无帧流）</span>
           </div>
-        ) : frame ? (
+        ) : hasFrame ? (
           <img
             ref={imgRef}
-            src={frameSrc || undefined}
             alt="浏览器画面"
             draggable={false}
             style={{

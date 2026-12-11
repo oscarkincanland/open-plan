@@ -129,8 +129,8 @@ export const 平台能力 = {
   get 系统打开文件() { return typeof hostBridge()?.openPath === "function"; },
   get 文件管理器定位() { return typeof hostBridge()?.showItemInFolder === "function"; },
   /** 桌面端内置浏览器走原生视图（无帧流）；浏览器端走系统 Edge + CDP。 */
-  get 内嵌浏览器视图() { return Boolean(hostBridge()?.isDesktop); },
-  /** 桌面窗口内容尺寸可读写（仅自研 Electron 壳；Proma 壳/浏览器为 false）。 */
+  get 内嵌浏览器视图() { return Boolean(hostBridge()?.isDesktop && hostBridge()?.browser); },
+  /** 桌面窗口内容尺寸可读写（宿主提供 windowSize 通道时才为真；浏览器与未接线的壳为 false）。 */
   get 窗口尺寸() { return typeof 桌面窗口尺寸控制()?.set === "function"; },
 };
 
