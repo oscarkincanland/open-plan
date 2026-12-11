@@ -35,6 +35,9 @@ const {
   enqueueFold,
   FOLD_QUEUE_MAX_ANIMATED,
 } = await import(pathToFileURL(path.join(ROOT, "client", "src", "会话流", "折叠驱动.js")).href);
+const { holdInstantScroll, scrollToInstant } = await import(
+  pathToFileURL(path.join(ROOT, "client", "src", "会话流", "滚动定位.js")).href
+);
 
 let failed = 0;
 function test(name, fn) {
@@ -57,6 +60,56 @@ async function testAsync(name, fn) {
 }
 
 const metrics = (scrollTop, clientHeight = 400, scrollHeight = 1000) => ({ scrollTop, clientHeight, scrollHeight });
+
+console.log("\n▶ 程序化滚动瞬时定位（2026-12-11，SSE 跟底脱节修复）");
+
+test("scrollToInstant：写入瞬间为 auto，写后还原 inline 值", () => {
+  const seen = [];
+  const el = { style: { scrollBehavior: "smooth" }, _top: 0 };
+  Object.defineProperty(el, "scrollTop", {
+    get() { return this._top; },
+    set(value) { seen.push({ behavior: this.style.scrollBehavior, value }); this._top = value; },
+  });
+  scrollToInstant(el, 321);
+  assert.equal(el._top, 321, "应写入目标位置");
+  assert.equal(el.style.scrollBehavior, "smooth", "写后必须还原 inline 值（用户滚动仍走 smooth）");
+  assert.deepEqual(seen, [{ behavior: "auto", value: 321 }], "赋值瞬间必须是 auto，否则 CSS smooth 会把跟底变成动画");
+});
+
+test("scrollToInstant：无 style 的 mock scroller 降级为直接赋值（折叠驱动单测兼容）", () => {
+  const mock = { scrollTop: 0 };
+  scrollToInstant(mock, 42);
+  assert.equal(mock.scrollTop, 42);
+});
+
+test("holdInstantScroll：批内保持 auto，release 幂等；赋值抛错也还原", () => {
+  const el = { style: { scrollBehavior: "smooth" }, scrollTop: 0 };
+  const release = holdInstantScroll(el);
+  assert.equal(el.style.scrollBehavior, "auto", "持锁期间应为 auto");
+  release();
+  release();
+  assert.equal(el.style.scrollBehavior, "smooth", "release 幂等且还原");
+  const boom = { style: { scrollBehavior: "smooth" } };
+  Object.defineProperty(boom, "scrollTop", { set() { throw new Error("boom"); } });
+  assert.throws(() => scrollToInstant(boom, 1), /boom/);
+  assert.equal(boom.style.scrollBehavior, "smooth", "异常路径必须还原 inline 值");
+});
+
+test("自动滚动接线：v3 跟底/重挂/终稿揭示/历史锚点/折叠补偿统一走共享 helper", () => {
+  const chat = fs.readFileSync(path.join(ROOT, "client", "src", "components", "ChatPanel.jsx"), "utf8").replace(/\r\n/g, "\n");
+  assert.match(chat, /import \{ scrollToInstant \} from "\.\.\/会话流\/滚动定位\.js";/, "ChatPanel 应复用共享瞬时定位");
+  assert.match(chat, /useLayoutEffect\(\(\) => \{\s*if \(!transcriptV3 \|\| !followLatestRef\.current\) return;[\s\S]{0,220}?scrollToInstant\(el, target\)/, "v3 跟底应在 layout effect 同帧写入（rAF 会晚一帧）");
+  assert.match(chat, /scrollToInstant\(el, target\)/, "v3 流式跟底应瞬时落位");
+  assert.match(chat, /lastPinTopRef\.current = el\.scrollHeight - el\.clientHeight;\s*\n\s*scrollToInstant\(el, el\.scrollHeight\);/, "follow-repin 应同步 pinned 目标并瞬时落位");
+  assert.match(chat, /scrollToInstant\(scroller, scroller\.scrollHeight\)/, "终稿揭示贴底应瞬时落位");
+  assert.match(chat, /scrollToInstant\(el, el\.scrollHeight - anchor\.height \+ anchor\.top\)/, "历史分页锚点恢复应瞬时");
+  assert.doesNotMatch(chat, /el\.scrollTop = target;/, "v3 跟底不得再裸写 scrollTop");
+  assert.doesNotMatch(chat, /scroller\.scrollTop = scroller\.scrollHeight/, "终稿揭示不得再裸写 scrollTop");
+  const fold = fs.readFileSync(path.join(ROOT, "client", "src", "会话流", "折叠驱动.js"), "utf8").replace(/\r\n/g, "\n");
+  assert.match(fold, /const releaseInstant = holdInstantScroll\(scroller\);/, "折叠批次应一次性关闭 smooth");
+  assert.match(fold, /finally \{\s*releaseInstant\(\);\s*\}/, "折叠结束（含异常）应还原 scroll-behavior");
+  assert.doesNotMatch(fold, /style\.scrollBehavior = "auto";\s*\n\s*scroller\.scrollTop/, "折叠帧内不得逐帧改 scroll-behavior");
+});
 
 console.log("\n▶ 滚动意图");
 
@@ -450,7 +503,8 @@ test("ChatPanel 按轮渲染接线 + 两行结构 + 思考行耗时文案（007 
   assert.match(styles, /\[data-transcript-v3="1"\] \.tl-turn-stat-icon \{[\s\S]{0,160}?width: 16px;/, "摘要行图标列 16px");
   assert.match(styles, /\[data-transcript-v3="1"\] \.tool-chevron-lead \{ display: none; \}/, "v3 工具行不占 chevron 列（全部左对齐）");
   assert.match(styles, /\.tl-live-row\.is-running::after \{[\s\S]{0,320}?activity-marquee-sweep/, "只有运行中的活动行挂左右光影");
-  assert.match(styles, /\[data-transcript-v3="1"\] \.tl-turn-block:not\(:first-child\) \{ margin-top: 12px; \}/, "轮块之间留 12px 间距（结束后不挤在一起）");
+  assert.match(styles, /\[data-transcript-v3="1"\] \.tl-list:not\(\.tl-list-replies\) \.tl-turn-narration \.textblock \{\s*padding: 0 8px 4px 24px;\s*margin: 0;\s*\}/, "轮旁白顶部不留空隙（2026-12-11 收紧轮间空隙）");
+  assert.match(styles, /\[data-transcript-v3="1"\] \.tl-turn-block:not\(:first-child\) \{ margin-top: 6px; \}/, "轮块之间留 6px 间距（2026-12-11 收紧：摘要行与下一轮旁白不空一行）");
   assert.match(styles, /\.tl-turn-body\.is-folding \{ transform: translateY\(-6px\); \}/, "上一轮明细向上滑出");
   assert.match(styles, /\.tl-turn\.is-entering \{ animation: tl-live-row-in/, "新轮摘要自下滑入");
 });

@@ -54,6 +54,7 @@
     "test:closure": "node scripts/遗留十项测试.mjs",
     "test:chat-flow": "node scripts/对话流性能回归测试.mjs",
     "test:scroll-fold": "node scripts/会话流滚动与折叠测试.mjs",
+    "test:scroll-follow": "node scripts/流式跟底同步测试.mjs",
     "test:process-groups": "node scripts/会话流过程分组测试.mjs",
     "test:turn-render": "node scripts/会话流逐轮渲染测试.mjs",
     "test:refresh-recovery": "node scripts/会话流刷新恢复测试.mjs",

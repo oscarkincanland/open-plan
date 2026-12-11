@@ -49,6 +49,7 @@ import { buildProcessSegments, groupCallCount, groupTimelineByTurn, isRunningIte
 import { loadRunEvents, peekRunEvents, clearRunEventsCache } from "../会话流/Run事件缓存.js";
 import TextShimmer from "../会话流/TextShimmer.jsx";
 import { createScrollIntent, restoreFollow, FOLLOW_THRESHOLD_GRAY } from "../会话流/滚动意图.js";
+import { scrollToInstant } from "../会话流/滚动定位.js";
 import RunFoldBar from "./会话流/RunFoldBar.jsx";
 import SummaryBlock from "./会话流/SummaryBlock.jsx";
 import ArtifactCard from "./会话流/ArtifactCard.jsx";import RunChangesCard from "./会话流/RunChangesCard.jsx";
@@ -1258,7 +1259,8 @@ export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "
     if (!anchor || !el) return;
     scrollAnchorRef.current = null;
     lastPinTopRef.current = -1;
-    el.scrollTop = el.scrollHeight - anchor.height + anchor.top;
+    // 2026-12-11：历史锚点恢复是程序化定位，不允许被 CSS smooth 变成动画。
+    scrollToInstant(el, el.scrollHeight - anchor.height + anchor.top);
   }, [messages, messageWindowSize]);
   // 切回历史会话时恢复上次阅读位置（在消息渲染完成后执行一次）。
   useLayoutEffect(() => {
@@ -1268,7 +1270,8 @@ export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "
     pendingScrollRestoreRef.current = null;
     lastPinTopRef.current = -1;
     // 内容可能还没撑开（图片/表格），夹到有效范围避免被浏览器截断到 0。
-    el.scrollTop = Math.min(target, Math.max(0, el.scrollHeight - el.clientHeight));
+    // 2026-12-11：切会话恢复阅读位置同样走瞬时定位，不从旧位置平滑滑一段。
+    scrollToInstant(el, Math.min(target, Math.max(0, el.scrollHeight - el.clientHeight)));
     // 2026-11-20 跟底修复：跟随意图改由滚动意图模块统一表达——
     // restoreFollow(recordedTop)：记录值非 null = 用户当时在阅读 → 阅读态；
     // 按钮显隐与未读数由随后的 onScroll 按几何重算。followLatestRef 为镜像。
@@ -6069,8 +6072,7 @@ case "runtime_connecting":
 
   // 滚动：用户向上滑动查看历史时暂停自动滚动；在底部才自动滚到最新
   const scrollTimerRef = useRef(null);
-  // v3：跟尾改为单帧写入；意图实例统一管理"跟尾/阅读"（阈值 40px 灰度）
-  const v3PinFrameRef = useRef(null);
+  // v3：跟尾在 layout effect 里同帧写入（2026-12-11），不再排到下一帧 rAF。
   const scrollIntentRef = useRef(null);
   if (transcriptV3 && !scrollIntentRef.current) {
     scrollIntentRef.current = createScrollIntent({ threshold: FOLLOW_THRESHOLD_GRAY });
@@ -6104,7 +6106,10 @@ case "runtime_connecting":
       const startAt = performance.now();
       const tick = () => {
         if (!intent.isFollowing?.()) return; // 用户上滚 → 停止重挂
-        el.scrollTop = el.scrollHeight;
+        // 2026-12-11：重挂跟底也是程序化滚动，必须瞬时落位并同步 pinned 目标；
+        // 否则 smooth 会把 300ms 重挂拖成未完成的动画，下一次滚动事件又误判为阅读。
+        lastPinTopRef.current = el.scrollHeight - el.clientHeight;
+        scrollToInstant(el, el.scrollHeight);
         if (performance.now() - startAt < 300) raf = requestAnimationFrame(tick);
       };
       tick();
@@ -6135,18 +6140,6 @@ case "runtime_connecting":
   // 停在底部的会话下次仍跟到底部）。
   const scrollPositionsRef = useRef(new Map());
   const pendingScrollRestoreRef = useRef(null);
-  // 立即定位（2026-11-15-003）：`.chat-body` 带 `scroll-behavior: smooth`，而 CSSOM 里
-  // `scrollTo({ behavior: "auto" })` 会解析成 CSS 计算值——同样是平滑动画。
-  // 自动跟随底部每 60ms 触发一次，每次平滑动画都会被下一次打断，表现为视口一直在"跳"。
-  // 这里在定位瞬间把 inline scroll-behavior 临时改成 auto：用户主动点「回到底部」
-  // 仍走 motionScrollBehavior() 保留动效，只有自动跟随走瞬时定位。
-  const jumpScrollTo = (el, top) => {
-    if (!el) return;
-    const previous = el.style.scrollBehavior;
-    el.style.scrollBehavior = "auto";
-    el.scrollTop = top;
-    el.style.scrollBehavior = previous;
-  };
   const updateScrollFollowState = () => {
     const el = bodyRef.current;
     if (!el) return;
@@ -6180,7 +6173,7 @@ case "runtime_connecting":
     setUnreadBelow(0);
     // 运行中内容还在持续增高：平滑滚动会被下一帧的新内容反复打断（观感就是"还在跳"），
     // 此时直接瞬时到底；空闲时仍保留动效（DESIGN 的动效基线）。
-    if (runInProgressRef.current || busy) jumpScrollTo(el, el.scrollHeight);
+    if (runInProgressRef.current || busy) scrollToInstant(el, el.scrollHeight);
     else el.scrollTo({ top: el.scrollHeight, behavior: motionScrollBehavior() });
   };
   // v0.13.8 未读累计：以"最后一条助手消息 id"为准——只有尾部新到达的回复才计数，
@@ -6194,25 +6187,27 @@ case "runtime_connecting":
       setUnreadBelow((count) => Math.min(999, count + 1));
     }
   }, [messages]);
+  // v3 同帧贴底（2026-12-11，修复“文字先长高、视口晚一帧”的一行空隙）：
+  // layout effect 在 DOM 提交后、浏览器绘制前写 scrollTop；rAF 版本会晚到下一帧，
+  // 流式每帧都长一行时就会稳定落后一行，观感即“脱节”。
+  // 阅读位置恢复的 layout effect 在本 effect 之前执行，会把 followLatestRef 置 false，
+  // 因此恢复阅读位置/加载历史时不会被这里抢回底部。
+  useLayoutEffect(() => {
+    if (!transcriptV3 || !followLatestRef.current) return;
+    const el = bodyRef.current;
+    if (!el) return;
+    const target = el.scrollHeight - el.clientHeight;
+    lastPinTopRef.current = target;
+    scrollToInstant(el, target);
+  }, [messages, transcriptV3]);
   useEffect(() => {
     // 2026-11-07：跟底滚动不能被"高频 token"饿死。
     // 旧实现每次 messages 变化都 clearTimeout + 重新 60ms，流式打字每 ~16ms 就改一次
     // messages → 定时器永远等不到触发 → 表现为"有时跟、有时不跟"。
     // 改为：已有排队就复用，不再重置；定时器自己触发一次后清位。
     if (!followLatestRef.current) return;
-    if (transcriptV3) {
-      // v3：一帧只写一次 scrollTop，避免每个 token 都触发布局与滚动回调。
-      if (v3PinFrameRef.current) return;
-      v3PinFrameRef.current = requestAnimationFrame(() => {
-        v3PinFrameRef.current = null;
-        const el = bodyRef.current;
-        if (!el || !followLatestRef.current) return;
-        const target = el.scrollHeight - el.clientHeight;
-        lastPinTopRef.current = target;
-        el.scrollTop = target;
-      });
-      return;
-    }
+    // v3 已由上面的 layout effect 同帧贴底；这里只保留基线（flag 关）的定时器路径。
+    if (transcriptV3) return;
     if (scrollTimerRef.current) return;
     scrollTimerRef.current = setTimeout(() => {
       scrollTimerRef.current = null;
@@ -6223,9 +6218,9 @@ case "runtime_connecting":
       // 2026-11-15-003：必须瞬时定位——CSS 的 scroll-behavior: smooth 会把
       // `behavior: "auto"` 也变成动画，60ms 一次的新跟随会不断打断上一次动画（"一直在跳"）。
       lastPinTopRef.current = el.scrollHeight - el.clientHeight;
-      jumpScrollTo(el, el.scrollHeight);
+      scrollToInstant(el, el.scrollHeight);
     }, 60);
-  }, [messages]);
+  }, [messages, transcriptV3]);
   // 卸载时清掉排队中的跟底定时器（effect 本身不再每次清理，见上）。
   useEffect(() => () => {
     if (scrollTimerRef.current) clearTimeout(scrollTimerRef.current);
@@ -8143,7 +8138,9 @@ function SettledAnswerSlot({ text, onOpenFile, artifacts, cwd, follow = true }) 
     if (!scroller) return undefined;
     let stopped = false;
     let lastTop = scroller.scrollTop;
-    const toBottom = () => { if (!stopped) scroller.scrollTop = scroller.scrollHeight; };
+    // 2026-12-11：逐字揭示期间的内容增高同样是程序化跟底；裸写 scrollTop 会被
+    // `.chat-body` 的 scroll-behavior:smooth 动画化，揭示进度与视口不同步。
+    const toBottom = () => { if (!stopped) scrollToInstant(scroller, scroller.scrollHeight); };
     // 同步贴底一次；其后由 ResizeObserver 在内容增高时补底。
     toBottom();
     let observer = null;

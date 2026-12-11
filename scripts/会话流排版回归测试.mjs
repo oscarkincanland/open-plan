@@ -269,17 +269,21 @@ await test("缓存容量扩到 24 并同步清理 meta/cursor", () => {
 await test("滚动位置按会话恢复", () => {
   assert.match(chatPanel, /scrollPositionsRef\.current\.set\(threadId, el\.scrollTop\)/);
   assert.match(chatPanel, /pendingScrollRestoreRef\.current = \(savedScroll != null && !hydratedIsLive\) \? savedScroll : null/);
-  assert.match(chatPanel, /el\.scrollTop = Math\.min\(target, Math\.max\(0, el\.scrollHeight - el\.clientHeight\)\)/);
+  assert.match(chatPanel, /scrollToInstant\(el, Math\.min\(target, Math\.max\(0, el\.scrollHeight - el\.clientHeight\)\)\)/);
 });
 
-await test("跟底滚动瞬时定位，不被 CSS smooth 拖成动画（2026-11-15-003）", () => {
+await test("跟底滚动瞬时定位，不被 CSS smooth 拖成动画（2026-11-15-003，2026-12-11 覆盖 v3）", () => {
   // `.chat-body` 的 scroll-behavior: smooth 保留：用户主动滚动/点回到底部仍有动效。
   assert.match(styles, /\.chat-body \{ scroll-behavior: smooth; \}/, "会话流应保留平滑滚动的设计基线");
   // 关键：CSSOM 里 scrollTo({behavior:"auto"}) 会解析成 CSS 计算值（= smooth），
-  // 跟底每 60ms 触发一次会互相打断，观感就是"一直在跳"——必须走瞬时定位。
-  assert.match(chatPanel, /const jumpScrollTo = \(el, top\) => \{/, "缺少瞬时定位辅助函数");
-  assert.match(chatPanel, /el\.style\.scrollBehavior = "auto";/, "瞬时定位需临时关闭 CSS 平滑");
-  assert.match(chatPanel, /jumpScrollTo\(el, el\.scrollHeight\);/, "自动跟随必须走瞬时定位");
+  // 自动跟底每帧写目标会被反复打断——必须走共享瞬时定位。
+  const locator = read("client/src/会话流/滚动定位.js");
+  assert.match(locator, /style\.scrollBehavior = "auto"/, "瞬时定位需临时关闭 CSS 平滑");
+  assert.match(locator, /finally \{\s*release\(\);\s*\}/, "瞬时定位异常也必须还原 inline 值");
+  assert.match(chatPanel, /import \{ scrollToInstant \} from "\.\.\/会话流\/滚动定位\.js";/, "ChatPanel 应复用共享瞬时定位");
+  assert.match(chatPanel, /scrollToInstant\(el, target\)/, "v3 流式跟底必须瞬时（原断言只覆盖非 v3，v3 裸写会假绿）");
+  assert.match(chatPanel, /scrollToInstant\(el, el\.scrollHeight\);/, "自动跟随必须走瞬时定位");
+  assert.doesNotMatch(chatPanel, /el\.scrollTop = target;/, "v3 跟底不得再裸写 scrollTop");
   assert.doesNotMatch(
     chatPanel,
     /el\.scrollTo\(\{ top: el\.scrollHeight, behavior: "auto" \}\)/,

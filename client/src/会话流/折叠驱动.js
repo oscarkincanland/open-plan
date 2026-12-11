@@ -11,6 +11,8 @@
  * 长会话下表现为掉帧（demo v2 实测）。这里把读集中在 `measureFold()`，写集中在帧内。
  */
 
+import { holdInstantScroll } from "./滚动定位.js";
+
 /** 折叠时序（与 DSH 同参）：延迟 50ms、收高 110ms、淡出 70ms。 */
 export const FOLD_TIMING = Object.freeze({ delay: 50, duration: 110, fade: 70 });
 
@@ -128,43 +130,51 @@ export async function runFoldBatch({
     }
   };
 
-  if (!bodyEl) return { height: 0, drift: null, frames, durationMs: 0 };
+  // 2026-12-11：补偿是程序化滚动，批次内把滚动容器临时切到瞬时（帧内仍只写
+  // height/opacity/scrollTop，不逐帧改 style）；否则 `.chat-body` 的 smooth 会把
+  // 每帧补偿变成互相打断的动画，折叠结束后落点与解析式目标对不上。
+  const releaseInstant = holdInstantScroll(scroller);
+  try {
+    if (!bodyEl) return { height: 0, drift: null, frames, durationMs: 0 };
 
-  if (reducedMotion || typeof requestAnimationFrame !== "function") {
-    apply(1);
-    if (bodyEl) {
-      bodyEl.style.height = "0px";
-      bodyEl.style.opacity = "0";
-    }
-    return { height, drift: 0, frames, durationMs: Date.now() - startedAt };
-  }
-
-  await new Promise((resolve) => {
-    const t0 = performance.now();
-    let last = 0;
-    const step = (now) => {
-      const elapsed = now - t0;
-      if (last) frames.push(Math.round(now - last));
-      last = now;
-      const progress = foldProgress(elapsed, timing);
-      apply(progress);
-      if (onFrame) onFrame({ elapsed, progress });
-      if (progress >= 1 || elapsed > FOLD_TIMEOUT_MS) {
-        apply(1);
-        resolve();
-        return;
+    if (reducedMotion || typeof requestAnimationFrame !== "function") {
+      apply(1);
+      if (bodyEl) {
+        bodyEl.style.height = "0px";
+        bodyEl.style.opacity = "0";
       }
-      requestAnimationFrame(step);
-    };
-    requestAnimationFrame(step);
-  });
+      return { height, drift: 0, frames, durationMs: Date.now() - startedAt };
+    }
 
-  return {
-    height,
-    drift: 0,
-    frames,
-    durationMs: Date.now() - startedAt,
-  };
+    await new Promise((resolve) => {
+      const t0 = performance.now();
+      let last = 0;
+      const step = (now) => {
+        const elapsed = now - t0;
+        if (last) frames.push(Math.round(now - last));
+        last = now;
+        const progress = foldProgress(elapsed, timing);
+        apply(progress);
+        if (onFrame) onFrame({ elapsed, progress });
+        if (progress >= 1 || elapsed > FOLD_TIMEOUT_MS) {
+          apply(1);
+          resolve();
+          return;
+        }
+        requestAnimationFrame(step);
+      };
+      requestAnimationFrame(step);
+    });
+
+    return {
+      height,
+      drift: 0,
+      frames,
+      durationMs: Date.now() - startedAt,
+    };
+  } finally {
+    releaseInstant();
+  }
 }
 
 /**
