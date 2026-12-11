@@ -6,7 +6,7 @@
  *   1. 输入卡与消息列统一 900px 上限（calc(100% - 16px) 兜底），textarea 54px，目标+预览合并一行；
  *   2. 忙碌投递控件在工具条、token 行不再因 busy 占整行；
  *   3. QueueDock 默认折叠一行、1 条不展开、清空后复位；
- *   4. 窗口尺寸独立 windowSize 命名空间 + 主进程 userData 持久化；
+ *   4. 窗口尺寸独立 windowSize 命名空间（宿主能力由壳提供，本仓只验前端降级）；
  *   5. 真实浏览器几何：输入卡高度、左右内缩、无附件时 token 行不存在。
  *
  * 用法: node scripts/输入区布局与窗口尺寸测试.mjs [baseUrl]
@@ -54,8 +54,6 @@ const settings = read("client/src/components/SettingsPanel.jsx");
 const sessionSidebar = read("client/src/components/SessionSidebar.jsx");
 const modeSwitch = read("client/src/components/对话模式切换.jsx");
 const voiceButton = read("client/src/components/输入区/语音输入按钮.jsx");
-const preload = read("desktop/src/preload.cjs");
-const main = read("desktop/src/main.cjs");
 
 console.log("输入区布局与窗口尺寸契约");
 
@@ -144,20 +142,6 @@ test("宿主能力独立、浏览器可降级", () => {
   assert.match(windowSize, /return WINDOW_SIZE_PRESETS\.find\(\(item\) => item\.id === id\) \|\| DEFAULT_PRESET/, "非法 preset 未回退默认");
   assert.match(settings, /WINDOW_SIZE_PRESETS/, "设置面板未渲染预设");
   assert.match(settings, /disabled=\{!windowSizeAvailable \|\| windowSizeSaving\}/, "无能力宿主未禁用");
-});
-
-test("preload 独立命名空间；主进程 useContentSize + userData 持久化", () => {
-  assert.match(preload, /windowSize:\s*\{/, "preload 缺少 windowSize");
-  assert.match(preload, /window:getContentSize/, "preload 缺少 get");
-  assert.match(preload, /window:setContentSize/, "preload 缺少 set");
-  assert.match(main, /useContentSize: true/, "BrowserWindow 未使用内容尺寸");
-  assert.match(main, /window-state\.json/, "缺少窗口状态文件");
-  assert.match(main, /readWindowState\(\)/, "启动未读取窗口状态");
-  assert.match(main, /writeWindowState\(/, "设置后未写入窗口状态");
-  assert.match(main, /ipcMain\.handle\("window:getContentSize"/, "缺少 get handler");
-  assert.match(main, /ipcMain\.handle\("window:setContentSize"/, "缺少 set handler");
-  assert.match(main, /const \{ app, BrowserWindow, shell, dialog, ipcMain, screen \} = require\("electron"\)/, "main 未引入 screen");
-  assert.match(main, /win\.isMaximized\(\)[\s\S]{0,260}?once\("unmaximize"/, "最大化时序不对：应先判 isMaximized 再注册事件");
 });
 
 console.log("\n▶ 真实浏览器几何");

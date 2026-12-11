@@ -21,7 +21,7 @@
 let embeddedHost = null;
 
 /**
- * 桌面宿主契约（由 desktop/src/浏览器视图.mjs 实现，server 侧只调这些）：
+ * 桌面宿主契约（由 Proma 壳（D:\GuiJu-Desktop）的 open-plan-browser-host 实现，server 侧只调这些；ADR 0058）：
  * {
  *   kind: "embedded",
  *   supportsScreencast: false,              // 原生视图不需要帧流
@@ -29,6 +29,7 @@ let embeddedHost = null;
  *   async detach(sessionKey): void,         // 释放视图
  *   async setBounds(sessionKey, bounds): void, // 渲染进程上报的面板位置
  *   async setVisible(sessionKey, visible): void,
+ *   // 多标签（可选）：listTabs / newTab / switchTab / closeTab
  * }
  *
  * transport 契约（与 CdpConnection 同构，供 BrowserSession 直接使用）：

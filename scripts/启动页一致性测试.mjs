@@ -7,7 +7,7 @@
  *   2. A 的 no-op 契约、旁路、标题栏判定、12s 兜底；
  *   3. B 的状态机：最短 700ms、淡出、failed/timeout、done/fail 幂等；
  *   4. styles.css 只消费令牌、启动层动画进白名单、calm/visual-effects 只关启动层；
- *   5. main.jsx/App.jsx 接线与 RefreshBloom 删除、desktop 底色。
+ *   5. main.jsx/App.jsx 接线与 RefreshBloom 删除。
  *
  * 行为测试用 node:vm + 假 DOM/假定时器执行真实内联脚本；不是源码字符串存在性断言。
  */
@@ -23,7 +23,6 @@ const html = read("client/index.html");
 const styles = read("client/src/styles.css");
 const main = read("client/src/main.jsx");
 const app = read("client/src/App.jsx");
-const desktop = read("desktop/src/main.cjs");
 
 let failed = 0;
 let passed = 0;
@@ -388,10 +387,6 @@ test("styles.css 已删除 app-refresh-bloom 且启动层无裸 hex", () => {
   assert.ok(start >= 0 && end > start);
   const bootCss = styles.slice(start, end);
   assert.doesNotMatch(bootCss, /#[0-9a-fA-F]{3,8}\b/, "启动层样式不得新增十六进制色值");
-});
-
-test("desktop 窗口底色与默认暗色 --body-bg 一致", () => {
-  assert.match(desktop, /backgroundColor: "#0f1110"/);
 });
 
 test("index.html 不设 webdriver 旁路，且启动层有 ARIA 语义", () => {

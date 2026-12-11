@@ -8,7 +8,7 @@
  * 规则（任一命中即失败）：
  *   R1 client/、server/ 的**非平台层**代码不得 import/require electron
  *   R2 client/ 不得出现 window.require / ipcRenderer / __dirname hack
- *   R3 desktop/ 不得复制业务实现（只允许壳文件白名单）
+ *   R3 （已废弃）桌面壳 `desktop/` 复制业务实现检查——桌面壳已迁出本仓，见 ADR 0058
  *   R4 server/ 不得硬编码 Windows 盘符绝对路径
  *   R5 平台适配层不得反向 import 业务模块（只允许 node: 内置与同层）
  *
@@ -84,21 +84,6 @@ for (const file of walk(path.join(ROOT, "client", "src"), [".js", ".jsx", ".ts",
 }
 if (r2Hits.length) r2Hits.forEach((hit) => fail(`${hit} 前端直接使用 Electron 私有通道`));
 else ok("未发现 window.require / ipcRenderer / process.versions.electron");
-
-console.log("\n▶ R3 外壳不得复制业务实现");
-const DESKTOP_ALLOW = /^(src\/(main|服务宿主|浏览器视图|原生桥|菜单|诊断)\.(mjs|cjs)|src\/preload\.cjs|electron\.vite\.config\.mjs|electron-builder\.yml|build\/|scripts\/|package\.json$|README\.md$|assets\/)/;
-const desktopDir = path.join(ROOT, "desktop");
-if (fs.existsSync(desktopDir)) {
-  const offenders = [];
-  for (const file of walk(desktopDir, [".mjs", ".cjs", ".js", ".jsx", ".ts", ".tsx"])) {
-    const relative = path.relative(desktopDir, file).split(path.sep).join("/");
-    if (!DESKTOP_ALLOW.test(relative)) offenders.push(relative);
-  }
-  if (offenders.length) offenders.forEach((item) => fail(`desktop/${item} 不在壳文件白名单内（疑似复制业务实现）`));
-  else ok(`desktop/ 仅含壳文件（${fs.existsSync(path.join(desktopDir, "src")) ? "src/ 已建立" : "尚未建立"}）`);
-} else {
-  ok("desktop/ 尚未建立（跳过）");
-}
 
 console.log("\n▶ R4 服务端不得硬编码「本机」绝对路径（数据/工作区）");
 // 说明：操作系统安装目录（C:\Program Files、C:\Windows）、浏览器可执行文件候选路径
