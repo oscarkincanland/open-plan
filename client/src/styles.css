@@ -11422,10 +11422,12 @@ button.run-result-chip:hover { border-color: var(--accent); color: var(--accent)
    旁白与计数行同为 400 字重，只用颜色深浅分层（旁白 --text / 计数行 --muted），
    不再用加粗区分“小结”和“运行命令行”（用户 2026-12-08 新口径）。
    旁白与工具/思考行共用 24px 网格（图标列 16px + 间隙 8px）；
-   轮块之间留 12px；不画左竖线；轮明细由折叠驱动写内联 height。 */
-[data-transcript-v3="1"] .tl-turn-narration .textblock {
-  padding: 2px 8px 4px 24px;
-  margin: 2px 0 0;
+   轮块之间留 6px、旁白块顶部不留内/外边距（2026-12-11 用户反馈：上一轮收起后的
+   摘要行与下一轮旁白之间空一行太多，收紧到与 ZCode 一致的紧凑节奏）；
+   不画左竖线；轮明细由折叠驱动写内联 height。 */
+[data-transcript-v3="1"] .tl-list:not(.tl-list-replies) .tl-turn-narration .textblock {
+  padding: 0 8px 4px 24px;
+  margin: 0;
 }
 /* 选择器必须带 .tl-list:not(.tl-list-replies) 前缀：既有过程旁白规则
    （13px / --muted）优先级更高，不带前缀会被压回 13px，旁白与计数行拉不开层级。 */
@@ -11440,7 +11442,7 @@ button.run-result-chip:hover { border-color: var(--accent); color: var(--accent)
   color: var(--text);
 }
 [data-transcript-v3="1"] .tl-turn-block { display: block; }
-[data-transcript-v3="1"] .tl-turn-block:not(:first-child) { margin-top: 12px; }
+[data-transcript-v3="1"] .tl-turn-block:not(:first-child) { margin-top: 6px; }
 [data-transcript-v3="1"] .tl-turn-summary {
   display: flex;
   align-items: center;
