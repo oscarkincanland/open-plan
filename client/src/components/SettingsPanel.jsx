@@ -1114,7 +1114,8 @@ export default function SettingsPanel({ onReset, onClose, project = null, projec
   const renderAboutPage = () => (
     <div className="sp-section">
       <div className="sp-section-title"><Icon name="info" size={12} /> 版本</div>
-      <div className="sp-row"><span className="sp-label">规聚</span><strong className="approval-mode-now">{version || "v0.13.27"}</strong></div>
+      <div className="sp-row"><span className="sp-label">规聚</span><strong className="approval-mode-now">{version || "v0.13.29"}</strong></div>
+      <div className="sp-row"><span className="sp-label">本次更新</span><span className="sp-note-inline">写入落盘状态 · 浏览器控制台读取 · 搜索后端回退 · 子代理尝试时间线</span></div>
       <div className="sp-row"><span className="sp-label">Pi 内核</span><strong className="approval-mode-now">{integration?.piPackageVersion || "已加载"}</strong></div>
       <div className="sp-row"><span className="sp-label">OfficeCLI</span><strong className="approval-mode-now">{integration?.officecli || "未检测到"}</strong></div>
       <div className="sp-note">字体：OPPO Sans 4.0（版权归 Guangdong OPPO Mobile Telecommunications Corp., Ltd. 所有），依据 OPPO Sans Fonts License Agreement 随软件内嵌。</div>
