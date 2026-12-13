@@ -62,7 +62,7 @@ try {
   assert.match(runSummarySource, /role="tablist" aria-label="本轮结果视图"/, "本轮产物/文件改动/依据应是无障碍页签");
   // 2026-11-11-011：本轮产物统一交给 ArtifactCard 渲染（默认 3 条主要交付物 + 折叠行 +
   // 常驻打开方式）。RunSummary 不再内联复制一份产物行，避免两处口径/上限漂移。
-  assert.match(runSummarySource, /<ArtifactCard products=\{productCards\} onOpenFile=\{onOpenFile\} onOpenPanel=\{onOpenArtifacts\} \/>/, "本轮产物应统一由 ArtifactCard 渲染");
+  assert.match(runSummarySource, /<ArtifactCard products=\{productCards\} onOpenFile=\{onOpenFile\} onOpenPanel=\{onOpenArtifacts\} onNotice=\{notifyError\} workspace=\{m\.workspace \|\| workspace\} \/>/, "本轮产物应统一由 ArtifactCard 渲染并传该轮工作区");
   assert.doesNotMatch(runSummarySource, /productCards\.slice\(0, 6\)\.map/, "RunSummary 不应再内联一份产物列表（已收敛到 ArtifactCard）");
   assert.match(runSummarySource, /className="product-leads"/, "未归属线索应单独成组（默认折叠）");
   // 归属分层：write-ledger/已验收 = 已确认；"本轮写过 + 窗口内变更" = 待确认（可见但标注）；

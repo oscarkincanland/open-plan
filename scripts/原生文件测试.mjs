@@ -18,12 +18,17 @@ import {
   buildPickFolderScript,
   buildWindowsPickFilesScript,
   buildWindowsPickFolderScript,
+  buildWindowsSaveFileScript,
+  buildAppleScriptSaveFile,
+  detectOpeners,
   isAppleScriptCancel,
   nativeCapabilities,
   normalizeExtensions,
+  openWithApp,
   openWithDefaultApp,
   parseAppleScriptOutput,
   revealInFileManager,
+  saveFileAs,
 } from "../server/原生文件.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -106,8 +111,8 @@ await test("选择器可取消：重复发起会先收掉上一个对话框", ()
   assert.match(src, /function runPicker\(file, args, \{ timeout = PICKER_TIMEOUT_MS, kind = "" \} = \{\}\)/, "选择器走统一的可取消执行器");
   assert.match(src, /cancelActivePicker\(\);\s*\r?\n\s*return new Promise/, "新的选择请求先收掉上一个");
   assert.match(src, /entry\?\.cancelled\) return reject\(nativeError\("已取消等待系统选择器", "PICKER_CANCELLED"\)\)/, "取消要区分于失败");
-  // 六个选择入口（文件/文件夹 × mac/win/linux）都必须走可取消执行器
-  assert.equal((src.match(/await runPicker\(/g) || []).length, 6, "所有平台选择器都应可取消");
+  // 九个选择入口（文件 / 文件夹 / 另存为 × mac/win/linux）都必须走可取消执行器
+  assert.equal((src.match(/await runPicker\(/g) || []).length, 9, "所有平台选择器都应可取消");
   // 请求被中断（关面板/离开页面）时要收掉弹窗
   const indexSrc = read("server/index.mjs");
   assert.match(indexSrc, /if \(!res\.writableEnded\) cancelActivePicker\(\);/, "客户端放弃等待时应关掉对话框");
@@ -128,10 +133,11 @@ console.log("\n▶ 安全约定");
 
 await test("原生命令全部走 execFile + 参数数组，不经 shell", () => {
   const src = read("server/原生文件.mjs");
-  assert.match(src, /import \{ execFile \} from "node:child_process"/, "应使用 execFile");
+  assert.match(src, /import \{ execFile, spawn \} from "node:child_process"/, "应使用 execFile + spawn（参数数组）");
   assert.doesNotMatch(src, /require\("child_process"\)\.exec\(/, "不得使用 exec");
   assert.doesNotMatch(src, /exec\(`/, "不得用模板字符串拼命令");
   assert.doesNotMatch(src, /child_process"\)\.exec\(/, "不得使用 exec");
+  assert.doesNotMatch(src, /shell: true/, "spawn 不得开 shell");
   // 打开/显示只接受绝对路径，绝对路径不可能被当成命令行选项
   assert.match(src, /path\.isAbsolute\(target\)/, "必须校验绝对路径");
 });
@@ -210,6 +216,62 @@ await test("预览面板：原生操作条（任何格式可用）", () => {
   assert.match(src, /用系统应用打开/, "应有“用系统应用打开”");
   assert.match(src, /在文件管理器中显示/, "应有“在文件管理器中显示”");
   assert.match(read("client/src/styles.css"), /\.doc-native-actions/, "原生操作条应有样式");
+});
+
+console.log("\n▶ 打开方式 / 另存为（2026-12-11-001 阶段 B）");
+
+await test("检测列表只给 id / label / extensions，不泄露可执行路径", async () => {
+  const apps = await detectOpeners();
+  assert.ok(Array.isArray(apps));
+  for (const app of apps) {
+    assert.deepEqual(Object.keys(app).sort(), ["extensions", "id", "label"], "不应返回可执行路径等额外字段");
+    assert.ok(Array.isArray(app.extensions) && app.extensions.length > 0);
+  }
+});
+
+await test("指定应用打开：相对路径 / 未知应用 / 不存在文件都必须拒绝", async () => {
+  await assert.rejects(() => openWithApp("relative/path.docx", "vscode"), /绝对路径/);
+  if (process.platform !== "win32") {
+    await assert.rejects(() => openWithApp("/nonexistent-oaw-native-test/a.docx", "not-an-app"), /不支持指定应用打开/);
+    return;
+  }
+  await assert.rejects(() => openWithApp("/nonexistent-oaw-native-test/a.docx", "not-an-app"), /未识别的应用/);
+  await assert.rejects(() => openWithApp("/nonexistent-oaw-native-test/a.docx", "vscode"), /文件不存在|未检测到应用/);
+});
+
+await test("另存为：相对路径 / 不存在文件必须拒绝；桌面宿主不弹服务端对话框", async () => {
+  await assert.rejects(() => saveFileAs("relative/path.docx"), /绝对路径/);
+  await assert.rejects(() => saveFileAs("/nonexistent-oaw-native-test/a.docx"), /文件不存在/);
+  const previous = process.env.OAW_DESKTOP;
+  process.env.OAW_DESKTOP = "1";
+  try {
+    await assert.rejects(() => saveFileAs(process.execPath, "x.exe"), /桌面端由宿主提供保存对话框/);
+  } finally {
+    if (previous === undefined) delete process.env.OAW_DESKTOP;
+    else process.env.OAW_DESKTOP = previous;
+  }
+});
+
+await test("另存为脚本构造（纯函数）", () => {
+  const win = buildWindowsSaveFileScript({ suggestedName: 'a"b.docx' });
+  assert.match(win, /New-Object System\.Windows\.Forms\.SaveFileDialog/);
+  assert.match(win, /\$dialog\.FileName = "a\\"b\.docx"/, "建议文件名必须走 JSON 转义");
+  assert.match(win, /SaveFileDialog/, "应使用保存对话框");
+  const mac = buildAppleScriptSaveFile({ suggestedName: "a.docx" }).join(" ");
+  assert.match(mac, /choose file name with prompt "另存为" default name "a\.docx"/);
+  assert.match(mac, /return POSIX path of theChoice/);
+});
+
+await test("三条新路由与工作区解析已注册", () => {
+  const src = read("server/index.mjs");
+  for (const route of ['"/api/system/openers"', '"/api/system/open-with"', '"/api/system/save-as"']) {
+    assert.ok(src.includes(route), `缺少端点 ${route}`);
+  }
+  assert.match(src, /resolvePath\(raw, workspace \|\| undefined\)/, "相对路径应按调用方工作区解析");
+  assert.match(src, /assertNativeTargetAllowed\(req\.body\?\.path \?\? req\.body\?\.name, req\.body\?\.cwd\)/, "新路由必须走白名单并接受 cwd");
+  assert.match(src, /code === "DIALOG_UNAVAILABLE"/, "桌面端应有独立错误码");
+  const native = read("server/原生文件.mjs");
+  assert.doesNotMatch(native, /[A-Za-z]:\\\\Users\\\\/, "不得写死用户目录（平台边界检查 R4）");
 });
 
 console.log(failed ? "\n原生文件测试：失败" : "\n原生文件测试：通过");

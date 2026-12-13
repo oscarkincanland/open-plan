@@ -1,6 +1,7 @@
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { needsServerDialog } from "./平台/系统对话框.mjs";
 
 /**
  * 本机原生能力（macOS / Windows / Linux）：
@@ -339,4 +340,205 @@ export async function revealInFileManager(absPath) {
   } catch (error) {
     throw nativeError(`在文件管理器中显示失败：${error?.message || error}`, "REVEAL_FAILED");
   }
+}
+
+/* ------------------------------ 打开方式 / 另存为（2026-12-11-001 阶段 B） ------------------------------ */
+
+/**
+ * 候选应用白名单：只探测固定安装位置与 PATH，**不接受客户端传入可执行路径**。
+ * 路径一律由环境变量拼装，禁止写死用户目录（scripts/平台边界检查.mjs R4）。
+ */
+const CODE_EXTENSIONS = ["md", "markdown", "txt", "json", "js", "mjs", "cjs", "ts", "tsx", "jsx", "py", "go", "html", "htm", "css", "yml", "yaml", "xml", "sh", "sql", "csv"];
+const OPENER_CANDIDATES = [
+  {
+    id: "trae",
+    label: "Trae CN",
+    extensions: CODE_EXTENSIONS,
+    command: "trae.cmd",
+    paths: (env) => [
+      env.LOCALAPPDATA && path.join(env.LOCALAPPDATA, "Programs", "Trae CN", "Trae CN.exe"),
+      env.LOCALAPPDATA && path.join(env.LOCALAPPDATA, "Programs", "Trae", "Trae.exe"),
+      env.PROGRAMFILES && path.join(env.PROGRAMFILES, "Trae CN", "Trae CN.exe"),
+    ],
+  },
+  {
+    id: "vscode",
+    label: "Visual Studio Code",
+    extensions: CODE_EXTENSIONS,
+    command: "code.cmd",
+    paths: (env) => [
+      env.LOCALAPPDATA && path.join(env.LOCALAPPDATA, "Programs", "Microsoft VS Code", "Code.exe"),
+      env.PROGRAMFILES && path.join(env.PROGRAMFILES, "Microsoft VS Code", "Code.exe"),
+      env["PROGRAMFILES(X86)"] && path.join(env["PROGRAMFILES(X86)"], "Microsoft VS Code", "Code.exe"),
+    ],
+  },
+  {
+    id: "word",
+    label: "Word",
+    extensions: ["docx", "doc", "docm", "dotx"],
+    command: "winword.exe",
+    paths: (env) => [
+      env.PROGRAMFILES && path.join(env.PROGRAMFILES, "Microsoft Office", "root", "Office16", "WINWORD.EXE"),
+      env["PROGRAMFILES(X86)"] && path.join(env["PROGRAMFILES(X86)"], "Microsoft Office", "root", "Office16", "WINWORD.EXE"),
+    ],
+  },
+  {
+    id: "excel",
+    label: "Excel",
+    extensions: ["xlsx", "xls", "xlsm", "csv"],
+    command: "excel.exe",
+    paths: (env) => [
+      env.PROGRAMFILES && path.join(env.PROGRAMFILES, "Microsoft Office", "root", "Office16", "EXCEL.EXE"),
+      env["PROGRAMFILES(X86)"] && path.join(env["PROGRAMFILES(X86)"], "Microsoft Office", "root", "Office16", "EXCEL.EXE"),
+    ],
+  },
+  {
+    id: "powerpoint",
+    label: "PowerPoint",
+    extensions: ["pptx", "ppt", "pptm"],
+    command: "powerpnt.exe",
+    paths: (env) => [
+      env.PROGRAMFILES && path.join(env.PROGRAMFILES, "Microsoft Office", "root", "Office16", "POWERPNT.EXE"),
+      env["PROGRAMFILES(X86)"] && path.join(env["PROGRAMFILES(X86)"], "Microsoft Office", "root", "Office16", "POWERPNT.EXE"),
+    ],
+  },
+  {
+    id: "wps",
+    label: "WPS",
+    extensions: ["docx", "doc", "xlsx", "xls", "pptx", "ppt"],
+    command: "wps.exe",
+    paths: (env) => [
+      env.PROGRAMFILES && path.join(env.PROGRAMFILES, "WPS Office", "office6", "wps.exe"),
+      env["PROGRAMFILES(X86)"] && path.join(env["PROGRAMFILES(X86)"], "WPS Office", "office6", "wps.exe"),
+    ],
+  },
+];
+
+const OPENERS_TTL_MS = 60_000;
+let openersCache = { at: 0, apps: [] };
+
+function resolveCandidateExecutable(candidate, env = process.env) {
+  for (const candidatePath of candidate.paths(env).filter(Boolean)) {
+    try { if (fs.existsSync(candidatePath)) return candidatePath; } catch {}
+  }
+  return "";
+}
+
+/** PATH 兜底：where（Windows）/ which（POSIX），仍走 execFile + 参数数组。 */
+async function findOnPath(command) {
+  if (!command) return "";
+  const finder = process.platform === "win32" ? "where" : "which";
+  try {
+    const { stdout } = await run(finder, [command], { timeout: 5000 });
+    return String(stdout || "").split(/\r?\n/).map((line) => line.trim()).filter(Boolean)[0] || "";
+  } catch {
+    return "";
+  }
+}
+
+async function resolveOpener(candidate) {
+  return resolveCandidateExecutable(candidate) || await findOnPath(candidate.command);
+}
+
+/**
+ * 检测可用的"打开方式"（只读，60s 缓存）。
+ * @returns {Promise<Array<{id:string, label:string, extensions:string[]}>>} 不返回可执行路径。
+ */
+export async function detectOpeners() {
+  if (Date.now() - openersCache.at < OPENERS_TTL_MS) return openersCache.apps;
+  const apps = [];
+  for (const candidate of OPENER_CANDIDATES) {
+    if (!(await resolveOpener(candidate))) continue;
+    apps.push({ id: candidate.id, label: candidate.label, extensions: [...candidate.extensions] });
+  }
+  openersCache = { at: Date.now(), apps };
+  return apps;
+}
+
+/** 用白名单内的指定应用打开文件（只接受绝对路径与检测列表中的 id）。 */
+export async function openWithApp(absPath, appId) {
+  const target = String(absPath || "");
+  if (!path.isAbsolute(target)) throw nativeError("需要绝对路径", "PATH_NOT_ABSOLUTE");
+  if (process.platform !== "win32") throw nativeError("当前平台不支持指定应用打开", "OPEN_WITH_UNSUPPORTED");
+  const candidate = OPENER_CANDIDATES.find((item) => item.id === String(appId || "").trim());
+  if (!candidate) throw nativeError(`未识别的应用：${appId || "（空）"}`, "OPEN_WITH_UNKNOWN_APP");
+  const executable = await resolveOpener(candidate);
+  if (!executable) throw nativeError(`未检测到应用：${candidate.label}`, "OPEN_WITH_APP_MISSING");
+  if (!fs.existsSync(target)) throw nativeError("文件不存在", "OPEN_WITH_FAILED");
+  try {
+    const child = spawn(executable, [target], { detached: true, stdio: "ignore", windowsHide: true });
+    child.on("error", () => {}); // detached + unref 后仍要挂监听，避免未捕获的 error 事件
+    child.unref();
+    return { ok: true, path: target, appId: candidate.id, label: candidate.label };
+  } catch (error) {
+    throw nativeError(`打开失败：${error?.message || error}`, "OPEN_WITH_FAILED");
+  }
+}
+
+/** Windows 另存为对话框脚本（纯函数，可单测）。 */
+export function buildWindowsSaveFileScript({ suggestedName = "" } = {}) {
+  return [
+    "Add-Type -AssemblyName System.Windows.Forms",
+    "$owner = New-Object System.Windows.Forms.Form",
+    "$owner.TopMost = $true",
+    "$owner.ShowInTaskbar = $false",
+    "$owner.WindowState = [System.Windows.Forms.FormWindowState]::Minimized",
+    "$owner.Show()",
+    "$dialog = New-Object System.Windows.Forms.SaveFileDialog",
+    "$dialog.Title = '另存为'",
+    `$dialog.FileName = ${JSON.stringify(String(suggestedName || ""))}`,
+    "$dialog.OverwritePrompt = $true",
+    "$result = $dialog.ShowDialog($owner)",
+    "$owner.Close()",
+    "if ($result -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8; Write-Output $dialog.FileName }",
+  ].join("; ");
+}
+
+/** macOS 另存为脚本（纯函数，可单测）。 */
+export function buildAppleScriptSaveFile({ suggestedName = "" } = {}) {
+  return [
+    "-e", `set theChoice to choose file name with prompt ${appleScriptString("另存为")} default name ${appleScriptString(String(suggestedName || ""))}`,
+    "-e", "return POSIX path of theChoice",
+  ];
+}
+
+/**
+ * 另存为：系统对话框选目标 → 复制源文件。
+ * 桌面宿主不弹服务端对话框（由渲染进程直接调原生对话框），返回 DIALOG_UNAVAILABLE。
+ */
+export async function saveFileAs(absPath, suggestedName = "") {
+  const target = String(absPath || "");
+  if (!path.isAbsolute(target)) throw nativeError("需要绝对路径", "PATH_NOT_ABSOLUTE");
+  if (!fs.existsSync(target)) throw nativeError("文件不存在", "SAVE_AS_FAILED");
+  if (!needsServerDialog()) throw nativeError("桌面端由宿主提供保存对话框", "DIALOG_UNAVAILABLE");
+  const suggested = String(suggestedName || "").trim() || path.basename(target);
+  const capability = nativeCapabilities();
+  let destination = "";
+  try {
+    if (capability.pickerKind === "osascript") {
+      const { stdout } = await runPicker("osascript", buildAppleScriptSaveFile({ suggestedName: suggested }), { kind: "save" });
+      destination = parseAppleScriptOutput(stdout)[0] || "";
+    } else if (capability.pickerKind === "powershell") {
+      const { stdout } = await runPicker("powershell.exe", ["-NoProfile", "-STA", "-Command", buildWindowsSaveFileScript({ suggestedName: suggested })], { kind: "save" });
+      destination = String(stdout || "").replace(/^\uFEFF/, "").split(/\r?\n/).map((line) => line.trim()).filter(Boolean)[0] || "";
+    } else if (capability.pickerKind === "zenity") {
+      const { stdout } = await runPicker("zenity", ["--file-selection", "--save", "--confirm-overwrite", "--title=另存为", `--filename=${suggested}`], { kind: "save" });
+      destination = String(stdout || "").trim();
+    } else {
+      throw nativeError("当前平台没有可用的保存对话框", "DIALOG_UNAVAILABLE");
+    }
+  } catch (error) {
+    if (error?.code === "PICKER_CANCELLED" || isAppleScriptCancel(error)) return { ok: false, canceled: true, path: target };
+    if (error?.code === "ENOENT") throw nativeError("未找到系统保存对话框", "DIALOG_UNAVAILABLE");
+    if (error?.code === "DIALOG_UNAVAILABLE") throw error;
+    if (error?.code === "PICKER_TIMEOUT") throw error;
+    throw nativeError(`保存对话框执行失败：${error?.message || error}`, "SAVE_AS_FAILED");
+  }
+  if (!destination) return { ok: false, canceled: true, path: target };
+  try {
+    fs.copyFileSync(target, destination);
+  } catch (error) {
+    throw nativeError(`另存失败：${error?.message || error}`, "SAVE_AS_FAILED");
+  }
+  return { ok: true, canceled: false, path: target, savedTo: destination };
 }

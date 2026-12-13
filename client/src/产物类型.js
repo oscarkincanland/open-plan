@@ -115,6 +115,21 @@ export function artifactExt(path) {
   return index > 0 ? name.slice(index + 1).toLowerCase() : "";
 }
 
+/**
+ * 工作区根 + 产物相对路径 → 绝对路径（2026-12-11-001 阶段 B）。
+ * 历史会话的产物必须按**该轮工作区**拼，不能按当前工作区；工作区根缺失时返回空串，
+ * 调用方据此禁用「复制绝对路径」。
+ */
+export function absoluteArtifactPath(workspace, relativePath) {
+  const root = String(workspace || "").trim();
+  const rel = normalizeArtifactPath(relativePath);
+  if (!root || !rel) return "";
+  if (/^[A-Za-z]:[\\/]/.test(rel) || rel.startsWith("/")) return rel; // 已是绝对路径
+  const useBackslash = root.includes("\\") && !root.includes("/");
+  const sep = useBackslash ? "\\" : "/";
+  return `${root.replace(/[\\/]+$/, "")}${sep}${rel.replace(/\//g, sep)}`;
+}
+
 /** 路径 → { icon, label, ext, kind, tone }；未知扩展名回退通用文件图标。
  *  kind 是语义类别（doc/sheet/slides/pdf/html/md/code/image/map/archive/text/other），
  *  tone 是颜色令牌名（styles.css 的 --file-<tone>），供扁平图标着色。 */

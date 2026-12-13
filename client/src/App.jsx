@@ -3931,7 +3931,7 @@ export default function App() {
                         onOpenFile={open}
                         loading={docLoading}
                         onSendToAgent={insertChatText}
-                        onInsertContext={(t) => chatInputRef.current?.insertContext(t)}
+                        onInsertContext={(t, kind, meta) => chatInputRef.current?.insertContext(t, kind, meta)}
                         onDirtyChange={handleDocDirtyChange}
                         onPreviewContext={(patch) => {
                           const tabId = activeCanvasTab?.id;

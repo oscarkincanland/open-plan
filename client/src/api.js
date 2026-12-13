@@ -270,10 +270,26 @@ export const createWorkspaceFolder = (path) =>
 // 本机原生能力（macOS Finder / Windows 资源管理器）
 export const pickNativeFiles = (options = {}) =>
   api("/api/system/pick-files", { method: "POST", body: JSON.stringify(options) });
-export const openInSystem = (path) =>
-  api("/api/system/open", { method: "POST", body: JSON.stringify({ path }) });
-export const revealInSystem = (path) =>
-  api("/api/system/reveal", { method: "POST", body: JSON.stringify({ path }) });
+export const openInSystem = (path, cwd = "") =>
+  api("/api/system/open", { method: "POST", body: JSON.stringify({ path, cwd }) });
+export const revealInSystem = (path, cwd = "") =>
+  api("/api/system/reveal", { method: "POST", body: JSON.stringify({ path, cwd }) });
+// 打开方式（2026-12-11-001 阶段 B）：检测到的应用只读列表、指定应用打开、另存为
+export const listSystemOpeners = () => api("/api/system/openers");
+export const openWithApp = (path, appId, cwd = "") =>
+  api("/api/system/open-with", { method: "POST", body: JSON.stringify({ path, appId, cwd }) });
+export const saveArtifactAs = (path, suggestedName = "", cwd = "") =>
+  api("/api/system/save-as", { method: "POST", body: JSON.stringify({ path, suggestedName, cwd }) });
+/** 下载二进制（另存为回退链用）：组件不得直接 fetch，二进制请求同样走 api.js。 */
+export async function fetchBlob(url) {
+  const res = await fetch(url, { cache: "no-store" });
+  if (!res.ok) {
+    const error = new Error(`HTTP ${res.status}`);
+    error.status = res.status;
+    throw error;
+  }
+  return res.blob();
+}
 
 // 本轮文件改动的内容差异（W3/C02，只读；changeId 由服务端 Run 记录解析）
 export const getRunChangeDiff = (runId, changeId, page = 0) =>

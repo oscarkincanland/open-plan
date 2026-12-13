@@ -1,6 +1,7 @@
 import React, { useRef, useState, useEffect, useCallback } from "react";
 import { uploadFile, deleteFile, fileToBase64, searchFiles, listRuns, listPublishedArtifacts, getRunAcceptance, confirmArtifactAcceptance, publishArtifact, rollbackPublishedArtifact, validateWorkspace, pickWorkspace, cancelWorkspacePick, listFileRoots, addFileRoot, removeFileRoot, pickNativeFiles, openInSystem, revealInSystem, archiveProject } from "../api.js";
 import { sortFiles } from "./文件排序.js";
+import { absoluteArtifactPath } from "../产物类型.js";
 import 文件类型图标 from "./文件类型图标.jsx";
 import ContextMenu from "./ContextMenu.jsx";
 import Icon from "./Icon.jsx";
@@ -729,6 +730,17 @@ export default function SessionSidebar({ files, currentName, onOpenFile, onRefre
         try { await deleteFile(name, currentWorkspace); onRefreshFiles(); } catch (err) { notifyError("删除失败: " + err.message); }
   };
 
+  // 复制路径到剪贴板（2026-12-11-001 阶段 B）：失败必须提示，不能静默失败。
+  const copyPath = async (value, label) => {
+    if (!value) return;
+    try {
+      await navigator.clipboard.writeText(value);
+      notifySuccess(`已复制${label}`);
+    } catch (error) {
+      notifyError(`复制${label}失败：${error?.message || error}`);
+    }
+  };
+
   // 在文件管理器中显示（macOS 为 Finder 中选中该文件）
   const handleRevealInFileManager = async (filePath) => {
     try {
@@ -837,7 +849,18 @@ export default function SessionSidebar({ files, currentName, onOpenFile, onRefre
       {
         icon: "copy",
         label: "复制文件名",
-        onClick: () => navigator.clipboard.writeText(file.name)
+        onClick: () => copyPath(file.name, "文件名")
+      },
+      {
+        icon: "copy",
+        label: "复制相对路径",
+        onClick: () => copyPath(filePath, "相对路径")
+      },
+      {
+        icon: "copy",
+        label: "复制绝对路径",
+        disabled: !absoluteArtifactPath(currentWorkspace, filePath),
+        onClick: () => copyPath(absoluteArtifactPath(currentWorkspace, filePath), "绝对路径")
       },
       { separator: true },
       {

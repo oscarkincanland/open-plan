@@ -15,6 +15,7 @@ import Icon from "./Icon.jsx";
 import 文件类型图标 from "./文件类型图标.jsx";
 import CodeViewerBoundary from "./CodeViewerBoundary.jsx";
 import { previewCapability } from "../预览能力.js";
+import { buildSelectorFromChain, formatElementContext, elementContextLabel } from "./文档定位.js";
 
 // 源码查看器按需加载：CodeMirror 与语言包只在打开代码文件时才进入页面。
 const CodeViewer = React.lazy(() => import("./CodeViewer.jsx"));
@@ -169,6 +170,54 @@ function selectionToContainerCoords(iframe, range) {
   };
 }
 
+// 元素 → 定位符（2026-12-11-001 阶段 A）：selector 走祖先链，文本锚点复用标注锚点模型。
+function describeElement(el, innerDoc) {
+  const chain = [];
+  let node = el;
+  let depth = 0;
+  while (node && node.nodeType === 1 && node !== innerDoc.documentElement && depth < 12) {
+    const attrs = {};
+    for (const name of ["data-screen-label", "data-testid", "data-oaw-ref", "name", "aria-label", "role"]) {
+      const value = node.getAttribute?.(name);
+      if (value) attrs[name] = value;
+    }
+    let index = 1;
+    let total = 1;
+    const parent = node.parentElement;
+    if (parent) {
+      const siblings = Array.from(parent.children || []).filter((child) => child.tagName === node.tagName);
+      total = siblings.length || 1;
+      index = Math.max(1, siblings.indexOf(node) + 1);
+    }
+    chain.push({ tag: String(node.tagName || "").toLowerCase(), id: node.id || "", attrs, index, total });
+    if (node.id) break; // id 在文档内唯一，链到此为止
+    node = parent;
+    depth += 1;
+  }
+  // 锚点必须落在文本节点上：buildAnnotationAnchor 靠 startContainer 换算绝对偏移，
+  // 直接 selectNodeContents(el) 会得到元素起点 → 退化成 occurrence=0 且无前后文。
+  let anchor = null;
+  try {
+    const walker = innerDoc.createTreeWalker(el, NodeFilter.SHOW_TEXT, null);
+    const first = walker.nextNode();
+    if (first) {
+      let last = first;
+      for (let next = walker.nextNode(); next; next = walker.nextNode()) last = next;
+      const range = innerDoc.createRange();
+      range.setStart(first, 0);
+      range.setEnd(last, last.nodeValue ? last.nodeValue.length : 0);
+      anchor = buildAnnotationAnchor(innerDoc.body, range);
+    }
+  } catch { /* 无文本节点（如纯图片）时不给锚点 */ }
+  return {
+    selector: buildSelectorFromChain(chain),
+    tag: String(el.tagName || "").toLowerCase(),
+    text: String(el.innerText || el.textContent || ""),
+    anchor,
+    outerHTML: String(el.outerHTML || ""),
+  };
+}
+
 // 单文件内容渲染
 function DocContent({ doc, loading, onRefresh, onSendToAgent, onInsertContext, onDirtyChange, onPreviewContext }) {
   const [watchUrl, setWatchUrl] = useState(null);
@@ -206,6 +255,10 @@ function DocContent({ doc, loading, onRefresh, onSendToAgent, onInsertContext, o
   const [iframeReady, setIframeReady] = useState(false); // iframe 已 onload
   const [annoToolbar, setAnnoToolbar] = useState(null); // {x,y,text}
   const [annoInput, setAnnoInput] = useState(null); // {mode:'comment'|'agent', text, value}
+  // 元素拾取（2026-12-11-001 阶段 A）：只在静态同源预览可用
+  const [pickMode, setPickMode] = useState(false);
+  const [pickBox, setPickBox] = useState(null); // {x,y,width,height}（docframe-container 坐标）
+  const [frameSeq, setFrameSeq] = useState(0); // iframe 每次 onLoad 递增：重载后要重装拾取监听
 
   const iframeReadyRef = useRef(false);
   // 2026-11-29 P0（切片 C）：预览上下文上报（滚动/选区），去抖 300ms 合并。
@@ -455,6 +508,9 @@ function DocContent({ doc, loading, onRefresh, onSendToAgent, onInsertContext, o
   const handleIframeLoad = useCallback(() => {
     iframeReadyRef.current = true;
     setIframeReady(true);
+    // iframeReady 重复加载时值不变，拾取监听必须靠序号重装；描边层同时作废。
+    setFrameSeq((value) => value + 1);
+    setPickBox(null);
     setPreviewState((prev) => (prev === PREVIEW_STATE.FAILED ? prev : PREVIEW_STATE.PARTIAL));
   }, []);
 
@@ -543,8 +599,10 @@ function DocContent({ doc, loading, onRefresh, onSendToAgent, onInsertContext, o
     };
   }, [annoMode, isHtmlKind]);
 
-  // 标注模式切换（关闭时清空工具条）
+  // 标注模式切换（关闭时清空工具条）；与元素拾取互斥
   const toggleAnnoMode = useCallback(() => {
+    setPickMode(false);
+    setPickBox(null);
     setAnnoMode((v) => {
       if (v) {
         setAnnoToolbar(null);
@@ -553,6 +611,119 @@ function DocContent({ doc, loading, onRefresh, onSendToAgent, onInsertContext, o
       return !v;
     });
   }, []);
+
+  // ── 元素拾取（2026-12-11-001 阶段 A）──────────────────────────────
+  // 只在静态同源预览可用：实时预览是跨源端口（server/office.mjs startWatch），
+  // 源码模式没有 iframe，docx/pptx 高保真预览由各自组件渲染。
+  const canPick = isHtmlKind && !isOfficePreview && !watchUrl && !sourceMode;
+
+  const togglePickMode = useCallback(() => {
+    setPickMode((value) => {
+      const next = !value;
+      if (next) {
+        setAnnoMode(false);
+        setAnnoToolbar(null);
+        setAnnoInput(null);
+      }
+      setPickBox(null);
+      return next;
+    });
+  }, []);
+
+  // 条件失效（切到实时预览 / 源码模式 / 换文件）时自动退出，避免按钮显示激活但没有监听。
+  useEffect(() => {
+    if (pickMode && !canPick) {
+      setPickMode(false);
+      setPickBox(null);
+    }
+  }, [pickMode, canPick]);
+
+  useEffect(() => {
+    if (!pickMode || !canPick || !iframeReady) return undefined;
+    const iframe = htmlFrameRef.current;
+    if (!iframe) return undefined;
+    let innerDoc = null;
+    try { innerDoc = iframe.contentDocument; } catch { return undefined; }
+    if (!innerDoc || !innerDoc.body) return undefined;
+    const innerWin = iframe.contentWindow;
+    let hovered = null;
+
+    const resolveTarget = (event) => {
+      let node = event?.target;
+      if (node && node.nodeType === 3) node = node.parentElement;
+      if (!node || node.nodeType !== 1) {
+        try { node = innerDoc.elementFromPoint(event.clientX, event.clientY); } catch {}
+      }
+      return node && node.nodeType === 1 ? node : null;
+    };
+    const toContainerBox = (el) => {
+      const container = iframe.parentElement;
+      if (!container || !el) return null;
+      const iframeRect = iframe.getBoundingClientRect();
+      const containerRect = container.getBoundingClientRect();
+      const rect = el.getBoundingClientRect();
+      return {
+        x: iframeRect.left - containerRect.left + rect.left,
+        y: iframeRect.top - containerRect.top + rect.top,
+        width: rect.width,
+        height: rect.height,
+      };
+    };
+    const onMove = (event) => {
+      const el = resolveTarget(event);
+      if (!el) return;
+      hovered = el;
+      setPickBox(toContainerBox(el));
+    };
+    const onScroll = () => {
+      if (hovered) setPickBox(toContainerBox(hovered));
+    };
+    // 拾取期间不让页面响应按下/抬起/点击：preventDefault 不能阻止同节点其他监听，必须 stopImmediatePropagation。
+    const swallow = (event) => {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    };
+    const onPick = (event) => {
+      swallow(event);
+      const el = resolveTarget(event);
+      if (!el) return;
+      const locator = describeElement(el, innerDoc);
+      const fileName = doc?.name || "";
+      const body = formatElementContext({ fileName, locator });
+      if (body && onInsertContext) {
+        // 元素上下文以卡内只读 chip 呈现（短标签走 label，完整定位信息走 chip 的 title）。
+        try { onInsertContext(body, "element", { label: elementContextLabel({ fileName, locator }) }); } catch (e) { console.error("onInsertContext 调用失败:", e); }
+      }
+      hovered = null;
+      setPickBox(null);
+    };
+    const onKey = (event) => {
+      if (event.key !== "Escape") return;
+      setPickMode(false);
+      setPickBox(null);
+    };
+    const capture = { capture: true };
+    innerDoc.addEventListener("mousemove", onMove, capture);
+    innerDoc.addEventListener("pointerdown", swallow, capture);
+    innerDoc.addEventListener("mousedown", swallow, capture);
+    innerDoc.addEventListener("mouseup", swallow, capture);
+    innerDoc.addEventListener("click", onPick, capture);
+    innerDoc.addEventListener("scroll", onScroll, true);
+    innerDoc.addEventListener("keydown", onKey, capture);
+    innerWin?.addEventListener("scroll", onScroll, true);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      innerDoc.removeEventListener("mousemove", onMove, capture);
+      innerDoc.removeEventListener("pointerdown", swallow, capture);
+      innerDoc.removeEventListener("mousedown", swallow, capture);
+      innerDoc.removeEventListener("mouseup", swallow, capture);
+      innerDoc.removeEventListener("click", onPick, capture);
+      innerDoc.removeEventListener("scroll", onScroll, true);
+      innerDoc.removeEventListener("keydown", onKey, capture);
+      innerWin?.removeEventListener("scroll", onScroll, true);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [pickMode, canPick, iframeReady, frameSeq, doc?.name, onInsertContext]);
 
   // 高亮：包 mark.oa-anno-hl
   const handleHighlight = useCallback(() => {
@@ -727,6 +898,26 @@ function DocContent({ doc, loading, onRefresh, onSendToAgent, onInsertContext, o
             {annoMode ? "退出标注" : "标注"}
           </button>
         )}
+        {isHtmlKind && !isOfficePreview && (
+          <button
+            type="button"
+            className={`btn-sm oa-anno-toggle ${pickMode ? "active" : ""}`}
+            onClick={togglePickMode}
+            disabled={!canPick}
+            aria-pressed={pickMode}
+            title={canPick
+              ? "拾取元素：悬停高亮，点击把该元素的定位信息加入对话（Esc 退出）"
+              : watchUrl
+                ? "实时预览跨源，暂不支持拾取；切回静态预览后可拾取"
+                : sourceMode
+                  ? "源码模式下没有预览页，切回预览后可拾取"
+                  : "当前预览不支持拾取"}
+          >
+            <Icon name="cursor" size={12} />
+            {pickMode ? "退出拾取" : "拾取元素"}
+          </button>
+        )}
+        {pickMode && canPick && <span className="badge ws-hint">悬停高亮 · 点击加入对话 · Esc 退出</span>}
         {(doc.kind === "text" || (doc.kind === "html" && !isOfficePreview)) && (
           <>
             <button
@@ -747,7 +938,7 @@ function DocContent({ doc, loading, onRefresh, onSendToAgent, onInsertContext, o
         )}
         {watchErr && <span className="badge err-badge"><Icon name="warning" size={12} /> {watchErr}</span>}
         {previewErr && <span className="badge err-badge"><Icon name="warning" size={12} /> {previewErr}</span>}
-        {watchUrl && <span className="badge ws-hint">可点选元素，配合右侧 agent 修改</span>}
+        {watchUrl && <span className="badge ws-hint">实时预览（跨源）暂不支持拾取元素；切回静态预览后可拾取</span>}
         {/* 文档信息：预览能力、编辑能力与排版说明收进 ⓘ，标题行不再堆文字徽标 */}
         <div className="doc-info-wrap" ref={infoWrapRef}>
           <button
@@ -840,6 +1031,23 @@ function DocContent({ doc, loading, onRefresh, onSendToAgent, onInsertContext, o
               className="docframe"
               onLoad={handleIframeLoad}
             />
+            {pickMode && pickBox && (
+              <div
+                aria-hidden="true"
+                style={{
+                  position: "absolute",
+                  left: pickBox.x,
+                  top: pickBox.y,
+                  width: pickBox.width,
+                  height: pickBox.height,
+                  border: "2px solid var(--accent)",
+                  background: "color-mix(in srgb, var(--accent) 12%, transparent)",
+                  borderRadius: "2px",
+                  pointerEvents: "none",
+                  zIndex: 5,
+                }}
+              />
+            )}
             {annoMode && annoToolbar && !annoInput && (
               <div
                 className="oa-anno-toolbar"
@@ -945,6 +1153,23 @@ function DocContent({ doc, loading, onRefresh, onSendToAgent, onInsertContext, o
               sandbox="allow-scripts allow-same-origin"
               onLoad={() => { handleIframeLoad(); setPreviewState(PREVIEW_STATE.READY); }}
             />
+            {pickMode && pickBox && (
+              <div
+                aria-hidden="true"
+                style={{
+                  position: "absolute",
+                  left: pickBox.x,
+                  top: pickBox.y,
+                  width: pickBox.width,
+                  height: pickBox.height,
+                  border: "2px solid var(--accent)",
+                  background: "color-mix(in srgb, var(--accent) 12%, transparent)",
+                  borderRadius: "2px",
+                  pointerEvents: "none",
+                  zIndex: 5,
+                }}
+              />
+            )}
             {annoMode && annoToolbar && !annoInput && (
               <div
                 className="oa-anno-toolbar"

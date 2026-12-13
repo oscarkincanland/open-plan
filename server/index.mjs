@@ -64,7 +64,7 @@ import { PREVIEW_PREVIEW_MAX_BYTES, codeLanguageFor, isCodeExt, isTextExt, readT
 import { PROTOCOL_VERSION, isHistoryTruncated, resolveReplayCursor, pushChannelEvent, CHANNEL_HISTORY_LIMIT } from "./事件协议.mjs";
 import * as searchModule from "./联网搜索.mjs";
 import { clientBuildId } from "./客户端构建.mjs";
-import { nativeCapabilities, openWithDefaultApp, pickFiles, pickFolder, revealInFileManager, cancelActivePicker, activePickerInfo } from "./原生文件.mjs";
+import { nativeCapabilities, openWithDefaultApp, pickFiles, pickFolder, revealInFileManager, cancelActivePicker, activePickerInfo, detectOpeners, openWithApp, saveFileAs } from "./原生文件.mjs";
 import { DIFF_LIMITS, diffFileContents } from "./文件差异.mjs";
 import * as browserModule from "./内置浏览器.mjs";
 import { PI_PACKAGE_VERSION, piRuntimeManager } from "./Pi运行时管理.mjs";
@@ -8230,18 +8230,19 @@ function nativeAllowedRoots() {
 }
 
 /** 「工作区相对路径」或「绝对路径」→ 真实绝对路径；不存在返回 null。 */
-function resolveNativeTarget(input) {
+function resolveNativeTarget(input, workspace = "") {
   const raw = String(input || "").trim();
   if (!raw) return null;
   if (path.isAbsolute(raw)) {
     try { return fs.realpathSync(raw); } catch { return null; }
   }
-  return resolvePath(raw);
+  // 相对路径按调用方给的工作区解析（历史会话的产物属于当时的工作区）；缺省才回退当前工作区。
+  return resolvePath(raw, workspace || undefined);
 }
 
 /** 校验并返回可操作的真实路径；不在白名单时抛 PATH_OUTSIDE_WORKSPACE。 */
-function assertNativeTargetAllowed(input) {
-  const target = resolveNativeTarget(input);
+function assertNativeTargetAllowed(input, workspace = "") {
+  const target = resolveNativeTarget(input, workspace);
   if (!target) {
     const error = new Error("文件不存在或无法解析路径");
     error.code = "FILE_NOT_FOUND";
@@ -8257,7 +8258,7 @@ function assertNativeTargetAllowed(input) {
 function nativeHttpStatus(code) {
   if (code === "FILE_NOT_FOUND") return 404;
   if (code === "PATH_OUTSIDE_WORKSPACE") return 403;
-  if (code === "PICKER_UNSUPPORTED" || code === "PICKER_UNAVAILABLE") return 501;
+  if (code === "PICKER_UNSUPPORTED" || code === "PICKER_UNAVAILABLE" || code === "DIALOG_UNAVAILABLE" || code === "OPEN_WITH_UNSUPPORTED") return 501;
   return 500;
 }
 
@@ -8268,7 +8269,7 @@ function sendNativeError(res, error, fallbackCode) {
 // POST /api/system/reveal - 在文件管理器中显示（macOS 为 Finder 中选中该文件）
 async function handleRevealInFileManager(req, res) {
   try {
-    const target = assertNativeTargetAllowed(req.body?.path ?? req.body?.name);
+    const target = assertNativeTargetAllowed(req.body?.path ?? req.body?.name, req.body?.cwd);
     const result = await revealInFileManager(target);
     res.json({ ok: true, ...result, fileManager: nativeCapabilities().fileManagerName });
   } catch (error) {
@@ -8282,7 +8283,7 @@ app.post("/api/open-in-explorer", handleRevealInFileManager);
 // POST /api/system/open - 用系统默认应用打开文件（目录则退化为在文件管理器中显示）
 app.post("/api/system/open", async (req, res) => {
   try {
-    const target = assertNativeTargetAllowed(req.body?.path ?? req.body?.name);
+    const target = assertNativeTargetAllowed(req.body?.path ?? req.body?.name, req.body?.cwd);
     let stat = null;
     try { stat = fs.statSync(target); } catch {}
     if (stat?.isDirectory()) {
@@ -8293,6 +8294,38 @@ app.post("/api/system/open", async (req, res) => {
     res.json({ ok: true, ...result, opened: "default-app" });
   } catch (error) {
     sendNativeError(res, error, "OPEN_FAILED");
+  }
+});
+
+// GET /api/system/openers - 检测到的可用应用（只读；不返回可执行路径）
+app.get("/api/system/openers", async (_req, res) => {
+  try {
+    const apps = await detectOpeners();
+    res.json({ ok: true, apps });
+  } catch (error) {
+    sendNativeError(res, error, "OPENERS_FAILED");
+  }
+});
+
+// POST /api/system/open-with - 用白名单内的指定应用打开文件
+app.post("/api/system/open-with", async (req, res) => {
+  try {
+    const target = assertNativeTargetAllowed(req.body?.path ?? req.body?.name, req.body?.cwd);
+    const result = await openWithApp(target, String(req.body?.appId || ""));
+    res.json({ ok: true, ...result });
+  } catch (error) {
+    sendNativeError(res, error, "OPEN_WITH_FAILED");
+  }
+});
+
+// POST /api/system/save-as - 另存为（系统对话框选目标后复制源文件；桌面宿主返回 DIALOG_UNAVAILABLE）
+app.post("/api/system/save-as", async (req, res) => {
+  try {
+    const target = assertNativeTargetAllowed(req.body?.path ?? req.body?.name, req.body?.cwd);
+    const result = await saveFileAs(target, String(req.body?.suggestedName || ""));
+    res.json({ ok: true, ...result });
+  } catch (error) {
+    sendNativeError(res, error, "SAVE_AS_FAILED");
   }
 });
 

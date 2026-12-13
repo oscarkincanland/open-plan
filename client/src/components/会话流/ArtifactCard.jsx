@@ -1,8 +1,12 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import Icon from "../Icon.jsx";
 import 文件类型图标 from "../文件类型图标.jsx";
-import { buildArtifactIndex } from "../../产物类型.js";
+import ContextMenu from "../ContextMenu.jsx";
+import { buildArtifactIndex, artifactExt, absoluteArtifactPath } from "../../产物类型.js";
+import { buildDocUrls, makeFileIdentity } from "../../文件地址.js";
 import { 用系统打开, 在文件夹中显示 } from "../../平台/外部打开.js";
+import { 读取可用应用, 用指定应用打开, 另存为 } from "../../产物打开.js";
+import { notifySuccess, notifyError } from "../Feedback.jsx";
 
 /** 首屏只列主要交付物；其余折叠成一行明细（计划 2026-11-11-011）。 */
 const PRIMARY_LIMIT = 3;
@@ -23,8 +27,15 @@ function rankArtifacts(list = []) {
     .map(({ item }) => item);
 }
 
+/** 可用应用只读列表：全进程取一次（服务端本身也有 60s 缓存），避免每张产物卡各发一次请求。 */
+let openersPromise = null;
+function loadOpeners() {
+  if (!openersPromise) openersPromise = 读取可用应用();
+  return openersPromise;
+}
+
 /**
- * 本轮产物卡（计划 2026-11-11-011 重做）。
+ * 本轮产物卡（计划 2026-11-11-011 重做；2026-12-11-001 阶段 B 加打开菜单与右键）。
  *
  * 与原实现的差别：
  *   1. 默认只列 3 条**主要交付物**，其余折叠成「还有 N 个文件」一行——折叠行在滚动容器之外，
@@ -32,11 +43,20 @@ function rankArtifacts(list = []) {
  *   2. 每条产物提供**常驻打开方式**：内置预览 / 系统默认程序 / 在文件夹中显示，
  *      全是图标按钮，不产生任何向下浮层。
  *   3. 头部把口径写成「本轮产物 N 个文件 · 主要交付 X · 待确认 Y」。
+ *   4. 阶段 B：新增箭头菜单与右键（同一套菜单）：推荐应用（自动检测）→ 系统默认 → 资源管理器
+ *      → 另存为… → 复制绝对 / 相对路径；原有三个图标按钮保留不变。
  */
-export default function ArtifactCard({ products = [], onOpenFile = null, onOpenPanel = null, onNotice = null }) {
+export default function ArtifactCard({ products = [], onOpenFile = null, onOpenPanel = null, onNotice = null, workspace = "" }) {
   const [expanded, setExpanded] = useState(false);
+  const [menu, setMenu] = useState(null); // { x, y, item }
+  const [openers, setOpeners] = useState([]);
   const list = useMemo(() => buildArtifactIndex(products).list, [products]);
   const sorted = useMemo(() => rankArtifacts(list), [list]);
+  useEffect(() => {
+    let alive = true;
+    loadOpeners().then((apps) => { if (alive) setOpeners(apps); });
+    return () => { alive = false; };
+  }, []);
   if (!sorted.length) return null;
 
   const visible = expanded ? sorted : sorted.slice(0, PRIMARY_LIMIT);
@@ -44,13 +64,60 @@ export default function ArtifactCard({ products = [], onOpenFile = null, onOpenP
   const deliverableCount = sorted.filter((item) => item.deliverable).length;
   const provisionalCount = sorted.filter((item) => !item.confirmed).length;
 
+  // 历史会话的产物必须按该轮工作区拼绝对路径；工作区根缺失时回退相对路径（服务端按 cwd 解析）。
+  const absoluteOf = (item) => absoluteArtifactPath(workspace, item.path) || item.path;
+  const rawUrlOf = (item) => buildDocUrls(makeFileIdentity({ workspaceId: workspace, cwd: workspace, relativePath: item.path })).raw;
+
   const openExternally = async (item) => {
-    const result = await 用系统打开(item.path);
+    const result = await 用系统打开(absoluteOf(item), workspace);
     if (!result.ok) onNotice?.(`无法用系统应用打开 ${item.name || item.path}：${result.error || "未知原因"}`);
   };
   const revealItem = async (item) => {
-    const result = await 在文件夹中显示(item.path);
+    const result = await 在文件夹中显示(absoluteOf(item), workspace);
     if (!result.ok) onNotice?.(`无法在文件夹中显示 ${item.name || item.path}：${result.error || "未知原因"}`);
+  };
+  const openWith = async (item, appId, label) => {
+    const result = await 用指定应用打开(absoluteOf(item), appId, workspace);
+    if (result.ok) notifySuccess(`已用 ${label} 打开 ${item.name || item.path}`);
+    else notifyError(`无法用 ${label} 打开 ${item.name || item.path}：${result.error || "未知原因"}`);
+  };
+  const saveAs = async (item) => {
+    const result = await 另存为(absoluteOf(item), { suggestedName: item.name, cwd: workspace, rawUrl: rawUrlOf(item) });
+    if (result.canceled) return;
+    if (result.ok) notifySuccess(result.savedTo ? `已另存到 ${result.savedTo}` : `已另存 ${item.name || item.path}`);
+    else notifyError(`另存失败：${result.error || "未知原因"}`);
+  };
+  const copyPath = async (value, label) => {
+    if (!value) return;
+    try {
+      await navigator.clipboard.writeText(value);
+      notifySuccess(`已复制${label}`);
+    } catch (error) {
+      notifyError(`复制${label}失败：${error?.message || error}`);
+    }
+  };
+
+  const buildMenuItems = (item) => {
+    const ext = artifactExt(item.path);
+    const recommended = openers.filter((app) => (app.extensions || []).includes(ext));
+    const absolute = absoluteArtifactPath(workspace, item.path);
+    const items = [];
+    if (recommended.length) {
+      items.push({ header: true, label: "推荐打开方式" });
+      for (const app of recommended) {
+        items.push({ icon: "externalLink", label: app.label, onClick: () => { void openWith(item, app.id, app.label); } });
+      }
+      items.push({ separator: true });
+    }
+    items.push(
+      { icon: "externalLink", label: "用系统默认应用打开", onClick: () => { void openExternally(item); } },
+      { icon: "folderOpen", label: "在资源管理器中显示", onClick: () => { void revealItem(item); } },
+      { icon: "download", label: "另存为…", onClick: () => { void saveAs(item); } },
+      { separator: true },
+      { icon: "copy", label: "复制绝对路径", disabled: !absolute, onClick: () => { void copyPath(absolute, "绝对路径"); } },
+      { icon: "copy", label: "复制相对路径", onClick: () => { void copyPath(item.path, "相对路径"); } },
+    );
+    return items;
   };
 
   return (
@@ -71,7 +138,14 @@ export default function ArtifactCard({ products = [], onOpenFile = null, onOpenP
       </div>
       <div className="product-cards ac-files">
         {visible.map((item) => (
-          <div className={`product-card${item.deliverable ? " deliverable" : ""}${item.confirmed ? "" : " provisional"}`} key={item.path}>
+          <div
+            className={`product-card${item.deliverable ? " deliverable" : ""}${item.confirmed ? "" : " provisional"}`}
+            key={item.path}
+            onContextMenu={(event) => {
+              event.preventDefault();
+              setMenu({ x: event.clientX, y: event.clientY, item });
+            }}
+          >
             <button type="button" className="product-card-main" onClick={() => onOpenFile?.(item.path)} title={`${item.path}\n点击在内置预览中打开`}>
               <span className="product-card-icon"><文件类型图标 file={item.path} size={18} /></span>
               <span className="product-card-meta">
@@ -108,6 +182,20 @@ export default function ArtifactCard({ products = [], onOpenFile = null, onOpenP
               >
                 <Icon name="folderOpen" size={13} />
               </button>
+              <button
+                type="button"
+                className="product-card-iconbtn"
+                aria-haspopup="menu"
+                aria-expanded={menu?.item?.path === item.path}
+                aria-label={`更多打开方式：${item.name || item.path}`}
+                title="更多打开方式（推荐应用 / 另存为 / 复制路径）；也可右键"
+                onClick={(event) => {
+                  const rect = event.currentTarget.getBoundingClientRect();
+                  setMenu({ x: Math.max(8, rect.right - 200), y: rect.bottom + 4, item });
+                }}
+              >
+                <Icon name="chevronDown" size={13} />
+              </button>
             </span>
           </div>
         ))}
@@ -124,6 +212,15 @@ export default function ArtifactCard({ products = [], onOpenFile = null, onOpenP
           {expanded ? "收起其余文件" : `还有 ${hidden} 个文件`}
           <small>{expanded ? "只看主要交付" : "其余产物与线索"}</small>
         </button>
+      )}
+      {menu && (
+        <ContextMenu
+          x={menu.x}
+          y={menu.y}
+          items={buildMenuItems(menu.item)}
+          onClose={() => setMenu(null)}
+          autoFocus
+        />
       )}
     </div>
   );
