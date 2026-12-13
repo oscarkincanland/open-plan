@@ -1,0 +1,1033 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>会话流滚动 × 折叠配合 · 交互 demo</title>
+<style>
+  :root {
+    --bg: #0d0f12;
+    --panel: #12151a;
+    --panel-2: #161a20;
+    --text: #e8eaed;
+    --muted: #9aa0a6;
+    --dim: #6b7075;
+    --border: #2a2f36;
+    --accent: #7aa2ff;
+    --success: #5bb98c;
+    --warning: #e0a458;
+    --danger: #e06c75;
+    --fold-ms: 110ms;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--text); }
+  body {
+    font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
+    font-size: 14px;
+    line-height: 1.7;
+    padding: 20px 24px 40px;
+  }
+  .demo-head { max-width: 1180px; margin: 0 auto 14px; }
+  h1 { font-size: 18px; font-weight: 600; margin: 0 0 4px; letter-spacing: .01em; }
+  .sub { color: var(--muted); font-size: 13px; margin: 0; }
+  .controls {
+    max-width: 1180px; margin: 14px auto 16px;
+    display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
+  }
+  button {
+    appearance: none; border: 1px solid var(--border); background: var(--panel-2);
+    color: var(--text); padding: 6px 11px; border-radius: 7px; font: inherit;
+    font-size: 12.5px; cursor: pointer; transition: border-color .15s, background .15s, color .15s;
+  }
+  button:hover { border-color: color-mix(in srgb, var(--accent) 55%, var(--border)); color: var(--accent); }
+  button.primary { border-color: color-mix(in srgb, var(--accent) 65%, var(--border)); color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, var(--panel-2)); }
+  button:disabled { opacity: .4; cursor: default; }
+  .speed { display: inline-flex; gap: 4px; align-items: center; color: var(--dim); font-size: 12px; }
+  .speed button { padding: 4px 8px; }
+  .speed button.active { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 60%, var(--border)); }
+
+  .panes { max-width: 1180px; margin: 0 auto; display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+  @media (max-width: 1020px) { .panes { grid-template-columns: 1fr; } }
+
+  .pane {
+    border: 1px solid var(--border); border-radius: 12px; overflow: hidden;
+    background: linear-gradient(180deg, color-mix(in srgb, var(--panel) 92%, #000), var(--panel));
+    min-width: 0;
+  }
+  .pane-head {
+    display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+    padding: 10px 13px; border-bottom: 1px solid var(--border);
+    background: color-mix(in srgb, var(--panel-2) 72%, transparent);
+  }
+  .pane-title { font-size: 13px; font-weight: 600; margin-right: 2px; }
+  .pane-title small { color: var(--dim); font-weight: 400; margin-left: 6px; }
+  .badges { margin-left: auto; display: flex; gap: 6px; flex-wrap: wrap; }
+  .pill {
+    font-size: 11px; line-height: 1; padding: 4px 7px; border-radius: 999px;
+    border: 1px solid var(--border); color: var(--muted); white-space: nowrap;
+    display: inline-flex; align-items: center; gap: 5px;
+  }
+  .pill .dot { width: 6px; height: 6px; border-radius: 50%; background: var(--dim); }
+  .pill.following { color: var(--success); border-color: color-mix(in srgb, var(--success) 35%, var(--border)); }
+  .pill.following .dot { background: var(--success); }
+  .pill.reading { color: var(--warning); border-color: color-mix(in srgb, var(--warning) 35%, var(--border)); }
+  .pill.reading .dot { background: var(--warning); }
+  .pill.conflict { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 35%, var(--border)); }
+  .pill.conflict .dot { background: var(--danger); }
+  .pill .mono { font-variant-numeric: tabular-nums; }
+
+  .scroller {
+    position: relative;
+    height: 400px;
+    overflow-y: auto;
+    overflow-x: hidden;
+    padding: 10px 18px 18px;
+    scroll-behavior: smooth; /* 复刻生产：自动滚动必须自己绕过它 */
+    scrollbar-gutter: stable;
+    overscroll-behavior: contain;
+  }
+  .scroller::-webkit-scrollbar { width: 8px; }
+  .scroller::-webkit-scrollbar-thumb { background: var(--border); border-radius: 4px; }
+  .content { min-height: 100%; }
+
+  .runbar {
+    display: flex; align-items: center; gap: 7px;
+    font-size: 12.5px; color: var(--muted);
+    padding: 3px 0 6px; margin: 0 0 8px;
+    cursor: pointer; user-select: none;
+  }
+  .runbar:hover { color: var(--accent); }
+  .runbar .state-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--success); flex: none; }
+  .chev { width: 12px; height: 12px; flex: none; opacity: .5; transition: transform .15s; }
+  .runbar.open .chev, .fold-row.open .chev { transform: rotate(90deg); opacity: .9; }
+
+  .process-body { overflow: hidden; }
+
+  .turn { padding: 2px 0 10px; }
+  .turn.narration-only { padding-bottom: 2px; }
+  .narration { margin: 0 0 2px; color: var(--text); font-size: 14px; line-height: 1.7; }
+  .fold-row {
+    display: flex; align-items: center; gap: 7px; flex-wrap: wrap;
+    width: 100%; min-height: 28px; padding: 2px 0; margin: 0;
+    border: 0; background: none; color: var(--muted);
+    font: inherit; font-size: 13px; text-align: left; cursor: pointer;
+  }
+  .fold-row:hover { color: var(--accent); }
+  .fold-stat { display: inline-flex; align-items: center; gap: 6px; }
+  .fold-sep { color: var(--dim); margin: 0 2px; }
+  .ico { width: 14px; height: 14px; flex: none; opacity: .85; }
+
+  .turn-body { overflow: hidden; }
+  .row {
+    display: flex; align-items: center; gap: 8px;
+    min-height: 27px; color: var(--dim); font-size: 12.5px;
+    border-bottom: 1px solid color-mix(in srgb, var(--border) 40%, transparent);
+  }
+  .row:last-child { border-bottom: 0; }
+  .row .tag { color: var(--muted); }
+  .row .grow { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .row .time { color: var(--dim); font-variant-numeric: tabular-nums; }
+
+  .stream {
+    white-space: pre-wrap; overflow-wrap: anywhere;
+    color: var(--text); font-size: 14px; line-height: 1.75;
+    padding: 2px 0 6px;
+  }
+  .stream .cursor {
+    display: inline-block; width: 6px; height: 14px; background: var(--accent);
+    vertical-align: -2px; margin-left: 1px; animation: blink 1s steps(1) infinite;
+  }
+  @keyframes blink { 50% { opacity: 0; } }
+
+  /* 详细工具行：每次工具调用追加一行，内容整体向上滚（对标展开后的轮明细） */
+  .live-tools { display: flex; flex-direction: column; margin: 2px 0 4px; }
+  .tool-row {
+    display: flex; align-items: center; gap: 8px;
+    min-height: 27px; color: var(--dim); font-size: 12.5px;
+    border-bottom: 1px solid color-mix(in srgb, var(--border) 45%, transparent);
+    animation: tool-row-in .22s var(--ease-out, ease-out) both;
+  }
+  .tool-row:last-child { border-bottom: 0; }
+  .tool-row .tool-badge {
+    flex: none; width: 16px; height: 16px; border-radius: 5px;
+    display: inline-flex; align-items: center; justify-content: center;
+    font-size: 9px; color: var(--muted);
+    border: 1px solid color-mix(in srgb, var(--border) 80%, transparent);
+    background: color-mix(in srgb, var(--panel-2) 80%, transparent);
+  }
+  .tool-row .tool-verb { flex: none; color: var(--muted); }
+  .tool-row .tool-obj { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .tool-row .tool-meta { flex: none; color: var(--dim); font-variant-numeric: tabular-nums; }
+  @keyframes tool-row-in {
+    from { opacity: 0; transform: translateY(6px); }
+    to { opacity: 1; transform: none; }
+  }
+
+  .answer { border-top: 1px solid color-mix(in srgb, var(--border) 55%, transparent); margin-top: 8px; padding-top: 10px; }
+  .answer h3 { margin: 0 0 4px; font-size: 15px; font-weight: 600; }
+  .answer p { margin: 0 0 8px; color: var(--muted); font-size: 13.5px; }
+
+  .jump {
+    position: absolute; right: 16px; bottom: 14px; z-index: 2;
+    display: none; align-items: center; gap: 6px;
+    border: 1px solid var(--border); background: var(--panel-2);
+    color: var(--muted); border-radius: 999px; padding: 5px 10px; font-size: 12px;
+    box-shadow: 0 6px 18px rgba(0,0,0,.35); cursor: pointer;
+  }
+  .jump.show { display: inline-flex; }
+  .jump:hover { color: var(--accent); }
+
+  .pane-foot {
+    display: grid; grid-template-columns: 1fr auto; gap: 10px; align-items: center;
+    padding: 8px 13px 10px; border-top: 1px solid var(--border);
+    color: var(--dim); font-size: 11.5px;
+  }
+  .metrics { display: flex; gap: 12px; flex-wrap: wrap; font-variant-numeric: tabular-nums; }
+  .metrics b { color: var(--muted); font-weight: 500; }
+  .metrics .bad { color: var(--danger); }
+  .metrics .good { color: var(--success); }
+  canvas.spark { width: 220px; height: 34px; display: block; opacity: .9; }
+  @media (max-width: 560px) { canvas.spark { display: none; } .pane-foot { grid-template-columns: 1fr; } }
+
+  .verdict {
+    max-width: 1180px; margin: 14px auto 0; padding: 10px 14px;
+    border: 1px solid var(--border); border-radius: 10px;
+    background: color-mix(in srgb, var(--panel-2) 70%, transparent);
+    color: var(--muted); font-size: 12.5px; line-height: 1.6;
+  }
+  .verdict b { color: var(--text); font-weight: 600; }
+  .verdict .bad { color: var(--danger); }
+  .verdict .good { color: var(--success); }
+
+  .verdict-note { max-width: 1180px; margin: 8px auto 0; color: var(--dim); font-size: 11.5px; line-height: 1.6; }
+
+  .notes {
+    max-width: 1180px; margin: 18px auto 0; border: 1px solid var(--border);
+    border-radius: 12px; background: var(--panel); padding: 0 16px;
+  }
+  .notes summary { cursor: pointer; padding: 12px 0; color: var(--muted); font-size: 13px; }
+  .notes summary:hover { color: var(--accent); }
+  .notes-body { padding: 0 0 16px; color: var(--muted); font-size: 13px; }
+  .notes-body h3 { color: var(--text); font-size: 13.5px; margin: 14px 0 4px; }
+  .notes-body p, .notes-body li { margin: 4px 0; }
+  .notes-body code { color: var(--text); background: var(--panel-2); border: 1px solid var(--border); border-radius: 4px; padding: 1px 5px; font-size: 12px; }
+  .notes-body a { color: var(--accent); text-decoration: none; border-bottom: 1px dotted color-mix(in srgb, var(--accent) 50%, transparent); }
+  .notes-body table { border-collapse: collapse; width: 100%; margin: 8px 0; font-size: 12.5px; }
+  .notes-body th, .notes-body td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--border); vertical-align: top; }
+  .notes-body th { color: var(--text); font-weight: 500; }
+</style>
+</head>
+<body>
+  <div class="demo-head">
+    <h1>会话流滚动 × 折叠配合 · 交互 demo</h1>
+    <p class="sub">左：当前实现（瞬时跟底 + 折叠补偿 + 重挂）｜右：提议（单一滚动控制器 + 速度弹簧 + 折叠事务）。同一段脚本同时驱动两侧：流式文本 + 思考/搜索/命令/读取/修改工具行逐条追加，1.0s 自动折叠上方轮次；结束后可手动收起整轮。可直接比较“平均落后 / 单帧位移 / 同帧双写”。</p>
+  </div>
+
+  <div class="controls">
+    <button class="primary" id="replay">开始对比</button>
+    <button id="scroll-up">模拟用户上滑</button>
+    <button id="back-bottom">回到底部</button>
+    <button id="fold-turn">折叠上方轮次</button>
+    <button id="fold-run" disabled title="流式结束后可收起，模拟 run 收尾">收起整轮过程</button>
+    <span class="speed">
+      速度
+      <button data-speed="0.5">0.5×</button>
+      <button data-speed="1" class="active">1×</button>
+      <button data-speed="2">2×</button>
+    </span>
+  </div>
+
+  <div class="panes">
+    <section class="pane" data-pane="current">
+      <div class="pane-head">
+        <div class="pane-title">当前实现 <small>pin + 补偿 + repin</small></div>
+        <div class="badges">
+          <span class="pill following" data-state><span class="dot"></span><span data-state-text>跟随中</span></span>
+          <span class="pill" data-writer><span class="dot"></span><span data-writer-text>空闲</span></span>
+        </div>
+      </div>
+      <div class="scroller" data-scroller>
+        <div class="content" data-content></div>
+        <button class="jump" data-jump type="button">回到底部</button>
+      </div>
+      <div class="pane-foot">
+        <div class="metrics">
+          <span>平均落后 <b data-gap>0</b>px</span>
+          <span>单帧位移 <b data-step>0</b>px</span>
+          <span>同帧双写 <b data-conflict>0</b></span>
+        </div>
+        <canvas class="spark" data-spark width="440" height="68"></canvas>
+      </div>
+    </section>
+
+    <section class="pane" data-pane="proposed">
+      <div class="pane-head">
+        <div class="pane-title">提议 <small>单写者 + 弹簧 + 折叠事务</small></div>
+        <div class="badges">
+          <span class="pill following" data-state><span class="dot"></span><span data-state-text>跟随中</span></span>
+          <span class="pill" data-writer><span class="dot"></span><span data-writer-text>空闲</span></span>
+        </div>
+      </div>
+      <div class="scroller" data-scroller>
+        <div class="content" data-content></div>
+        <button class="jump" data-jump type="button">回到底部</button>
+      </div>
+      <div class="pane-foot">
+        <div class="metrics">
+          <span>平均落后 <b data-gap>0</b>px</span>
+          <span>单帧位移 <b data-step>0</b>px</span>
+          <span>同帧双写 <b data-conflict>0</b></span>
+        </div>
+        <canvas class="spark" data-spark width="440" height="68"></canvas>
+      </div>
+    </section>
+  </div>
+
+  <div class="verdict" id="verdict" aria-live="polite">重放后这里给出两侧的实测差异。</div>
+
+  <div class="verdict-note">读法：平均落后 = 跟尾期间视口与底部的平均距离；单帧位移 = 一次程序写入的最大像素（越小越不跳）；同帧双写 = 同一帧有两个写者。本 demo 用“详细工具行”演示工具调用逐条出现、内容整体上移；产品简洁模式只有一条 Run 级活动行，工具行需展开轮明细才看得到。</div>
+
+  <details class="notes">
+    <summary>开源实现参考 · 改动计划 · 为什么不是 CSS smooth</summary>
+    <div class="notes-body">
+      <h3>1. 开源是怎么做的</h3>
+      <table>
+        <thead><tr><th>项目</th><th>核心做法</th><th>对我们有用的点</th></tr></thead>
+        <tbody>
+          <tr>
+            <td><a href="https://github.com/stackblitz-labs/use-stick-to-bottom" target="_blank" rel="noreferrer">use-stick-to-bottom</a><br><small>MIT · v1.1.6 · Vercel AI Chatbot 在用</small></td>
+            <td>ResizeObserver 监听内容尺寸；自定义<b>速度弹簧</b>（damping 0.7 / stiffness 0.05 / mass 1.25）连续追底；写 scrollTop 时临时绕过 CSS smooth；滚轮上滑立即脱离；<b>内容变矮也不丢粘性</b>；不依赖 overflow-anchor。</td>
+            <td>弹簧天然适合“目标连续变化”的流式文本；正/负 resize 分开处理正是折叠场景；70px 近底判定 + 滚轮脱离可作为我们的意图模型。</td>
+          </tr>
+          <tr>
+            <td><a href="https://github.com/assistant-ui/assistant-ui" target="_blank" rel="noreferrer">assistant-ui ThreadViewport</a></td>
+            <td>独立的 autoScroll 控制器：runStart / threadSwitch / initialize 分别决定是否回底；历史消息前插走 <code>messagesPrepended</code>；turnAnchor 支持 bottom/top 两种锚定。</td>
+            <td>把“什么时候该跟”做成显式状态机，而不是散落在各个 effect；折叠/展开是布局变化，应该由同一个控制器接管。</td>
+          </tr>
+          <tr>
+            <td><a href="https://virtuoso.dev/" target="_blank" rel="noreferrer">react-virtuoso</a></td>
+            <td>虚拟列表用 <code>followOutput</code> 声明跟尾（smooth/auto/函数），配合 <code>atBottomStateChange</code>。</td>
+            <td>我们不是虚拟列表，但“跟尾是一个显式输出策略”这个思路一致；不引入虚拟列表。</td>
+          </tr>
+        </tbody>
+      </table>
+
+      <h3>2. 当前问题（左侧为什么抖）</h3>
+      <ul>
+        <li><b>两个写者抢同一帧</b>：流式 token 让跟底 pin 写一次 scrollTop；折叠动画又按 <code>top0 − shift×progress</code> 写一次；谁后写谁赢，视口来回跳。</li>
+        <li><b>半屏补偿 cap</b>：一次收起超过半屏只补一半，剩余高度靠收尾的 <code>oaw:follow-repin</code> 300ms 循环补；如果跟尾，最终会从“补一半”的位置再跳到真底部。</li>
+        <li><b>repin 是事后补丁</b>：折叠结束后再追底，折叠期间没有单一 owner；折叠头、正文、活动行都在动，观感就是“配合不好”。</li>
+      </ul>
+
+      <h3>3. 提议（右侧）</h3>
+      <ul>
+        <li><b>单一滚动控制器</b>：滚动位置只有一个 owner。流式增长、折叠/展开、回到底部都向它发“目标”，由它统一写 scrollTop。</li>
+        <li><b>弹簧追底</b>：ResizeObserver 触发后不直接瞬移，而是用速度弹簧追目标；目标连续变化时运动连续、不被固定时长 easing 打断。减少动效时退化为 instant。</li>
+        <li><b>折叠事务</b>：折叠期间暂停弹簧；跟尾时不做补偿（内容变矮，浏览器会自然夹到底），阅读时按锚点元素做单写者补偿；结束后恢复弹簧。去掉 <code>oaw:follow-repin</code> 的 300ms 补丁。</li>
+        <li><b>意图状态机</b>：滚轮上滑 → reader；滚回近底 → following；程序滚动事件不能翻转意图（ignoreScrollTop）；历史前插/切线程单独处理。</li>
+      </ul>
+
+      <h3>4. 为什么不是 CSS smooth</h3>
+      <p>CSS smooth 是固定时长/缓动：目标每帧都在变时，每次写 scrollTop 都会重启一段动画，互相打断；而且无法区分“用户滚动”和“程序滚动”。<code>use-stick-to-bottom</code> 也是自己写 spring，并在写入瞬间绕过 CSS smooth——和我们 2026-12-11 的修复同一方向。</p>
+
+      <h3>5. 落回项目（待确认，不在本 demo 改生产代码）</h3>
+      <ul>
+        <li>新增 <code>client/src/会话流/滚动控制器.js</code>：意图状态机 + ResizeObserver + 速度弹簧 + <code>scrollToBottom</code>；复用现有 <code>滚动意图.js</code> 的阈值语义。</li>
+        <li><code>ChatPanel</code> 去掉 token 级 layout-effect pin，改为把内容容器交给控制器；保留“回到底部”的手势入口。</li>
+        <li><code>折叠驱动.js</code> 增加 <code>beginFold/endFold</code> 事务：折叠期间控制器只允许锚点补偿或夹底，不允许弹簧/ pin 双写；删除 <code>oaw:follow-repin</code> 的定时循环。</li>
+        <li>测试：现有 <code>test:scroll-follow</code> 升级为“流式 + 自动折叠”场景，断言最大单写位移与方向反转；补历史前插/切线程不跳。</li>
+      </ul>
+      <p style="color:var(--dim)">Demo 说明：两侧使用同一段脚本（160ms/token，1.0s 自动折叠上方轮次；整轮收起由「收起整轮过程」手动触发），指标在每帧采样；左/右的差异来自控制策略，不是内容差异。</p>
+    </div>
+  </details>
+
+<script>
+(() => {
+  "use strict";
+
+  const FOLD = { delay: 50, duration: 110, capHalf: true };
+  const NEAR_BOTTOM = 70;
+  const SPRING = { damping: 0.7, stiffness: 0.05, mass: 1.25 };
+
+  const CHUNKS = [
+    "搜索工具未配置 API，我改用内置浏览器检索，同时读一下本项目团队机制的环境变量说明。",
+    "先把任务拆成可独立验收的产物：一个算法内核、一个结果导出、一个只读复核。",
+    "每个子任务都写清四件事：工作区绝对路径、允许写入的具体路径、字段/格式契约、验收命令。",
+    "这一步先确认输入数据的完整性，再做聚合；如果记录数对不上，直接停，不带着错数据往下跑。",
+    "我把关键口径记在正文里，避免后面换代理或重试时丢掉上下文。",
+    "现在检查输出目录，确认没有把临时文件当成正式产物。",
+    "接着补一版对照结果，验证改动没有破坏原有行为。",
+    "如果这一步失败，不要原样重试；先看错误码，判断是路径、权限还是数据格式。",
+  ];
+  const TOTAL_TOKENS = 72;
+  const T = { tokenEvery: 260, collapseTurnAt: 1000, stopAt: 4200, endAt: 4800 };
+  const TOOL_STEPS = [
+    { at: 420, badge: "思", verb: "思考", obj: "先确认产品归属与团队机制", meta: "482 字" },
+    { at: 840, badge: "搜", verb: "联网搜索", obj: "dsh 智能体团队 agent team", meta: "12 条" },
+    { at: 1280, badge: "命", verb: "执行命令", obj: "cd open-plan && rg team", meta: "0.2s" },
+    { at: 1760, badge: "读", verb: "读取文件", obj: "node_modules/.../README.md", meta: "0.1s" },
+    { at: 2240, badge: "写", verb: "修改文件", obj: "回报/2026-12-10-DSH团队对比.md", meta: "+3.8 KB" },
+    { at: 2720, badge: "验", verb: "执行命令", obj: "node scripts/validate.mjs", meta: "0.4s" },
+    { at: 3200, badge: "搜", verb: "联网搜索", obj: "DSH Agent teams experimental", meta: "8 条" },
+  ];
+
+  const PANE_TEMPLATE = `
+    <div class="runbar open" data-runbar>
+      <span class="state-dot"></span>
+      <span>已完成 · 用时 2 分 18 秒 · 12 步</span>
+      <svg class="chev" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M6 4l4 4-4 4"/></svg>
+    </div>
+    <div class="process-body" data-process-body>
+      <div class="turn" data-turn1>
+        <p class="narration">本地和知识库都没有 dsh 的任何痕迹。我先联网确认它是不是某个公开产品，同时把本项目团队机制的真实实现读清楚——对比不能靠印象。</p>
+        <button class="fold-row open" type="button" data-fold1>
+          <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="8" cy="8" r="5.2"/><path d="M8 5.4v3.2l2.1 1.2"/></svg>
+          <span>思考 1 次</span><span class="fold-sep">·</span>
+          <span>已查阅 1 项</span><span class="fold-sep">·</span>
+          <span>已执行 1 命令</span>
+          <svg class="chev" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M6 4l4 4-4 4"/></svg>
+        </button>
+        <div class="turn-body" data-body1>
+          ${Array.from({ length: 8 }, (_, i) => `
+            <div class="row">
+              <span class="tag">${i === 0 ? "思考" : i < 4 ? "联网搜索" : "执行命令"}</span>
+              <span class="grow">${i === 0 ? "这一轮先确认产品归属与团队机制" : i < 4 ? "dsh 智能体团队 agent team 多智能体协作" : "cd \"D:/GuiJu-Portable/resources/open-plan\" && rg team"}</span>
+              <span class="time">${i === 0 ? "482 字" : i < 4 ? "12 条" : "0.2s"}</span>
+            </div>`).join("")}
+        </div>
+      </div>
+      <div class="turn">
+        <p class="narration">搜索工具未配置 API，我改用内置浏览器检索，同时读一下本项目团队机制的环境变量说明。</p>
+        <button class="fold-row" type="button">
+          <svg class="ico" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="8" cy="8" r="5.2"/><path d="M8 5.4v3.2l2.1 1.2"/></svg>
+          <span>思考 1 次</span><span class="fold-sep">·</span>
+          <span>已查阅 1 项</span><span class="fold-sep">·</span>
+          <span>已执行 2 命令</span>
+          <svg class="chev" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M6 4l4 4-4 4"/></svg>
+        </button>
+        <div class="stream" data-stream></div>
+        <div class="live-tools" data-live-tools></div>
+      </div>
+    </div>
+    <div class="answer">
+      <h3>最终答复</h3>
+      <p>DSH 的团队是「插件定义的协作」，这套是「内核固定的协作」。差别不在功能清单，而在谁来定协作规则。</p>
+      <p>完整对比已存档到 回报/2026-12-10-DSH团队与内置团队对比.md。</p>
+    </div>`;
+
+  const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+  const smoothstep = (t) => { const x = clamp(t, 0, 1); return x * x * (3 - 2 * x); };
+
+  class PaneBase {
+    constructor(root) {
+      this.root = root;
+      this.scroller = root.querySelector("[data-scroller]");
+      this.wrap = root.querySelector("[data-content]");
+      this.stream = root.querySelector("[data-stream]");
+      this.body1 = root.querySelector("[data-body1]");
+      this.turn1 = root.querySelector("[data-turn1]");
+      this.fold1 = root.querySelector("[data-fold1]");
+      this.processBody = root.querySelector("[data-process-body]");
+      this.runbar = root.querySelector("[data-runbar]");
+      this.jump = root.querySelector("[data-jump]");
+      this.statePill = root.querySelector("[data-state]");
+      this.stateText = root.querySelector("[data-state-text]");
+      this.writerPill = root.querySelector("[data-writer]");
+      this.writerText = root.querySelector("[data-writer-text]");
+      this.gapEl = root.querySelector("[data-gap]");
+      this.stepEl = root.querySelector("[data-step]");
+      this.conflictEl = root.querySelector("[data-conflict]");
+      this.spark = root.querySelector("[data-spark]");
+      this.ctx = this.spark.getContext("2d");
+      this.following = true;
+      this.fold = null;
+      this.measureAnchor = null;
+      this.anchorBase = 0;
+      this.turnCollapsed = false;
+      this.runCollapsed = false;
+      this.metrics = this.emptyMetrics();
+      this.lastGap = 0;
+      this.lastScroll = 0;
+      this.lastDelta = 0;
+      this.history = [];
+      this.writer = "空闲";
+      this.lastWriteKind = "idle";
+      this.wrotePin = false;
+      this.wroteFold = false;
+      this.lastWriteKind = "idle";
+      this.reset();
+      this.bind();
+    }
+
+    emptyMetrics() {
+      return { maxGap: 0, sumGap: 0, gapSamples: 0, maxStep: 0, maxWriteStep: 0, anchorDrift: 0, conflicts: 0, frames: 0, lastGap: 0, lastScrollTop: 0, lastDelta: 0 };
+    }
+
+    bind() {
+      this.scroller.addEventListener("wheel", (event) => {
+        if (Number(event.deltaY || 0) < 0) this.escape();
+        else if (this.gap() <= NEAR_BOTTOM) this.resume(false);
+      }, { passive: true });
+      this.jump.addEventListener("click", () => this.resume(true));
+      this.runbar.addEventListener("click", () => this.collapseRun(performance.now()));
+      this.fold1.addEventListener("click", () => {
+        if (!this.turnCollapsed) this.collapseTurn(performance.now());
+      });
+    }
+
+    reset() {
+      this.wrap.innerHTML = PANE_TEMPLATE;
+      // 重新取节点（内容被重建）
+      this.stream = this.wrap.querySelector("[data-stream]");
+      this.body1 = this.wrap.querySelector("[data-body1]");
+      this.turn1 = this.wrap.querySelector("[data-turn1]");
+      this.fold1 = this.wrap.querySelector("[data-fold1]");
+      this.liveTools = this.wrap.querySelector("[data-live-tools]");
+      this.processBody = this.wrap.querySelector("[data-process-body]");
+      this.runbar = this.wrap.querySelector("[data-runbar]");
+      this.answer = this.wrap.querySelector(".answer");
+      this.fold = null;
+      this.measureAnchor = null;
+      this.anchorBase = 0;
+      this.turnCollapsed = false;
+      this.runCollapsed = false;
+      this.following = true;
+      this.metrics = this.emptyMetrics();
+      this.history = [];
+      this.lastGap = 0;
+      this.lastScroll = 0;
+      this.lastDelta = 0;
+      this.writer = "空闲";
+      this.wrotePin = false;
+      this.wroteFold = false;
+      this.stream.innerHTML = "";
+      if (this.liveTools) this.liveTools.innerHTML = "";
+      this.scroller.style.scrollBehavior = "auto";
+      this.scroller.scrollTop = this.maxTop();
+      this.scroller.style.scrollBehavior = "";
+      // 初始贴底不算一次“写入位移”
+      this.lastScroll = this.scroller.scrollTop;
+      this.metrics.lastScrollTop = this.lastScroll;
+      this.lastDelta = 0;
+      this.renderState();
+      this.renderMetrics();
+    }
+
+    beginFrame() { this.wrotePin = false; this.wroteFold = false; }
+
+    maxTop() { return Math.max(0, this.scroller.scrollHeight - this.scroller.clientHeight); }
+    gap() { return Math.max(0, this.scroller.scrollHeight - this.scroller.scrollTop - this.scroller.clientHeight); }
+
+    write(top) {
+      const el = this.scroller;
+      const before = el.scrollTop;
+      const previous = el.style.scrollBehavior;
+      el.style.scrollBehavior = "auto";
+      el.scrollTop = top;
+      el.style.scrollBehavior = previous;
+      el.dataset.lastWrite = String(performance.now());
+      return Math.abs(el.scrollTop - before);
+    }
+
+    /** 用户手势/场景切换的定位：不记入“控制器单次写入位移”指标。 */
+    writeRaw(top) {
+      const el = this.scroller;
+      const previous = el.style.scrollBehavior;
+      el.style.scrollBehavior = "auto";
+      el.scrollTop = top;
+      el.style.scrollBehavior = previous;
+    }
+
+    setReadingAnchor(el, offset = 80) {
+      if (!el) return;
+      this.escape();
+      const scRect = this.scroller.getBoundingClientRect();
+      const top = el.getBoundingClientRect().top - scRect.top + this.scroller.scrollTop - offset;
+      this.writeRaw(top);
+      this.measureAnchor = el;
+      this.anchorBase = el.getBoundingClientRect().top - this.scroller.getBoundingClientRect().top;
+      this.metrics.anchorDrift = 0;
+    }
+
+    pin() { return this.write(this.maxTop()); }
+
+    escape() {
+      this.following = false;
+      this.writer = "阅读";
+      this.renderState();
+      this.jump.classList.add("show");
+    }
+
+    resume(instant) {
+      this.following = true;
+      this.jump.classList.remove("show");
+      this.writer = instant ? "跟底" : this.writer;
+      if (instant) this.pin();
+      this.renderState();
+    }
+
+    appendToken(text) {
+      this.stream.textContent += text;
+    }
+
+    appendTool(step) {
+      if (!this.liveTools) return;
+      const row = document.createElement("div");
+      row.className = "tool-row";
+      const badge = document.createElement("span");
+      badge.className = "tool-badge";
+      badge.textContent = step.badge;
+      const verb = document.createElement("span");
+      verb.className = "tool-verb";
+      verb.textContent = step.verb;
+      const obj = document.createElement("span");
+      obj.className = "tool-obj";
+      obj.textContent = step.obj;
+      const meta = document.createElement("span");
+      meta.className = "tool-meta";
+      meta.textContent = step.meta || "";
+      row.append(badge, verb, obj, meta);
+      this.liveTools.appendChild(row);
+      this.onToolAppended?.();
+    }
+
+    onToolAppended() {}
+
+    startFold(el, anchorEl, now) {
+      if (this.fold) return false;
+      const from = el.getBoundingClientRect().height;
+      if (from <= 0) return false;
+      // 阅读态：优先用场景指定的“视口锚点”（例如下方答案）；否则用折叠头
+      const anchor = this.measureAnchor || anchorEl;
+      const anchorTop = anchor
+        ? anchor.getBoundingClientRect().top - this.scroller.getBoundingClientRect().top
+        : 0;
+      this.fold = {
+        el,
+        anchorEl: anchor,
+        from,
+        start: now,
+        top0: this.scroller.scrollTop,
+        anchorTop,
+        shift: FOLD.capHalf ? Math.min(from, this.scroller.clientHeight / 2) : from,
+        active: true,
+      };
+      return true;
+    }
+
+    foldProgress(now) {
+      if (!this.fold) return 1;
+      return smoothstep((now - this.fold.start - FOLD.delay) / FOLD.duration);
+    }
+
+    applyFoldHeight(progress) {
+      const f = this.fold;
+      if (!f) return;
+      f.el.style.height = `${(f.from * (1 - progress)).toFixed(2)}px`;
+      f.el.style.opacity = String(1 - progress);
+    }
+
+    finishFold() {
+      const f = this.fold;
+      if (!f) return;
+      f.el.style.height = "0px";
+      f.el.style.opacity = "0";
+      this.fold = null;
+      this.onFoldFinished(f);
+    }
+
+    onFoldFinished() {}
+
+    collapseTurn(now) {
+      if (this.turnCollapsed) return;
+      this.turnCollapsed = true;
+      this.startFold(this.body1, this.fold1, now);
+      this.renderState();
+    }
+
+    collapseRun(now) {
+      if (this.runCollapsed) return;
+      this.runCollapsed = true;
+      this.startFold(this.processBody, this.runbar, now);
+      this.renderState();
+    }
+
+    sample(now) {
+      const gap = this.gap();
+      const scroll = this.scroller.scrollTop;
+      const delta = scroll - this.lastScroll;
+      const m = this.metrics;
+      m.frames += 1;
+      if (this.following) {
+        m.maxGap = Math.max(m.maxGap, gap);
+        m.sumGap += gap;
+        m.gapSamples += 1;
+      }
+      if (this.measureAnchor && !this.following) {
+        const top = this.measureAnchor.getBoundingClientRect().top - this.scroller.getBoundingClientRect().top;
+        m.anchorDrift = Math.max(m.anchorDrift, Math.abs(top - this.anchorBase));
+      }
+      this.lastDelta = delta;
+      this.lastScroll = scroll;
+      this.lastGap = gap;
+      this.history.push(gap);
+      if (this.history.length > 240) this.history.shift();
+      this.drawSpark();
+      if (now - (this.lastMetricsAt || 0) > 90) {
+        this.lastMetricsAt = now;
+        this.renderMetrics();
+      }
+    }
+
+    renderState() {
+      const following = this.following;
+      this.statePill.classList.toggle("following", following);
+      this.statePill.classList.toggle("reading", !following);
+      this.stateText.textContent = following ? "跟随中" : "阅读中";
+      this.writerText.textContent = this.writer;
+      this.writerPill.classList.toggle("conflict", this.writer.includes("双写") || this.writer.includes("⇄"));
+      this.jump.classList.toggle("show", !following);
+    }
+
+    renderMetrics() {
+      const m = this.metrics;
+      const avgGap = m.gapSamples ? m.sumGap / m.gapSamples : 0;
+      this.gapEl.textContent = String(Math.round(avgGap));
+      this.gapEl.className = avgGap > 8 ? "bad" : "good";
+      this.stepEl.textContent = String(Math.round(m.maxStep));
+      this.stepEl.className = m.maxStep > 24 ? "bad" : "good";
+      this.conflictEl.textContent = String(m.conflicts);
+      this.conflictEl.className = m.conflicts > 0 ? "bad" : "good";
+    }
+
+    drawSpark() {
+      const canvas = this.spark;
+      const ctx = this.ctx;
+      const dpr = window.devicePixelRatio || 1;
+      const w = canvas.clientWidth || 220;
+      const h = canvas.clientHeight || 34;
+      if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
+        canvas.width = Math.round(w * dpr);
+        canvas.height = Math.round(h * dpr);
+      }
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, w, h);
+      const max = Math.max(40, ...this.history);
+      const step = w / Math.max(1, this.history.length - 1);
+      ctx.beginPath();
+      this.history.forEach((gap, index) => {
+        const x = index * step;
+        const y = h - 2 - (Math.min(gap, max) / max) * (h - 4);
+        if (index === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+      });
+      ctx.strokeStyle = this.following ? "rgba(122,162,255,.85)" : "rgba(224,164,88,.85)";
+      ctx.lineWidth = 1.2;
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(0, h - 2);
+      ctx.lineTo(w, h - 2);
+      ctx.strokeStyle = "rgba(154,160,166,.18)";
+      ctx.stroke();
+    }
+  }
+
+  /** 当前实现：token pin 与折叠补偿各自写 scrollTop，折叠结束后 300ms repin。 */
+  class CurrentPane extends PaneBase {
+    constructor(root) {
+      super(root);
+      this.repinUntil = 0;
+    }
+
+    reset() {
+      super.reset();
+      this.repinUntil = 0;
+    }
+
+    appendToken(text) {
+      super.appendToken(text);
+      if (this.following) {
+        const moved = this.pin();
+        this.wrotePin = true;
+        this.metrics.maxStep = Math.max(this.metrics.maxStep, moved);
+        this.writer = this.fold ? "跟底 + 折叠补偿" : "跟底";
+      }
+    }
+
+    onToolAppended() {
+      if (!this.following) return;
+      const moved = this.pin();
+      this.wrotePin = true;
+      this.metrics.maxStep = Math.max(this.metrics.maxStep, moved);
+      this.writer = this.fold ? "跟底 + 折叠补偿" : "跟底";
+      this.renderState();
+    }
+
+    frame(now) {
+      if (this.fold) {
+        const p = this.foldProgress(now);
+        this.applyFoldHeight(p);
+        // 复刻生产：折叠补偿按 top0 − shift×progress 写；cap 为半屏
+        this.write(this.fold.top0 - this.fold.shift * p);
+        this.wroteFold = true;
+        this.lastWriteKind = "fold";
+        this.writer = this.wrotePin ? "跟底 ⇄ 折叠补偿" : "折叠补偿";
+        if (p >= 1) {
+          this.finishFold();
+          this.repinUntil = now + 300;
+          this.writer = "重挂跟底";
+        }
+      } else if (this.following && this.repinUntil > now) {
+        // 复刻 oaw:follow-repin：折叠结束后 300ms 持续把视口补回真底部
+        const moved = this.pin();
+        this.wrotePin = true;
+        this.metrics.maxStep = Math.max(this.metrics.maxStep, moved);
+        this.writer = "重挂跟底";
+      } else if (!this.following) {
+        this.repinUntil = 0;
+        this.writer = "阅读";
+      } else if (this.repinUntil && this.repinUntil <= now) {
+        this.repinUntil = 0;
+      }
+      if (this.wrotePin && this.wroteFold) this.metrics.conflicts += 1;
+      this.renderState();
+    }
+  }
+
+  /** 提议：单一控制器；弹簧追底；折叠事务跟尾只夹底、阅读只做锚点补偿。 */
+  class SpringPane extends PaneBase {
+    constructor(root) {
+      super(root);
+      this.velocity = 0;
+      this.accumulated = 0;
+      this.lastTick = 0;
+    }
+
+    reset() {
+      super.reset();
+      this.velocity = 0;
+      this.accumulated = 0;
+      this.lastTick = 0;
+    }
+
+    appendToken(text) {
+      super.appendToken(text);
+      // ResizeObserver 在真实实现里会触发；demo 直接在下一帧由 frame 追目标。
+      this.writer = "弹簧跟底";
+    }
+
+    resume() {
+      // 弹簧版“回到底部”：不瞬移，交给速度弹簧，方便和左侧瞬时落位对比。
+      this.following = true;
+      this.jump.classList.remove("show");
+      this.velocity = 0;
+      this.accumulated = 0;
+      this.writer = "弹簧跟底";
+      this.renderState();
+    }
+
+    frame(now) {
+      const dt = this.lastTick ? Math.min(2, (now - this.lastTick) / (1000 / 60)) : 1;
+      this.lastTick = now;
+
+      if (this.fold) {
+        const p = this.foldProgress(now);
+        this.applyFoldHeight(p);
+        if (this.following) {
+          // 跟尾：不按解析式补偿；只保证 scrollTop 不超过新 max（浏览器也会夹）
+          const max = this.maxTop();
+          if (this.scroller.scrollTop > max + 0.5) {
+            this.write(max);
+            this.wrotePin = true;
+            this.lastWriteKind = "clamp";
+          }
+          this.writer = "折叠夹底（单写者）";
+        } else if (this.fold.anchorEl) {
+          // 阅读：锚点补偿，单写者
+          const anchorNow = this.fold.anchorEl.getBoundingClientRect().top - this.scroller.getBoundingClientRect().top;
+          const delta = anchorNow - this.fold.anchorTop;
+          if (Math.abs(delta) > 0.5) {
+            this.write(this.scroller.scrollTop + delta);
+            this.wrotePin = true;
+            this.lastWriteKind = "anchor";
+          }
+          this.writer = "锚点补偿（单写者）";
+        }
+        if (p >= 1) this.finishFold();
+      }
+
+      if (!this.following) {
+        if (!this.fold) this.writer = "阅读";
+        this.renderState();
+        return;
+      }
+
+      const target = this.maxTop();
+      const diff = target - this.scroller.scrollTop;
+      if (Math.abs(diff) < 0.5) {
+        this.velocity = 0;
+        this.accumulated = 0;
+        if (!this.fold) this.writer = "贴底";
+        this.renderState();
+        return;
+      }
+      this.velocity = (SPRING.damping * this.velocity + SPRING.stiffness * diff) / SPRING.mass;
+      this.accumulated += this.velocity * dt;
+      if (Math.abs(this.accumulated) > Math.abs(diff)) this.accumulated = diff;
+      const before = this.scroller.scrollTop;
+      const moved = this.write(before + this.accumulated);
+      this.metrics.maxStep = Math.max(this.metrics.maxStep, moved);
+      // 与 use-stick-to-bottom 同语义：本帧位置真的变了就清空累计，避免跨帧惯性过冲
+      if (this.scroller.scrollTop !== before) this.accumulated = 0;
+      this.writer = this.fold ? "弹簧 + 折叠夹底" : "弹簧跟底";
+      this.renderState();
+    }
+  }
+
+  const roots = [...document.querySelectorAll("[data-pane]")];
+  let panes = [];
+  let raf = 0;
+  let startedAt = 0;
+  let scenarioTime = 0;
+  let lastFrameAt = 0;
+  let tokenIndex = 0;
+  let nextTokenAt = 0;
+  let toolStepIndex = 0;
+  let speed = 1;
+  let running = false;
+
+  function resetAll(start = false) {
+    cancelAnimationFrame(raf);
+    panes = roots.map((root) => (
+      root.dataset.pane === "current" ? new CurrentPane(root) : new SpringPane(root)
+    ));
+    startedAt = 0;
+    scenarioTime = 0;
+    lastFrameAt = 0;
+    tokenIndex = 0;
+    nextTokenAt = 0;
+    toolStepIndex = 0;
+    running = Boolean(start);
+    document.querySelector("#fold-turn").disabled = false;
+    document.querySelector("#fold-run").disabled = true;
+    const replay = document.querySelector("#replay");
+    if (replay) replay.textContent = start ? "重放对比" : "开始对比";
+    const verdict = document.querySelector("#verdict");
+    if (verdict) {
+      verdict.textContent = start
+        ? "演示中：先看跟尾滚动，再看 1.0s 自动折叠上方轮次；结束后可手动收起整轮。"
+        : "点「开始对比」观看：流式跟尾 + 自动折叠上方轮次；结束后可手动收起整轮。";
+    }
+    if (start) raf = requestAnimationFrame(loop);
+    else raf = 0;
+  }
+
+  function appendNextToken() {
+    const chunk = CHUNKS[tokenIndex % CHUNKS.length].slice(0, 24);
+    const text = (tokenIndex > 0 && tokenIndex % 9 === 0 ? "\n\n" : "") + chunk;
+    tokenIndex += 1;
+    nextTokenAt += T.tokenEvery;
+    for (const pane of panes) pane.appendToken(text);
+  }
+
+  function loop(now) {
+    if (!startedAt) {
+      startedAt = now;
+      lastFrameAt = now;
+    }
+    const rawDt = Math.min(80, now - lastFrameAt);
+    lastFrameAt = now;
+    scenarioTime += rawDt * speed;
+
+    for (const pane of panes) pane.beginFrame();
+    while (tokenIndex < TOTAL_TOKENS && scenarioTime >= nextTokenAt && scenarioTime < T.stopAt) {
+      appendNextToken();
+    }
+    while (toolStepIndex < TOOL_STEPS.length && scenarioTime >= TOOL_STEPS[toolStepIndex].at) {
+      const step = TOOL_STEPS[toolStepIndex];
+      toolStepIndex += 1;
+      for (const pane of panes) pane.appendTool(step);
+    }
+
+    if (scenarioTime >= T.collapseTurnAt) {
+      for (const pane of panes) pane.collapseTurn(now);
+      const turnButton = document.querySelector("#fold-turn");
+      if (turnButton) turnButton.disabled = true;
+    }
+    if (scenarioTime >= T.stopAt) {
+      const runButton = document.querySelector("#fold-run");
+      if (runButton && runButton.disabled && !panes.some((pane) => pane.runCollapsed)) runButton.disabled = false;
+    }
+
+    for (const pane of panes) {
+      pane.frame(now);
+      pane.sample(now);
+    }
+
+    const hasFold = panes.some((pane) => pane.fold);
+    if (scenarioTime < T.endAt || hasFold) {
+      raf = requestAnimationFrame(loop);
+    } else {
+      running = false;
+      raf = 0;
+      for (const pane of panes) pane.renderMetrics();
+      renderVerdict();
+    }
+  }
+
+  function renderVerdict() {
+    const [c, p] = panes;
+    const verdict = document.querySelector("#verdict");
+    if (!c || !p || !verdict) return;
+    const cell = (pane) => ({
+      gap: Math.round(pane.metrics.gapSamples ? pane.metrics.sumGap / pane.metrics.gapSamples : 0),
+      step: Math.round(pane.metrics.maxStep),
+      conflict: pane.metrics.conflicts,
+    });
+    const a = cell(c), b = cell(p);
+    const mark = (value, bad) => `<b class="${bad ? "bad" : "good"}">${value}</b>`;
+    verdict.innerHTML = [
+      `当前：平均落后 ${mark(`${a.gap}px`, a.gap > 8)} · 单帧位移 ${mark(`${a.step}px`, a.step > 24)} · 同帧双写 ${mark(a.conflict, a.conflict > 0)}`,
+      `提议：平均落后 ${mark(`${b.gap}px`, b.gap > 8)} · 单帧位移 ${mark(`${b.step}px`, b.step > 24)} · 同帧双写 ${mark(b.conflict, b.conflict > 0)}`,
+    ].join("　｜　");
+  }
+
+  function ensureLoop() {
+    if (raf) return;
+    running = true;
+    lastFrameAt = 0;
+    raf = requestAnimationFrame(loop);
+  }
+
+  document.querySelector("#replay").addEventListener("click", () => resetAll(true));
+  document.querySelector("#scroll-up").addEventListener("click", () => {
+    for (const pane of panes) {
+      pane.escape();
+      pane.write(Math.max(0, pane.scroller.scrollTop - 140));
+    }
+  });
+  document.querySelector("#back-bottom").addEventListener("click", () => {
+    for (const pane of panes) pane.resume(true);
+    ensureLoop();
+  });
+  document.querySelector("#fold-turn").addEventListener("click", (event) => {
+    for (const pane of panes) pane.collapseTurn(performance.now());
+    event.currentTarget.disabled = true;
+    ensureLoop();
+  });
+  document.querySelector("#fold-run").addEventListener("click", (event) => {
+    for (const pane of panes) pane.collapseRun(performance.now());
+    event.currentTarget.disabled = true;
+    ensureLoop();
+  });
+  for (const button of document.querySelectorAll("[data-speed]")) {
+    button.addEventListener("click", () => {
+      speed = Number(button.dataset.speed) || 1;
+      document.querySelectorAll("[data-speed]").forEach((item) => item.classList.toggle("active", item === button));
+    });
+  }
+
+  resetAll(false);
+})();
+</script>
+</body>
+</html>

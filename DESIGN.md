@@ -478,6 +478,7 @@ App.jsx（总编排：会话、工作区、模式、三栏布局、懒加载）
 - **布局**：自适应模式铺满 `.browser-view`；固定预设按预设宽高比居中 letterbox（web 用 `object-fit: contain`，桌面原生视图由宿主 fit 出居中矩形），背景用 `--body-bg`，不画手机外壳、不新增视觉资产。面板 ≤560px 时工具条分两行：导航 + 设备选择一行，地址栏独占一行；状态文字收成图标 + `title`；标签栏保持横向滚动；操作记录与提示条不得横向溢出。
 - **触控**：web 帧画面用 Pointer Events 区分 mouse/touch；`pointerType=touch` 时 tap 发 `action:"touch"`、拖动发 touch move；`touch-action:none` 只加在画面上。触屏模式提供「键盘」按钮聚焦隐藏捕获层；桌面原生视图由页面直接接收键盘，不渲染捕获层。
 - **原生视图**：桌面端页面由 `WebContentsView` 原生渲染，面板只上报矩形与可见性，不渲染 `<img>` 帧；Agent 虚拟光标不能叠加在原生视图上，Agent 痕迹以会话时间线 + 面板操作记录为准。全屏遮罩（`.pending-modal-mask`、`.fb-confirm-mask`）出现时临时隐藏原生视图，关闭后恢复；下拉/气泡遮挡不在本期。
+- **操作入口与标签（2026-12-12）**：工具条尾部常驻四颗 24px 图标（`externalLink` / `image` / `download` / `tool`），依次为「在默认浏览器中打开 / 导出整页 PNG / 导出整页 PDF / 打开调试工具」，每颗带 `提示气泡` 与 `aria-label`；**不使用下拉/悬浮菜单**——桌面原生视图会盖住 DOM 浮层，四颗图标不改变 `.browser-view` 高度、不触发页面重排。`OAW_BROWSER_FULLPAGE` 关闭时只隐藏 PNG/PDF 两颗；无活动页面、错误页、导出视图 URL 下外部打开禁用并给 `title`。标签关闭按钮默认 `opacity:0`（保留可聚焦），当前标签 / hover / `:focus-within` 时显示；标签可 Tab 聚焦、Enter/Space 切换，支持中键关闭。
 - **视觉口径**：设备选择器沿用 28px 高、14px 图标、无外框的输入栏控件语言；letterbox 不加阴影/描边；预设切换提示为 1.5s 轻提示，不写操作记录、不产生新事件。
 - **验收宽度**：390 / 768 / 1024 / 1440px 四档面板宽度下无横向溢出、工具条不遮挡、设备选择器可操作。
 
