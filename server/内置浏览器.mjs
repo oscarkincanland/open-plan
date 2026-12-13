@@ -1,5 +1,7 @@
 import { spawn, execFile } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import fs from "node:fs";
+import http from "node:http";
 import net from "node:net";
 import path from "node:path";
 import { PROJECT_DIR } from "./workspace.mjs";
@@ -988,6 +990,29 @@ class BrowserSession {
     throw error;
   }
 
+  /** 导出互斥守卫：整页截图/PDF 进行中时，标签结构不得变化。 */
+  assertNotExporting(action = "") {
+    if (!this.exporting) return;
+    const error = new Error(`正在导出画面，暂不能${action || "切换标签页"}，请稍后重试`);
+    error.code = "EXPORT_IN_PROGRESS";
+    throw error;
+  }
+
+  /** 导出开始：校验目标标签未切走，并置互斥标记（调用方必须在 finally 调 endExport）。 */
+  beginExport(expectedTabId = "", label = "导出") {
+    this.assertNotExporting(label);
+    if (expectedTabId && this.activeTargetId && expectedTabId !== this.activeTargetId) {
+      const error = new Error("标签已切换，请重试");
+      error.code = "TAB_CHANGED";
+      throw error;
+    }
+    this.exporting = true;
+  }
+
+  endExport() {
+    this.exporting = false;
+  }
+
   /** 列出所有页面标签（id/标题/URL/是否激活）。按 targetId 去重，避免弹窗被发现两次。 */
   async fetchTargets() {
     if (this.embedded) {
@@ -1020,14 +1045,19 @@ class BrowserSession {
     const targets = await this.fetchTargets();
     const activeId = this.activeTargetId || targets.find((item) => item.active)?.id || "";
     if (activeId) this.activeTargetId = activeId;
-    const tabs = targets.map((item) => ({
-      id: item.id,
-      title: String(item.title || "").trim() || String(item.url || "").replace(/^https?:\/\//, "").slice(0, 40) || "新标签页",
-      url: item.url || "",
-      active: item.id === activeId,
-      // 有 opener 归属的页面通常是 window.open / target=_blank 新建；仅作展示提示。
-      openerId: this.targetOpeners.get(item.id) || "",
-    }));
+    const tabs = targets.map((item) => {
+      // 导出视图 URL 可能带 OAW_API_TOKEN：标签文字与 URL 都必须先脱敏，
+      // 否则无标题页面的 title 回退会把 token 直接显示在标签栏。
+      const safeUrl = redactApiToken(String(item.url || ""));
+      return {
+        id: item.id,
+        title: String(item.title || "").trim() || safeUrl.replace(/^https?:\/\//, "").slice(0, 40) || "新标签页",
+        url: safeUrl,
+        active: item.id === activeId,
+        // 有 opener 归属的页面通常是 window.open / target=_blank 新建；仅作展示提示。
+        openerId: this.targetOpeners.get(item.id) || "",
+      };
+    });
     const fingerprint = JSON.stringify(tabs);
     if (fingerprint !== this.lastTabsFingerprint) {
       this.lastTabsFingerprint = fingerprint;
@@ -1047,6 +1077,7 @@ class BrowserSession {
 
   /** 新建标签页并切换过去。 */
   async newTab(url = "about:blank") {
+    this.assertNotExporting("新建标签页");
     await this.ensureStarted();
     // about:blank 是浏览器内置空白页，不走 http/https 校验
     const target = String(url || "").trim() === "about:blank" ? "about:blank" : normalizeNavUrl(url);
@@ -1078,6 +1109,7 @@ class BrowserSession {
 
   /** 切换到指定标签页（重连 CDP 到该页面）。 */
   async switchToTarget(targetId) {
+    this.assertNotExporting("切换标签页");
     if (this.embedded) {
       const host = getEmbeddedBrowserHost();
       if (!host?.switchTab || !host?.attach) throw new Error("桌面宿主未提供标签页切换能力");
@@ -1130,6 +1162,7 @@ class BrowserSession {
 
   /** 关闭指定标签页；关掉当前页时自动切到剩余页。 */
   async closeTab(targetId) {
+    this.assertNotExporting("关闭标签页");
     const targets = await this.fetchTargets();
     if (targets.length <= 1) throw new Error("至少保留一个标签页");
     if (this.embedded) {
@@ -1288,8 +1321,13 @@ class BrowserSession {
       // 画面来源：embedded=原生视图（无帧流）；system=外部浏览器 + 帧流。
       driver: this.driver,
       frameSize: this.frame ? { width: this.frame.width || null, height: this.frame.height || null } : null,
-      error: this.state.error,
-      navigation: this.state.navigation || null,
+      error: this.state.error ? redactApiToken(String(this.state.error)) : null,
+      navigation: this.state.navigation
+        ? { ...this.state.navigation, finalUrl: redactApiToken(String(this.state.navigation.finalUrl || "")) }
+        : null,
+      // 调试工具能力：web 恒可用；桌面 embedded 取决于壳宿主是否实现可选方法。
+      // 旧壳没有该字段/方法时前端按 embedded 保守禁用，升级后自动变为可用。
+      devtoolsAvailable: this.driver === "embedded" ? typeof getEmbeddedBrowserHost()?.openDevTools === "function" : true,
       hasFrame: Boolean(this.frame),
       // 面板“操作记录”（无摘要）：最近 20 步 + 站点聚合 + 总步数徽标
       actions: (this.actionLog || []).map((item) => ({ ...item, url: redactApiToken(item?.url) })),
@@ -1457,6 +1495,9 @@ class BrowserSession {
       `--remote-debugging-port=${this.port}`,
       // 只在本机回环地址上开放 CDP，避免调试端口暴露到局域网。
       "--remote-debugging-address=127.0.0.1",
+      // DevTools 前端页面自身带 Origin 连 CDP；Chrome 111+ 默认拒绝非 devtools:// 的 Origin，
+      // 只放行本端口自己的前端页面（用户点「打开调试工具」时使用）。
+      `--remote-allow-origins=http://127.0.0.1:${this.port}`,
       `--user-data-dir=${this.profileDir}`,
       "--no-first-run",
       "--no-default-browser-check",
@@ -1919,28 +1960,38 @@ class BrowserSession {
     return { file, base64: data, bytes: Buffer.byteLength(data, "base64"), url: this.state.url };
   }
 
-  /** B4（OAW_BROWSER_FULLPAGE，默认关）：整页截图（captureBeyondViewport），落盘并返回 base64。 */
-  async fullpageScreenshot() {
+  /** B4（OAW_BROWSER_FULLPAGE，默认开）：整页 PNG（captureBeyondViewport），落盘并返回 base64。 */
+  async fullpageScreenshot(expectedTabId = "") {
     await this.ensureStarted();
-    const result = await this.cdp.send("Page.captureScreenshot", { format: "jpeg", quality: 90, captureBeyondViewport: true });
-    const data = result.data || "";
-    if (!data) throw new Error("整页截图失败：浏览器未返回图像数据");
-    fs.mkdirSync(SHOT_DIR, { recursive: true });
-    const file = path.join(SHOT_DIR, `shot-full-${Date.now()}.jpg`);
-    try { fs.writeFileSync(file, Buffer.from(data, "base64")); } catch {}
-    return { file, base64: data, bytes: Buffer.byteLength(data, "base64"), url: this.state.url };
+    this.beginExport(expectedTabId, "导出图片");
+    try {
+      const result = await this.cdp.send("Page.captureScreenshot", { format: "png", captureBeyondViewport: true });
+      const data = result.data || "";
+      if (!data) throw new Error("整页截图失败：浏览器未返回图像数据");
+      fs.mkdirSync(SHOT_DIR, { recursive: true });
+      const file = path.join(SHOT_DIR, `shot-full-${Date.now()}.png`);
+      try { fs.writeFileSync(file, Buffer.from(data, "base64")); } catch {}
+      return { file, base64: data, bytes: Buffer.byteLength(data, "base64"), url: redactApiToken(this.state.url) };
+    } finally {
+      this.endExport();
+    }
   }
 
-  /** B4（OAW_BROWSER_FULLPAGE，默认关）：整页 PDF（Page.printToPDF），落盘并返回 base64。 */
-  async printToPdf() {
+  /** B4（OAW_BROWSER_FULLPAGE，默认开）：整页 PDF（Page.printToPDF），落盘并返回 base64。 */
+  async printToPdf(expectedTabId = "") {
     await this.ensureStarted();
-    const result = await this.cdp.send("Page.printToPDF", { printBackground: true, preferCSSPageSize: true });
-    const data = result.data || "";
-    if (!data) throw new Error("PDF 导出失败：浏览器未返回数据");
-    fs.mkdirSync(SHOT_DIR, { recursive: true });
-    const file = path.join(SHOT_DIR, `page-${Date.now()}.pdf`);
-    try { fs.writeFileSync(file, Buffer.from(data, "base64")); } catch {}
-    return { file, base64: data, bytes: Buffer.byteLength(data, "base64"), url: this.state.url };
+    this.beginExport(expectedTabId, "导出 PDF");
+    try {
+      const result = await this.cdp.send("Page.printToPDF", { printBackground: true, preferCSSPageSize: true });
+      const data = result.data || "";
+      if (!data) throw new Error("PDF 导出失败：浏览器未返回数据");
+      fs.mkdirSync(SHOT_DIR, { recursive: true });
+      const file = path.join(SHOT_DIR, `page-${Date.now()}.pdf`);
+      try { fs.writeFileSync(file, Buffer.from(data, "base64")); } catch {}
+      return { file, base64: data, bytes: Buffer.byteLength(data, "base64"), url: redactApiToken(this.state.url) };
+    } finally {
+      this.endExport();
+    }
   }
 
   async back() {
@@ -2325,24 +2376,115 @@ export async function browserSelectOption(key, ref, options = {}) {
   return { ref: safe, selected: result.selected };
 }
 
+/**
+ * 拼接 DevTools 前端地址（纯函数，离线测试直接 import）。
+ * 非法端口/空 targetId 返回空串，由调用方给出可解释错误。
+ */
+export function buildDevtoolsUrl(port, targetId) {
+  const value = Number(port);
+  const id = String(targetId || "").trim();
+  if (!Number.isInteger(value) || value <= 0 || value > 65535 || !id) return "";
+  return `http://127.0.0.1:${value}/devtools/inspector.html?ws=127.0.0.1:${value}/devtools/page/${encodeURIComponent(id)}`;
+}
+
+/**
+ * 带 Origin 的 WebSocket Upgrade 探测（2026-12-12）。
+ *
+ * 为什么需要：Chrome/Edge 111+ 会拒绝 DevTools 前端页面（Origin=http://127.0.0.1:PORT）
+ * 连 CDP，除非启动时带 `--remote-allow-origins`。复用的旧浏览器进程可能没有该参数，
+ * 服务端无法从 HTTP 200 看出问题，必须模拟前端带 Origin 握手：
+ *   101 → 放行；403 → Origin 被拒绝；其他 → 不可用。
+ * 用 node:http 手写握手，不新增 `ws` 依赖。
+ */
+export function probeDevtoolsOrigin(port, targetId, timeoutMs = 3000) {
+  return new Promise((resolve) => {
+    const value = Number(port);
+    const id = String(targetId || "").trim();
+    if (!Number.isInteger(value) || value <= 0 || value > 65535 || !id) {
+      resolve({ ok: false, status: 0, code: "INVALID" });
+      return;
+    }
+    let settled = false;
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      try { request.destroy(); } catch {}
+      resolve(result);
+    };
+    const request = http.request({
+      host: "127.0.0.1",
+      port: value,
+      path: `/devtools/page/${encodeURIComponent(id)}`,
+      method: "GET",
+      headers: {
+        Connection: "Upgrade",
+        Upgrade: "websocket",
+        "Sec-WebSocket-Version": "13",
+        "Sec-WebSocket-Key": randomBytes(16).toString("base64"),
+        Origin: `http://127.0.0.1:${value}`,
+      },
+    }, (response) => {
+      const status = Number(response.statusCode) || 0;
+      response.resume();
+      finish({ ok: false, status, code: status === 403 ? "ORIGIN_REJECTED" : `HTTP_${status}` });
+    });
+    request.setTimeout(Math.max(500, Number(timeoutMs) || 3000), () => {
+      finish({ ok: false, status: 0, code: "TIMEOUT" });
+    });
+    request.on("upgrade", () => finish({ ok: true, status: 101, code: "" }));
+    request.on("error", (error) => finish({ ok: false, status: 0, code: String(error?.code || "ERROR") }));
+    request.end();
+  });
+}
+
+/** 打开当前标签的调试工具：web 返回 DevTools 前端 URL；embedded 由壳宿主原生打开。 */
+export async function browserOpenDevtools(key) {
+  const session = await requireActiveSession(key);
+  if (session.embedded) {
+    const host = getEmbeddedBrowserHost();
+    if (typeof host?.openDevTools !== "function") {
+      throw Object.assign(new Error("当前桌面壳版本不支持调试工具"), {
+        code: "DRIVER_UNSUPPORTED",
+        hint: "请升级规聚桌面版后重试",
+      });
+    }
+    await host.openDevTools(session.key);
+    return { mode: "embedded", url: "" };
+  }
+  if (!session.activeTargetId) await session.refreshTabs().catch(() => {});
+  const targetId = String(session.activeTargetId || "");
+  if (!targetId) throw Object.assign(new Error("当前没有活动标签页"), { code: "NO_ACTIVE_TAB" });
+  const probe = await probeDevtoolsOrigin(session.port, targetId);
+  if (!probe.ok) {
+    const rejected = probe.code === "ORIGIN_REJECTED";
+    const error = new Error(rejected
+      ? "调试工具被浏览器 Origin 校验拒绝，请关闭内置浏览器后重新打开再试"
+      : "调试工具不可用，请确认内置浏览器已启动后重试");
+    error.code = rejected ? "DEVTOOLS_ORIGIN_REJECTED" : "DEVTOOLS_UNAVAILABLE";
+    error.hint = rejected ? "请关闭内置浏览器后重新打开再试" : "请确认内置浏览器已启动后重试";
+    throw error;
+  }
+  return { mode: "cdp", url: buildDevtoolsUrl(session.port, targetId) };
+}
+
 export async function browserScreenshot(key, options = {}) {
   return (await requireActiveSession(key)).screenshot(options);
 }
 
-/** B4：整页截图（开关 OAW_BROWSER_FULLPAGE）。 */
-export async function browserFullpageScreenshot(key) {
+/** B4：整页 PNG（开关 OAW_BROWSER_FULLPAGE）。options.tabId 用于防止导出期间切标签。 */
+export async function browserFullpageScreenshot(key, options = {}) {
   if (!RUNTIME_FLAGS.browserFullpage) {
     throw Object.assign(new Error("整页截图未开启（OAW_BROWSER_FULLPAGE=1）"), { code: "FLAG_DISABLED" });
   }
-  return (await requireActiveSession(key)).fullpageScreenshot();
+  return (await requireActiveSession(key)).fullpageScreenshot(String(options?.tabId || ""));
 }
 
-/** B4：整页 PDF 导出（开关 OAW_BROWSER_FULLPAGE）。 */
-export async function browserPrintToPdf(key) {
+/** B4：整页 PDF 导出（开关 OAW_BROWSER_FULLPAGE）。options.tabId 用于防止导出期间切标签。 */
+export async function browserPrintToPdf(key, options = {}) {
   if (!RUNTIME_FLAGS.browserFullpage) {
     throw Object.assign(new Error("PDF 导出未开启（OAW_BROWSER_FULLPAGE=1）"), { code: "FLAG_DISABLED" });
   }
-  return (await requireActiveSession(key)).printToPdf();
+  return (await requireActiveSession(key)).printToPdf(String(options?.tabId || ""));
 }
 
 /** B3：面板可见性联动暂停/恢复推流（开关 OAW_BROWSER_ADAPTIVE_STREAM）。 */

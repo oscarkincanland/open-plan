@@ -2779,27 +2779,54 @@ app.post("/api/browser/stream-pause", async (req, res) => {
   }
 });
 
-// B4：整页截图（OAW_BROWSER_FULLPAGE，默认关）
+// B4：整页 PNG（OAW_BROWSER_FULLPAGE，默认开）
 app.post("/api/browser/fullpage", async (req, res) => {
-  const { client, thread } = req.body || {};
+  const { client, thread, tabId } = req.body || {};
   if (!client) return res.status(400).json({ ok: false, error: "client required" });
   try {
-    const result = await browserModule.browserFullpageScreenshot(browserModule.browserSessionKey(client, thread || ""));
+    const result = await browserModule.browserFullpageScreenshot(
+      browserModule.browserSessionKey(client, thread || ""),
+      { tabId: String(tabId || "") },
+    );
     res.json({ ok: true, file: result.file, base64: result.base64, bytes: result.bytes, url: result.url });
   } catch (error) {
-    res.status(400).json({ ok: false, error: String(error?.message || error), code: error?.code || null });
+    const conflict = error?.code === "TAB_CHANGED" || error?.code === "EXPORT_IN_PROGRESS";
+    res.status(conflict ? 409 : 400).json({ ok: false, error: String(error?.message || error), code: error?.code || null });
   }
 });
 
-// B4：整页 PDF 导出（OAW_BROWSER_FULLPAGE，默认关）
+// B4：整页 PDF 导出（OAW_BROWSER_FULLPAGE，默认开）
 app.post("/api/browser/pdf", async (req, res) => {
+  const { client, thread, tabId } = req.body || {};
+  if (!client) return res.status(400).json({ ok: false, error: "client required" });
+  try {
+    const result = await browserModule.browserPrintToPdf(
+      browserModule.browserSessionKey(client, thread || ""),
+      { tabId: String(tabId || "") },
+    );
+    res.json({ ok: true, file: result.file, base64: result.base64, bytes: result.bytes, url: result.url });
+  } catch (error) {
+    const conflict = error?.code === "TAB_CHANGED" || error?.code === "EXPORT_IN_PROGRESS";
+    res.status(conflict ? 409 : 400).json({ ok: false, error: String(error?.message || error), code: error?.code || null });
+  }
+});
+
+// 2026-12-12：打开当前标签的调试工具。web 返回 DevTools 前端 URL；
+// 桌面 embedded 由壳宿主原生打开（宿主未实现时返回 DRIVER_UNSUPPORTED）。
+app.post("/api/browser/devtools", async (req, res) => {
   const { client, thread } = req.body || {};
   if (!client) return res.status(400).json({ ok: false, error: "client required" });
   try {
-    const result = await browserModule.browserPrintToPdf(browserModule.browserSessionKey(client, thread || ""));
-    res.json({ ok: true, file: result.file, base64: result.base64, bytes: result.bytes, url: result.url });
+    const result = await browserModule.browserOpenDevtools(browserModule.browserSessionKey(client, thread || ""));
+    res.json({ ok: true, ...result });
   } catch (error) {
-    res.status(400).json({ ok: false, error: String(error?.message || error), code: error?.code || null });
+    const status = error?.code === "DRIVER_UNSUPPORTED" ? 409 : 400;
+    res.status(status).json({
+      ok: false,
+      error: String(error?.message || error),
+      code: error?.code || null,
+      hint: String(error?.hint || ""),
+    });
   }
 });
 

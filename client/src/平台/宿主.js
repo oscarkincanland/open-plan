@@ -56,6 +56,18 @@ function createPromaBridge(api) {
       }
       return { ok: false, error: "宿主未提供 showItemInFolder" };
     },
+    // 系统默认浏览器打开 http(s) 链接（Proma preload 已有 openExternal，仅 http/https）。
+    async openExternal(url) {
+      if (typeof api.openExternal === "function") {
+        try {
+          await api.openExternal(String(url));
+          return { ok: true, error: "" };
+        } catch (error) {
+          return { ok: false, error: String(error?.message || error) };
+        }
+      }
+      return { ok: false, error: "宿主未提供 openExternal" };
+    },
     // 内嵌浏览器视图边界上报：preload IPC 直达（ADR 0044 P2，与自研壳 __OAW_HOST__.browser 同构）
     browser: {
       async setBounds(key, bounds) {
@@ -65,6 +77,30 @@ function createPromaBridge(api) {
       async setVisible(key, visible) {
         if (typeof api.browserSetVisible !== "function") return { ok: false };
         try { return await api.browserSetVisible(String(key), visible !== false); } catch { return { ok: false }; }
+      },
+    },
+    // 窗口尺寸（2026-12-12）：Proma preload 提供 window:get/set-content-size，
+    // 映射为 open-plan 宿主契约 windowSize（与自研壳同构），设置页「页面尺寸」据此启用。
+    windowSize: {
+      async get() {
+        if (typeof api.windowGetContentSize !== "function") return { ok: false, error: "unsupported" };
+        try {
+          const result = await api.windowGetContentSize();
+          if (!result?.ok) return { ok: false, error: String(result?.error || "窗口尺寸读取失败") };
+          return { ok: true, width: Number(result.width) || 0, height: Number(result.height) || 0 };
+        } catch (error) {
+          return { ok: false, error: String(error?.message || error) };
+        }
+      },
+      async set(width, height) {
+        if (typeof api.windowSetContentSize !== "function") return { ok: false, error: "unsupported" };
+        try {
+          const result = await api.windowSetContentSize(Number(width) || 0, Number(height) || 0);
+          if (!result?.ok) return { ok: false, error: String(result?.error || "窗口尺寸设置失败") };
+          return { ok: true, width: Number(result.width) || 0, height: Number(result.height) || 0 };
+        } catch (error) {
+          return { ok: false, error: String(error?.message || error) };
+        }
       },
     },
     // 窗口控制（ADR 0044 P5：Proma 壳 frameless 窗口的标题栏承接，
@@ -128,6 +164,8 @@ export const 平台能力 = {
   get 原生目录对话框() { return typeof hostBridge()?.openDirectory === "function"; },
   get 系统打开文件() { return typeof hostBridge()?.openPath === "function"; },
   get 文件管理器定位() { return typeof hostBridge()?.showItemInFolder === "function"; },
+  /** 系统默认浏览器打开 http(s) 链接（桌面宿主走 openExternal；浏览器形态用 window.open 回退）。 */
+  get 外部浏览器() { return typeof hostBridge()?.openExternal === "function"; },
   /** 桌面端内置浏览器走原生视图（无帧流）；浏览器端走系统 Edge + CDP。 */
   get 内嵌浏览器视图() { return Boolean(hostBridge()?.isDesktop && hostBridge()?.browser); },
   /** 桌面窗口内容尺寸可读写（宿主提供 windowSize 通道时才为真；浏览器与未接线的壳为 false）。 */

@@ -11,8 +11,8 @@
 import { 平台能力, 桌面窗口尺寸控制 } from "./宿主.js";
 
 export const WINDOW_SIZE_PRESETS = Object.freeze([
-  { id: "default", label: "默认", width: 1440, height: 920 },
-  { id: "compact", label: "紧凑", width: 1280, height: 800 },
+  { id: "default", label: "默认", width: 1280, height: 800 },
+  { id: "compact", label: "紧凑", width: 1120, height: 720 },
   { id: "standard", label: "标准", width: 1440, height: 900 },
   { id: "wide", label: "宽屏", width: 1680, height: 1050 },
   { id: "fullhd", label: "全高清", width: 1920, height: 1080 },

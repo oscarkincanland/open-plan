@@ -30,6 +30,9 @@ let embeddedHost = null;
  *   async setBounds(sessionKey, bounds): void, // 渲染进程上报的面板位置
  *   async setVisible(sessionKey, visible): void,
  *   // 多标签（可选）：listTabs / newTab / switchTab / closeTab
+ *   // 调试工具（可选，2026-12-12）：openDevTools(sessionKey)
+ *   //   未实现 → 面板禁用并提示「当前桌面壳版本不支持调试工具」；
+ *   //   实现后 stateView().devtoolsAvailable 自动为 true，无需再改前端。
  * }
  *
  * transport 契约（与 CdpConnection 同构，供 BrowserSession 直接使用）：

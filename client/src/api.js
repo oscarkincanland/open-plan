@@ -159,6 +159,9 @@ export const browserFullpage = (payload = {}) =>
   api("/api/browser/fullpage", { method: "POST", body: JSON.stringify(payload) });
 export const browserPdf = (payload = {}) =>
   api("/api/browser/pdf", { method: "POST", body: JSON.stringify(payload) });
+/** 打开当前标签的调试工具（web 返回 DevTools 前端 URL；桌面 embedded 由壳原生打开）。 */
+export const browserDevtools = (payload = {}) =>
+  api("/api/browser/devtools", { method: "POST", body: JSON.stringify(payload) });
 export const mapReport = (payload = {}) =>
   api("/api/map/report", { method: "POST", body: JSON.stringify(payload) });
 // G7：批量导出（flag OAW_MAP_EXPORT，默认关）

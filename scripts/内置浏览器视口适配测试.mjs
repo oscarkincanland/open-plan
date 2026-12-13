@@ -147,6 +147,13 @@ await test("服务端导出视口函数与预设；stateView 暴露 device/devic
   assert.match(source, /this\.state\.device\?\.touch/, "click 应按设备触控切换 tap");
 });
 
+await test("面板可见性同步覆盖模块页（设置/地图等），避免原生视图盖住 DOM", async () => {
+  const root = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
+  const panel = fs.readFileSync(path.join(root, "client", "src", "components", "内置浏览器面板.jsx"), "utf8");
+  assert.match(panel, /\.pending-modal-mask, \.fb-confirm-mask, \.module-view/, "遮挡选择器应包含 .module-view（模块页全屏时隐藏原生视图）");
+  assert.match(panel, /设置视图可见\(会话键, visible && !hidden && !modal && state\.active\)/, "可见性应同时受 visible / hidden / 遮挡门禁约束");
+});
+
 function createMockHost() {
   const state = {
     tabs: new Map([["tab-1", { id: "tab-1", url: "about:blank", title: "Mock" }]]),

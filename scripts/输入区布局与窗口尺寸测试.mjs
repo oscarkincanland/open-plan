@@ -144,6 +144,13 @@ test("宿主能力独立、浏览器可降级", () => {
   assert.match(settings, /disabled=\{!windowSizeAvailable \|\| windowSizeSaving\}/, "无能力宿主未禁用");
 });
 
+test("Proma 壳窗口尺寸桥：映射 window:get/set-content-size", () => {
+  assert.match(host, /windowGetContentSize/, "宿主桥未映射 windowGetContentSize");
+  assert.match(host, /windowSetContentSize/, "宿主桥未映射 windowSetContentSize");
+  assert.match(host, /windowSize:\s*\{[\s\S]{0,500}?async get\(\)/, "windowSize 缺少 get");
+  assert.match(host, /windowSize:\s*\{[\s\S]{0,900}?async set\(width, height\)/, "windowSize 缺少 set");
+});
+
 console.log("\n▶ 真实浏览器几何");
 async function browserGeometry() {
   const chromium = loadChromium();

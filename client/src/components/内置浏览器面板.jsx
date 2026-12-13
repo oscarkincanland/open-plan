@@ -1,12 +1,13 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import Icon from "./Icon.jsx";
 import 提示气泡 from "./提示气泡.jsx";
-import { browserClose, browserFullpage, browserInput, browserOpen, browserPdf, browserReset, browserState, browserStreamPause, getTabId } from "../api.js";
+import { browserClose, browserDevtools, browserFullpage, browserInput, browserOpen, browserPdf, browserReset, browserState, browserStreamPause, getTabId } from "../api.js";
 import { acquireStream, waitForStreamSlot } from "../长连接预算.js";
 import { flag } from "../运行开关.js";
 import { setBrowserStreamState } from "../浏览器联动.js";
 import { BROWSER_STEP_VERBS, browserStepHost, formatClock } from "../浏览器动作.js";
 import { 是内嵌浏览器视图, 浏览器会话键, 上报视图边界, 设置视图可见 } from "../平台/内嵌浏览器.js";
+import { 用外部浏览器打开 } from "../平台/外部打开.js";
 
 // 只有「启动 / profile 锁 / CDP 归属」这类异常才值得重置浏览器；
 // 导航失败、URL 无效、用户接管都不应销毁标签与登录态。
@@ -168,12 +169,13 @@ export default function BrowserPanel({ clientId, threadId, visible = true, fulls
     };
   }, [内嵌视图, 会话键, state.active, state.device?.height, state.device?.preset, state.device?.width, fullscreen]);
 
-  // 可见性同步：面板切走/页面隐藏/全屏遮罩出现时把原生视图藏起来，避免浮在弹层之上。
+  // 可见性同步：面板切走/页面隐藏/全屏遮罩/模块页（设置、地图、知识库等）出现时把原生视图藏起来，
+  // 避免原生 WebContentsView 永远盖在 DOM 之上（2026-12-12 用户反馈：设置页被浏览器窗口遮住）。
   useEffect(() => {
     if (!内嵌视图) return undefined;
     const sync = () => {
       const hidden = typeof document !== "undefined" && document.hidden;
-      const modal = typeof document !== "undefined" && document.querySelector(".pending-modal-mask, .fb-confirm-mask");
+      const modal = typeof document !== "undefined" && document.querySelector(".pending-modal-mask, .fb-confirm-mask, .module-view");
       void 设置视图可见(会话键, visible && !hidden && !modal && state.active);
     };
     sync();
@@ -212,6 +214,21 @@ export default function BrowserPanel({ clientId, threadId, visible = true, fulls
   // B2（2026-11-29 P0）：缩放按标签记忆（仅客户端画面，不改服务端页面 zoom）。
   const [zoomByTab, setZoomByTab] = useState({});
   const activeTabId = useMemo(() => String((tabs || []).find((tab) => tab.active)?.id || "__single__"), [tabs]);
+  const activeTab = useMemo(() => (tabs || []).find((tab) => tab.active) || null, [tabs]);
+  // 外部打开用「当前激活标签」的地址：state.url 走 SSE 异步广播，切标签瞬间可能还是旧页。
+  // 服务端已对 tabs[].url 做 token 脱敏；含 *** 的导出视图不允许交给系统浏览器。
+  const externalUrl = String(activeTab?.url || state.url || "");
+  const externalOpenable = useMemo(() => {
+    const value = externalUrl;
+    return /^https?:\/\//i.test(value)
+      && !value.includes("***")
+      && !state.navigation?.failed
+      && !/^页面加载失败/.test(String(state.error || ""));
+  }, [externalUrl, state.navigation, state.error]);
+  // 桌面壳是否已实现 DevTools：旧壳没有 devtoolsAvailable 字段，按 embedded 保守禁用。
+  const devtoolsAvailable = state.devtoolsAvailable === true
+    || (state.devtoolsAvailable === undefined && state.driver !== "embedded");
+  const exportTabId = activeTab?.id && activeTab.id !== "__single__" ? activeTab.id : "";
   const zoomKey = activeTabId;
   const zoom = Math.min(2, Math.max(0.5, Number(zoomByTab[zoomKey]) || 1));
   const setZoom = useCallback((next) => {
@@ -767,21 +784,21 @@ export default function BrowserPanel({ clientId, threadId, visible = true, fulls
     setBusy(true);
     setMessage("");
     try {
-      const result = await browserFullpage({ client: clientId, thread: threadId || "" });
+      const result = await browserFullpage({ client: clientId, thread: threadId || "", tabId: exportTabId });
       if (result?.ok === false) throw new Error(result.error || "整页截图失败");
-      downloadBase64(result.base64, String(result.file || "shot-full.jpg").split(/[\\/]/).pop(), "image/jpeg");
-      setMessage("整页截图已完成并下载（同时保留在 .oaw/browser-shots/）");
+      downloadBase64(result.base64, String(result.file || "shot-full.png").split(/[\\/]/).pop(), "image/png");
+      setMessage("整页 PNG 已导出并下载（同时保留在 .oaw/browser-shots/）");
     } catch (error) {
       setMessage(String(error.message || error));
     } finally {
       setBusy(false);
     }
-  }, [clientId, threadId]);
+  }, [clientId, threadId, exportTabId]);
   const exportPdf = useCallback(async () => {
     setBusy(true);
     setMessage("");
     try {
-      const result = await browserPdf({ client: clientId, thread: threadId || "" });
+      const result = await browserPdf({ client: clientId, thread: threadId || "", tabId: exportTabId });
       if (result?.ok === false) throw new Error(result.error || "PDF 导出失败");
       downloadBase64(result.base64, String(result.file || "page.pdf").split(/[\\/]/).pop(), "application/pdf");
       setMessage("整页 PDF 已导出并下载（同时保留在 .oaw/browser-shots/）");
@@ -790,7 +807,42 @@ export default function BrowserPanel({ clientId, threadId, visible = true, fulls
     } finally {
       setBusy(false);
     }
-  }, [clientId, threadId]);
+  }, [clientId, threadId, exportTabId]);
+
+  // 在系统默认浏览器打开当前激活标签（桌面 openExternal；web window.open）。
+  const openExternal = useCallback(async () => {
+    if (!externalOpenable) {
+      setMessage("当前页面不可在系统浏览器打开");
+      return;
+    }
+    const result = await 用外部浏览器打开(externalUrl);
+    if (!result.ok) setMessage(result.error || "系统浏览器打开失败");
+  }, [externalOpenable, externalUrl]);
+
+  // 打开调试工具：web 由系统浏览器打开 DevTools 前端；桌面由壳原生打开。
+  const openDevtools = useCallback(async () => {
+    if (!devtoolsAvailable) {
+      setMessage("当前桌面壳版本不支持调试工具");
+      return;
+    }
+    setBusy(true);
+    setMessage("");
+    try {
+      const result = await browserDevtools({ client: clientId, thread: threadId || "" });
+      if (result?.ok === false) throw openError(result, "调试工具打开失败");
+      if (result?.url) {
+        const opened = await 用外部浏览器打开(result.url);
+        if (!opened.ok) throw new Error(opened.error || "无法在系统浏览器打开调试工具");
+        setMessage("调试工具已在系统浏览器打开");
+      } else {
+        setMessage("已在桌面端打开调试工具");
+      }
+    } catch (error) {
+      setMessage(String(error.message || error));
+    } finally {
+      setBusy(false);
+    }
+  }, [clientId, threadId, devtoolsAvailable]);
 
   const toggleOwnership = useCallback(async () => {
     const action = userOwns ? "release" : "takeover";
@@ -850,8 +902,22 @@ export default function BrowserPanel({ clientId, threadId, visible = true, fulls
             key={tab.id}
             role="tab"
             aria-selected={tab.active}
+            tabIndex={0}
             className={`browser-tab ${tab.active ? "active" : ""}`}
-            onClick={() => { if (!tab.active) send({ action: "tab_switch", tabId: tab.id }); }}
+            onClick={() => { if (!busy && !tab.active) send({ action: "tab_switch", tabId: tab.id }); }}
+            onKeyDown={(event) => {
+              if (busy || tab.active) return;
+              if (event.key === "Enter" || event.key === " ") {
+                event.preventDefault();
+                send({ action: "tab_switch", tabId: tab.id });
+              }
+            }}
+            onAuxClick={(event) => {
+              // 中键关闭（与桌面浏览器一致）；导出/切换期间 busy 时忽略。
+              if (event.button !== 1 || busy) return;
+              event.preventDefault();
+              send({ action: "tab_close", tabId: tab.id });
+            }}
             title={tab.url || tab.title}
           >
             <span className="browser-tab-title">{tab.title || "新标签页"}</span>
@@ -860,6 +926,7 @@ export default function BrowserPanel({ clientId, threadId, visible = true, fulls
               type="button"
               className="browser-tab-close"
               title="关闭标签页"
+              disabled={busy}
               onClick={(event) => { event.stopPropagation(); send({ action: "tab_close", tabId: tab.id }); }}
             >✕</button>
           </div>
@@ -939,14 +1006,40 @@ export default function BrowserPanel({ clientId, threadId, visible = true, fulls
         >
           <Icon name="cursor" size={12} />{userOwns ? "交还 Agent" : "接管操作"}
         </button>
-        {flag("browserFullpage") && (
-          <>
-            <提示气泡 label="整页截图（长页面完整保存）"><button type="button" className="btn-icon" onClick={captureFullpage} disabled={busy || !state.active} aria-label="整页截图"><Icon name="image" size={14} /></button></提示气泡>
-            <提示气泡 label="导出整页 PDF"><button type="button" className="btn-icon" onClick={exportPdf} disabled={busy || !state.active} aria-label="导出整页 PDF"><Icon name="download" size={14} /></button></提示气泡>
-          </>
-        )}
         {/* 2026-11-25：全屏 + 关闭收进一组并贴右，窄画布换行时两颗按钮不再被拆成单独一行 */}
         <div className="browser-toolbar-tail">
+          {/* 2026-12-12：四项操作统一入口。桌面端页面由原生视图渲染，DOM 浮层会被盖住，
+              因此不做下拉菜单，四颗图标常驻贴右。 */}
+          <提示气泡 label={externalOpenable ? "在默认浏览器中打开" : "当前页面不可在系统浏览器打开"}>
+            <button
+              type="button"
+              className="btn-icon"
+              onClick={openExternal}
+              disabled={busy || !state.active || !externalOpenable}
+              aria-label="在默认浏览器中打开"
+              title={externalOpenable ? "在默认浏览器中打开" : "当前页面不可在系统浏览器打开"}
+            >
+              <Icon name="externalLink" size={14} />
+            </button>
+          </提示气泡>
+          {flag("browserFullpage") && (
+            <>
+              <提示气泡 label="导出整页 PNG"><button type="button" className="btn-icon" onClick={captureFullpage} disabled={busy || !state.active} aria-label="导出整页 PNG" title="导出整页 PNG"><Icon name="image" size={14} /></button></提示气泡>
+              <提示气泡 label="导出整页 PDF"><button type="button" className="btn-icon" onClick={exportPdf} disabled={busy || !state.active} aria-label="导出整页 PDF" title="导出整页 PDF"><Icon name="download" size={14} /></button></提示气泡>
+            </>
+          )}
+          <提示气泡 label={devtoolsAvailable ? "打开调试工具" : "当前桌面壳版本不支持调试工具"}>
+            <button
+              type="button"
+              className="btn-icon"
+              onClick={openDevtools}
+              disabled={busy || !state.active}
+              aria-label="打开调试工具"
+              title={devtoolsAvailable ? "打开调试工具" : "当前桌面壳版本不支持调试工具"}
+            >
+              <Icon name="tool" size={14} />
+            </button>
+          </提示气泡>
           <提示气泡 label={fullscreen ? "退出浏览器全屏" : "浏览器铺满工作区"}>
             <button
               type="button"
