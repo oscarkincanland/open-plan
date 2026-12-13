@@ -60,7 +60,7 @@ const AGENT_TOOLS = Object.freeze([
   // 场景化分析模板（确定性编排，产出图层统计 + Word 报告；由 OAW_MAP_TEMPLATES 控制启用）
   "map_template",
   "browser_open", "browser_snapshot", "browser_click", "browser_type", "browser_press", "browser_scroll", "browser_screenshot", "browser_tabs", "browser_back", "browser_close",
-  "browser_wait_for", "browser_act", "browser_extract", "browser_select_option",
+  "browser_wait_for", "browser_act", "browser_extract", "browser_select_option", "browser_console",
   // 2026-11-29 P0（ADR 0049 / 0050）：聚焦预览只读 + UI 自操作 L0/L1。
   // ui_* 默认关闭：工具可见但执行直接拒绝，避免动态白名单分叉。
   "preview_read", "ui_state", "ui_action",

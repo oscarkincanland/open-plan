@@ -119,9 +119,15 @@ const FIRST_FRAME_GRACE_MS = 1200; // 启动推流后等待首帧的宽限期
 // 明细保留最近 20 步；站点聚合单独累计（最多 50），避免长流程把最早访问的站点挤掉。
 export const BROWSER_ACTION_LOG_LIMIT = 20;
 export const BROWSER_SITE_LIMIT = 50;
+// 控制台/异常缓冲（批次 3，方案 2026-12-12-002）：只给 Agent 只读观察页面用，
+// 与面板“操作记录”相互独立；环形保留最近 N 条，单条文本截断，避免高频日志撑内存。
+export const BROWSER_CONSOLE_LIMIT = 50;
+export const BROWSER_CONSOLE_TEXT_MAX = 300;
 
 const sessions = new Map(); // key -> BrowserSession
 const subscribers = new Map(); // key -> Set<fn(type, data)>
+// 控制台订阅只需挂一次/连接：三条启动路径都会 bindPageEvents，重复挂会重复记账。
+const consoleBoundConnections = new WeakSet();
 
 /** 某会话当前的帧流订阅者数量（前端“浏览器”面板打开时通常为 1）。 */
 export function browserSubscriberCount(key) {
@@ -469,6 +475,29 @@ const SNAPSHOT_SCRIPT = `(() => {
   return { url: location.href, title: document.title, elements: lines, text: bodyText };
 })()`;
 
+/**
+ * 把 CDP RemoteObject 压成一行可读文本（控制台缓冲用）。
+ * 只求“看得懂、够定位”，不做完整序列化：对象取 preview 的前几个属性。
+ */
+function consoleArgText(arg) {
+  if (arg === null || arg === undefined) return String(arg ?? "");
+  if (typeof arg !== "object") return String(arg);
+  const type = String(arg.type || "");
+  if (type === "string") return String(arg.value ?? "");
+  if (type === "number" || type === "boolean" || type === "bigint") return String(arg.unserializableValue ?? arg.value ?? "");
+  if (type === "undefined") return "undefined";
+  if (type === "symbol") return String(arg.description || "Symbol()");
+  if (arg.subtype === "null") return "null";
+  if (type === "function") return String(arg.description || "[Function]");
+  if (arg.subtype === "error") return String(arg.description || arg.className || "Error");
+  const preview = arg.preview;
+  if (preview && Array.isArray(preview.properties)) {
+    const inner = preview.properties.slice(0, 6).map((item) => `${item.name}: ${item.value ?? item.type ?? ""}`).join(", ");
+    return `${arg.className || "Object"}{${inner}}`;
+  }
+  return String(arg.description || arg.className || type || "object");
+}
+
 class CdpConnection {
   constructor(wsUrl) {
     this.nextId = 1;
@@ -761,6 +790,13 @@ class BrowserSession {
     this.actionLog = [];
     this.actionTotal = 0;
     this.actionSites = [];
+    // 控制台/未捕获异常（批次 3）：只读缓冲，不进面板渲染；关闭会话时清空。
+    this.consoleLog = [];
+    this.consoleTotal = 0;
+    this.consoleDropped = 0;
+    // 导出互斥（2026-12-12）：整页截图/PDF 期间禁止切标签/关闭/新建，
+    // 避免导出命中被替换的 CDP 连接（Agent 与用户操作都挡）。
+    this.exporting = false;
     // 视口/帧预算：preset 变化时才重启 screencast，交互期临时升帧率。
     this.frameBudget = deviceFrameBudget({ width: VIEWPORT.width, height: VIEWPORT.height, dpr: 1 });
     this.interactionUntil = 0;
@@ -1666,6 +1702,55 @@ class BrowserSession {
       // 面板会停在旧画面/空白，这里保证加载完成后一定刷新。
       this.captureFrame().catch(() => {});
     });
+    // 批次 3（方案 2026-12-12-002）：控制台日志与未捕获异常只进只读缓冲。
+    // 不额外开启 CDP 的日志域 —— 三条启动路径都已 Runtime.enable，本域事件随之可达。
+    if (!consoleBoundConnections.has(this.cdp)) {
+      consoleBoundConnections.add(this.cdp);
+      this.cdp.on("Runtime.consoleAPICalled", (params) => this.recordConsole(params));
+      this.cdp.on("Runtime.exceptionThrown", (params) => this.recordException(params));
+    }
+  }
+
+  recordConsoleEntry(entry) {
+    this.consoleTotal += 1;
+    this.consoleLog.push(entry);
+    const overflow = this.consoleLog.length - BROWSER_CONSOLE_LIMIT;
+    if (overflow > 0) {
+      this.consoleLog.splice(0, overflow);
+      this.consoleDropped += overflow;
+    }
+  }
+
+  recordConsole(params = {}) {
+    const args = Array.isArray(params?.args) ? params.args : [];
+    const text = args.map(consoleArgText).filter(Boolean).join(" ").slice(0, BROWSER_CONSOLE_TEXT_MAX);
+    if (!text) return;
+    this.recordConsoleEntry({
+      kind: "console",
+      level: String(params?.type || "log").toLowerCase(),
+      text,
+      url: this.state.url || "",
+      at: new Date().toISOString(),
+      line: Number.isFinite(params?.lineNumber) ? params.lineNumber : null,
+    });
+  }
+
+  recordException(params = {}) {
+    const detail = params?.exceptionDetails || {};
+    const exception = detail.exception || {};
+    // CDP 的 detail.text 通常只有 "Uncaught"，真正的错误消息在 exception.description 首行。
+    const firstLine = (value) => String(value || "").split("\n")[0].trim();
+    const message = [firstLine(detail.text), firstLine(exception.description || exception.value)].filter(Boolean).join("：") || "未捕获异常";
+    const line = Number.isFinite(detail.lineNumber) ? detail.lineNumber : null;
+    this.recordConsoleEntry({
+      kind: "exception",
+      level: "error",
+      text: message.slice(0, BROWSER_CONSOLE_TEXT_MAX),
+      url: this.state.url || "",
+      at: new Date().toISOString(),
+      line,
+      location: detail.url ? `${detail.url}:${(line ?? 0) + 1}` : null,
+    });
   }
 
   async connectToTarget(target) {
@@ -2020,6 +2105,10 @@ class BrowserSession {
     this.actionLog = [];
     this.actionTotal = 0;
     this.actionSites = [];
+    // 控制台缓冲同理：关闭后旧页面日志没有意义，也避免下次误读。
+    this.consoleLog = [];
+    this.consoleTotal = 0;
+    this.consoleDropped = 0;
     this.state.navigation = null;
     this.emitState();
     broadcast(this.key, "closed", {});
@@ -2126,6 +2215,40 @@ export async function browserOpen(key, url) {
 export async function browserSnapshot(key) {
   const session = await requireActiveSession(key);
   return session.snapshot();
+}
+
+/**
+ * 读取当前页面的控制台日志与未捕获异常（批次 3，只读）。
+ * 与 browserSnapshot 同口径：不加归属守卫，用户接管期间也能读，且不改变主人归属。
+ */
+export async function browserConsole(key, { levels = [], limit = 30 } = {}) {
+  const session = await requireActiveSession(key);
+  const wanted = new Set(
+    (Array.isArray(levels) ? levels : [levels]).map((item) => String(item || "").toLowerCase()).filter(Boolean),
+  );
+  const all = Array.isArray(session.consoleLog) ? session.consoleLog.slice() : [];
+  const filtered = wanted.size ? all.filter((entry) => wanted.has(String(entry.level || "").toLowerCase())) : all;
+  const max = Math.max(1, Math.min(Number(limit) || 30, BROWSER_CONSOLE_LIMIT));
+  const entries = filtered.slice(-max);
+  const counts = { console: 0, exception: 0, error: 0, warning: 0, log: 0 };
+  for (const entry of all) {
+    if (entry.kind === "exception") counts.exception += 1;
+    else counts.console += 1;
+    const level = String(entry.level || "");
+    if (level === "error") counts.error += 1;
+    else if (level === "warning" || level === "warn") counts.warning += 1;
+    else if (level === "log") counts.log += 1;
+  }
+  return {
+    entries,
+    truncated: filtered.length > entries.length,
+    filteredOut: all.length - filtered.length,
+    total: session.consoleTotal || all.length,
+    dropped: session.consoleDropped || 0,
+    counts,
+    url: session.state.url || "",
+    title: session.state.title || "",
+  };
 }
 
 /** 交互后补一帧：保证面板与页面同步，不依赖 CDP 推流是否健康（推流静默失效时也能刷新）。 */

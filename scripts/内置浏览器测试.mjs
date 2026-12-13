@@ -19,7 +19,9 @@ const {
   browserAct,
   browserClick,
   browserClose,
+  browserConsole,
   browserExtract,
+  browserFullpageScreenshot,
   browserOpen,
   browserScroll,
   browserSelectOption,
@@ -28,12 +30,15 @@ const {
   browserType,
   browserUserInput,
   browserWaitFor,
+  buildDevtoolsUrl,
   classifyNavigation,
   getBrowserSession,
   mergeBrowserSites,
+  probeDevtoolsOrigin,
   upsertBrowserAction,
   shutdownBrowsers,
 } = await import("../server/内置浏览器.mjs");
+const { installEmbeddedBrowserHost } = await import("../server/平台/浏览器驱动.mjs");
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, "..");
@@ -53,6 +58,17 @@ await test("会话 key 生成稳定，且兼容工具上下文的复合 agentKey
   // Agent 工具传入的 clientId 实为 client::thread；必须归一化到与前端面板同一个键
   assert.equal(browserSessionKey("c1::t1", "t1"), "c1::t1");
   assert.equal(browserSessionKey("client-abc::thread-9", "thread-9"), "client-abc::thread-9");
+});
+
+await test("DevTools 前端地址只接受合法端口与非空目标", () => {
+  assert.equal(
+    buildDevtoolsUrl(9222, "ABC123"),
+    "http://127.0.0.1:9222/devtools/inspector.html?ws=127.0.0.1:9222/devtools/page/ABC123",
+  );
+  assert.equal(buildDevtoolsUrl(0, "ABC123"), "", "端口 0 应拒绝");
+  assert.equal(buildDevtoolsUrl(70000, "ABC123"), "", "越界端口应拒绝");
+  assert.equal(buildDevtoolsUrl("abc", "ABC123"), "", "非数字端口应拒绝");
+  assert.equal(buildDevtoolsUrl(9222, ""), "", "空 targetId 应拒绝");
 });
 
 await test("未启动时会话为空 / 快照与点击给出可解释错误", async () => {
@@ -285,6 +301,123 @@ await test("契约：新工具已登记（agent 定义 + task 单一事实源白
   }
 });
 
+await test("契约：browser_console 只读、无运行开关、白名单与元数据齐备", () => {
+  const agent = fs.readFileSync(path.join(ROOT, "server", "agent.mjs"), "utf8");
+  const task = fs.readFileSync(path.join(ROOT, "server", "task.mjs"), "utf8");
+  const src = fs.readFileSync(path.join(ROOT, "server", "内置浏览器.mjs"), "utf8");
+  const metaSrc = fs.readFileSync(path.join(ROOT, "server", "工具元数据.mjs"), "utf8");
+  const flags = fs.readFileSync(path.join(ROOT, "server", "运行开关.mjs"), "utf8");
+  assert.match(agent, /name: "browser_console"/, "agent 缺少工具定义");
+  assert.match(agent, /wrapBrowserStepTool\("console", browserConsoleTool\)/, "customTools 缺少 browser_console");
+  assert.match(task, /"browser_console"/, "task 白名单缺少 browser_console");
+  assert.match(metaSrc, /meta\("browser_console", \{ readOnly: true/, "元数据应把它登记为只读");
+  const quoted = (agent.match(/"browser_console"/g) || []).length;
+  assert.equal(quoted, 1, `agent.mjs 应只保留定义处 browser_console（实际 ${quoted} 处）`);
+  // 只读观察：不加写守卫（与 browserSnapshot 同口径），也不引入新的运行开关。
+  const body = src.slice(src.indexOf("export async function browserConsole("), src.indexOf("export async function browserConsole(") + 400);
+  assert.ok(body.length > 40, "应导出 browserConsole 读取函数");
+  assert.doesNotMatch(body, /assertAgentWrite/, "只读读取不应被接管守卫拦截");
+  assert.ok(!/browserConsole\s*:/.test(flags), "不应为 browser_console 新增运行开关（批次 3 拍板）");
+  // 事件订阅：只挂 Runtime 域两个事件，不新增 Log.enable 第二条通道。
+  assert.match(src, /Runtime\.consoleAPICalled/, "应订阅控制台事件");
+  assert.match(src, /Runtime\.exceptionThrown/, "应订阅未捕获异常事件");
+  assert.doesNotMatch(src, /Log\.enable/, "不应额外开启 Log 域");
+});
+
+console.log("\n▶ 控制台读取（离线 mock 传输）");
+
+/** 可注入事件的 embedded host：验证 Runtime 事件真的能进缓冲（离线、不启动浏览器）。 */
+function createConsoleMockHost() {
+  const handlers = new Map();
+  const transport = {
+    ready: Promise.resolve(),
+    sessionId: null,
+    on(method, handler) {
+      const set = handlers.get(method) || new Set();
+      set.add(handler);
+      handlers.set(method, set);
+      return () => set.delete(handler);
+    },
+    emit(method, params = {}) {
+      for (const handler of handlers.get(method) || new Set()) handler(params);
+    },
+    close() {},
+    async send(method, params = {}) {
+      if (method === "Runtime.evaluate") {
+        const expr = String(params.expression || "");
+        if (expr.includes("document.readyState")) return { result: { value: { ready: "complete", origin: 1 } } };
+        if (expr.includes("getElementsByTagName")) return { result: { value: "stable:1" } };
+        if (expr.includes("data-oaw-ref")) return { result: { value: { url: "https://console.example/", title: "Console", elements: [], text: "" } } };
+        if (expr.includes("href") && expr.includes("timeOrigin")) return { result: { value: { origin: 1, href: "https://console.example/" } } };
+        if (expr.includes("timeOrigin")) return { result: { value: 1 } };
+        if (expr.includes("location.href")) return { result: { value: "https://console.example/" } };
+        if (expr.includes("document.title")) return { result: { value: { url: "https://console.example/", title: "Console" } } };
+        return { result: { value: true } };
+      }
+      if (method === "Page.captureScreenshot") return { data: Buffer.from("mock").toString("base64") };
+      return {};
+    },
+  };
+  const state = { tabs: new Map([["tab-1", { id: "tab-1", url: "https://console.example/", title: "Console" }]]), active: "tab-1", detached: false };
+  return {
+    kind: "embedded",
+    supportsScreencast: false,
+    transport,
+    state,
+    async attach() { return transport; },
+    async listTabs() { return [...state.tabs.values()].map((tab) => ({ ...tab, type: "page", active: tab.id === state.active })); },
+    async newTab(_key, url) { const id = `tab-${state.tabs.size + 1}`; state.tabs.set(id, { id, url, title: "" }); state.active = id; return { tabId: id, url }; },
+    async switchTab(_key, id) { state.active = id; return { tabId: id, url: state.tabs.get(id)?.url || "" }; },
+    async closeTab(_key, id) { state.tabs.delete(id); if (state.active === id) state.active = [...state.tabs.keys()].pop() || ""; return { closed: id, activeTabId: state.active }; },
+    async setBounds() { return true; },
+    async setVisible() { return true; },
+    async detach() { state.detached = true; },
+  };
+}
+
+await test("browser_console：控制台/异常进缓冲，级别过滤、截断、接管可读、关闭清空", async () => {
+  const mock = createConsoleMockHost();
+  installEmbeddedBrowserHost(mock);
+  process.env.OAW_BROWSER_DRIVER = "embedded";
+  const key = browserSessionKey("console", "mock");
+  try {
+    await browserOpen(key, "https://console.example/");
+    mock.transport.emit("Runtime.consoleAPICalled", { type: "error", args: [{ type: "string", value: "OAW_CONSOLE_ERROR" }] });
+    mock.transport.emit("Runtime.consoleAPICalled", { type: "log", args: [{ type: "string", value: "OAW_CONSOLE_LOG" }] });
+    mock.transport.emit("Runtime.exceptionThrown", {
+      exceptionDetails: { text: "Uncaught", exception: { description: "Error: OAW_BOOM" }, url: "https://console.example/app.js", lineNumber: 41 },
+    });
+    const all = await browserConsole(key, { limit: 50 });
+    assert.equal(all.entries.length, 3, `应读到 3 条，实际 ${all.entries.length}`);
+    assert.ok(all.entries.some((entry) => entry.level === "error" && /OAW_CONSOLE_ERROR/.test(entry.text)), "应读到 console.error");
+    const exception = all.entries.find((entry) => entry.kind === "exception");
+    assert.ok(exception && /OAW_BOOM/.test(exception.text), "应读到未捕获异常");
+    assert.match(String(exception.location || ""), /app\.js:42$/, "异常应带 1 基行号位置");
+    assert.deepEqual({ error: all.counts.error, log: all.counts.log, exception: all.counts.exception }, { error: 2, log: 1, exception: 1 });
+
+    const onlyLog = await browserConsole(key, { levels: ["log"] });
+    assert.equal(onlyLog.entries.length, 1);
+    assert.match(onlyLog.entries[0].text, /OAW_CONSOLE_LOG/);
+
+    const limited = await browserConsole(key, { limit: 1 });
+    assert.equal(limited.entries.length, 1);
+    assert.equal(limited.entries[0].kind, "exception", "limit 应保留最近一条");
+    assert.equal(limited.truncated, true, "超出 limit 应标 truncated");
+
+    // 用户接管期间只读读取不被拦截
+    await browserUserInput(key, { action: "takeover" });
+    const duringTakeover = await browserConsole(key);
+    assert.equal(duringTakeover.entries.length, 3, "接管期间仍应可读控制台");
+
+    const session = getBrowserSession(key);
+    await browserClose(key, { force: true });
+    assert.equal(session?.consoleLog?.length, 0, "关闭会话应清空控制台缓冲");
+  } finally {
+    await browserClose(key, { force: true }).catch(() => {});
+    process.env.OAW_BROWSER_DRIVER = "system";
+  }
+});
+
 console.log("\n▶ 服务端与前端接入点");
 
 await test("agent / task / index / 前端已接入浏览器能力", () => {
@@ -396,7 +529,16 @@ if (LIVE) {
       await new Promise((r) => setTimeout(r, 3000));
       const after = await browserSnapshot(key);
       assert.match(after.url, /search\?q=/, "未跳转到搜索结果页");
-      assert.match((after.text || "").slice(0, 400), /浙江省|交通|规划/, "结果正文未包含关键词");
+      const resultText = String(after.text || "");
+      if (!/浙江省|交通|规划/.test(resultText.slice(0, 400))) {
+        // 失败时打印诊断：区分“被反爬/同意页拦截”和“真的没出结果”（第三方站点行为）。
+        console.log(`  · 诊断：url=${after.url}｜title=${after.title || ""}｜正文 ${resultText.length} 字｜前 200 字=${resultText.slice(0, 200).replace(/\s+/g, " ")}`);
+        try {
+          const logs = await browserConsole(key, { limit: 6 });
+          for (const entry of logs.entries) console.log(`  · 控制台[${entry.level}] ${entry.text}`);
+        } catch {}
+      }
+      assert.match(resultText.slice(0, 400), /浙江省|交通|规划/, "结果正文未包含关键词");
     });
     await test("拖拽接管：页面收到按下/移动/抬起事件", async () => {
       const session = getBrowserSession(key);
@@ -414,6 +556,9 @@ if (LIVE) {
       await new Promise((r) => setTimeout(r, 400));
       const counters = JSON.parse((await session.evaluate("JSON.stringify(window.__oawDrag)")) || "{}");
       assert.ok(counters.down >= 1 && counters.move >= 1 && counters.up >= 1, `拖拽事件缺失: ${JSON.stringify(counters)}`);
+      // 拖拽属于“用户操作”，会激活接管 lease；用例结束后显式交还，
+      // 否则后续 Agent 写操作会被正确拦截（那是另一条语义，不该在本用例里连带失败）。
+      await browserUserInput(key, { action: "release" });
     });
     await test("标签页：新建 / 切换 / 关闭", async () => {
       const { browserTabs } = await import("../server/内置浏览器.mjs");
@@ -430,6 +575,21 @@ if (LIVE) {
       await browserTabs(key, "close", created.tabId);
       const afterClose = await browserTabs(key, "list");
       assert.ok(!afterClose.tabs.some((tab) => tab.id === created.tabId), "关闭后标签应消失");
+    });
+    await test("整页 PNG 导出返回 PNG 字节", async () => {
+      const result = await browserFullpageScreenshot(key);
+      assert.match(String(result.file || ""), /\.png$/, "导出文件应为 .png");
+      assert.ok(String(result.base64 || "").startsWith("iVBOR"), "返回数据应为 PNG 签名");
+      assert.ok(result.bytes > 0, "PNG 字节数应大于 0");
+    });
+    await test("DevTools 前端带 Origin 握手可放行", async () => {
+      const session = getBrowserSession(key);
+      assert.ok(session?.port, "会话应有 CDP 端口");
+      assert.ok(session?.activeTargetId, "会话应有活动标签");
+      const url = buildDevtoolsUrl(session.port, session.activeTargetId);
+      assert.match(url, /\/devtools\/inspector\.html\?ws=/, "应生成 DevTools 前端地址");
+      const probe = await probeDevtoolsOrigin(session.port, session.activeTargetId);
+      assert.equal(probe.ok, true, `DevTools Origin 探测失败：${probe.code}/${probe.status}`);
     });
     await test("原子能力：等待文本（先 false 后 true）", async () => {
       const missing = await browserWaitFor(key, { text: "绝不可能出现的怪词XYZQWE" }, { timeoutMs: 1200 });
@@ -488,6 +648,20 @@ if (LIVE) {
       const res = await browserScroll(key, "down", 400, { selector: "#__oaw_test_scroll" });
       assert.ok(res.before && res.after, "应返回前后指标");
       assert.equal(res.moved, true, "容器应发生滚动");
+    });
+    await test("控制台读取：页面 console.error 与未捕获异常可读", async () => {
+      const session = getBrowserSession(key);
+      await session.evaluate(`(() => {
+        console.error('OAW_LIVE_CONSOLE_PROBE');
+        setTimeout(() => { throw new Error('OAW_LIVE_EXCEPTION_PROBE'); }, 0);
+        return true;
+      })()`);
+      await new Promise((r) => setTimeout(r, 800));
+      const out = await browserConsole(key, { limit: 50 });
+      assert.ok(out.entries.some((entry) => entry.level === "error" && /OAW_LIVE_CONSOLE_PROBE/.test(entry.text)), "应读到 console.error");
+      assert.ok(out.entries.some((entry) => entry.kind === "exception" && /OAW_LIVE_EXCEPTION_PROBE/.test(entry.text)), "应读到未捕获异常");
+      const filtered = await browserConsole(key, { levels: ["error"], limit: 50 });
+      assert.ok(filtered.entries.length > 0 && filtered.entries.every((entry) => entry.level === "error"), "级别过滤应只留 error");
     });
     await test("滚轮接管：归一化坐标滚动页面", async () => {
       const session = getBrowserSession(key);

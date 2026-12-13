@@ -136,6 +136,8 @@ function emit() {
 
 /** 写入外观配置（与设置面板共用 oaw_settings） */
 export function saveAppearance(patch = {}) {
+  // 用户主动改档位时优先于临时降级（下一次 applyAppearance 会用新用户值）
+  if (Object.prototype.hasOwnProperty.call(patch, "motionLevel")) transientMotionLevel = "";
   try {
     const settings = readSettings();
     const merged = { ...loadAppearance(), ...patch };
@@ -153,6 +155,32 @@ export function saveAppearance(patch = {}) {
   emit();
 }
 
+/**
+ * 运行期临时动效降级（批次 2 / C2）。
+ *
+ * 只影响 <html data-motion-level> 的 CSS 表现，**不写 localStorage、不改
+ * loadAppearance() 的返回值、不改 isMotionReduced()**：
+ *   - 不写盘 = 用户设置不被长任务污染，任务结束立即恢复；
+ *   - 不改 isMotionReduced = 文本揭示与滚动行为不跟着变（它们不是闪烁源）。
+ *
+ * 已知限制：useMotionGate() 返回的 motionLevel 仍是用户值，走 JS 分支的
+ * 组件不会降级；本期限只做 CSS 层降噪。
+ */
+let transientMotionLevel = "";
+
+/** 设置临时动效档位（"" = 清除）；非法值按清除处理。 */
+export function setTransientMotionLevel(level = "") {
+  const next = ["full", "calm", "off"].includes(String(level || "")) ? String(level) : "";
+  if (next === transientMotionLevel) return;
+  transientMotionLevel = next;
+  applyAppearance();
+}
+
+/** 清除临时降级，恢复用户设置。 */
+export function clearTransientMotionLevel() {
+  setTransientMotionLevel("");
+}
+
 /** 把外观配置写到 <html> 的 data-*，CSS 变体据此生效 */
 export function applyAppearance(appearance = loadAppearance()) {
   try {
@@ -161,7 +189,8 @@ export function applyAppearance(appearance = loadAppearance()) {
     root.dataset.marqueeColor = appearance.marqueeColor;
     root.dataset.marqueeSpeed = appearance.marqueeSpeed;
     root.dataset.activityMarquee = appearance.activityMarqueeEnabled ? "true" : "false";
-    root.dataset.motionLevel = appearance.motionLevel;
+    // 临时降级优先于用户档位，但不回写用户设置
+    root.dataset.motionLevel = transientMotionLevel || appearance.motionLevel;
     // 兜底再同步一次系统偏好：即使 index.html 的内联脚本被剥离，闸门依然生效
     root.dataset.reduceMotion = prefersReducedMotion() ? "1" : "";
   } catch {}

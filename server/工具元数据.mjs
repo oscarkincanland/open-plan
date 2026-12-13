@@ -673,6 +673,8 @@ add([
   meta("browser_extract", { readOnly: true, sideEffectScope: "none", riskLevel: "low", resultBudget: budget(16 * KB, "head", "truncate") }),
   // browser_select_option：操作原生 select，与 browser_click 同语义。
   meta("browser_select_option", { readOnly: false, destructive: false, sideEffectScope: "network", riskLevel: "medium" }),
+  // browser_console（批次 3）：只读当前页面控制台/未捕获异常，与 browser_snapshot 同档。
+  meta("browser_console", { readOnly: true, sideEffectScope: "none", riskLevel: "low", resultBudget: budget(16 * KB, "head", "truncate") }),
 
   // ---- 聚焦预览 / UI 自操作（2026-11-29 P0，ADR 0049 / ADR 0050）----
   // preview_read：只读当前聚焦预览的 HTML/Markdown/文本正文；路径双重校验，不写文件。

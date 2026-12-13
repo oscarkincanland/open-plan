@@ -1976,6 +1976,20 @@ html[data-marquee-style="static"] .message-process-fold.run-activity-fold.is-liv
   font-variant-numeric: tabular-nums;
 }
 .tool-result-chip.err { color: var(--error); }
+/* 批次 1（方案 2026-12-11-003）：写入落盘四态。只换左边框与文字色，不改布局。 */
+.tool-card.publish-staged { border-left: 3px solid var(--muted); }
+.tool-card.publish-conflict { border-left: 3px solid var(--warning); }
+.tool-card.publish-discarded { border-left: 3px solid var(--error); }
+.tool-card.publish-staged .tool-icon { color: var(--muted); }
+.tool-card.publish-conflict .tool-icon { color: var(--warning); }
+.tool-card.publish-discarded .tool-icon { color: var(--error); }
+.tool-result-chip.publish-staged { color: var(--muted); }
+.tool-result-chip.publish-published { color: var(--success); }
+.tool-result-chip.publish-conflict { color: var(--warning); }
+.tool-result-chip.publish-discarded { color: var(--error); }
+.tool-publish-text { color: var(--muted); line-height: 1.5; word-break: break-all; }
+.tool-publish-note.publish-conflict .tool-publish-text { color: var(--warning); }
+.tool-publish-note.publish-discarded .tool-publish-text { color: var(--error); }
 /* typed tool card：读文档（行号）/ 搜索（命中列表）/ 命令（终端块）/ 文件路径 */
 .tool-path-row { padding-top: 0; }
 .tool-path {
@@ -5964,6 +5978,7 @@ button.msg-reference-chip:hover { background: color-mix(in srgb, var(--accent) 1
 }
 .browser-tab:hover { color: var(--text); }
 .browser-tab.active { color: var(--text); background: var(--panel-bg); border-color: var(--accent); font-weight: 600; }
+.browser-tab:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .browser-tab-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .browser-tab-close {
   flex: 0 0 auto;
@@ -5974,8 +5989,16 @@ button.msg-reference-chip:hover { background: color-mix(in srgb, var(--accent) 1
   font-size: 10px;
   line-height: 1;
   cursor: pointer;
+  /* 2026-12-12：默认隐藏但保留可聚焦（键盘 Tab 仍能到），
+     当前标签 / hover / 聚焦时显示，窄标签不再被常显的 ✕ 挤占标题。 */
+  opacity: 0;
+  transition: opacity .12s ease;
 }
+.browser-tab:hover .browser-tab-close,
+.browser-tab.active .browser-tab-close,
+.browser-tab:focus-within .browser-tab-close { opacity: 1; }
 .browser-tab-close:hover { background: var(--selected); color: var(--danger); }
+.browser-tab-close:disabled { opacity: .4; cursor: default; }
 .browser-tab-new {
   flex: 0 0 auto;
   width: 22px; height: 22px;
@@ -8019,6 +8042,9 @@ button.msg-reference-chip:hover { background: color-mix(in srgb, var(--accent) 1
 .file-item { gap: 6px; }
 .file-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .file-meta + .file-at { margin-left: 0; }
+/* 冲突副本标记（批次 2 / A2）：只加在文件树行上，共用文件类型图标不加特例 */
+.file-conflict-badge,
+.canvas-filetree-conflict { flex: none; color: var(--warning); }
 
 /* ================= v0.8.25 地图分析弹窗 tab ================= */
 .mp-iso-tabs { display: flex; gap: 3px; margin-left: 10px; }
@@ -8657,6 +8683,13 @@ button.msg-reference-chip:hover { background: color-mix(in srgb, var(--accent) 1
 .subagent-verdict.pass span { color: var(--success); }
 .subagent-verdict.revise span { color: var(--warning); }
 .subagent-verdict.fail span { color: var(--error); }
+/* 批次 4（方案 2026-12-12-003）：单次派发内的尝试时间线（>1 次才显示） */
+.subagent-card-rounds { flex: 0 0 auto; padding: 1px 6px; border-radius: 999px; border: 1px solid var(--border); color: var(--warning); font-size: 10px; }
+.subagent-attempts { display: grid; gap: 4px; line-height: 1.5; }
+.subagent-attempts b { color: var(--muted); font-size: 10px; }
+.subagent-attempts ol { margin: 0; padding: 0; list-style: none; display: grid; gap: 3px; }
+.subagent-attempts li { display: grid; grid-template-columns: 56px 1fr; gap: 6px; font-size: 10px; color: var(--dim); }
+.subagent-attempts em { color: var(--muted); font-style: normal; font-variant-numeric: tabular-nums; }
 .sa-detail-checklist { margin: 4px 0 0; padding: 0 0 0 2px; list-style: none; display: grid; gap: 3px; font-size: 10px; color: var(--dim); }
 .sa-detail-checklist .hit { color: var(--success); }
 .sa-detail-checklist .miss { color: var(--error); }

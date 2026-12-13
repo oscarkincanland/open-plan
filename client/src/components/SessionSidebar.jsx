@@ -12,6 +12,7 @@ import 跑马灯文本 from "./跑马灯文本.jsx";
 import 提示气泡 from "./提示气泡.jsx";
 import 对话模式切换 from "./对话模式切换.jsx";
 import { notifyError, notifySuccess, askConfirm, askText } from "./Feedback.jsx";
+import { isConflictCopyName, CONFLICT_COPY_HINT } from "../冲突副本.js";
 import { hostBridge } from "../平台/宿主.js";
 
 // 运行中的状态集合：这些会话的名字用跑马灯 + 灯效展示，一眼看出"还在跑"
@@ -1285,6 +1286,9 @@ export default function SessionSidebar({ files, currentName, onOpenFile, onRefre
                 >
                 <FileTypeIcon file={f} />
                 <span className="file-name" title={f.name}>{f.isDir ? f.name : f.name}</span>
+                {!f.isDir && isConflictCopyName(f.name) && (
+                  <Icon name="warning" size={11} className="file-conflict-badge" title={CONFLICT_COPY_HINT} aria-label={CONFLICT_COPY_HINT} />
+                )}
                 <span className="file-meta">
                   {fileQ.trim() ? <span className="file-path-hint" title={filePath}>{filePath}</span> : (f.isDir ? <Icon name="chevronRight" size={12} className="file-dir-chevron" /> : formatSize(f.size))}
                   {!f.isDir && <span className="file-mtime">{formatTime(new Date(f.mtime).toISOString())}</span>}

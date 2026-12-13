@@ -30,7 +30,7 @@ process.env.OAW_SEARCH_CONFIG = TMP_CONFIG;
 
 const {
   SEARCH_BACKENDS, publicSearchSettings, readSearchSettings, readStoredSearchSettings,
-  saveSearchSettings, testSearchBackend, webSearch, searchState, searchStoreInfo,
+  saveSearchSettings, testSearchBackend, webSearch, searchState, searchStoreInfo, resolveSearchBackend,
 } = await import("../server/联网搜索.mjs");
 const { htmlToMarkdown, webFetch, isBlockedAddress, resolveRedirectTarget } = await import("../server/网页读取.mjs");
 
@@ -88,15 +88,36 @@ await test("后端元数据完整（含免费/自建方案）", () => {
   for (const id of ["tavily", "searxng", "jina", "bocha"]) assert.ok(ids.includes(id), `缺少后端 ${id}`);
 });
 
-await test("未配置后端时搜索给出可解释错误", async () => {
+await test("未配置主后端时回退到免 Key 后端（调用期，不改配置）", async () => {
   resetConfig();
   writeConfig({ backend: "tavily", tavilyKey: "" });
-  await assert.rejects(() => webSearch("测试"), /未配置/);
+  // 批次 3（方案 2026-12-12-002）：回退决策是纯函数，可在不联网的前提下断言。
+  const decision = resolveSearchBackend(readSearchSettings(), "tavily");
+  assert.equal(decision.effective, "jina", "Tavily 未配置 Key 时应回退到免 Key 的 Jina");
+  assert.equal(decision.fallbackFrom, "tavily");
+  assert.match(decision.fallbackReason, /未配置/);
+  // 用户配置与设置页口径不变：回退只在调用期生效。
+  const state = searchState();
+  assert.equal(state.selectedBackend, "tavily", "回退不改选中后端");
+  assert.equal(state.configured, false, "设置页仍如实显示待配置");
+  assert.equal(readSearchSettings().backend, "tavily", "回退不写回配置");
+  await assert.rejects(() => webSearch("x", { backend: "nonexistent" }), /不支持的搜索后端/);
+});
+
+await test("回退决策：主后端已配置时原样使用，不产生回退", async () => {
+  resetConfig();
+  writeConfig({ backend: "tavily", tavilyKey: "tvly-realkey-12345678" });
+  const decision = resolveSearchBackend(readSearchSettings(), "tavily");
+  assert.equal(decision.effective, "tavily");
+  assert.equal(decision.fallbackFrom, "");
+  resetConfig();
+  writeConfig({ backend: "searxng", searxngUrl: "" });
+  assert.equal(resolveSearchBackend(readSearchSettings(), "searxng").effective, "jina", "SearXNG 未配置地址也应回退");
+  // 显式测试「未配置」后端时仍返回未配置结论（测试连接不走回退）
   const verdict = await testSearchBackend("tavily");
   assert.equal(verdict.ok, false);
   assert.equal(verdict.category, "unconfigured");
   assert.match(verdict.message, /未配置/);
-  await assert.rejects(() => webSearch("x", { backend: "nonexistent" }), /不支持的搜索后端/);
 });
 
 await test("保存配置：后端白名单与 URL 规范化", () => {

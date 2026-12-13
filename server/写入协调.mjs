@@ -497,6 +497,21 @@ function stagedPathFor(runId, workspace, targetPath) {
   return { root, target, relative, stagedPath: null, entry: null };
 }
 
+/**
+ * 查询某个目标路径在当前 Run 写入清单中的暂存条目。
+ * 供 write/edit/read 的可信回执取事实（批次 1，方案 2026-12-11-003）：
+ * 无暂存条目、路径非法或无活动 Run 时返回 null，不抛错、不建目录。
+ */
+export function stagedEntryFor({ runId, workspace, targetPath } = {}) {
+  try {
+    const result = stagedPathFor(runId, workspace, targetPath);
+    if (!result.entry) return null;
+    return { workspace: result.root, target: result.target, relative: result.relative, stagedPath: result.stagedPath, entry: result.entry };
+  } catch {
+    return null;
+  }
+}
+
 export function resolveReadablePath({ runId, workspace, targetPath } = {}) {
   const raw = path.resolve(String(targetPath || ""));
   try {

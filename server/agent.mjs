@@ -123,9 +123,11 @@ import {
   resolveReadablePath,
   stageWriteWithRetry,
   stagedAccess,
+  stagedEntryFor,
   writeWorkspaceFile,
 } from "./写入协调.mjs";
 import { bashWritePlan } from "./bash写锁.mjs";
+import { withWriteReceipt } from "./写入回执.mjs";
 import { revisionOf, sameRevision } from "./文件版本.mjs";
 // officecli 的参数处理（分词 / 暂存文件引用 / 输出目录）抽成纯函数模块，便于单测。
 import { collectReferencedPaths, ensureOfficeOutputDirs, parseOfficeArgs as parseArgs } from "./office参数.mjs";
@@ -150,6 +152,7 @@ import {
   browserBack,
   browserClick,
   browserClose,
+  browserConsole,
   browserExtract,
   browserOpen,
   browserPress,
@@ -3142,9 +3145,36 @@ execute: async (_toolCallId, params, signal) => {
       },
     });
 
+    // 批次 3（方案 2026-12-12-002）：页面控制台日志与未捕获异常的只读读取。
+    // 只读观察，不加写守卫：与 browser_snapshot 同档，用户接管期间也可读。
+    const browserConsoleTool = defineTool({
+      name: "browser_console",
+      label: "读取浏览器控制台",
+      description:
+        "读取内置浏览器当前页面的控制台日志与未捕获异常（只读，最近 50 条）。前端改动验证、页面报错定位时使用：改完页面刷新后调用它，比从 DOM 反推脚本错误可靠。可按级别过滤（log/info/warning/error/debug），返回条数默认 30。",
+      parameters: Type.Object({
+        levels: Type.Optional(Type.Array(Type.String(), { description: "只保留这些级别：log/info/warning/error/debug；留空表示全部" })),
+        limit: Type.Optional(Type.Number({ description: "最多返回条数，默认 30，上限 50" })),
+      }),
+      execute: async (toolCallId, params = {}) => {
+        try {
+          const data = await browserConsole(browserKeyOf(), { levels: params.levels, limit: params.limit });
+          const lines = (data.entries || []).map((entry) => {
+            const where = entry.kind === "exception" ? (entry.location ? ` @ ${entry.location}` : "") : (Number.isFinite(entry.line) ? ` @L${entry.line}` : "");
+            return `[${entry.level || "log"}] ${entry.text}${where}`;
+          });
+          const head = data.entries?.length
+            ? `控制台最近 ${data.entries.length} 条（共 ${data.total} 条，丢弃 ${data.dropped} 条；error ${data.counts.error} / warning ${data.counts.warning}）：\n${lines.join("\n")}`
+            : `控制台暂无记录（共 ${data.total} 条，当前页面 ${data.url || "about:blank"}）。若刚刷新过页面，可稍等后再读一次。`;
+          return browserToolResult(`${head}${data.truncated ? "\n（已按 limit 截断，可调大 limit 或按级别过滤）" : ""}`, data);
+        } catch (error) {
+          return browserToolResult(browserErrorText(error));
+        }
+      },
+    });
+
     const browserSelectOptionTool = defineTool({
       name: "browser_select_option",
-      label: "选择下拉选项",
       description:
         "对页面中的原生 <select> 下拉框按 value、label（显示文本）或 index（序号，从 0 起）选择一项（三者任选其一）。自定义下拉菜单（非原生 select）请改用 browser_click。",
       parameters: Type.Object({
@@ -3254,14 +3284,18 @@ execute: async (_toolCallId, params, signal) => {
       execute: async (_toolCallId, params) => {
         try {
           const outcome = await webSearch(params.query || "", { maxResults: params.maxResults });
+          // 批次 3：回退到免 Key 后端时如实标注，避免把 Jina 的结果当成用户选的后端。
+          const fallbackNote = outcome.fallbackFrom
+            ? `\n（设置的后端 ${outcome.fallbackFrom} 未配置，本次已回退到 ${outcome.backend}；如要固定使用请在设置中配置凭据）`
+            : "";
           if (!outcome.results.length) {
-            return { content: [{ type: "text", text: `未找到相关结果（后端：${outcome.backend}）。可尝试更换关键词，或在设置中切换搜索后端。` }], details: { backend: outcome.backend, count: 0 } };
+            return { content: [{ type: "text", text: `未找到相关结果（后端：${outcome.backend}）。可尝试更换关键词，或在设置中切换搜索后端。${fallbackNote}` }], details: { backend: outcome.backend, fallbackFrom: outcome.fallbackFrom || null, count: 0 } };
           }
           const lines = outcome.results.map((item, index) => `${index + 1}. ${item.title}\n   ${item.url}\n   ${item.snippet || "（无摘要）"}`);
           const head = outcome.answer ? `摘要：${outcome.answer}\n\n` : "";
           return {
-            content: [{ type: "text", text: `${head}搜索结果（后端：${outcome.backend}）：\n${lines.join("\n")}\n\n引用要求：回答中使用这些信息时标注来源链接。` }],
-            details: { backend: outcome.backend, count: outcome.results.length, results: outcome.results },
+            content: [{ type: "text", text: `${head}搜索结果（后端：${outcome.backend}）：\n${lines.join("\n")}\n\n引用要求：回答中使用这些信息时标注来源链接。${fallbackNote}` }],
+            details: { backend: outcome.backend, fallbackFrom: outcome.fallbackFrom || null, count: outcome.results.length, results: outcome.results },
           };
         } catch (error) {
           const message = String(error?.message || error);
@@ -6248,7 +6282,17 @@ execute: async (_toolCallId, params, signal) => {
               },
             },
           });
-          const childCustomTools = [childReadTool, ...[childWriteTool, childEditTool, effRoleSpec.readOnly ? null : officeTool].filter(Boolean), ...childExtraTools];
+          // 批次 1：子代理的 read/write/edit 同样带可信回执（与主会话同口径）。
+          const childReceiptContext = () => ({ runId: entry?.activeRunId, workspace: path.resolve(entry?.workspace || workspace) });
+          const childCustomTools = [
+            withWriteReceipt(childReadTool, { kind: "read", getContext: childReceiptContext }),
+            ...[
+              withWriteReceipt(childWriteTool, { kind: "write", getContext: childReceiptContext }),
+              withWriteReceipt(childEditTool, { kind: "edit", getContext: childReceiptContext }),
+              effRoleSpec.readOnly ? null : officeTool,
+            ].filter(Boolean),
+            ...childExtraTools,
+          ];
           const childToolNames = [...new Set([...effRoleSpec.tools, ...childExtraTools.map((tool) => tool.name)])];
           ({ session: childSession } = await piRuntimeManager.createSession({
             cwd: workspace,
@@ -7037,6 +7081,11 @@ execute: async (_toolCallId, params, signal) => {
       },
     });
     const writableSessionPath = materializeSessionPath(options.sessionPath);
+    // 批次 1：read/write/edit 的可信回执包装必须挂在 wrapCustomTool 之前（包装点唯一）。
+    const receiptContext = () => ({ runId: entry?.activeRunId, workspace: entry?.workspace || workspace });
+    const receiptReadTool = withWriteReceipt(managedReadTool, { kind: "read", getContext: receiptContext });
+    const receiptEditTool = withWriteReceipt(managedEditTool, { kind: "edit", getContext: receiptContext });
+    const receiptWriteTool = withWriteReceipt(managedWriteTool, { kind: "write", getContext: receiptContext });
     // 会话可激活工具全集：模式白名单的唯一来源是 server/task.mjs，这里只动态追加
     // run_subagent（按会话注入）与 MCP / Pi 扩展工具。禁止再在本文件维护第二份工具名清单。
     const sessionToolNames = [...allModeToolNames(), "run_subagent", ...mcpToolDefinitions.map((tool) => tool.name), ...piExtensionToolNames];    let session;
@@ -7050,7 +7099,7 @@ execute: async (_toolCallId, params, signal) => {
         sessionPath: writableSessionPath,
         sessionStore: SESSION_STORE,
         model: initialModel || undefined,
-        customTools: [managedReadTool, managedGrepTool, managedFindTool, managedLsTool, managedBashTool, managedEditTool, managedWriteTool, reviewCopyTool, askUserTool, officeTool, todoTool, envProbeTool, previewReadTool, uiStateTool, uiActionTool, jobStatusTool, jobCancelTool, kbSearchTool, kbReadTool, reviewSourceApplyTool, skillsSearchTool, skillsReadTool, skillDraftTool, contextReadTool, mapReadTool, mapDatasetsTool, mapLayerInfoTool, mapReadStateTool, mapResetTool, mapProjectCreateTool, mapExportTool, mapDraftLayerTool, mapFixateLayerTool, mapEditTool, mapImportTool, mapAnalyzeTool, mapTemplateTool, mapSaveAnalysisTool, mapClearAnalysisTool, cadReadTool, cadEditTool, canvasReadTool, canvasWriteTool, canvasDeleteTool, canvasImportTool, canvasExportTool, chartReadTool, chartWriteTool, chartSetDataTool, chartDeleteTool, chartExportTool, boardReadTool, boardWriteTool, boardDeleteTool, boardExportTool, dataReadTool, dataWriteTool, dataDeleteTool, memoryUpdateTool, webSearchTool, webFetchTool, wrapBrowserStepTool("open", browserOpenTool), wrapBrowserStepTool("snapshot", browserSnapshotTool), wrapBrowserStepTool("click", browserClickTool), wrapBrowserStepTool("type", browserTypeTool), wrapBrowserStepTool("press", browserPressTool), wrapBrowserStepTool("scroll", browserScrollTool), wrapBrowserStepTool("screenshot", browserScreenshotTool), wrapBrowserStepTool("tabs", browserTabsTool), wrapBrowserStepTool("back", browserBackTool), wrapBrowserStepTool("close", browserCloseTool), wrapBrowserStepTool("wait", browserWaitForTool), wrapBrowserStepTool("act", browserActTool), wrapBrowserStepTool("extract", browserExtractTool), wrapBrowserStepTool("select", browserSelectOptionTool), subagentTool, ...teamTools, editorialPipelineTool, ...mcpToolDefinitions].map((tool) => wrapCustomTool(tool, { getEntry: () => entry, emit: writeEvent })),
+        customTools: [receiptReadTool, managedGrepTool, managedFindTool, managedLsTool, managedBashTool, receiptEditTool, receiptWriteTool, reviewCopyTool, askUserTool, officeTool, todoTool, envProbeTool, previewReadTool, uiStateTool, uiActionTool, jobStatusTool, jobCancelTool, kbSearchTool, kbReadTool, reviewSourceApplyTool, skillsSearchTool, skillsReadTool, skillDraftTool, contextReadTool, mapReadTool, mapDatasetsTool, mapLayerInfoTool, mapReadStateTool, mapResetTool, mapProjectCreateTool, mapExportTool, mapDraftLayerTool, mapFixateLayerTool, mapEditTool, mapImportTool, mapAnalyzeTool, mapTemplateTool, mapSaveAnalysisTool, mapClearAnalysisTool, cadReadTool, cadEditTool, canvasReadTool, canvasWriteTool, canvasDeleteTool, canvasImportTool, canvasExportTool, chartReadTool, chartWriteTool, chartSetDataTool, chartDeleteTool, chartExportTool, boardReadTool, boardWriteTool, boardDeleteTool, boardExportTool, dataReadTool, dataWriteTool, dataDeleteTool, memoryUpdateTool, webSearchTool, webFetchTool, wrapBrowserStepTool("open", browserOpenTool), wrapBrowserStepTool("snapshot", browserSnapshotTool), wrapBrowserStepTool("click", browserClickTool), wrapBrowserStepTool("type", browserTypeTool), wrapBrowserStepTool("press", browserPressTool), wrapBrowserStepTool("scroll", browserScrollTool), wrapBrowserStepTool("screenshot", browserScreenshotTool), wrapBrowserStepTool("tabs", browserTabsTool), wrapBrowserStepTool("back", browserBackTool), wrapBrowserStepTool("close", browserCloseTool), wrapBrowserStepTool("wait", browserWaitForTool), wrapBrowserStepTool("act", browserActTool), wrapBrowserStepTool("extract", browserExtractTool), wrapBrowserStepTool("console", browserConsoleTool), wrapBrowserStepTool("select", browserSelectOptionTool), subagentTool, ...teamTools, editorialPipelineTool, ...mcpToolDefinitions].map((tool) => wrapCustomTool(tool, { getEntry: () => entry, emit: writeEvent })),
         tools: sessionToolNames,
       }));
     } catch (error) {
