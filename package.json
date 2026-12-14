@@ -270,6 +270,7 @@
     "test:preview-read": "node scripts/预览读取测试.mjs",
     "test:doc-position": "node scripts/文档定位测试.mjs",
     "test:preview-perf": "node scripts/预览性能测试.mjs",
+    "test:preview-layout": "node scripts/预览版式几何测试.mjs",
     "test:anno-anchor": "node scripts/标注定位测试.mjs",
     "test:office-preview": "node scripts/Office预览能力测试.mjs",
     "test:file-diff": "node scripts/文件差异测试.mjs",

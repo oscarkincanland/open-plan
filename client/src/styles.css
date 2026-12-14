@@ -751,6 +751,8 @@ select::placeholder, input::placeholder, textarea::placeholder { color: var(--mu
 .mdview .markdown-body { 
   font-size: 14px; 
   max-width: 800px;
+  /* 2026-12-13：宽画布下阅读列水平居中，窄画布由 max-width:100% 自然铺满。 */
+  margin-inline: auto;
 }
 /* 让 mdview 在 flex 容器中正确滚动 */
 .docview-body { flex: 1; display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
@@ -2503,7 +2505,8 @@ html[data-marquee-style="static"] .message-process-fold.run-activity-fold.is-liv
 
 .md-toc-panel {
   position: absolute;
-  left: 8px;
+  /* 2026-12-13：left:8 会让 32px 收起条压住正文 8px；对齐到 0 后正好落在 .mdview 的左内边距里。 */
+  left: 0;
   top: 8px;
   z-index: 10;
   background: var(--panel-bg);
@@ -2520,7 +2523,7 @@ html[data-marquee-style="static"] .message-process-fold.run-activity-fold.is-liv
 }
 
 .md-toc-panel.open {
-  width: 240px;
+  width: min(240px, calc(100% - 24px));
 }
 
 .md-toc-toggle {
@@ -3406,9 +3409,9 @@ button.msg-reference-chip:hover { background: color-mix(in srgb, var(--accent) 1
   /* 横向允许滚动：窄栏 + 高倍缩放时正文宁可可滚动，也不能被裁掉 */
   overflow-x: auto;
   padding: 20px;
-  display: flex;
-  justify-content: center;
-  align-items: flex-start;
+  /* 2026-12-13：块级布局 + wrapper 自动外边距。此前 flex + justify-content:center
+     在页面溢出时会把起始侧裁掉且滚不到（经典 flexbox 问题）。 */
+  display: block;
 }
 /* 批注/修订开关：只切 CSS 显隐，不重新渲染整篇文档（DocxViewer D6，2026-11-06）
    —— docx-preview 的批注渲染为 `<span class="oaw-docx-comment-ref">` + `.oaw-docx-comment-popover`，
@@ -3419,18 +3422,20 @@ button.msg-reference-chip:hover { background: color-mix(in srgb, var(--accent) 1
 .oaw-docx-host.oaw-hide-changes del { display: none; }
 /* docx-preview 动态类名（className="oaw-docx" → .oaw-docx-wrapper / section.oaw-docx） */
 .oaw-docx-host .oaw-docx-wrapper {
-  background: gray;
-  padding: 30px;
-  padding-bottom: 0;
-  width: auto;
-  min-width: 0;
-  flex-shrink: 0;
+  /* 2026-12-13：桌布用既有令牌；max-content 让桌布始终包住纸张。
+     页面溢出时自动外边距归零，从左侧开始横向滚动，不再裁掉起始侧。 */
+  background: var(--panel2-bg);
+  padding: 30px 30px 0;
+  width: max-content;
+  margin-inline: auto;
+  border-radius: var(--radius-lg);
 }
 .oaw-docx-host .oaw-docx-wrapper > section.oaw-docx {
-  background: white;
-  box-shadow: 0 0 10px rgba(0, 0, 0, 0.5);
+  background: var(--pure-white);
+  box-shadow: 0 6px 20px color-mix(in srgb, var(--pure-black) 22%, transparent);
+  border-radius: var(--radius-xs);
   margin: 0 0 34px;
-  color: black;
+  color: var(--pure-black);
   box-sizing: border-box;
   position: relative;
 }
@@ -3450,8 +3455,6 @@ button.msg-reference-chip:hover { background: color-mix(in srgb, var(--accent) 1
   max-width: 100%;
   border-collapse: collapse;
 }
-/* 亮色主题微调 */
-[data-theme="light"] .oaw-docx-host .oaw-docx-wrapper { background: #e8eaed; }
 .oaw-docx-loading, .oaw-pptx-loading, .oaw-docx-error, .oaw-pptx-error {
   position: absolute;
   top: 50%;

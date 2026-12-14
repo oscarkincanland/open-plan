@@ -7,9 +7,26 @@ import { motionScrollBehavior } from "../界面外观.js";
  * 从 markdown 内容中提取标题，显示为可点击的目录
  */
 export default function MarkdownToc({ content, targetRef }) {
-  const [isOpen, setIsOpen] = useState(true);
+  // 2026-12-13：默认收起。窄画布（< 880px）下展开的 240px 浮层会盖住正文；
+  // 宽画布首次挂载时再自动展开，之后不再随尺寸变化覆盖用户选择。
+  const [isOpen, setIsOpen] = useState(false);
   const [activeId, setActiveId] = useState(null);
   const observerRef = useRef(null);
+  const userToggledRef = useRef(false);
+  const initRef = useRef(false);
+
+  useEffect(() => {
+    if (initRef.current) return;
+    initRef.current = true;
+    if (userToggledRef.current) return;
+    const width = targetRef?.current?.clientWidth || 0;
+    if (width >= 880) setIsOpen(true);
+  }, [targetRef]);
+
+  const toggleOpen = useCallback(() => {
+    userToggledRef.current = true;
+    setIsOpen((value) => !value);
+  }, []);
 
   // 从 markdown 内容中提取标题
   const headings = useMemo(() => {
@@ -114,7 +131,7 @@ export default function MarkdownToc({ content, targetRef }) {
     <div className={`md-toc-panel ${isOpen ? "open" : ""}`}>
       <button 
         className="md-toc-toggle"
-        onClick={() => setIsOpen(!isOpen)}
+        onClick={toggleOpen}
         title={isOpen ? "收起目录" : "展开目录"}
       >
         <span className="md-toc-icon"><Icon name="list" size={14} /></span>

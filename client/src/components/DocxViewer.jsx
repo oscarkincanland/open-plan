@@ -93,6 +93,18 @@ export default function DocxViewer({ name, revision = 0, identity, onPreviewStat
     [identity, name, revision],
   );
   const urls = useMemo(() => buildDocUrls(fileIdentity), [fileIdentity.workspaceId, fileIdentity.relativePath, fileIdentity.revision]);
+  // 适应宽度自动模式：用户手动选过缩放后关闭，点「适应宽度」恢复（2026-12-13）。
+  const autoFitRef = useRef(true);
+  // 目录一次性默认：只在首次拿到大纲时决定窄栏收起，之后不随尺寸自动开合。
+  const outlineInitRef = useRef(false);
+  const outlineUserToggledRef = useRef(false);
+
+  // 切换文件时重置自动适配与目录默认决策（同一文件保存刷新不重置）。
+  useEffect(() => {
+    autoFitRef.current = true;
+    outlineInitRef.current = false;
+    outlineUserToggledRef.current = false;
+  }, [fileIdentity.workspaceId, fileIdentity.relativePath]);
   const renderSeqRef = useRef(0);
   const renderAbortRef = useRef(null);
 
@@ -213,21 +225,59 @@ export default function DocxViewer({ name, revision = 0, identity, onPreviewStat
     }
   }, []);
 
-  /** 适应宽度：按真实页宽与面板可用宽度算档位，避免右侧栏把 Word 正文裁掉。 */
+  /** 适应宽度：按 host 的稳定视觉宽度与 wrapper 实际宽度算档位，避免窄栏裁掉正文。
+   *  2026-12-13：不能用 host.clientWidth——host 作为 flex 子项时 clientWidth 会随自身
+   *  CSS zoom 反向变化（zoom 1→180、0.7→257、0.45→400），用它做基准会形成振荡。
+   *  getBoundingClientRect().width 实测稳定；分母用布局 px 的 wrapper.offsetWidth，
+   *  同时覆盖滚动条与超页宽图片/表格。 */
   const applyFitWidth = useCallback((options = {}) => {
     const host = hostRef.current;
     if (!host) return 0;
-    const page = host.querySelector(".oaw-docx-wrapper > section.oaw-docx") || host.querySelector("section.oaw-docx");
-    const pageWidth = Number(page?.offsetWidth) || 0;
-    const available = Math.max(0, host.clientWidth - 40);
-    if (!pageWidth || !available) return 0;
-    const ratio = Math.max(0.3, Math.min(3, available / pageWidth));
-    const level = Math.max(30, Math.min(300, Math.round((ratio * 100) / 5) * 5));
-    // 自动模式只缩小以适应，不主动放大（100% 已是舒适阅读尺寸）
+    const wrapper = host.querySelector(".oaw-docx-wrapper");
+    if (!wrapper) return 0;
+    const hostStyle = getComputedStyle(host);
+    const hostPad = (parseFloat(hostStyle.paddingLeft) || 0) + (parseFloat(hostStyle.paddingRight) || 0);
+    const scrollbar = Math.max(0, host.offsetWidth - host.clientWidth);
+    const visualWidth = host.getBoundingClientRect().width || 0;
+    const denom = (wrapper.offsetWidth || 0) + hostPad + scrollbar;
+    if (!visualWidth || !denom) return 0;
+    // 5% 向下取整：保证页面不溢出；30% 以下不再自动缩小（再小已无法阅读，交给横向滚动）。
+    const level = Math.max(30, Math.min(300, Math.floor((visualWidth / denom) * 100 / 5) * 5));
+    // 自动模式只缩小以适应，不主动放大（100% 已是舒适阅读尺寸）。
     if (options.silent && level >= zoomRef.current) return level;
+    // 同档位直接返回：observer 会被 zoom 触发一次，这里收敛，避免反复写样式。
+    if (Math.abs(level - zoomRef.current) < 0.5) return level;
     applyZoom(level);
     return level;
   }, [applyZoom]);
+
+  // 画布/目录尺寸变化后重新适配（自动模式下允许放大）；卸载时清理 observer。
+  useEffect(() => {
+    const host = hostRef.current;
+    if (!host || renderMode !== "native" || typeof ResizeObserver === "undefined") return undefined;
+    let raf = 0;
+    const observer = new ResizeObserver(() => {
+      cancelAnimationFrame(raf);
+      raf = requestAnimationFrame(() => {
+        if (autoFitRef.current) applyFitWidth();
+      });
+    });
+    observer.observe(host);
+    return () => {
+      cancelAnimationFrame(raf);
+      observer.disconnect();
+    };
+  }, [applyFitWidth, renderMode]);
+
+  // 窄栏首次打开时目录默认收起；只决策一次，之后不随尺寸自动开合（避免回差振荡）。
+  useEffect(() => {
+    if (outlineInitRef.current || outline.length === 0) return;
+    const bodyWidth = hostRef.current?.parentElement?.clientWidth || 0;
+    if (!bodyWidth) return; // 宿主不可见时拿不到宽度，等下一次 outline 变化再判断
+    outlineInitRef.current = true;
+    if (outlineUserToggledRef.current) return;
+    if (bodyWidth < 740) setOutlineOpen(false);
+  }, [outline]);
 
   const renderDoc = useCallback(async (options = {}) => {
     const { signal, isCurrent } = options;
@@ -694,7 +744,11 @@ export default function DocxViewer({ name, revision = 0, identity, onPreviewStat
           <Icon name="history" size={14} />
         </button>
         {outline.length > 0 && (
-          <button className={`toolbar-btn ${outlineOpen ? "active" : ""}`} onClick={() => setOutlineOpen(!outlineOpen)} title="目录导航">
+          <button
+            className={`toolbar-btn ${outlineOpen ? "active" : ""}`}
+            onClick={() => { outlineUserToggledRef.current = true; setOutlineOpen(!outlineOpen); }}
+            title="目录导航"
+          >
             <Icon name="list" size={14} />
           </button>
         )}
@@ -710,10 +764,21 @@ export default function DocxViewer({ name, revision = 0, identity, onPreviewStat
         )}
         <span className="toolbar-sep" />
         {/* 缩放 */}
-        <select className="edit-select zoom-select" value={zoom} onChange={(e) => applyZoom(Number(e.target.value))} title="缩放比例">
+        <select
+          className="edit-select zoom-select"
+          value={zoom}
+          onChange={(e) => { autoFitRef.current = false; applyZoom(Number(e.target.value)); }}
+          title="缩放比例"
+        >
+          {/* 适应宽度可能算出 20%/40% 等非预设值：补一个动态项，避免下拉显示空白 */}
+          {!ZOOM_LEVELS.includes(zoom) && <option value={zoom}>{zoom}%</option>}
           {ZOOM_LEVELS.map((z) => <option key={z} value={z}>{z}%</option>)}
         </select>
-        <button className="toolbar-btn docx-fit-width" onClick={() => applyFitWidth()} title="适应宽度：让页面宽度匹配当前面板，避免正文被裁切">适应宽度</button>
+        <button
+          className="toolbar-btn docx-fit-width"
+          onClick={() => { autoFitRef.current = true; applyFitWidth(); }}
+          title="适应宽度：让页面宽度匹配当前面板，避免正文被裁切"
+        >适应宽度</button>
         {mode === "edit" && (
           <>
             <span className="toolbar-sep" />
