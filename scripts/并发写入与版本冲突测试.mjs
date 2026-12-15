@@ -89,6 +89,21 @@ test("发布时目标被外部修改：保留外部版本，写冲突副本", ()
   releaseRunLocks(runId);
 });
 
+test("发布时目标内容与暂存一致：按已发布处理，不写冲突副本", () => {
+  const target = path.join(workspace, "same-content.md");
+  const runId = "run_same_content_0001";
+  // 模拟附件场景：目标在暂存时不存在，发布前由别处以完全相同的内容落盘。
+  stageWrite({ runId, workspace, targetPath: target, content: "same" });
+  fs.writeFileSync(target, "same");
+  const files = publishStagedRun(runId, workspace);
+  const entry = files.find((item) => item.path === "same-content.md");
+  assert.equal(entry.status, "published", "内容一致时应视为已发布");
+  assert.equal(Boolean(entry.conflictPath), false, "不应记录 conflictPath");
+  assert.equal(fs.readFileSync(target, "utf8"), "same");
+  assert.equal(fs.existsSync(conflictCopyPath(target, runId)), false, "不应产生冲突副本");
+  releaseRunLocks(runId);
+});
+
 test("发布时目标未变：正常发布并更新正式文件", () => {
   const target = path.join(workspace, "normal.md");
   const runId = "run_normal_0001";

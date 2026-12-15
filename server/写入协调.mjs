@@ -631,6 +631,25 @@ function isTransientPublishError(error) {
   return ["EPERM", "EACCES", "EBUSY", "ENOTEMPTY"].includes(error?.code);
 }
 
+/**
+ * 目标当前内容是否与暂存内容完全一致（2026-12-14）。
+ *
+ * 附件暂存可能早于目标落盘（UI 先登记附件、随后才复制文件），或另一个
+ * 会话写入了同样的内容；此时发布的目标已经达成，不应再制造 `.conflict` 副本。
+ * 只在原本会判冲突的分支调用，代价是一次读取 + SHA-1，不影响常规发布。
+ */
+function sameTargetContent(target, content) {
+  try {
+    const stat = fs.statSync(target);
+    if (!stat.isFile() || stat.size !== content.length) return false;
+    const current = fs.readFileSync(target);
+    const hash = (buffer) => crypto.createHash("sha1").update(buffer).digest("hex");
+    return hash(current) === hash(content);
+  } catch {
+    return false;
+  }
+}
+
 function materializeStagedFile(target, content, existed) {
   let lastError = null;
   for (let attempt = 0; attempt < 3; attempt += 1) {
@@ -719,6 +738,22 @@ export function publishStagedRun(runId, workspace, { onEvent, threadId = null, p
       const hasBase = Object.prototype.hasOwnProperty.call(entry, "baseRevision");
       const untouched = !hasBase || sameRevision(currentRevision, entry.baseRevision);
       if (!untouched) {
+        // 目标当前内容与暂存内容一致：写盘结果已经达成（典型场景是附件暂存早于
+        // 目标落盘），按已发布处理，不复制冲突副本，也不写 artifact_conflict。
+        if (sameTargetContent(entry.target, content)) {
+          entry.status = "published";
+          entry.publishedAt = now();
+          delete entry.conflictPath;
+          published.push(entry);
+          emitWriteEvent(onEvent, "artifact_materialized", {
+            runId: safeRunId(runId),
+            path: entry.path,
+            kind: entry.kind,
+            size: content.length,
+            reason: "content_identical",
+          });
+          continue;
+        }
         // 本轮暂存后目标被其他会话/外部程序改过：不覆盖，保留为冲突副本。
         const copyTarget = conflictCopyPath(entry.target, runId);
         ensureDirectory(path.dirname(copyTarget));
