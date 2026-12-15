@@ -11,6 +11,8 @@ import { notifyError, askConfirm } from "./Feedback.jsx";
 import { providerIdentity } from "../供应商标识.js";
 import { 平台能力 } from "../平台/宿主.js";
 import { WINDOW_SIZE_PRESETS, applyWindowSizePreset, matchWindowSizePreset, readWindowSize } from "../平台/窗口尺寸.js";
+import { UI_FONT_OPTIONS, CODE_FONT_OPTIONS, applyTypographySettings } from "../界面排版.js";
+import { LOCALES, useLocale } from "../i18n.js";
 
 /**
  * 设置面板（左侧栏底部 tab）
@@ -21,6 +23,12 @@ const SETTINGS_KEY = "oaw_settings";
 const DEFAULT_SETTINGS = {
   theme: null, // null = 跟随当前主题按钮
   msgFontSize: "medium", // small | medium | large
+  uiFontSize: "medium", // 界面字号（只改文字）：small | medium | large
+  codeFontSize: 13, // 代码块 / 代码查看器字号（px）
+  fontSmoothing: true, // 字体平滑
+  interfaceMode: "office", // 界面模式：office 办公 | coding 编程（预设回答详细程度）
+  taskNotifications: true, // 任务通知（窗口在后台时）
+  notificationSound: false, // 通知声音
   commentHighlightMs: 20000, // 批注高亮时长
   thinkingDefaultOpen: false, // 思考块默认收起（结论优先，证据层按需展开）
   showTimeline: true, // 消息目录栏
@@ -51,6 +59,12 @@ const FONT_OPTIONS = [
   { id: "small", label: "小", size: 12 },
   { id: "medium", label: "中", size: 13 },
   { id: "large", label: "大", size: 14 },
+];
+
+// 界面模式（ZCode 常规页）：办公/编程映射到已有「回答详细程度」，不另造第二套展示开关。
+const INTERFACE_MODES = [
+  { id: "office", label: "办公", answerDetail: "brief" },
+  { id: "coding", label: "编程", answerDetail: "detailed" },
 ];
 
 const PROJECT_TYPES = ["交通规划", "GIS / 地图分析", "调研报告", "Office 文档", "数据分析", "综合项目", "资料库"];
@@ -147,7 +161,7 @@ const SETTINGS_NAV_GROUPS = [
 ];
 
 const SETTINGS_PAGE_META = {
-  general: { title: "通用", desc: "新会话默认模型。" },
+  general: { title: "通用", desc: "界面语言、界面模式、通知与新会话默认模型。" },
   appearance: { title: "外观与交互", desc: "主题、字体、批注高亮与动效。" },
   providers: { title: "模型与推理", desc: "供应商、默认模型与推理设置。" },
   permission: { title: "对话与权限", desc: "总是允许规则与工具边界。" },
@@ -678,7 +692,9 @@ function ArchiveSettingsSection({ onSessionsChanged, onRestoredSession }) {
 }
 
 export default function SettingsPanel({ onReset, onClose, project = null, projects = [], currentWorkspace = "", models = [], defaultModel = "", activeModel = "", clientId = "", threadId = "", initialSection = "general", modelPageIntent = null, onSessionsChanged, onRestoredSession, onModelsRefresh, onProjectUpdated, onProjectSelect, projectCreateSeed = null, onSeedConsumed }) {
-  const { theme, setTheme, skin, setSkin } = useTheme();
+  const { theme, themeMode, setTheme, setThemeMode, skin, setSkin } = useTheme();
+  // 设置界面中英双语（P2）：语言变化经 i18n 事件让本组件重渲染，中文为源码回退值。
+  const { locale, setLocale, t } = useLocale();
   const [settingsSection, setSettingsSection] = useState("general");
   const [settingsSearch, setSettingsSearch] = useState("");
   const settingsSearchRef = useRef(null);
@@ -710,6 +726,16 @@ export default function SettingsPanel({ onReset, onClose, project = null, projec
     setWindowSize({ width: result.width, height: result.height });
   };
   const [msgFontSize, setMsgFontSize] = useSetting("msgFontSize");
+  const [interfaceMode, setInterfaceMode] = useSetting("interfaceMode");
+  const [taskNotifications, setTaskNotifications] = useSetting("taskNotifications");
+  const [notificationSound, setNotificationSound] = useSetting("notificationSound");
+  const [uiFontSize, setUiFontSize] = useSetting("uiFontSize");
+  const [codeFontSize, setCodeFontSize] = useSetting("codeFontSize");
+  const [fontSmoothing, setFontSmoothing] = useSetting("fontSmoothing");
+  // 界面排版（ZCode 外观页对齐）：设置改动即时落定到 <html>，与 App 启动落定共用同一实现。
+  useEffect(() => {
+    applyTypographySettings({ uiFontSize, codeFontSize, fontSmoothing });
+  }, [uiFontSize, codeFontSize, fontSmoothing]);
   const [commentHighlightMs, setCommentHighlightMs] = useSetting("commentHighlightMs");
   const [thinkingDefaultOpen, setThinkingDefaultOpen] = useSetting("thinkingDefaultOpen");
   const [showTimeline, setShowTimeline] = useSetting("showTimeline");
@@ -1054,6 +1080,20 @@ export default function SettingsPanel({ onReset, onClose, project = null, projec
       setGeneralDefaultSaving(false);
     }
   };
+  const switchInterfaceMode = (id) => {
+    // 界面模式是「回答详细程度」的预设：切换时同步写入 appearance，保持单一事实源。
+    const mode = INTERFACE_MODES.find((item) => item.id === id);
+    if (!mode) return;
+    setInterfaceMode(id);
+    setAppearance({ answerDetail: mode.answerDetail });
+  };
+  const toggleTaskNotifications = async (next) => {
+    setTaskNotifications(next);
+    // 用户手势内请求系统通知授权，避免后台运行时才弹窗。
+    if (next && typeof Notification !== "undefined" && Notification.permission === "default") {
+      try { await Notification.requestPermission(); } catch {}
+    }
+  };
   const renderGeneralPage = () => {
     // 只列可用模型；按模型裸 ID 去重（同一网关/套餐与普通供应商不重复出现），优先默认供应商。
     const preferredProvider = String(defaultModel || "").split("/")[0];
@@ -1083,14 +1123,78 @@ export default function SettingsPanel({ onReset, onClose, project = null, projec
       return String(provider).replace(/^PLAN_/i, "").split(/[_-]+/).filter(Boolean).map((word) => word.charAt(0).toUpperCase() + word.slice(1).toLowerCase()).join(" ") || provider;
     };
     const hasSelected = unique.some((item) => item.id === generalDefaultModel);
+    const notifyDenied = typeof Notification !== "undefined" && Notification.permission === "denied";
+    const saveFailed = generalDefaultMsg.startsWith("保存失败");
+    const defaultBadge = generalDefaultSaving
+      ? t("badge.saving", "保存中…")
+      : saveFailed
+        ? `${t("status.saveFailed", "保存失败")} · ${generalDefaultMsg.replace(/^保存失败\s*·\s*/, "")}`
+        : generalDefaultMsg === "已保存，新会话生效"
+          ? t("status.saved", "已保存，新会话生效")
+          : (generalDefaultMsg || t("badge.availableModels", "可用模型"));
     return (
       <div className="sp-section">
-        <div className="sp-section-title"><Icon name="robot" size={12} /> 默认模型</div>
+        <div className="sp-section-title"><Icon name="globe" size={12} /> {t("section.languageMode", "语言与模式")}</div>
         <div className="sp-row">
-          <span className="sp-label">新会话默认模型</span>
-          <select className="sp-select" value={generalDefaultModel} onChange={(event) => saveGeneralDefaultModel(event.target.value)} disabled={generalDefaultSaving} aria-label="新会话默认模型">
-            <option value="">请选择默认模型</option>
-            {generalDefaultModel && !hasSelected && <option value={generalDefaultModel}>当前默认（不可用或已去重）</option>}
+          <span className="sp-label">{t("row.language", "界面语言")}</span>
+          <div className="sp-options">
+            {LOCALES.map((item) => (
+              <button
+                key={item.id}
+                className={`sp-opt ${locale === item.id ? "active" : ""}`}
+                onClick={() => setLocale(item.id)}
+              >{item.label}</button>
+            ))}
+          </div>
+        </div>
+        <div className="sp-hint">{t("hint.language", "设置界面支持中英双语，切换后立即生效；其余页面按后续批次逐步覆盖。")}</div>
+        <div className="sp-row">
+          <span className="sp-label">{t("row.interfaceMode", "界面模式")}</span>
+          <div className="sp-options">
+            {INTERFACE_MODES.map((item) => (
+              <button
+                key={item.id}
+                className={`sp-opt ${interfaceMode === item.id ? "active" : ""}`}
+                onClick={() => switchInterfaceMode(item.id)}
+              >{t(`opt.${item.id}`, item.label)}</button>
+            ))}
+          </div>
+        </div>
+        <div className="sp-hint">{t("hint.interfaceMode", "办公模式优先结论与产物；编程模式展开更完整的回答细节。会同步「回答详细程度」，仍可在外观页单独调整。")}</div>
+
+        <div className="sp-section-title"><Icon name="comment" size={12} /> {t("section.notifications", "通知")}</div>
+        <div className="sp-row">
+          <span className="sp-label">{t("row.taskNotify", "任务通知")}</span>
+          <label className="sp-toggle-label">
+            <input
+              className="sp-switch"
+              type="checkbox"
+              checked={taskNotifications !== false}
+              onChange={(event) => void toggleTaskNotifications(event.target.checked)}
+            />
+            <span>{t("hint.taskNotify", "窗口在后台时，任务完成或失败会发送系统通知")}</span>
+          </label>
+        </div>
+        <div className="sp-row">
+          <span className="sp-label">{t("row.notifySound", "通知声音")}</span>
+          <label className="sp-toggle-label">
+            <input
+              className="sp-switch"
+              type="checkbox"
+              checked={notificationSound === true}
+              onChange={(event) => setNotificationSound(event.target.checked)}
+            />
+            <span>{t("hint.notifySound", "任务结束时播放提示音（仅窗口在后台）")}</span>
+          </label>
+        </div>
+        {notifyDenied && <div className="sp-hint">{t("notify.denied", "系统通知已被系统设置拦截；允许本应用通知后才能收到提醒。")}</div>}
+
+        <div className="sp-section-title"><Icon name="robot" size={12} /> {t("section.defaultModel", "默认模型")}</div>
+        <div className="sp-row">
+          <span className="sp-label">{t("row.defaultModel", "新会话默认模型")}</span>
+          <select className="sp-select" value={generalDefaultModel} onChange={(event) => saveGeneralDefaultModel(event.target.value)} disabled={generalDefaultSaving} aria-label={t("row.defaultModel", "新会话默认模型")}>
+            <option value="">{t("placeholder.selectModel", "请选择默认模型")}</option>
+            {generalDefaultModel && !hasSelected && <option value={generalDefaultModel}>{t("badge.currentDefault", "当前默认（不可用或已去重）")}</option>}
             {groups.map(({ provider, items }) => (
               <optgroup key={provider} label={labelOf(provider)}>
                 {items.map((item) => {
@@ -1104,9 +1208,9 @@ export default function SettingsPanel({ onReset, onClose, project = null, projec
               </optgroup>
             ))}
           </select>
-          <span className={`sp-badge ${generalDefaultMsg.startsWith("保存失败") ? "warn" : "ok"}`}>{generalDefaultSaving ? "保存中…" : (generalDefaultMsg || "可用模型")}</span>
+          <span className={`sp-badge ${saveFailed ? "warn" : "ok"}`}>{defaultBadge}</span>
         </div>
-        <div className="sp-note">只影响新会话；当前会话仍可在输入栏切换。列表已排除不可用模型，并按模型 ID 去重。</div>
+        <div className="sp-note">{t("note.defaultModel", "只影响新会话；当前会话仍可在输入栏切换。列表已排除不可用模型，并按模型 ID 去重。")}</div>
       </div>
     );
   };
@@ -1126,28 +1230,35 @@ export default function SettingsPanel({ onReset, onClose, project = null, projec
   const visibleNavGroups = SETTINGS_NAV_GROUPS
     .map((group) => ({
       ...group,
-      items: group.items.filter((item) => !searchText || `${item.label} ${SETTINGS_SEARCH_ALIASES[item.id] || ""}`.toLowerCase().includes(searchText)),
+      labelText: t(`nav.group.${group.id}`, group.label),
+      items: group.items
+        .map((item) => ({ ...item, labelText: t(`nav.${item.id}`, item.label) }))
+        .filter((item) => !searchText || `${item.label} ${item.labelText} ${SETTINGS_SEARCH_ALIASES[item.id] || ""}`.toLowerCase().includes(searchText)),
     }))
     .filter((group) => group.items.length);
-  const pageMeta = SETTINGS_PAGE_META[settingsSection] || SETTINGS_PAGE_META.general;
+  const pageMetaSource = SETTINGS_PAGE_META[settingsSection] || SETTINGS_PAGE_META.general;
+  const pageMeta = {
+    title: t(`nav.${settingsSection}`, pageMetaSource.title),
+    desc: t(`page.${settingsSection}.desc`, pageMetaSource.desc),
+  };
 
   return (
     <div className="settings-window" data-ui-id="settings-window">
       <header className="settings-titlebar">
-        <button type="button" className="settings-titlebar-back" onClick={onClose} aria-label="返回" title="返回对话"><Icon name="back" size={15} /></button>
-        <strong>设置</strong>
+        <button type="button" className="settings-titlebar-back" onClick={onClose} aria-label={t("settings.back", "返回")} title={t("settings.back", "返回对话")}><Icon name="back" size={15} /></button>
+        <strong>{t("settings.title", "设置")}</strong>
         <label className="settings-titlebar-search">
           <Icon name="search" size={13} />
-          <input ref={settingsSearchRef} value={settingsSearch} onChange={(event) => setSettingsSearch(event.target.value)} placeholder="搜索设置项" aria-label="搜索设置项" />
+          <input ref={settingsSearchRef} value={settingsSearch} onChange={(event) => setSettingsSearch(event.target.value)} placeholder={t("settings.search", "搜索设置项")} aria-label={t("settings.search", "搜索设置项")} />
           <kbd>Ctrl K</kbd>
         </label>
-        <button type="button" className="btn-sm" onClick={onClose}>完成</button>
+        <button type="button" className="btn-sm" onClick={onClose}>{t("settings.done", "完成")}</button>
       </header>
       <div className="settings-window-body">
         <aside className="settings-nav" aria-label="设置分类">
           {visibleNavGroups.map((group) => (
             <div className="settings-nav-group" key={group.id}>
-              <div className="settings-nav-title">{group.label}</div>
+              <div className="settings-nav-title">{group.labelText}</div>
               {group.items.map((item) => (
                 <button
                   key={item.id}
@@ -1157,12 +1268,12 @@ export default function SettingsPanel({ onReset, onClose, project = null, projec
                   onClick={() => selectTab(item.id)}
                 >
                   <Icon name={item.icon} size={13} />
-                  <span>{item.label}</span>
+                  <span>{item.labelText}</span>
                 </button>
               ))}
             </div>
           ))}
-          {!visibleNavGroups.length && <div className="settings-nav-empty">没有匹配的设置页</div>}
+          {!visibleNavGroups.length && <div className="settings-nav-empty">{t("nav.empty", "没有匹配的设置页")}</div>}
           <div className="settings-nav-foot">
             <span>运行宪法 L0 {integration?.constitutionVersion ? `v${integration.constitutionVersion}` : ""} · 只读</span>
             <span>Pi {integration?.piPackageVersion || "已加载"}</span>
@@ -1196,16 +1307,17 @@ export default function SettingsPanel({ onReset, onClose, project = null, projec
 
       {settingsSection === "appearance" && <>
       <div className="sp-section" id="settings-appearance">
-        <div className="sp-section-title"><Icon name="sun" size={12} /> 外观与品牌</div>
+        <div className="sp-section-title"><Icon name="sun" size={12} /> {t("section.appearanceBrand", "外观与品牌")}</div>
         <div className="sp-row">
-          <span className="sp-label">主题</span>
+          <span className="sp-label">{t("row.theme", "界面主题")}</span>
           <div className="sp-options">
-            <button className={`sp-opt ${theme === "dark" ? "active" : ""}`} onClick={() => setTheme("dark")}>暗色</button>
-            <button className={`sp-opt ${theme === "light" ? "active" : ""}`} onClick={() => setTheme("light")}>亮色</button>
+            <button className={`sp-opt ${themeMode === "dark" ? "active" : ""}`} onClick={() => setThemeMode("dark")}>{t("opt.dark", "深色")}</button>
+            <button className={`sp-opt ${themeMode === "light" ? "active" : ""}`} onClick={() => setThemeMode("light")}>{t("opt.light", "浅色")}</button>
+            <button className={`sp-opt ${themeMode === "system" ? "active" : ""}`} onClick={() => setThemeMode("system")}>{t("opt.system", "跟随系统")}</button>
           </div>
         </div>
         <div className="sp-row">
-          <span className="sp-label">工作台风格</span>
+          <span className="sp-label">{t("row.skin", "工作台风格")}</span>
           <div className="sp-options sp-skins">
             {SKINS.map((s) => (
               <button
@@ -1220,19 +1332,46 @@ export default function SettingsPanel({ onReset, onClose, project = null, projec
             ))}
           </div>
         </div>
-        <div className="sp-hint">工作台风格只切换强调色，明暗由上方「主题」控制；两处各选一次即可。</div>
+        <div className="sp-hint">{t("hint.skin", "工作台风格只切换强调色，明暗由上方「主题」控制；两处各选一次即可。")}</div>
         <div className="sp-row">
-          <span className="sp-label">消息字体</span>
+          <span className="sp-label">{t("row.msgFont", "消息字体")}</span>
           <div className="sp-options">
             {FONT_OPTIONS.map((f) => (
               <button key={f.id} className={`sp-opt ${msgFontSize === f.id ? "active" : ""}`} onClick={() => setMsgFontSize(f.id)}>
-                {f.label}
+                {t(`font.${f.id}`, f.label)}
               </button>
             ))}
           </div>
         </div>
         <div className="sp-row">
-          <span className="sp-label">批注高亮</span>
+          <span className="sp-label">{t("row.uiFont", "界面字号")}</span>
+          <div className="sp-options">
+            {UI_FONT_OPTIONS.map((f) => (
+              <button key={f.id} className={`sp-opt ${uiFontSize === f.id ? "active" : ""}`} onClick={() => setUiFontSize(f.id)}>
+                {f.id === "medium" ? t("opt.standard", "标准") : t(`font.${f.id}`, f.label)}
+              </button>
+            ))}
+          </div>
+        </div>
+        <div className="sp-hint">{t("hint.uiFont", "只调整应用界面文字大小，图标与布局尺寸不变；消息正文用上方「消息字体」。")}</div>
+        <div className="sp-row">
+          <span className="sp-label">{t("row.codeFont", "代码字号")}</span>
+          <div className="sp-options">
+            {CODE_FONT_OPTIONS.map((size) => (
+              <button key={size} className={`sp-opt ${Number(codeFontSize) === size ? "active" : ""}`} onClick={() => setCodeFontSize(size)}>
+                {size}
+              </button>
+            ))}
+          </div>
+        </div>
+        <div className="sp-hint">{t("hint.codeFont", "作用于代码块、代码查看器与差异视图，不受界面字号影响。")}</div>
+        <div className="sp-row">
+          <span className="sp-label">{t("row.fontSmoothing", "字体平滑")}</span>
+          <input className="sp-switch" type="checkbox" checked={fontSmoothing !== false} onChange={(e) => setFontSmoothing(e.target.checked)} />
+          <span className="sp-note-inline">{t("note.fontSmoothing", "开启后使用灰度平滑，文字可能显得更细；效果因显示器而异。")}</span>
+        </div>
+        <div className="sp-row">
+          <span className="sp-label">{t("row.commentHighlight", "批注高亮")}</span>
           <input
             type="range"
             min={5}
@@ -1245,7 +1384,7 @@ export default function SettingsPanel({ onReset, onClose, project = null, projec
           <span className="sp-val">{Math.round(commentHighlightMs / 1000)}s</span>
         </div>
         <div className="sp-row">
-          <span className="sp-label">页面尺寸</span>
+          <span className="sp-label">{t("row.pageSize", "页面尺寸")}</span>
           <div className="sp-options">
             {WINDOW_SIZE_PRESETS.map((preset) => {
               const active = windowSize ? matchWindowSizePreset(windowSize.width, windowSize.height) === preset.id : false;
@@ -1254,7 +1393,7 @@ export default function SettingsPanel({ onReset, onClose, project = null, projec
                   key={preset.id}
                   className={`sp-opt ${active ? "active" : ""}`}
                   disabled={!windowSizeAvailable || windowSizeSaving}
-                  title={windowSizeAvailable ? `${preset.width}×${preset.height}` : "仅桌面端生效"}
+                  title={windowSizeAvailable ? `${preset.width}×${preset.height}` : t("label.desktopOnly", "仅桌面端生效")}
                   onClick={() => void chooseWindowSize(preset.id)}
                 >
                   {preset.label}
@@ -1263,13 +1402,13 @@ export default function SettingsPanel({ onReset, onClose, project = null, projec
             })}
           </div>
           <span className="sp-val sp-val-wide">
-            {windowSize ? `${windowSize.width}×${windowSize.height}` : (windowSizeAvailable ? "读取中…" : "仅桌面端")}
+            {windowSize ? `${windowSize.width}×${windowSize.height}` : (windowSizeAvailable ? t("label.reading", "读取中…") : t("label.desktopOnly", "仅桌面端"))}
           </span>
         </div>
         <div className="sp-hint">
           {windowSizeAvailable
-            ? "调整桌面窗口的内容区尺寸（类似网页分辨率）；当前屏幕放不下时会自动夹取并显示实际值。"
-            : "页面尺寸只调整桌面端窗口内容区；浏览器形态不支持。"}
+            ? t("hint.pageSize", "调整桌面窗口的内容区尺寸（类似网页分辨率）；当前屏幕放不下时会自动夹取并显示实际值。")
+            : t("hint.pageSizeDesktopOnly", "页面尺寸只调整桌面端窗口内容区；浏览器形态不支持。")}
         </div>
       </div>
 

@@ -8789,6 +8789,10 @@ button.msg-reference-chip:hover { background: color-mix(in srgb, var(--accent) 1
 /* 2026-12-01-003：设置窗口覆盖应用左栏（含桌面壳标题栏偏移）。 */
 .module-view.settings-module { inset: 0; }
 body.desktop-host .module-view.settings-module { inset: 34px 0 0 0; }
+/* 模块页（设置/知识库/产物/任务中心等）是覆盖在对话之上的全屏浮层：
+   原生视图与部分定位元素可能盖过它，这里直接把底层会话槽隐藏，保证输入卡不会出现在模块页里
+   （2026-12-13 用户反馈：设置页底部出现对话输入框）。地图模块不是 .module-view，不受影响。 */
+.app:has(> .module-view) .center-chat-slot { visibility: hidden; }
 .module-settings-body > .settings-window { width: 100%; }
 .module-artifacts-body { overflow-y: auto; padding: 28px 30px 48px; }
 .module-artifacts-body > .preview-artifact-panel { width: min(980px, 100%); max-width: 980px; margin: 0 auto; }
@@ -15170,3 +15174,25 @@ html[data-boot-state="timeout"] .oaw-boot-timeout { display: block; }
   .model-page-body { grid-template-columns: 1fr; }
   .model-page-nav { max-height: none; }
 }
+/* ==========================================================================
+   界面字号 / 代码字号 / 字体平滑（ZCode 外观页对齐，方案 2026-12-13-001）
+   - 界面字号只缩放文字：图标、间距与布局尺寸不动；
+   - 消费 --ui-font-scale（client/src/界面排版.js 写入，默认 1）；
+   - 范围：设置页、输入区正文与高频阅读文字；消息正文仍由 --msg-font-size 控制。
+   ========================================================================== */
+:root { --ui-font-scale: 1; }
+html[data-font-smoothing="on"] body { -webkit-font-smoothing: antialiased; -moz-osx-font-smoothing: grayscale; }
+.settings-window .settings-titlebar strong { font-size: calc(13px * var(--ui-font-scale)); }
+.settings-window .settings-nav-title { font-size: calc(10px * var(--ui-font-scale)); }
+.settings-window .settings-nav-item { font-size: calc(12px * var(--ui-font-scale)); }
+.settings-window .settings-page-head h2 { font-size: calc(20px * var(--ui-font-scale)); }
+.settings-window .settings-page-head p { font-size: calc(11px * var(--ui-font-scale)); }
+.settings-window .sp-section-title { font-size: calc(12px * var(--ui-font-scale)); }
+.settings-window .sp-label { font-size: calc(11px * var(--ui-font-scale)); }
+.settings-window .sp-opt { font-size: calc(11px * var(--ui-font-scale)); }
+.settings-window .sp-note { font-size: calc(10px * var(--ui-font-scale)); }
+.settings-window .sp-hint { font-size: calc(10.5px * var(--ui-font-scale)); }
+.settings-window .sp-note-inline { font-size: calc(10px * var(--ui-font-scale)); }
+.settings-window .sp-val { font-size: calc(11px * var(--ui-font-scale)); }
+.settings-window .settings-nav-foot { font-size: calc(10px * var(--ui-font-scale)); }
+.center-chat-slot:not(.map-mode) .chat-input textarea { font-size: calc(13px * var(--ui-font-scale)); }

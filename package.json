@@ -1,6 +1,6 @@
 {
   "name": "open-plan",
-  "version": "0.13.29",
+  "version": "0.13.30",
   "private": true,
   "description": "Open Plan（规聚）— 面向规划工程师的 AI 一体化工作台：Office 文档、知识库、地图可视化与 Agent 协作",
   "keywords": [
@@ -338,6 +338,7 @@
     "test:platform-boundary": "node scripts/平台边界检查.mjs",
     "test:ui-smoke": "node scripts/聊天界面冒烟检查.mjs",
     "test:composer-layout": "node scripts/输入区布局与窗口尺寸测试.mjs",
+    "test:settings-ui": "node scripts/设置界面排版与通知测试.mjs",
     "test:voice": "node scripts/语音识别测试.mjs",
     "test:flags-e2e": "node scripts/开关设置端到端测试.mjs",
     "test:ui-actions": "node scripts/界面操作测试.mjs",

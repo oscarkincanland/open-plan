@@ -21,6 +21,9 @@ const CommandPalette = lazy(() => import("./components/CommandPalette.jsx"));
 const DocViewer = lazy(() => import("./components/DocViewer.jsx"));
 import Icon from "./components/Icon.jsx";
 import { useAppearance } from "./界面外观.js";
+import { applyTypographyFromStorage } from "./界面排版.js";
+import { applyLocale } from "./i18n.js";
+import { notifyRunFinished } from "./任务通知.js";
 import Logo from "./components/Logo.jsx";
 import TaskCenter from "./components/任务中心.jsx";
 import WorkProductPanel, { ArtifactPanel, RunChangesPanel } from "./components/工作产物面板.jsx";
@@ -1227,6 +1230,13 @@ export default function App() {
   const [topbarMenuOpen, setTopbarMenuOpen] = useState(false);
   const pendingChatInsertRef = useRef([]);
   const { theme, toggleTheme } = useTheme();
+
+  // 界面排版（ZCode 外观页对齐，2026-12-13-001）：启动时从 localStorage 落定
+  // 界面字号 / 代码字号 / 字体平滑，保证不打开设置页也生效。
+  useEffect(() => {
+    applyTypographyFromStorage();
+    applyLocale();
+  }, []);
 
   // 所有功能模块共用一个互斥入口，避免知识库、地图、智能体广场等弹层叠在一起。
   const closeExternalModules = useCallback(() => {
@@ -3164,6 +3174,8 @@ export default function App() {
         if (first) autoOpenedRunRef.current.delete(first);
       }
     }
+    // 任务通知（P2 常规页）：窗口在后台时提醒；取消不提醒，重复回放由上面的 runId 去重。
+    notifyRunFinished(result);
     setArtifactVersion((value) => value + 1);
     const artifacts = (Array.isArray(result.artifacts) ? result.artifacts : [])
       .map((item) => typeof item === "string" ? { path: item } : item)

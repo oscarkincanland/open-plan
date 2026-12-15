@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { readCodeFontSize } from "../界面排版.js";
 import { EditorState, Compartment } from "@codemirror/state";
 import {
   EditorView,
@@ -67,7 +68,7 @@ export default function CodeViewer({ content = "", language = "text", fileName =
   const wrapCompartment = useRef(new Compartment());
   const [ready, setReady] = useState(false);
   const [wrap, setWrap] = useState(false);
-  const [fontSize, setFontSize] = useState(12.5);
+  const [fontSize, setFontSize] = useState(() => readCodeFontSize());
   const [copied, setCopied] = useState(false);
   const [error, setError] = useState("");
 

@@ -29,12 +29,19 @@
       // 白名单与 client/src/theme.jsx 的 THEMES/SKINS 保持同步（test:theme-appearance 守护）。
       (function () {
         var THEMES = ["dark", "light"];
+        var MODES = ["dark", "light", "system"];
         var SKINS = ["proma", "glass", "default", "ocean", "forest", "sunset", "violet"];
         var theme = "dark";
         var skin = "default";
         try {
-          var savedTheme = window.localStorage.getItem("oaw_theme");
-          if (THEMES.indexOf(savedTheme) !== -1) theme = savedTheme;
+          var savedMode = window.localStorage.getItem("oaw_theme_mode");
+          if (MODES.indexOf(savedMode) === -1) savedMode = "";
+          if (savedMode === "system") {
+            theme = window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
+          } else {
+            var savedTheme = window.localStorage.getItem("oaw_theme");
+            if (THEMES.indexOf(savedTheme) !== -1) theme = savedTheme;
+          }
           var savedSkin = window.localStorage.getItem("oaw_skin");
           if (SKINS.indexOf(savedSkin) !== -1) skin = savedSkin;
         } catch (error) {}
