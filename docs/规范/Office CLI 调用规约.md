@@ -1,16 +1,17 @@
 # Office CLI 调用规约
 
-> 状态：生效　版本：1.1　基线：v0.13.26（develop @ 7a74623e）　更新：2026-11-23
-> 关联：[AGENTS.md](../../AGENTS.md) §5 / [REQUIREMENTS.md](../../REQUIREMENTS.md) R1 / [DESIGN.md](../../DESIGN.md) / [017 计划](../plans/2026-11-05-017-对话终稿任务中断与OfficeCLI调用规约收敛计划.md) / `server/office规范/OfficeCLI调用规约.mjs`
-> 唯一判定源：`officeCliPolicy({ mode, route, command, args, pipelineProduced, clarificationPending, manualAllowed })`。本规范与实现冲突时，以该函数与测试为准并同步修正本文件。
+> 状态：生效　版本：1.2　基线：v0.13.26（develop @ 7a74623e）　更新：2026-12-14
+> 关联：[AGENTS.md](../../AGENTS.md) §5 / [REQUIREMENTS.md](../../REQUIREMENTS.md) R1 / [DESIGN.md](../../DESIGN.md) / [017 计划](../plans/2026-11-05-017-对话终稿任务中断与OfficeCLI调用规约收敛计划.md) / [2026-12-14-002 方案](../plans/2026-12-14-002-写作风格卡与公文lint及OfficeCLI三层分工方案.md) / `server/office规范/OfficeCLI调用规约.mjs`
+> 唯一判定源：`officeCliPolicy({ mode, route, command, args, clarificationPending, manualAllowed })`。本规范与实现冲突时，以该函数与测试为准并同步修正本文件。
+> v1.2（2026-12-14，方案 2026-12-14-002 §4.5）：**三层分工**——能力层交给 agent（写作路由不再按"管线是否产出"硬拦，改为软引导）、安全层保持硬约束、质量层写后强制 `validate` + `view issues` + 风格 lint。
 
 ## 1. 基本原则
 
 1. 所有 Office 文档操作必须通过 `officecli` 工具，不允许 `bash officecli`。
-2. `officecli` 只负责既有文档的读取与精确编辑；新建/套模板优先 `editorial_pipeline`/原生生成，生成后再用 CLI 精修。
+2. 新建/套模板**优先** `editorial_pipeline`/原生生成，生成后再用 CLI 精修；是否改用 CLI 由 agent 按任务判断（软引导，不硬拦）。
 3. 只读查看不得写；写操作必须有明确的编辑意图和目标文件。
-4. 未知子命令按写处理；默认拒绝，不默认放行。
-5. 结构性编辑按 `@paraId` 定位，不按段落序号批量删改。
+4. 未知子命令按写处理；放行时随结果返回可用命令清单。
+5. 结构性编辑按 `@paraId` 定位，不按段落序号批量删改；批量删除把 `@paraId` 清单放进一次 `batch`，只需一次审批确认。
 
 ## 2. 模式
 
@@ -26,7 +27,7 @@
 | 路由 | 触发条件 | CLI 策略 |
 |---|---|---|
 | `edit` | 既有 Office 文件 + 修改/编辑/替换/删除/批注等意图 | 首选；读写都允许；不澄清；不强制流水线；预检阻塞 |
-| `template` | 显式 `@模板[...]`，或没有既有文件且命中模板关键词 + 生成意图 | 只读允许；写命令必须 `pipelineProduced=true`；澄清前置；预检惰性 |
+| `template` | 显式 `@模板[...]`，或没有既有文件且命中模板关键词 + 生成意图 | 读写都允许（能力层交给 agent）；写命令带软引导（优先 `editorial_pipeline`）；澄清前置；预检惰性；写后强制质量层 |
 | `generate` | 有生成意图 + Office 意图，无既有文件/无模板 | 同 `template` |
 | `read` | 其余 | 只读允许；写命令拒绝 `OFFICE_READONLY_ONLY`（可申请一次性写入授权，见下） |
 
@@ -48,7 +49,7 @@ Chat 仍不可用，Review 维持原语义；`close` 只释放 resident，只读
 |---|---|---|
 | 只读 | `view` `get` `query` `validate` `dump` `help` `watch` `unwatch` | 可随时执行（编辑路由/模板路由均允许） |
 | 写 | `create` `add` `set` `batch` `import` `remove` `move` `swap` `delete` `save` `close` | 受路由/流水线/澄清约束 |
-| 未知 | 任意其他 | 按写处理，默认拒绝 |
+| 未知 | 任意其他 | 按写处理；放行时随结果返回可用命令清单（2026-12-14） |
 
 `save`/`close` 会落盘或触发 flush，按写处理。复制/移动/打包 docx 不是“生成 docx”，不触发流水线闸门；Review 用 `review_copy`。
 
@@ -64,10 +65,17 @@ Chat 仍不可用，Review 维持原语义；`close` 只释放 resident，只读
 
 - Chat 模式调用 `officecli`。
 - `read` 路由写文件。
-- 模板/生成路由在 `pipelineProduced=false` 时 `create/add/set/remove/save/close`。
-- 用 `bash` 执行 `officecli`。
-- 按段落序号批量 `remove`；必须先取 `@paraId` 并回读。
+- 用 `bash` 执行 `officecli`；用 `bash` 生成/转换 Office 文档；用 `write/edit` 直接写 Office 二进制或文档生成脚本。
+- 按段落序号批量 `remove`；必须先取 `@paraId` 并回读（批量删除用一次 `batch` + 一次确认）。
 - 把 `cp/copy/mv/move` 当成“生成 docx”拦截；复制不是生成。
+- 绕过写后质量层：内容写命令成功后必须跑 `validate` + `view issues` + 风格 lint，有 error 先修再继续。
+
+## 6.1 质量层（2026-12-14）
+
+内容写命令（`create/add/set/batch/import/remove/move/swap/delete/raw-set/add-part/merge/refresh`）作用于 `.docx/.pptx` 成功后，
+工具自动在副本上跑 `view issues` + `validate`，并对成稿文本跑风格 lint（`server/office规范/风格检查.mjs`），
+结果以 `[写后质检]` 随工具返回：OfficeCLI error 与风格 lint A 类 error 必须先修；B 类文风提示不阻塞。
+样式契约仍是"失败后提示"（`parseStyleNotFound`），不升级为前置闸门。
 
 ## 7. 测试
 

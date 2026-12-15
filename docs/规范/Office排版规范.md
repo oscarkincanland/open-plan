@@ -121,7 +121,7 @@
 | 7 | `heading_hierarchy` | 标题跳级（H1→H3） |
 | 8 | `placeholder` | 含 `{{`、`TODO`、`【待补】` |
 | 9 | `font_floor` | 字号 <10.5pt |
-| 10 | `template_coverage` | 模板必备章节/图表缺失 |
+| 10 | `template_coverage` | 模板建议章节/图表未覆盖（告警，2026-12-14 起不再阻断交付；文体必备要素由 `server/office规范/文体要素.mjs` 检出） |
 
 返回 `{ passed, issues[], checks[], text }`。`passed=false` 的产物不得在产物面板标记"验收通过"。
 
