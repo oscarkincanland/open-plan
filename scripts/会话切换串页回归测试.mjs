@@ -12,6 +12,9 @@
  *   - B：仅历史消息，无运行；
  *   - A→B→A→B 往返，每次切到 B 后（水合完成后）断言 B 指纹与基线一致且无 streaming 气泡；
  *     切回 A 断言 streaming 气泡仍在（不误删合法气泡）。
+ *   - C（2026-12-14，方案 2026-12-14-001）：token 带 SSE id、按 after 过滤；先证明
+ *     “游标已到 30、打字机还没显示完”再切走，切回断言正文从第 1 段连续（而不是从游标
+ *     之后重新开始）；再覆盖“离开期间补 token”“probe-only 恢复”“run_finished 同 id 收尾”。
  *
  * 用法：npm run test:session-leak   （服务不可达时退出码 2 = 跳过，与 ui-smoke 约定一致）
  */
@@ -34,12 +37,22 @@ const WORKSPACE = process.env.OAW_LEAK_WORKSPACE || path.join(PROJECT_DIR, "offi
 
 const ID_A = "leak-sess-a";
 const ID_B = "leak-sess-b";
+const ID_C = "leak-sess-c";
 const THREAD_A = "thread-leak-a";
 const THREAD_B = "thread-leak-b";
+const THREAD_C = "thread-leak-c";
 const RUN_A = "run-leak-a";
+const RUN_C = "run-leak-c";
 const TITLE_A = "串页回归-A（运行中）";
 const TITLE_B = "串页回归-B（已完成）";
+const TITLE_C = "续写回归-C（运行中）";
 const CLIENT = "leak-client";
+/** 续写场景的 token 数量：足够长，保证“游标已到 N、打字机远未显示完”的窗口稳定。 */
+const TOKEN_COUNT = 30;
+const EXTRA_COUNT = 5;
+const tokenText = (index) => `第${String(index).padStart(2, "0")}段·这是一段足够长的流式正文用于验证切回续写。`;
+/** probe-only 场景：App 的 session 汇总查询返回空，thread 探测仍返回运行中 Run。 */
+let probeOnly = false;
 
 function loadChromium() {
   const candidates = [
@@ -60,14 +73,20 @@ const iso = () => new Date().toISOString();
 const sessions = [
   { id: ID_A, threadId: THREAD_A, title: TITLE_A, cwd: WORKSPACE, projectName: "串页回归项目", projectType: "综合项目", projectStatus: "进行中", runStatus: "running", runId: RUN_A, lastRunAt: iso(), mode: "agent", modified: Date.now(), archived: false, frozen: false, pinned: false, label: "", mapProject: "", mapView: null, creativeCanvas: "" },
   { id: ID_B, threadId: THREAD_B, title: TITLE_B, cwd: WORKSPACE, projectName: "串页回归项目", projectType: "综合项目", projectStatus: "进行中", runStatus: "idle", mode: "agent", modified: Date.now() - 60000, archived: false, frozen: false, pinned: false, label: "", mapProject: "", mapView: null, creativeCanvas: "" },
+  { id: ID_C, threadId: THREAD_C, title: TITLE_C, cwd: WORKSPACE, projectName: "串页回归项目", projectType: "综合项目", projectStatus: "进行中", runStatus: "running", runId: RUN_C, lastRunAt: iso(), mode: "agent", modified: Date.now() - 120000, archived: false, frozen: false, pinned: false, label: "", mapProject: "", mapView: null, creativeCanvas: "" },
 ];
 
 const entryUser = (id, text) => ({ type: "message", id, parentId: null, timestamp: iso(), message: { role: "user", content: text } });
 const entryAssistant = (id, text) => ({ type: "message", id, parentId: "prev", timestamp: iso(), message: { role: "assistant", content: text } });
 
 const runA = {
-  id: RUN_A, status: "running", startedAt: iso(), finishedAt: null,
+  id: RUN_A, clientId: CLIENT, status: "running", startedAt: iso(), finishedAt: null,
   task: { mode: "agent", prompt: "A 会话的运行中任务" },
+  artifacts: [], references: [], events: [], todos: [], steps: [],
+};
+const runC = {
+  id: RUN_C, clientId: CLIENT, status: "running", startedAt: iso(), finishedAt: null,
+  task: { mode: "agent", prompt: "C 会话的运行中任务" },
   artifacts: [], references: [], events: [], todos: [], steps: [],
 };
 const sessionDetail = (id, entries) => ({
@@ -85,25 +104,38 @@ const detailB = sessionDetail(ID_B, [
   entryUser("b1", "B 会话的用户消息"),
   entryAssistant("b2", "B 会话的历史回答"),
 ]);
+const detailC = sessionDetail(ID_C, [
+  entryUser("c1", "C 会话的用户消息"),
+  entryAssistant("c2", "C 会话的历史回答"),
+]);
 
 const runsFor = (url) => {
   const thread = url.searchParams.get("thread") || "";
   const session = url.searchParams.get("session") || "";
+  // probe-only：历史汇总看不到运行中 Run，但 thread 探测仍能拿到（验证 ensureLiveBubble 认领缓存）。
+  if (probeOnly && session === ID_C) return { runs: [] };
   if (thread === THREAD_A || session === ID_A) return { runs: [runA] };
+  if (thread === THREAD_C || session === ID_C) return { runs: [runC] };
   return { runs: [] };
 };
 
 /**
- * SSE 帧：A 的 token 帧不带 id → 客户端游标不前进 → 每次重连都会重放，
- * 模拟"持续 token 流"：即使早期帧落在探测窗口被丢，重连后气泡也会重建
- * （真实链路里运行中的会话每秒都有新 token）。B 只握手。
+ * SSE 帧：token 带 `id:` 并按客户端 `after` 过滤（真实游标语义）。
+ * - 首次连接 after=0 → 回放 1..30；
+ * - 切回时 after=30 → 回放 31..35（模拟离开期间继续到达）；
+ * - 之后 after=35 → 只握手。
+ * B 无运行，只握手。
  */
-const sseBody = (thread) => {
+const sseBody = (thread, after = 0) => {
+  const start = Math.max(0, Number(after) || 0);
   const frames = [
-    `data: ${JSON.stringify({ type: "connected", at: iso(), data: { client: CLIENT, thread, streamId: "gen1", cursor: 0, earliest: 1, latest: 3, truncated: false } })}\n\n`,
+    `data: ${JSON.stringify({ type: "connected", at: iso(), data: { client: CLIENT, thread, streamId: "gen1", cursor: start, earliest: 1, latest: TOKEN_COUNT + EXTRA_COUNT, truncated: false } })}\n\n`,
   ];
-  if (thread === THREAD_A) {
-    frames.push(`data: ${JSON.stringify({ type: "token", at: iso(), data: { runId: RUN_A, text: "A-流式正文" } })}\n\n`);
+  const runId = thread === THREAD_A ? RUN_A : thread === THREAD_C ? RUN_C : "";
+  if (!runId) return frames.join("");
+  const limit = start >= TOKEN_COUNT ? TOKEN_COUNT + EXTRA_COUNT : TOKEN_COUNT;
+  for (let index = start + 1; index <= limit; index += 1) {
+    frames.push(`id: ${index}\ndata: ${JSON.stringify({ id: index, type: "token", at: iso(), data: { runId, text: tokenText(index) } })}\n\n`);
   }
   return frames.join("");
 };
@@ -160,22 +192,23 @@ try {
       if (p === "/api/sessions" && request.method() === "GET") {
         return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ sessions }) });
       }
-      if (/^\/api\/sessions\/(leak-sess-[ab])$/.test(p) && url.searchParams.get("view") === "chat") {
-        const detail = p.endsWith(ID_A) ? detailA : detailB;
+      if (/^\/api\/sessions\/(leak-sess-[abc])$/.test(p) && url.searchParams.get("view") === "chat") {
+        const detail = p.endsWith(ID_A) ? detailA : p.endsWith(ID_C) ? detailC : detailB;
         return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(detail) });
       }
       if (p === "/api/runs") {
         return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(runsFor(url)) });
       }
-      if (/^\/api\/runs\/run-leak-a$/.test(p)) {
-        return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ run: runA }) });
+      if (/^\/api\/runs\/run-leak-[ac]$/.test(p)) {
+        return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ run: p.endsWith("run-leak-c") ? runC : runA }) });
       }
       if (p === "/api/agent/resume" && request.method() === "POST") {
         return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ ok: true }) });
       }
       if (p === "/api/agent/stream") {
         const thread = url.searchParams.get("thread") || "";
-        return route.fulfill({ status: 200, contentType: "text/event-stream", body: sseBody(thread) });
+        const after = Number(url.searchParams.get("after") || 0);
+        return route.fulfill({ status: 200, contentType: "text/event-stream", body: sseBody(thread, after) });
       }
     } catch (error) {
       return route.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ error: String(error?.message || error) }) });
@@ -218,6 +251,26 @@ try {
     throw new Error(`等待超时（${label}）：last=${JSON.stringify({ count: last.count, first: last.first, streaming: last.streaming, boundary: last.boundary })}`);
   };
 
+  // 连续续写场景的观测口：只看助手气泡正文，避免历史 user/assistant 文本干扰。
+  const assistantText = () => page.evaluate(() => [...document.querySelectorAll(".msg.assistant")]
+    .map((node) => node.innerText || "")
+    .join("\n")
+    .replace(/\s+/g, " "));
+  const waitCursor = (count, timeoutMs = 10000) => page.waitForFunction(
+    (target) => Number(window.__oawChatEvents?.cursor?.() || 0) >= target,
+    count,
+    { timeout: timeoutMs },
+  );
+  const waitAssistantText = async (predicate, timeoutMs, label) => {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      const text = await assistantText();
+      if (predicate(text)) return text;
+      await page.waitForTimeout(300);
+    }
+    throw new Error(`等待超时（${label}）：lastText=${(await assistantText()).slice(0, 240)}`);
+  };
+
   // 1) 打开 A：历史渲染 + SSE token 注入 → streaming 气泡出现（测试前置条件）
   await openSession(TITLE_A);
   const stateA = await waitFor((s) => s.streaming > 0, 15000, "A 的 streaming 气泡未出现");
@@ -248,7 +301,71 @@ try {
     console.log(`  ✓ 第${round}轮往返 B 无泄漏（msg=${after.count} streaming=${after.streaming}）`);
   }
 
-  // 4) 判定
+  // 4) 连续续写（2026-12-14）：游标已推进到 30、打字机尚未显示完时切走再切回，
+  //    正文必须从第 1 段连续，而不是从游标之后重新开始。
+  await openSession(TITLE_C);
+  await waitFor((s) => s.streaming > 0, 15000, "C 的 streaming 气泡未出现");
+  await waitCursor(TOKEN_COUNT, 10000);
+  await waitAssistantText((text) => text.includes(tokenText(1)), 8000, "C 打字机未显示首段");
+  const beforeSwitchText = await assistantText();
+  if (!beforeSwitchText.includes(tokenText(1))) {
+    throw new Error(`切换门闩无效：打字机尚未显示首段：${beforeSwitchText.slice(0, 160)}`);
+  }
+  if (beforeSwitchText.includes(tokenText(TOKEN_COUNT))) {
+    throw new Error("切换门闩无效：打字机已显示完最后一段，无法验证游标已推进但未显示");
+  }
+  console.log(`  ✓ C 达到门闩（cursor=${TOKEN_COUNT}，正文尚未显示末段）`);
+
+  await openSession(TITLE_B);
+  await waitFor((s) => s.first.includes("B 会话的用户消息") && s.count === 2, 15000, "C→B 未水合");
+  await page.waitForTimeout(600);
+  await openSession(TITLE_C);
+  await waitAssistantText((text) => (
+    text.includes(tokenText(1))
+    && text.includes(tokenText(TOKEN_COUNT))
+    && text.indexOf(tokenText(1)) < text.indexOf(tokenText(TOKEN_COUNT))
+  ), 15000, "切回 C 后正文未从第 1 段连续续写");
+  console.log("  ✓ 切回 C 正文从第 1 段连续（未从游标之后重新开始）");
+
+  // 5) 离开期间继续到达：after=30 时 stub 补 31..35，切回后应追加到恢复气泡尾部。
+  await openSession(TITLE_B);
+  await waitFor((s) => s.first.includes("B 会话的用户消息") && s.count === 2, 15000, "续写补 token 前未切回 B");
+  await page.waitForTimeout(600);
+  await openSession(TITLE_C);
+  await waitAssistantText((text) => (
+    text.includes(tokenText(1))
+    && text.includes(tokenText(TOKEN_COUNT + EXTRA_COUNT))
+    && text.indexOf(tokenText(1)) < text.indexOf(tokenText(TOKEN_COUNT + EXTRA_COUNT))
+  ), 15000, "离开期间新增 token 未追加到恢复气泡");
+  console.log("  ✓ 离开期间新增 token 追加到恢复气泡尾部");
+
+  // 6) probe-only：历史汇总没有 live Run、thread 探测仍有 → ensureLiveBubble 认领缓存气泡。
+  probeOnly = true;
+  await openSession(TITLE_B);
+  await waitFor((s) => s.first.includes("B 会话的用户消息") && s.count === 2, 15000, "probe-only 前未切回 B");
+  await page.waitForTimeout(600);
+  await openSession(TITLE_C);
+  await waitFor((s) => s.streaming > 0, 15000, "probe-only 切回后 streaming 气泡未恢复");
+  await waitAssistantText((text) => (
+    text.includes(tokenText(1))
+    && text.includes(tokenText(TOKEN_COUNT + EXTRA_COUNT))
+  ), 15000, "probe-only 恢复后正文缺头");
+  console.log("  ✓ probe-only 下由 ensureLiveBubble 认领缓存气泡，正文仍连续");
+
+  // 7) 终态：run_finished 必须复用恢复气泡同 id 收尾，不得留下 streaming 气泡或第二张终稿。
+  await page.evaluate(({ runId }) => {
+    window.__oawChatEvents?.handle?.({
+      type: "run_finished",
+      at: new Date().toISOString(),
+      data: { runId, status: "completed", finalText: "最终回答-续写回归" },
+    });
+  }, { runId: RUN_C });
+  await waitFor((s) => s.streaming === 0, 8000, "run_finished 后仍有 streaming 气泡");
+  const finalText = await assistantText();
+  if (!finalText.includes("最终回答-续写回归")) throw new Error(`run_finished 终稿未落定：${finalText.slice(0, 240)}`);
+  console.log("  ✓ run_finished 同 id 收尾（无残留 streaming，终稿只出现一次）");
+
+  // 8) 判定
   if (pageErrors.length) throw new Error(`pageerror ×${pageErrors.length}：${pageErrors.slice(0, 3).join(" | ")}`);
   if (consoleErrors.length) throw new Error(`console.error ×${consoleErrors.length}：${consoleErrors.slice(0, 3).join(" | ")}`);
   console.log("\n✓ 会话切换串页回归通过（运行中气泡未泄漏进其他会话，合法气泡未被误删）");

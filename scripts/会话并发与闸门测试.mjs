@@ -46,7 +46,9 @@ test("事件落盘使用原始 client，而不是 client::thread 复合键", () 
 
 test("会话键仍是 client::thread，且同 thread 才排队", () => {
   assert.match(index, /function agentKey\(client, thread\)/);
-  assert.match(index, /return t \? `\$\{c\}::\$\{t\}` : c/);
+  // 2026-11-24 起复合键已是直接返回：先处理“无 thread / 已是复合键”，再拼 client::thread。
+  assert.match(index, /if \(!t \|\| c\.endsWith\(`::\$\{t\}`\)\) return c;/);
+  assert.match(index, /return `\$\{c\}::\$\{t\}`;/);
   assert.match(agent, /this\.sessions = new Map\(\); \/\/ agentKey\(clientId:threadId\) -> session entry/);
   assert.match(agent, /entry\.promptChain/);
 });

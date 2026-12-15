@@ -174,7 +174,8 @@ test("按 toolCallId 跨消息去重（历史已有则只更新那一块）", ()
 });
 
 test("hydrate 保留尚未落盘的实时气泡（思考栏/跑马灯不消失）", () => {
-  assert.match(chat, /const liveStreaming = \(messagesRef\.current \|\| \[\]\)\.find\(\(item\) => item\?\.role === "assistant" && item\?\.status === "streaming"\)/);
+  // 2026-12-14：现行实现带 threadId 归属过滤（多行写法），断言按实际结构匹配。
+  assert.match(chat, /const liveStreaming = \(messagesRef\.current \|\| \[\]\)\.find\(\(item\) => \(\s*item\?\.role === "assistant"\s*&& item\?\.status === "streaming"\s*&& String\(item\?\.threadId \|\| ""\) === String\(threadId \|\| ""\)\s*\)\)/);
   assert.match(chat, /mergedHistory = \[\.\.\.normalizedHistory, \{ \.\.\.liveStreaming, blocks: keptBlocks \}\]/);
   assert.match(chat, /assistantIdRef\.current = keepAnchorId \|\| \(isLiveRun/);
 });
@@ -250,7 +251,10 @@ test("单行条目用 1.35 行高，不继承正文 1.75", () => {
 });
 
 test("工具行与工具卡间距收敛（header 3px / card 2px）", () => {
-  const headerRule = (css.match(/\.tool-header \{[^}]*\}/g) || []).pop() || "";
+  // 2026-12-14：样式表里存在多条 .tool-header；按“同时含 padding 与 line-height 的规则”
+  // 选取目标，不能取最后一条（最后一条是 v3 的 color 覆盖，实测导致基线红）。
+  const headerRules = css.match(/\.tool-header \{[^}]*\}/g) || [];
+  const headerRule = headerRules.find((rule) => /padding: 3px 8px;/.test(rule) && /line-height: 1\.35;/.test(rule)) || "";
   assert.match(headerRule, /padding: 3px 8px;/);
   assert.match(headerRule, /line-height: 1\.35;/);
   assert.match(css, /\.tool-card \{[\s\S]{0,300}?margin-bottom: 2px;/);
