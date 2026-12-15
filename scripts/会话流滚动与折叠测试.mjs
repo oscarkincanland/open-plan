@@ -353,6 +353,8 @@ test("简洁运行态滚动活动行接线（Run 级 + 只显示运行中，2026
   const stack = fs.readFileSync(path.join(ROOT, "client", "src", "components", "会话流", "LiveActivityStack.jsx"), "utf8").replace(/\r\n/g, "\n");
   assert.match(stack, /is-leaving/, "旧行离场（向上滑出淡出）");
   assert.match(stack, /is-entering/, "新行进场（自下滑入）");
+  assert.match(stack, /key=\{`leaving:\$\{leavingItem\.id\}`\}/, "离场行按 id 保持 DOM 身份");
+  assert.match(stack, /aria-hidden="true"/, "离场行对读屏隐藏（避免重复播报）");
   assert.match(stack, /previous === undefined/, "首次挂载不播动画（R5）");
   assert.match(stack, /currentId === previousId/, "条目 id 不变（流式增长）不触发动画");
   assert.match(stack, /isRunningItem\(current\) \? " is-running"/, "只有运行中的当前行挂 is-running（扫光条件）");
@@ -376,7 +378,8 @@ test("简洁运行态滚动活动行接线（Run 级 + 只显示运行中，2026
   const styles = fs.readFileSync(path.join(ROOT, "client", "src", "styles.css"), "utf8");
   assert.match(styles, /\.tl-live-activity-size/, "字符计数样式存在");
   assert.match(styles, /@keyframes tl-live-row-in/, "进场关键帧存在");
-  assert.match(styles, /\.tl-live-row\.is-leaving \{ opacity: 0; transform: translateY\(-6px\); \}/, "旧行向上滑出淡出");
+  assert.match(styles, /\.tl-live-row\.is-leaving \{[\s\S]{0,120}?position: absolute;[\s\S]{0,160}?transform: translateY\(-10px\) scale\(\.985\)/, "旧行单槽重叠、向上滑出淡出");
+  assert.match(styles, /@keyframes tl-live-icon-in/, "新行图标弹入关键帧存在");
   assert.match(styles, /\.tl-live-row\.is-running::after/, "扫光只挂在运行中的行");
   assert.doesNotMatch(styles, /\.tl-live-row:last-child::after/, "旧的无条件扫光已移除");
 });

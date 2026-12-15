@@ -45,7 +45,8 @@ export default function LiveActivityStack({ items = [], renderRow, reducedMotion
     setLeaving({ item: previous, armed: false });
     // 先以正常态挂载离场行，下一帧再武装 is-leaving——否则没有起始态、过渡不播。
     requestAnimationFrame(() => setLeaving((state) => (state ? { ...state, armed: true } : state)));
-    timerRef.current = window.setTimeout(() => setLeaving(null), 320);
+    // CSS 过渡 200ms；留 280ms 兜底，避免离场行在新行已稳定后还压在槽位里。
+    timerRef.current = window.setTimeout(() => setLeaving(null), 280);
     return undefined;
   }, [currentId, current, reducedMotion]);
 
@@ -54,14 +55,25 @@ export default function LiveActivityStack({ items = [], renderRow, reducedMotion
   const leavingItem = leaving?.item && String(leaving.item.id || "") !== currentId ? leaving.item : null;
   if (!current && !leavingItem) return null;
   return (
+    // 单槽替换（2026-12-13）：当前行在文档流里占位，离场行绝对定位重叠淡出。
+    // 这样替换期间容器高度不变，不会出现“旧行还在、新行下来”把视口顶一下的错觉。
     <div className="tl-live-stack">
       {leavingItem && (
-        <div className={`tl-live-row${leaving?.armed ? " is-leaving" : ""}`}>
+        <div
+          key={`leaving:${leavingItem.id}`}
+          className={`tl-live-row${leaving?.armed ? " is-leaving" : ""}`}
+          data-live-item-id={leavingItem.id}
+          aria-hidden="true"
+        >
           {renderRow(leavingItem)}
         </div>
       )}
       {current && (
-        <div className={`tl-live-row${isRunningItem(current) ? " is-running" : ""}${leavingItem ? " is-entering" : ""}`}>
+        <div
+          key={`current:${current.id}`}
+          className={`tl-live-row${isRunningItem(current) ? " is-running" : ""}${leavingItem ? " is-entering" : ""}`}
+          data-live-item-id={current.id}
+        >
           {renderRow(current)}
         </div>
       )}

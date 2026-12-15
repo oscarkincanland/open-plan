@@ -11394,14 +11394,39 @@ button.run-result-chip:hover { border-color: var(--accent); color: var(--accent)
 /* ===== 滚动活动栈（计划 2026-12-07-001 批次 1b，对标 zcode 录屏）=====
    简洁模式运行中：已完成批次不堆积，只有一条活动行原地滚动替换——
    旧行向上滑出淡出、新行自下滑入。只动 transform/opacity（规范 §8.1 红线）；
-   定义在统一动效闸门之前，闸门命中时被 1ms 压平（信息不丢）。 */
-[data-transcript-v3="1"] .tl-live-stack { display: grid; gap: 1px; padding: 2px 0; }
+   定义在统一动效闸门之前，闸门命中时被 1ms 压平（信息不丢）。
+   2026-12-13 单槽替换：离场行绝对定位重叠，容器高度不变；旧行上移 10px、
+   新行自下 10px 滑入并带图标弹入，替换感更明确且不再出现“两行并排顶一下”。 */
+[data-transcript-v3="1"] .tl-live-stack {
+  position: relative;
+  display: grid;
+  gap: 1px;
+  min-height: 26px;
+  padding: 2px 0;
+}
 [data-transcript-v3="1"] .tl-live-row {
   transition: opacity var(--dur-base) var(--ease-out), transform var(--dur-base) var(--ease-out);
+  will-change: transform, opacity;
 }
-[data-transcript-v3="1"] .tl-live-row.is-leaving { opacity: 0; transform: translateY(-6px); }
+[data-transcript-v3="1"] .tl-live-row.is-leaving {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0;
+  transform: translateY(-10px) scale(.985);
+}
 [data-transcript-v3="1"] .tl-live-row.is-entering { animation: tl-live-row-in var(--dur-base) var(--ease-out) both; }
-@keyframes tl-live-row-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+@keyframes tl-live-row-in {
+  from { opacity: 0; transform: translateY(10px) scale(.985); }
+  to { opacity: 1; transform: none; }
+}
+[data-transcript-v3="1"] .tl-live-row.is-entering .tl-live-activity-icon {
+  animation: tl-live-icon-in var(--dur-base) var(--ease-out) both;
+}
+@keyframes tl-live-icon-in {
+  from { opacity: 0; transform: scale(.72) rotate(-10deg); }
+  to { opacity: 1; transform: none; }
+}
 /* 滚动活动栈按轮挂载后与轮计数行同轴（24px：图标列 16 + 间隙 8）；全局「已 N 步」入口已移除（010）。 */
 [data-transcript-v3="1"] .tl-turn-block .tl-live-stack { padding: 2px 0 2px 24px; }
 /* Run 级活动行直接挂在 .tl-list 下（2026-12-08）：不再额外加 24px 缩进，

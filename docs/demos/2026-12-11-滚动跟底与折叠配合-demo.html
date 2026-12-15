@@ -158,6 +158,25 @@
   .tool-row .tool-verb { flex: none; color: var(--muted); }
   .tool-row .tool-obj { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .tool-row .tool-meta { flex: none; color: var(--dim); font-variant-numeric: tabular-nums; }
+  .activity-slot { position: relative; min-height: 30px; margin: 2px 0 4px; }
+  .activity-row {
+    display: flex; align-items: center; gap: 8px; min-height: 28px; padding: 1px 0;
+    font-size: 13px; color: var(--muted);
+    transition: opacity 200ms ease, transform 200ms ease;
+    will-change: transform, opacity;
+  }
+  .activity-row.is-leaving { position: absolute; inset: 0; pointer-events: none; opacity: 0; transform: translateY(-10px) scale(.985); }
+  .activity-row.is-entering { animation: activity-in 200ms ease both; }
+  .activity-row.is-entering .activity-icon { animation: activity-icon-in 200ms ease both; }
+  @keyframes activity-in { from { opacity: 0; transform: translateY(10px) scale(.985); } to { opacity: 1; transform: none; } }
+  @keyframes activity-icon-in { from { opacity: 0; transform: scale(.72) rotate(-10deg); } to { opacity: 1; transform: none; } }
+  .activity-row .activity-icon { flex: none; width: 16px; height: 16px; border-radius: 5px; border: 1px solid var(--border); display: inline-flex; align-items: center; justify-content: center; color: var(--muted); font-size: 9px; }
+  .activity-row .activity-label { flex: none; color: var(--text); }
+  .activity-row .activity-detail { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
+  .activity-row .activity-meta { flex: none; color: var(--dim); font-variant-numeric: tabular-nums; }
+  [data-tool-mode="single"] .live-tools { display: none; }
+  [data-tool-mode="detailed"] .activity-slot { display: none; }
+
   @keyframes tool-row-in {
     from { opacity: 0; transform: translateY(6px); }
     to { opacity: 1; transform: none; }
@@ -234,6 +253,11 @@
       <button data-speed="0.5">0.5×</button>
       <button data-speed="1" class="active">1×</button>
       <button data-speed="2">2×</button>
+    </span>
+    <span class="speed">
+      工具行
+      <button id="mode-single" class="active">单活动行替换</button>
+      <button id="mode-detailed">详细累积</button>
     </span>
   </div>
 
@@ -407,6 +431,7 @@
         </button>
         <div class="stream" data-stream></div>
         <div class="live-tools" data-live-tools></div>
+        <div class="activity-slot" data-activity-slot></div>
       </div>
     </div>
     <div class="answer">
@@ -483,6 +508,7 @@
       this.turn1 = this.wrap.querySelector("[data-turn1]");
       this.fold1 = this.wrap.querySelector("[data-fold1]");
       this.liveTools = this.wrap.querySelector("[data-live-tools]");
+      this.activitySlot = this.wrap.querySelector("[data-activity-slot]");
       this.processBody = this.wrap.querySelector("[data-process-body]");
       this.runbar = this.wrap.querySelector("[data-runbar]");
       this.answer = this.wrap.querySelector(".answer");
@@ -502,6 +528,7 @@
       this.wroteFold = false;
       this.stream.innerHTML = "";
       if (this.liveTools) this.liveTools.innerHTML = "";
+      if (this.activitySlot) this.activitySlot.innerHTML = "";
       this.scroller.style.scrollBehavior = "auto";
       this.scroller.scrollTop = this.maxTop();
       this.scroller.style.scrollBehavior = "";
@@ -571,6 +598,10 @@
     }
 
     appendTool(step) {
+      if (document.documentElement.dataset.toolMode === "single") {
+        this.setActivity(step);
+        return;
+      }
       if (!this.liveTools) return;
       const row = document.createElement("div");
       row.className = "tool-row";
@@ -588,6 +619,34 @@
       meta.textContent = step.meta || "";
       row.append(badge, verb, obj, meta);
       this.liveTools.appendChild(row);
+      this.onToolAppended?.();
+    }
+
+    setActivity(step) {
+      const slot = this.activitySlot;
+      if (!slot) return;
+      const old = slot.querySelector(".activity-row:not(.is-leaving)");
+      if (old) {
+        old.classList.add("is-leaving");
+        old.setAttribute("aria-hidden", "true");
+        window.setTimeout(() => old.remove(), 280);
+      }
+      const row = document.createElement("div");
+      row.className = "activity-row is-entering";
+      const icon = document.createElement("span");
+      icon.className = "activity-icon";
+      icon.textContent = step.badge;
+      const label = document.createElement("span");
+      label.className = "activity-label";
+      label.textContent = step.verb;
+      const detail = document.createElement("span");
+      detail.className = "activity-detail";
+      detail.textContent = step.obj;
+      const meta = document.createElement("span");
+      meta.className = "activity-meta";
+      meta.textContent = step.meta || "";
+      row.append(icon, label, detail, meta);
+      slot.appendChild(row);
       this.onToolAppended?.();
     }
 
@@ -997,6 +1056,16 @@
     lastFrameAt = 0;
     raf = requestAnimationFrame(loop);
   }
+
+  document.documentElement.dataset.toolMode = "single";
+  const setToolMode = (mode) => {
+    document.documentElement.dataset.toolMode = mode;
+    document.querySelector("#mode-single").classList.toggle("active", mode === "single");
+    document.querySelector("#mode-detailed").classList.toggle("active", mode === "detailed");
+    resetAll(false);
+  };
+  document.querySelector("#mode-single").addEventListener("click", () => setToolMode("single"));
+  document.querySelector("#mode-detailed").addEventListener("click", () => setToolMode("detailed"));
 
   document.querySelector("#replay").addEventListener("click", () => resetAll(true));
   document.querySelector("#scroll-up").addEventListener("click", () => {
