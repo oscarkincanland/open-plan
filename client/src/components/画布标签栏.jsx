@@ -31,6 +31,7 @@ export default function 画布标签栏({
   showMapPreview = false,
   showDesignCanvas = false,
   showChartWorkbench = false,
+  browserTabsSlot = null,
 }) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [overflowOpen, setOverflowOpen] = useState(false);
@@ -154,6 +155,9 @@ export default function 画布标签栏({
           );
         })}
       </div>
+      {/* 浏览器页面页签组（2026-12-13）：由 BrowserPanel portal 进来，
+          slot 常驻、非激活时由 App 加 hidden class；放在滚动区外，保证激活时可见。 */}
+      {browserTabsSlot}
       <div className="canvas-tabbar-actions">
         {tabs.length > 0 && (
           <button

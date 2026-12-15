@@ -67,6 +67,7 @@ import { clientBuildId } from "./客户端构建.mjs";
 import { nativeCapabilities, openWithDefaultApp, pickFiles, pickFolder, revealInFileManager, cancelActivePicker, activePickerInfo, detectOpeners, openWithApp, saveFileAs } from "./原生文件.mjs";
 import { DIFF_LIMITS, diffFileContents } from "./文件差异.mjs";
 import * as browserModule from "./内置浏览器.mjs";
+import { BROWSER_HOME_HTML } from "./浏览器导航页.mjs";
 import { PI_PACKAGE_VERSION, piRuntimeManager } from "./Pi运行时管理.mjs";
 import { createPiNetworkAdapter } from "./Pi网络代理.mjs";
 import { listMcpServers, saveMcpServer, updateMcpServer, deleteMcpServer, testMcpServer, closeMcpConnections } from "./mcp管理.mjs";
@@ -2759,8 +2760,8 @@ app.post("/api/browser/open", async (req, res) => {
   if (!client) return res.status(400).json({ ok: false, error: "client required" });
   const key = browserModule.browserSessionKey(client, thread);
   try {
-    // 用户可独立使用内置浏览器（无需 Agent）：未填地址时默认打开必应
-    const state = await browserModule.browserOpen(key, String(url || "").trim() || "https://cn.bing.com");
+    // 用户可独立使用内置浏览器（无需 Agent）：未填地址时打开本地导航页。
+    const state = await browserModule.browserOpen(key, String(url || "").trim());
     res.json({ ok: true, state });
   } catch (error) {
     res.status(400).json({ ok: false, error: String(error?.message || error), code: error?.code || null });
@@ -8386,6 +8387,16 @@ app.post("/api/system/pick-files", async (req, res) => {
   }
 });
 
+// 2026-12-13：内置浏览器导航页（本地静态页，非 /api，不经过鉴权）。
+// 必须注册在 /api 404、express.static 与 SPA fallback 之前，避免被 index.html 抢先。
+app.get("/browser-home", (_req, res) => {
+  res.setHeader("Content-Type", "text/html; charset=utf-8");
+  res.setHeader("Cache-Control", "no-store");
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:");
+  res.send(BROWSER_HOME_HTML);
+});
+
 app.use("/api", (_req, res) => res.status(404).json({ error: "api endpoint not found" }));
 if (fs.existsSync(path.join(dist, "index.html"))) {
   app.use(express.static(dist, {
@@ -8602,6 +8613,12 @@ httpServer = app.listen(PORT, HOST, () => {
   console.log(`Open Plan（规聚）running at http://${HOST}:${PORT}`);
   console.log(`workspace: ${WORKSPACE_DIR}`);
   if (API_TOKEN) console.log("API authentication enabled (use /?token=<OAW_API_TOKEN> for the browser UI).");
+  // 2026-12-13：用实际监听端口注入内置浏览器导航页地址（覆盖 PORT=0 / 桌面随机端口）。
+  try {
+    const address = httpServer?.address?.();
+    const actualPort = address && typeof address === "object" ? address.port : Number(PORT);
+    if (actualPort) browserModule.setBrowserHomeUrl(`http://127.0.0.1:${actualPort}/browser-home`);
+  } catch {}
   // 本实例开始提供服务后才写心跳：只有真正在跑的实例才应被视为 Run 的存活 owner，
   // 一次性脚本/测试进程即使创建过 Run 也不应阻止后续恢复。
   startOwnerHeartbeat();

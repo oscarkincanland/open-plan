@@ -3860,6 +3860,12 @@ export default function App() {
                 return tab;
               })}
               activeId={canvasActiveId}
+              browserTabsSlot={browserOpen ? (
+                <div
+                  id="canvas-browser-tabs-slot"
+                  className={`canvas-browser-tabs-slot ${activeCanvasTab?.kind === "browser" ? "" : "hidden"}`}
+                />
+              ) : null}
               onActivate={activateCanvasTabById}
               onClose={closeCanvasTabById}
               onReorder={(fromId, toId) => setCanvasTabs((prev) => reorderCanvasTabs(prev, fromId, toId))}

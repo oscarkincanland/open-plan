@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import Icon from "./Icon.jsx";
 import 提示气泡 from "./提示气泡.jsx";
 import { browserClose, browserDevtools, browserFullpage, browserInput, browserOpen, browserPdf, browserReset, browserState, browserStreamPause, getTabId } from "../api.js";
@@ -460,15 +461,20 @@ export default function BrowserPanel({ clientId, threadId, visible = true, fulls
   }, [queueBrowserInput]);
 
   const openUrl = useCallback(async (url) => {
-    const target = resolveTarget(url);
-    if (!target) return;
+    // 空地址表示「打开导航页」：服务端 browserOpen 会把空串解析成 /browser-home。
+    const raw = String(url ?? "").trim();
+    const target = raw ? resolveTarget(raw) : "";
+    if (raw && !target) return;
     setBusy(true);
     setMessage("");
     const applyState = (result) => {
       if (result?.state) setState((previous) => ({ ...previous, ...result.state }));
-      setOpenDraft(target);
+      // 回填服务端解析后的最终地址：空 URL（导航页）与重定向都靠这里，
+      // 否则复用一个已停在导航页的会话时 state.url 不变，草稿会被清空。
+      const resolved = String(result?.state?.url || target || "");
+      setOpenDraft(resolved);
       addressEditingRef.current = false;
-      setUrlDraft(target);
+      setUrlDraft(resolved);
     };
     try {
       const result = await browserOpen(clientId, threadId || "", target);
@@ -494,6 +500,14 @@ export default function BrowserPanel({ clientId, threadId, visible = true, fulls
       setBusy(false);
     }
   }, [clientId, threadId]);
+
+  // 页面页签并入顶部画布页签行：slot 由 App 在 browserOpen 时常驻渲染，
+  // 非激活时只加 hidden class；这里用 layout effect 在绘制前拿到节点，避免首帧闪回。
+  const [pageTabSlot, setPageTabSlot] = useState(null);
+  useLayoutEffect(() => {
+    if (!visible) return;
+    setPageTabSlot(document.getElementById("canvas-browser-tabs-slot"));
+  }, [visible]);
 
   // 归一化坐标：不受帧缩放与设备像素比影响，由服务端按真实视口换算
   const normalizedPoint = useCallback((event) => {
@@ -869,6 +883,59 @@ export default function BrowserPanel({ clientId, threadId, visible = true, fulls
     return "运行中";
   }, [state.active, state.loading, state.phase]);
 
+  // 页面页签渲染体：既用于顶部画布页签行的 portal，也保留给后续可能的独立面板形态。
+  const renderPageTabs = () => (
+    <div
+      className="browser-tabs browser-tabs--inline"
+      role="tablist"
+      aria-label="浏览器页面页签"
+      // 页签在画布页签栏内部：Delete/Ctrl+W 等按键不能冒泡去关画布「浏览器」标签。
+      onKeyDown={(event) => event.stopPropagation()}
+    >
+      {tabs.map((tab) => (
+        <div
+          key={tab.id}
+          role="tab"
+          aria-selected={tab.active}
+          tabIndex={0}
+          className={`browser-tab ${tab.active ? "active" : ""}`}
+          onClick={() => { if (!busy && !tab.active) send({ action: "tab_switch", tabId: tab.id }); }}
+          onKeyDown={(event) => {
+            if (busy || tab.active) return;
+            if (event.key === "Enter" || event.key === " ") {
+              event.preventDefault();
+              send({ action: "tab_switch", tabId: tab.id });
+            }
+          }}
+          onAuxClick={(event) => {
+            // 中键关闭（与桌面浏览器一致）；导出/切换期间 busy 时忽略。
+            if (event.button !== 1 || busy) return;
+            event.preventDefault();
+            send({ action: "tab_close", tabId: tab.id });
+          }}
+          title={tab.url || tab.title}
+        >
+          <span className="browser-tab-title">{tab.title || "新标签页"}</span>
+          {tab.openerId && <span className="browser-tab-newbadge" title="由页面弹窗/新窗口打开">新</span>}
+          <button
+            type="button"
+            className="browser-tab-close"
+            title="关闭标签页"
+            disabled={busy}
+            onClick={(event) => { event.stopPropagation(); send({ action: "tab_close", tabId: tab.id }); }}
+          >✕</button>
+        </div>
+      ))}
+      <button
+        type="button"
+        className="browser-tab-new"
+        onClick={() => send({ action: "tab_new", url: "" })}
+        disabled={busy}
+        title="新建标签页（导航页）"
+      >＋</button>
+    </div>
+  );
+
   if (!state.active && !hasFrame) {
     return (
       <div className="browser-panel browser-panel-idle">
@@ -883,6 +950,7 @@ export default function BrowserPanel({ clientId, threadId, visible = true, fulls
           </form>
           <div className="browser-quick-links">
             <span>快速打开</span>
+            <button type="button" onClick={() => openUrl("")} disabled={busy}>导航页</button>
             <button type="button" onClick={() => openUrl("https://cn.bing.com")} disabled={busy}>必应</button>
             <button type="button" onClick={() => openUrl("https://www.baidu.com")} disabled={busy}>百度</button>
             <button type="button" onClick={() => openUrl("https://example.com")} disabled={busy}>示例页</button>
@@ -896,43 +964,8 @@ export default function BrowserPanel({ clientId, threadId, visible = true, fulls
 
   return (
     <div className={`browser-panel ${agentOperating && !userOwns ? "agent-active" : ""}`}>
-      <div className="browser-tabs" role="tablist">
-        {tabs.map((tab) => (
-          <div
-            key={tab.id}
-            role="tab"
-            aria-selected={tab.active}
-            tabIndex={0}
-            className={`browser-tab ${tab.active ? "active" : ""}`}
-            onClick={() => { if (!busy && !tab.active) send({ action: "tab_switch", tabId: tab.id }); }}
-            onKeyDown={(event) => {
-              if (busy || tab.active) return;
-              if (event.key === "Enter" || event.key === " ") {
-                event.preventDefault();
-                send({ action: "tab_switch", tabId: tab.id });
-              }
-            }}
-            onAuxClick={(event) => {
-              // 中键关闭（与桌面浏览器一致）；导出/切换期间 busy 时忽略。
-              if (event.button !== 1 || busy) return;
-              event.preventDefault();
-              send({ action: "tab_close", tabId: tab.id });
-            }}
-            title={tab.url || tab.title}
-          >
-            <span className="browser-tab-title">{tab.title || "新标签页"}</span>
-            {tab.openerId && <span className="browser-tab-newbadge" title="由页面弹窗/新窗口打开">新</span>}
-            <button
-              type="button"
-              className="browser-tab-close"
-              title="关闭标签页"
-              disabled={busy}
-              onClick={(event) => { event.stopPropagation(); send({ action: "tab_close", tabId: tab.id }); }}
-            >✕</button>
-          </div>
-        ))}
-        <button type="button" className="browser-tab-new" onClick={() => send({ action: "tab_new", url: "about:blank" })} disabled={busy} title="新建标签页">＋</button>
-      </div>
+      {/* 页面页签已并入顶部画布页签行；这里只消费 portal 目标，不在面板内重复渲染。 */}
+      {pageTabSlot ? createPortal(renderPageTabs(), pageTabSlot) : null}
       <div className="browser-toolbar">
         <div className="browser-nav-actions">
           <提示气泡 label="后退"><button className="btn-icon" onClick={() => send({ action: "back" })} disabled={busy} aria-label="后退"><Icon name="back" size={14} /></button></提示气泡>

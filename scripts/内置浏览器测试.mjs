@@ -35,9 +35,11 @@ const {
   getBrowserSession,
   mergeBrowserSites,
   probeDevtoolsOrigin,
+  resolveBrowserTarget,
   upsertBrowserAction,
   shutdownBrowsers,
 } = await import("../server/内置浏览器.mjs");
+const { BROWSER_HOME_HTML } = await import("../server/浏览器导航页.mjs");
 const { installEmbeddedBrowserHost } = await import("../server/平台/浏览器驱动.mjs");
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -83,7 +85,26 @@ await test("未启动时会话为空 / 快照与点击给出可解释错误", as
 await test("无效 URL 被拒绝（不启动浏览器）", async () => {
   const key = browserSessionKey("offline", "badurl");
   await assert.rejects(() => browserOpen(key, "file:///etc/passwd"), /无效的 URL/);
-  await assert.rejects(() => browserOpen(key, ""), /URL 不能为空/);
+});
+
+await test("空 URL 解析为导航页，about:blank 保持空白", () => {
+  const home = resolveBrowserTarget("");
+  assert.equal(home.kind, "home");
+  assert.match(home.url, /\/browser-home$/);
+  assert.equal(resolveBrowserTarget("about:blank").kind, "blank");
+  assert.equal(resolveBrowserTarget("https://example.com").kind, "url");
+  assert.equal(
+    resolveBrowserTarget("浙江 交通").url,
+    `https://cn.bing.com/search?q=${encodeURIComponent("浙江 交通")}`,
+  );
+});
+
+await test("导航页包含搜索框与五引擎", () => {
+  assert.match(BROWSER_HOME_HTML, /id="search-form"/, "应有搜索表单");
+  for (const engine of ["百度", "必应", "Google", "搜狗", "360"]) {
+    assert.ok(BROWSER_HOME_HTML.includes(engine), `应包含引擎 ${engine}`);
+  }
+  assert.match(BROWSER_HOME_HTML, /https:\/\/www\.baidu\.com\/s\?wd=/, "百度默认搜索地址应存在");
 });
 
 await test("点击非法编号被拒绝", async () => {
@@ -112,7 +133,10 @@ await test("CDP 归属校验：标记/进程双重证明，缺失标记不误判
   // Node 按 UTF-8 解码会得到乱码，导致「命令行包含本 profile」永远不匹配，
   // 浏览器实例无法复用、每次导出冷启动 ~30s 并报「浏览器连接已关闭」。
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "oaw-中文归属-"));
-  const child = spawn(process.execPath, ["-e", "setTimeout(()=>{},8000)", dir], { stdio: "ignore" });
+  // 子进程故意活到 30s：WMI 查询在负载高的机器上可能接近 8s，
+  // 若只活 8s 会在查询返回前退出，导致「进程已不存在」的假失败。
+  const child = spawn(process.execPath, ["-e", "setTimeout(()=>{},30000)", dir], { stdio: "ignore" });
+  await new Promise((resolve) => setTimeout(resolve, 500));
   try {
     // 1) 无标记 + 无 pid → 无法证明归属，拒绝
     let verdict = await verifyCdpOwnership({ port: 9333, pid: 0, profileDir: dir });
@@ -133,7 +157,7 @@ await test("CDP 归属校验：标记/进程双重证明，缺失标记不误判
     // 5) 关键回归：真实平台可能不生成 DevToolsActivePort，此时靠「进程存活 + 命令行含本 profile」证明归属
     fs.rmSync(path.join(dir, "DevToolsActivePort"), { force: true });
     verdict = await verifyCdpOwnership({ port: 9444, pid: child.pid, profileDir: dir });
-    assert.equal(verdict.ok, true, "无标记但有本 profile 的进程时应通过（否则内置浏览器会打不开）");
+    assert.equal(verdict.ok, true, `无标记但有本 profile 的进程时应通过（否则内置浏览器会打不开）：${verdict.reason || ""}`);
   } finally {
     try { child.kill("SIGKILL"); } catch {}
     fs.rmSync(dir, { recursive: true, force: true });
@@ -521,6 +545,31 @@ if (LIVE) {
       const resized = await browserUserInput(key, { action: "resize", width: 720, height: 760 });
       assert.equal(resized.result?.viewport?.width ?? resized.viewport?.width, 720, "viewport 宽度未同步");
       assert.equal(resized.result?.viewport?.height ?? resized.viewport?.height, 760, "viewport 高度未同步");
+    });
+    await test("新标签空 URL 打开导航页（本地页）", async () => {
+      const http = await import("node:http");
+      const server = http.createServer((_req, res) => {
+        res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+        res.end("<!doctype html><title>导航页测试</title><input id=q>");
+      });
+      await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+      const port = server.address().port;
+      const mod = await import("../server/内置浏览器.mjs");
+      const previous = mod.browserHomeUrl();
+      assert.equal(mod.setBrowserHomeUrl(`http://127.0.0.1:${port}/browser-home`), true);
+      try {
+        const created = await mod.browserTabs(key, "new", "", "");
+        assert.ok(created.tabId, "应返回新标签 id");
+        await new Promise((r) => setTimeout(r, 1200));
+        const tabs = await mod.browserTabs(key, "list");
+        const tab = tabs.tabs.find((item) => item.id === created.tabId);
+        assert.ok(tab, "新标签应存在");
+        assert.match(String(tab.url || ""), new RegExp(`127\\.0\\.0\\.1:${port}/browser-home`), `应打开导航页，实际 ${tab.url}`);
+        await mod.browserTabs(key, "close", created.tabId);
+      } finally {
+        mod.setBrowserHomeUrl(previous);
+        await new Promise((resolve) => server.close(resolve));
+      }
     });
     await test("输入关键词并提交后出现结果", async () => {
       const snap = await browserSnapshot(key);

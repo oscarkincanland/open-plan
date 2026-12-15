@@ -23,6 +23,36 @@ import { redactApiToken } from "./导出鉴权.mjs";
 
 const PROFILE_DIR = process.env.OAW_BROWSER_PROFILE || path.join(PROJECT_DIR, ".oaw", "browser-profile");
 const SHOT_DIR = path.join(PROJECT_DIR, ".oaw", "browser-shots");
+// 导航页地址（2026-12-13）：server.listen 成功后用实际端口注入；测试可用 setBrowserHomeUrl 覆盖。
+let browserHomeUrlValue = "";
+function normalizeBrowserHomeUrl(raw) {
+  const value = String(raw || "").trim();
+  if (!value) return "";
+  try {
+    const parsed = new URL(value);
+    if (parsed.protocol !== "http:") return "";
+    if (!["127.0.0.1", "localhost", "[::1]"].includes(parsed.hostname)) return "";
+    return parsed.href.replace(/\/$/, "");
+  } catch {
+    return "";
+  }
+}
+browserHomeUrlValue = normalizeBrowserHomeUrl(process.env.OAW_BROWSER_HOME_URL);
+
+/** 设置导航页地址（listen 回调 / 测试用）；非法或非回环时返回 false。 */
+export function setBrowserHomeUrl(url) {
+  const next = normalizeBrowserHomeUrl(url);
+  if (!next) return false;
+  browserHomeUrlValue = next;
+  return true;
+}
+
+/** 当前导航页地址；未注入时按 PORT 推测（web 3002 / 桌面 sidecar 会在 listen 后注入）。 */
+export function browserHomeUrl() {
+  if (browserHomeUrlValue) return browserHomeUrlValue;
+  const port = Number(process.env.PORT) || 3002;
+  return `http://127.0.0.1:${port}/browser-home`;
+}
 // 以更接近桌面浏览器的视口启动，面板缩放时仍保持清晰的网页文字。
 const VIEWPORT = { width: 1440, height: 900 };
 const MAX_CAPTURE = { width: 2400, height: 1600 };
@@ -656,6 +686,28 @@ function normalizeNavUrl(raw) {
   throw new Error(`无效的 URL：${value}（需 http/https 链接，或输入普通关键词搜索）`);
 }
 
+/**
+ * 解析新标签 / 空地址的目标（2026-12-13，纯函数，离线测试直接 import）。
+ * - 空串 → 导航页；
+ * - about:blank → 空白页（显式请求时保留）；
+ * - 其他 → normalizeNavUrl（网址或关键词搜索）。
+ */
+export function resolveBrowserTarget(raw) {
+  const value = String(raw ?? "").trim();
+  if (!value) return { kind: "home", url: browserHomeUrl() };
+  if (value === "about:blank") return { kind: "blank", url: "about:blank" };
+  return { kind: "url", url: normalizeNavUrl(value) };
+}
+
+/** 是否恰好是内置导航页（URL 守卫只对它豁免域名白名单）。 */
+function isBrowserHomeUrl(url) {
+  try {
+    return new URL(String(url)).href === new URL(browserHomeUrl()).href;
+  } catch {
+    return false;
+  }
+}
+
 // B5：导航 URL 防护（OAW_BROWSER_URL_GUARD，默认关）。Agent 工具与用户接管共用同一策略：
 // 在 normalizeNavUrl 之上做第二道防线（file:// 等本地协议拒绝）+ 可选域名白名单
 // （OAW_BROWSER_URL_ALLOWLIST，逗号分隔；留空 = 放行全部 http/https）。
@@ -1112,11 +1164,11 @@ class BrowserSession {
   }
 
   /** 新建标签页并切换过去。 */
-  async newTab(url = "about:blank") {
+  async newTab(url = "") {
     this.assertNotExporting("新建标签页");
     await this.ensureStarted();
-    // about:blank 是浏览器内置空白页，不走 http/https 校验
-    const target = String(url || "").trim() === "about:blank" ? "about:blank" : normalizeNavUrl(url);
+    // 空 URL → 导航页；about:blank 保持空白；显式地址走 normalizeNavUrl。
+    const target = resolveBrowserTarget(url).url;
     if (this.embedded) {
       const host = getEmbeddedBrowserHost();
       if (!host?.newTab) throw new Error("桌面宿主未提供标签页能力");
@@ -1861,7 +1913,8 @@ class BrowserSession {
 
   async navigate(rawUrl) {
     const url = normalizeNavUrl(rawUrl);
-    assertUrlAllowed(url);
+    // 导航页是本机服务自己的页面，域名白名单不应把它拦掉；其余地址仍走守卫。
+    if (!isBrowserHomeUrl(url)) assertUrlAllowed(url);
     await this.ensureStarted();
     this.state.loading = true;
     this.state.url = url;
@@ -2204,7 +2257,9 @@ async function sessionFor(key) {
 
 /** 打开/切换页面（首次调用会启动浏览器；URL 非法时不启动）。 */
 export async function browserOpen(key, url) {
-  const target = normalizeNavUrl(url); // 先校验，避免为无效地址启动浏览器
+  const raw = String(url ?? "").trim();
+  // 空地址 → 导航页；显式地址先校验，避免为无效地址启动浏览器。
+  const target = raw ? normalizeNavUrl(raw) : browserHomeUrl();
   const session = await sessionFor(key);
   session.assertAgentWrite("open");
   await session.ensureStarted();
@@ -2743,7 +2798,7 @@ async function dispatchBrowserUserInput(session, action, payload = {}) {
   if (action === "scroll") return session.scroll(payload.direction || "down", payload.amount);
   if (action === "back") return session.back();
   if (action === "reload") return session.reload();
-  if (action === "tab_new") return session.newTab(payload.url || "about:blank");
+  if (action === "tab_new") return session.newTab(String(payload.url ?? ""));
   if (action === "tab_switch") return session.switchToTarget(String(payload.tabId || ""));
   if (action === "tab_close") return session.closeTab(String(payload.tabId || ""));
   if (action === "tabs") return { tabs: await session.refreshTabs() };
@@ -2769,7 +2824,7 @@ export async function browserTabs(key, action = "list", tabId = "", url = "") {
   const session = await requireActiveSession(key);
   if (action === "list") return { tabs: await session.refreshTabs() };
   session.assertAgentWrite(`tab_${action}`); // 新建/切换/关闭属于写操作，用户接管期间应等待
-  const result = action === "new" ? await session.newTab(url || "about:blank")
+  const result = action === "new" ? await session.newTab(String(url ?? ""))
     : action === "switch" ? await session.switchToTarget(String(tabId || ""))
       : action === "close" ? await session.closeTab(String(tabId || ""))
         : (() => { throw new Error(`不支持的标签页操作：${action}`); })();
