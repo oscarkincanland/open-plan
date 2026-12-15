@@ -78,15 +78,21 @@ await test("办公兼容模式（office）与 agent 等价，仍通电", async (
   assert.equal(await gateWithEnv({ OAW_OFFICE_FORMAT: "" }, "template", "office"), true);
 });
 
-console.log("\n▶ 执行闸门（写作路由拦截绕过管线）");
+console.log("\n▶ 执行闸门（能力层交给 agent，安全层保留）");
 
 const { classifyToolCall, isReadonlyBash, isMutatingOfficecli } = await load("server/office规范/执行闸门.mjs");
 
-await test("写作路由 + 管线未产出：officecli 变更类命令被拦", () => {
-  const ctx = { route: "template", officeFormat: true, pipelineProduced: false, clarificationPending: null, mode: "agent" };
+await test("写作路由：officecli 变更类命令放行并带软引导（2026-12-14 起不再硬拦）", () => {
+  const ctx = { route: "template", officeFormat: true, clarificationPending: null, mode: "agent" };
   const gate = classifyToolCall({ tool: "officecli", input: { args: "add 报告.docx / --type markdown --prop src=ch1.md" }, context: ctx });
-  assert.equal(gate.blocked, true, "管线产出前不应允许 add markdown");
-  assert.ok(gate.code, "被拦时必须给错误码");
+  assert.equal(gate.blocked, false);
+  assert.ok(gate.advisory.includes("editorial_pipeline"), "放行时必须带优先走流水线的软引导");
+});
+
+await test("安全层保留：Chat 模式 officecli 写命令仍被拒", () => {
+  const gate = classifyToolCall({ tool: "officecli", input: { args: "set 报告.docx /body/p[1] --prop bold=true" }, context: { route: "read", officeFormat: false, clarificationPending: null, mode: "chat" } });
+  assert.equal(gate.blocked, true);
+  assert.equal(gate.code, "OFFICE_TOOL_UNAVAILABLE");
 });
 
 await test("bash 无 Office 特征脚本在写作路由下放行（2026-11-08 D1 收窄，不误伤普通/技能脚本）", () => {

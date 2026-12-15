@@ -25,6 +25,9 @@ import { assessClarification } from "./task.mjs";
 import { selectScene, getScene } from "./office规范/场景选择.mjs";
 import { matchTemplate } from "./office规范/模板匹配.mjs";
 import { parseTemplateStructure, assertCoverage } from "./office规范/模板结构.mjs";
+import { loadStyleCard, renderStyleCardPrompt } from "./office规范/风格卡.mjs";
+import { runStyleLint, runStyleLintOnFile } from "./office规范/风格检查.mjs";
+import { checkGenreEssentials } from "./office规范/文体要素.mjs";
 import { runDocxQa } from "./office规范/验收规则.mjs";
 import { collectOfficeCliIssues } from "./office规范/officecli检查.mjs";
 import { RUNTIME_FLAGS } from "./运行开关.mjs";
@@ -244,8 +247,11 @@ export async function evaluateGeneratedFile(file, { format, outline }) {
  * @param {boolean} [input.toc] 是否插入目录
  * @param {boolean} [input.pageNumbers] 是否设置正文页码
  * @param {boolean} [input.qa=false] 是否执行规则闸门
+ * @param {number} [input.styleRewriteAttempt=0] 本 Run 内因风格 lint A 类 error 已要求主会话重写的次数（执行契约：甲）
+ * @param {string[]} [input.styleLintExempt=[]] 显式豁免的风格 lint 规则 id（留痕，不计入 error）
+ * @param {string} [input.styleLintExemptReason] 豁免理由（写入阶段报告）
  * @param {AbortSignal} [input.signal]
- * @returns {Promise<{status:"completed"|"failed"|"needs_clarification", deliverable:string|null, stages:Array, checks:string[], issues:string[], clarification?:object}>}
+ * @returns {Promise<{status:"completed"|"failed"|"needs_clarification"|"needs_style_revision", deliverable:string|null, stages:Array, checks:string[], issues:string[], clarification?:object}>}
  */
 export async function runEditorialPipeline({
   format = "docx",
@@ -266,6 +272,9 @@ export async function runEditorialPipeline({
   pageNumbers = false,
   qa = false,
   sourceMarkdown = "",
+  styleRewriteAttempt = 0,
+  styleLintExempt = [],
+  styleLintExemptReason = "",
   signal = null,
 }) {
   const normalizedFormat = format === "pptx" ? "pptx" : "docx";
@@ -293,6 +302,9 @@ export async function runEditorialPipeline({
   const templateStructure = templateInfo?.absPath && fs.existsSync(templateInfo.absPath)
     ? parseTemplateStructure(fs.readFileSync(templateInfo.absPath, "utf8"))
     : null;
+  // 写作风格卡（方案 2026-12-14-002 P0）：与模板结构同源于 templateInfo，写前注入 Writer、写后供风格 lint 对照。
+  const styleCard = loadStyleCard({ template: templateInfo, sceneId, workspace });
+  const styleCardPrompt = renderStyleCardPrompt(styleCard);
 
   // ---- 澄清闸门（O-23 / O-25）：缺 ≥2 项时不产成品，交回父会话提问 ----
   // D4：一次成稿开启时 effectiveAutoClarify 恒为 false（见上方 oneShot 说明）。
@@ -331,13 +343,58 @@ export async function runEditorialPipeline({
   const sourceHeadings = sourceBlocks
     ? sourceBlocks.filter((block) => block.type === "heading").map((block) => block.text)
     : [];
-  // 精简稿/框架/草稿：模板图表与章节缺失降为告警，避免 1000 字版本被全量模板要求卡住。
-  const coverageMode = sourceBlocks || /(精简|字左右|框架|初稿|草案)/.test(`${goal} ${requirements}`)
-    ? "advisory"
-    : "balanced";
   const answersText = Array.isArray(clarificationAnswers) && clarificationAnswers.length
     ? `【已确认信息】${clarificationAnswers.map((item) => String(item)).join("；")}`
     : "";
+
+  // ---- 写前风格 lint（方案 2026-12-14-002 §4.3，执行契约：甲）----
+  // 直通路径没有 revise 回环：A 类 error 第一次命中时把结构化错误交回主会话重写一次；
+  // 第二次仍命中则照常排版，并在交付里标"需修订"。
+  let styleWarnings = [];
+  let styleLintSummary = null;
+  if (sourceBlocks) {
+    const preLint = runStyleLint(sourceMarkdown, {
+      sceneId,
+      format: normalizedFormat,
+      styleCard,
+      paragraphSplit: "blank",
+      exempt: styleLintExempt,
+    });
+    if (!preLint.passed) {
+      const errors = preLint.issues.filter((item) => item.severity === "error");
+      const lines = errors.map((item) => `[${item.rule}] ${item.message}${item.context ? `（原文：${item.context}）` : ""}`);
+      if (Number(styleRewriteAttempt) < 1) {
+        const issues = [...lines, "按上述命中片段改写 Markdown 后，用同一份 sourceMarkdown 重新调用一次；第二次仍命中将照常排版并标注需修订。"];
+        emit("pipeline_finished", {
+          pipelineId,
+          status: "needs_style_revision",
+          deliverable: null,
+          verdict: "revise",
+          verdictLabel: "风格 lint 未通过，待重写",
+          reviseFailed: false,
+          checks: preLint.checks,
+          issues,
+        });
+        return {
+          status: "needs_style_revision",
+          deliverable: null,
+          stages: [],
+          checks: preLint.checks,
+          issues,
+          verdict: "revise",
+          verdictLabel: "风格 lint 未通过，待重写",
+          reviseFailed: false,
+          qaStatus: "skipped",
+          outline: null,
+          scene: { id: sceneId, label: sceneInfo?.label || sceneId },
+          template: templateInfo ? { relPath: templateInfo.relPath, title: templateInfo.title } : null,
+          clarification: null,
+          source: "markdown",
+          styleLint: { passed: false, errors, warnings: preLint.issues.filter((item) => item.severity === "warn"), exempted: preLint.exempted },
+        };
+      }
+    }
+  }
 
   const stageResults = [];
   emit("pipeline_started", { pipelineId, format: normalizedFormat, goal: String(goal).slice(0, 400), deliverable: deliverableRelative, scene: sceneId, template: templateInfo?.relPath || null });
@@ -407,9 +464,9 @@ export async function runEditorialPipeline({
         `【目标】${goal}`,
         requirements ? `【要求】${requirements}` : "",
         answersText,
-        templateStructure ? `【模板】${templateStructure.title}；必须覆盖章节：${templateStructure.chapters.join("、") || "（模板未标注）"}` : "",
-        templateStructure?.requiredSections?.length ? `【模板必备小节】${templateStructure.requiredSections.slice(0, 30).join("、")}` : "",
-        sceneInfo?.structure?.length ? `【场景结构】${sceneInfo.structure.join("、")}` : "",
+        templateStructure ? `【模板】${templateStructure.title}；建议章节：${templateStructure.chapters.join("、") || "（模板未标注）"}（按目标取舍，不必逐项照搬）` : "",
+        templateStructure?.requiredSections?.length ? `【模板建议小节】${templateStructure.requiredSections.slice(0, 30).join("、")}（可合并或改名）` : "",
+        sceneInfo?.structure?.length ? `【场景建议骨架】${sceneInfo.structure.join("、")}（可按目标调整）` : "",
         normalizedFormat === "pptx"
           ? '只输出 JSON：{"title":"文档标题","slides":[{"title":"页标题","points":["要点1","要点2"]}]}；页数按【已确认信息】执行，未指定时 5–12 页；不要输出其它内容。'
           : '只输出 JSON：{"title":"文档标题","sections":[{"title":"章节标题","summary":"本章要点"}]}；章节 3–9 个，按【已确认信息】执行；不要输出其它内容。',
@@ -462,6 +519,7 @@ export async function runEditorialPipeline({
             `【本章标题】${String(section?.title || "")}`,
             section?.summary ? `【本章要点】${String(section.summary)}` : "",
             `【全文章节顺序】${outlineSections.map((item) => String(item?.title || "")).join("、")}`,
+            styleCardPrompt,
             '只输出 JSON：{"blocks":[{"type":"heading|paragraph|table","text":"…","rows":[[...]]}]}，不要输出其它内容。',
           ].filter(Boolean).join("\n");
           const raw = await runModelTask(prompt, { stage: "writer", chapterIndex: index + 1, chapterTitle: String(section?.title || "") });
@@ -506,6 +564,7 @@ export async function runEditorialPipeline({
             requirements ? `【要求】${requirements}` : "",
             answersText,
             `【大纲】${outlineText}`,
+            styleCardPrompt,
             '只输出 JSON：{"slides":[{"title":"页标题","bullets":["要点…"],"table":{"headers":[...],"rows":[[...]]}}]}（table 可省略），不要输出其它内容。',
           ].filter(Boolean).join("\n")
         : [
@@ -514,6 +573,7 @@ export async function runEditorialPipeline({
             requirements ? `【要求】${requirements}` : "",
             answersText,
             `【大纲】${outlineText}`,
+            styleCardPrompt,
             '只输出 JSON：{"sections":[{"title":"章节标题","blocks":[{"type":"heading|paragraph|table","text":"…","rows":[[...]]}]}]}，不要输出其它内容。',
           ].filter(Boolean).join("\n");
       const raw = runModelTask ? await runModelTask(prompt, { stage: "writer" }) : "";
@@ -595,7 +655,7 @@ export async function runEditorialPipeline({
         let qaEnvironment = false;
         if (qa) {
           if (normalizedFormat === "docx") {
-            const qaResult = await runDocxQa(deliverablePath, { structure: templateStructure, coverageMode });
+            const qaResult = await runDocxQa(deliverablePath, { structure: templateStructure });
             checks.push(...qaResult.checks);
             if (!qaResult.passed) {
               qaPassed = false;
@@ -616,6 +676,35 @@ export async function runEditorialPipeline({
           // 告警（如原生样式的 dangling basedOn）不塞进“待改进”，避免每次交付都列 20 条噪声。
           if (cliWarnings.length) checks.push(`officecli 告警 ${cliWarnings.length} 条（不阻塞）`);
         }
+        // 写后风格 lint（方案 §4.3 接入点 ②）：A 类 error 影响验收，B 类只展示、不进 qaPassed。
+        const lint = await runStyleLintOnFile(deliverablePath, { styleCard, sceneId, format: normalizedFormat, exempt: styleLintExempt });
+        checks.push(...lint.checks);
+        const lintErrors = lint.issues.filter((item) => item.severity === "error");
+        styleWarnings = lint.issues.filter((item) => item.severity === "warn");
+        if (lintErrors.length) {
+          qaPassed = false;
+          issues.push(...lintErrors.map((item) => `[${item.rule}] ${item.message}${item.context ? `（原文：${item.context}）` : ""}`));
+        }
+        if (styleWarnings.length) {
+          checks.push(`文风提示 ${styleWarnings.length} 条（不阻塞）：${styleWarnings.slice(0, 3).map((item) => item.message).join("；")}`);
+        }
+        if (lint.exempted.length) {
+          checks.push(`风格 lint 豁免 ${lint.exempted.length} 条${styleLintExemptReason ? `（理由：${String(styleLintExemptReason).slice(0, 120)}）` : ""}`);
+        }
+        // 文体必备要素（方案 §4.4）：公文缺主送机关/署名/成文日期等仍要检出。
+        const essentials = normalizedFormat === "docx" ? checkGenreEssentials(lint.text, { sceneId }) : { passed: true, issues: [], checks: [] };
+        checks.push(...essentials.checks);
+        if (!essentials.passed) {
+          qaPassed = false;
+          issues.push(...essentials.issues.map((item) => `[${item.rule}] ${item.message}`));
+        }
+        styleLintSummary = {
+          passed: lint.passed && essentials.passed,
+          errors: lintErrors,
+          warnings: styleWarnings,
+          exempted: lint.exempted,
+          essentials: essentials.issues,
+        };
         let verdict = decidePipelineVerdict({ deterministic, qaPassed, qaEnvironment });
         if (modelReview && !sourceBlocks && deterministic.ok && runModelTask) {
           try {
@@ -650,7 +739,7 @@ export async function runEditorialPipeline({
           }
         }
         const qaStatus = !qa ? "skipped" : qaEnvironment ? "skipped_environment" : qaPassed ? "passed" : "failed";
-        return { status: verdict === "pass" ? "done" : verdict, checks, issues, verdict, qaStatus };
+        return { status: verdict === "pass" ? "done" : verdict, checks, issues, verdict, qaStatus, styleLint: styleLintSummary };
       });
 
       if (evaluation.verdict === "pass" || evaluation.verdict === "fail" || round >= 1 || sourceBlocks) break;
@@ -715,6 +804,7 @@ export async function runEditorialPipeline({
       template: templateInfo ? { relPath: templateInfo.relPath, title: templateInfo.title } : null,
       clarification: null,
       source: sourceBlocks ? "markdown" : "model",
+      styleLint: styleLintSummary,
     };
   } catch (error) {
     emit("pipeline_finished", {

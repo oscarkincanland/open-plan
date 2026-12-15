@@ -52,7 +52,7 @@ import { importLocalPiSessionFile, readCredentials, readModelsConfig, readModels
 import { resolveReferences, readReference, contextSummary } from "./context.mjs";
 import { recordRunEvent, updateRunTodo, getRun, isRunTerminal } from "./runs.mjs";
 import { markRunTiming, attachRunTimingSpans } from "./首字延迟.mjs";
-import { modeDescription, modeLabel, normalizeTaskMode, taskSummary, toolPolicyForMode, routeTaskIntent, allModeToolNames, resolveWritingThinkingLevel } from "./task.mjs";
+import { modeDescription, modeLabel, normalizeTaskMode, taskSummary, toolPolicyForMode, routeTaskIntent, allModeToolNames, resolveWritingThinkingLevel, isWritingRoute } from "./task.mjs";
 // 2026-12-07-006 §4.4：专家 Agent 定义与派发（复用智能体广场的 .oaw/agents.json）。
 import { listDispatchAgents, resolveDispatchAgent } from "./智能体管理.mjs";
 import { renderExpertCatalog, buildExpertPrompt, readMemoryDigest, readSkillDigest, buildMemorySection, expertChartTools } from "./专家派发.mjs";
@@ -762,6 +762,8 @@ import { createTeamService, formatTeamSummary, buildMemberTeamPrompt, TEAM_MAX_W
 import { runEditorialPipeline, safePipelineName } from "./编辑流水线.mjs";
 // 模板显式指定（2026-11-29）：工具入参 template 按名称/相对路径解析，不再只靠关键词猜。
 import { resolveTemplateTarget, templateTargets } from "./office规范/模板匹配.mjs";
+// 写作风格卡（方案 2026-12-14-002 P0）：写作路由每轮注入模板风格语料；内容层，不随 officeFormat 开关关闭。
+import { loadStyleCard, renderStyleCardPrompt } from "./office规范/风格卡.mjs";
 
 // 子代理委派幂等缓存（开关 subagentIdempotent，默认关）：Pi 重放同一 tool call 时复用同一次
 // 编排，避免重复创建真实子会话。键含会话前缀，避免跨会话 toolCallId 撞车。
@@ -1710,7 +1712,7 @@ class AgentManager extends EventEmitter {
               "- **地图（GIS，仅 Work）**: 地图项目位于 `当前工作区/maps/{project}/`（当前任务指定 `mapProject` 时一律使用任务项目；缺省才回退 zhejiang-map 浙江省交通地图，含高速公路/国省道/农村公路/收费站/枢纽/市县边界图层，矢量瓦片 + MapLibre 渲染）。生成/修改地图数据时按“草稿层 → 用户确认 → 固化”流程：用 map_draft_layer 生成点/线/面草稿（只写 agent/drafts，不落正式库、免审批），把草稿 id 与摘要告诉用户，请用户在地图面板确认；用户明确要求固化/保存正式图层时，用 map_fixate_layer（需审批）。用 map_read 查看项目状态与图层清单；用 map_edit 修改正式图层样式（需审批）。**不要用 write/edit 直接改 style.json / map.config.json / layers/*.geojson 或 agent/drafts/*.json**——那会绕过锁定、审批、备份、操作日志与瓦片重建；也不要用 bash 重建瓦片，地图工具会处理。底图源：gaode/osm/carto/esri 等运行时配置。",
               "- **地图分析**: 用户说“在义乌生成热力图/等时圈”、要求 OD 期望线或公交分析时，优先使用 map_analyze；结果作为草稿层呈现，没有真实数据时必须明确标注演示数据，固化后仍保留演示标记。",
               "- **主动询问（提问预算，2026-11-24 批量版）**: 只在“关键信息缺失、不猜会做错”时调用 ask_user。**先查后问**：能通过读文件、grep、看配置查到的（代码在哪、现在怎么实现、字段叫什么）一律自己查，不得拿来问用户；只有**属于用户的选择**才问——文档类型/产物格式/必须包含的数据/覆盖范围/方案取舍。**禁止提问**：是否继续、下一步、是否写回、是否满意等收尾确认；篇幅、受众、风格、章节顺序等非阻塞项——一律给默认假设并在结果中注明。只缺 1 项时按默认值继续，不要为“确认一下”提问。**批量**：确实有多项相互独立的关键缺失时，用 `questions` 一次问掉（1–5 题，同一张卡逐题翻页），不要拆成多轮阻塞等待；每题把推荐项放第一个并在 label 末尾写「（推荐）」，用 description 一句话说清代价或影响。整批共用一条 `assumption`（默认怎么做），clarify/review 超时后按它继续。高风险不可逆动作才用 `intent=confirm`（超时不自动继续）；澄清/预览用默认 clarify/review；多题仅对 clarify 生效。",
-              "- **模板优先（重要）**: 用户要求写工可/可研/规划/汇报/交评/预可/选址/物流园区/年度报告等交通规划文体时，先用 read 读取 `" + PROJECT_DIR + "/templates/traffic-material/` 下对应模板（14 个），按其章节骨架、必备图表与格式规则写作；不要凭记忆自造结构。注意模板在项目目录而不在当前工作区，必须用这个绝对路径。",
+              "- **模板优先（重要）**: 用户要求写工可/可研/规划/汇报/交评/预可/选址/物流园区/年度报告等交通规划文体时，先用 read 读取 `" + PROJECT_DIR + "/templates/traffic-material/` 下对应模板（14 个），把它当作**结构与语言的参考**：章节骨架可按目标取舍，不必逐项照搬；语气、句式、标点与编号尽量沿用模板的写法；本轮注入的 `<style_card>` 已给出该文体的范例与规则，写完按其中的自检项逐条核对。注意模板在项目目录而不在当前工作区，必须用这个绝对路径。",
               "- **改文档先读后改**: 修改既有 Office 文档时，先 `officecli view <file> text|outline` 确认内容，再 `get` 取真实路径，最后 `set/add`；禁止直接 set 未知路径。",
               "- **一次成稿（2026-11-08）**: 写作默认一次成稿：直接写完整 Markdown 正文 → 直通排版 → 预览即终稿；不需要独立“大纲确认/草稿确认”轮。只有用户明确要求先看大纲，或预计超过 8000 字时，才在正文前附可选大纲。生成草稿后用 ask_user 传 `previewFile` 让用户直接预览，不再为“是否继续写”提问。",
               // 2026-11-08 D4（ADR-0028）：以下三条只在写作一次成稿开关打开时注入；
@@ -1820,7 +1822,6 @@ class AgentManager extends EventEmitter {
     const officeGateContext = () => ({
       route: entry?.task?.capabilityPlan?.route,
       officeFormat: Boolean(entry?.officeGateOn ?? officeGateActiveFor(entry?.task?.capabilityPlan?.route, entry?.mode)),
-      pipelineProduced: Boolean(entry?.pipelineProduced),
       clarificationPending: entry?.clarificationPending || null,
       mode: entry?.mode || "agent",
       manualAllowed: Boolean(entry?.manualOfficeAllowed),
@@ -2295,7 +2296,7 @@ class AgentManager extends EventEmitter {
         "STYLE BAN: do NOT use 'raw-set' on /styles/style to build or modify styles — 'create' pre-registers them, and 'set <file> /body/p[N] --prop style=Heading2' applies them. 'raw-set' on styles.xml is the single most error-prone operation (it produced 7 consecutive failures and one corrupted OOXML file in a real run). " +
         renderErrorCodeTable({ header: "ERROR CODES (officecli，命中即按动作执行，不要临场推理):" }) +
         "ADVANCED COMMANDS (use when needed): 'batch' (atomic multi-op with rollback), 'dump' (replayable script), 'raw'/'raw-set'/'add-part' (XML escape hatch), 'validate' (OpenXML schema), 'refresh' (TOC/page fields; Word+Windows), 'merge <template> <output> --data <json>' ({{key}} placeholders), 'import' (CSV→xlsx), 'watch mark'/'get-marks'/'goto' (human-in-loop). Use --json for structured output. " +
-        "File names are relative to the current workspace folder (may include subfolder paths). The user's CURRENT WORKING FILE is noted in the context file — when the user asks to modify a document, operate on that file unless they say otherwise. If the OS reports access denied/is denied, inspect the failing path first: under `\\Temp\\` or `officecli-temp` it is an OfficeCLI temp/environment problem — the runtime should self-heal with a dedicated temp dir; do NOT ask the user to change document permissions (restart the service and retry once). Only a workspace-internal path means a real permission/lock issue; a path outside the workspace means the file must be moved into the workspace. Report a file lock only for sharing violation/another-process lock; for a sharing violation tell the user to close WPS/Word/Excel and do not retry more than twice. Use --json for structured output. Prefer this tool over bash for all document operations.",
+        "File names are relative to the current workspace folder (may include subfolder paths). The user's CURRENT WORKING FILE is noted in the context file — when the user asks to modify a document, operate on that file unless they say otherwise. If the OS reports access denied/is denied, inspect the failing path first: under `\\Temp\\` or `officecli-temp` it is an OfficeCLI temp/environment problem — the runtime should self-heal with a dedicated temp dir; do NOT ask the user to change document permissions (restart the service and retry once). Only a workspace-internal path means a real permission/lock issue; a path outside the workspace means the file must be moved into the workspace. Report a file lock only for sharing violation/another-process lock; for a sharing violation tell the user to close WPS/Word/Excel and do not retry more than twice. Use --json for structured output. Prefer this tool over bash for all document operations. After content-writing commands (create/add/set/batch/import/remove/… on .docx/.pptx) the tool automatically runs validate + view issues + 风格 lint and appends a 写后质检 summary — fix any reported errors before continuing.",
       parameters: Type.Object({
         args: Type.String({ description: "officecli command arguments (single string)" }),
       }),
@@ -2428,6 +2429,34 @@ execute: async (_toolCallId, params, signal) => {
             writeEvent("artifact_materialized", { runId: ctx.runId, threadId: ctx.threadId, paths: created, reason: "officecli_output_dir" });
           }
         } catch {}
+        // 质量层（方案 2026-12-14-002 §4.5）：内容写命令成功后强制 validate + view issues + 风格 lint，结果随工具返回。
+        const runPostWriteQuality = async () => {
+          if (!isContentWriteOfficecli(String(params.args || "")) || !parsed.file || !/\.(?:docx|pptx)$/i.test(parsed.file)) return "";
+          try {
+            const target = parsed.path || path.resolve(entry.workspace, parsed.file);
+            if (!fs.existsSync(target)) return "";
+            const { collectOfficeCliIssues } = await import("./office规范/officecli检查.mjs");
+            const { runStyleLintOnFile } = await import("./office规范/风格检查.mjs");
+            const plan = entry.task?.capabilityPlan;
+            const cli = await collectOfficeCliIssues(target, { cwd: entry.workspace });
+            const lint = await runStyleLintOnFile(target, {
+              styleCard: loadStyleCard({ template: plan?.template || null, sceneId: plan?.scene?.id || "", workspace: entry.workspace }),
+              sceneId: plan?.scene?.id || "",
+              format: /\.pptx$/i.test(target) ? "pptx" : "docx",
+            });
+            const cliErrors = cli.issues.filter((item) => item.severity === "error");
+            const lintErrors = lint.issues.filter((item) => item.severity === "error");
+            const parts = [cli.checks.join("；")];
+            if (cliErrors.length) parts.push(`OfficeCLI 错误 ${cliErrors.length} 条：${cliErrors.slice(0, 3).map((item) => item.message).join("；")}`);
+            if (lintErrors.length) parts.push(`风格 lint A 类 ${lintErrors.length} 条：${lintErrors.slice(0, 3).map((item) => `[${item.rule}] ${item.message}`).join("；")}`);
+            if (lint.issues.length > lintErrors.length) parts.push(`文风提示 ${lint.issues.length - lintErrors.length} 条（不阻塞）`);
+            let text = `\n[写后质检] ${parts.join("；")}`;
+            if (cliErrors.length || lintErrors.length) text += "\n[写后质检] 存在 error：请先修复再继续，不要在未修复时宣称完成。";
+            return text;
+          } catch (error) {
+            return `\n[写后质检] 跳过：${String(error?.message || error).slice(0, 160)}`;
+          }
+        };
         try {
           let r;
           const officeReadOnlyBackground = new Set(["view", "get", "query", "validate"]).has(parsed.command);
@@ -2499,12 +2528,14 @@ execute: async (_toolCallId, params, signal) => {
                   command: String(params.args || "").slice(0, 300),
                 });
                 callOffice()
-                  .then((result) => {
-                    appendJobOutput(officeJob, String(result?.stdout || result?.text || ""));
+                  .then(async (result) => {
+                    const qualityText = Number(result?.code) === 0 ? await runPostWriteQuality() : "";
+                    const output = String(result?.stdout || result?.text || "") + qualityText;
+                    appendJobOutput(officeJob, output);
                     const snapshot = finishJob(officeJob, {
                       status: Number(result?.code) === 0 ? "completed" : "failed",
                       exitCode: result?.code ?? null,
-                      summary: String(result?.stdout || result?.text || "").slice(-8000),
+                      summary: output.slice(-8000),
                     });
                     writeEvent("background_job_finished", {
                       runId: ctx.runId,
@@ -2595,9 +2626,12 @@ execute: async (_toolCallId, params, signal) => {
           const hint = entry.currentFile
             ? `\n[当前工作文件: ${entry.currentFile}]`
             : "";
+          // 能力层软引导（方案 2026-12-14-002 §4.5 a/f）：不阻断，只把优先路径与可用命令清单带给模型。
+          const advisoryText = officeGate.advisory ? `\n[软引导] ${officeGate.advisory}` : "";
+          const qualityText = await runPostWriteQuality();
           return {
-            content: [{ type: "text", text: limitToolText((body || `(exit ${r.code}, no output)`) + hint) }],
-            details: { code: r.code, command: r.command || args },
+            content: [{ type: "text", text: limitToolText((body || `(exit ${r.code}, no output)`) + hint + advisoryText + qualityText) }],
+            details: { code: r.code, command: r.command || args, ...(officeGate.advisory ? { advisory: officeGate.advisory } : {}), ...(qualityText ? { postWriteQuality: true } : {}) },
           };
         } finally {
           // 后台任务接管锁：由 Job 结算时释放，避免工具提前返回后同文件被并发写。
@@ -6903,7 +6937,8 @@ execute: async (_toolCallId, params, signal) => {
         "把「生成一份新 Word / PPT」类任务交给内置编辑流水线：规划结构（Planner）→ 撰写正文（Writer）→ 原生 OOXML 排版生成（Formatter，无外部 CLI 冷启动）→ 独立验收（Evaluator：文件可打开、结构完整、章节覆盖；revise 回环最多 1 轮）。" +
         "适合结构化文档/PPT 初稿的一次性生成；生成后再用 officecli 做精修。传 goal（目标）与 format（docx|pptx），可选 outputPath 与 requirements。" +
         // D4：一次成稿开启时把 sourceMarkdown 直通声明为默认推荐路径（关闭时不追加，描述与基线一致）。
-        (RUNTIME_FLAGS.writingOneShot ? "写作一次成稿开启：已有完整 Markdown 正文时优先直接传 sourceMarkdown 直通排版（跳过 Planner/Writer），不要再走大纲/草稿确认轮，排版后用一次 validate + 规则闸门验收。" : ""),
+        (RUNTIME_FLAGS.writingOneShot ? "写作一次成稿开启：已有完整 Markdown 正文时优先直接传 sourceMarkdown 直通排版（跳过 Planner/Writer），不要再走大纲/草稿确认轮，排版后用一次 validate + 规则闸门验收。" : "") +
+        "写后自动跑风格 lint：A 类（格式/标点）error 命中时返回 STYLE_LINT_FAILED 与命中片段，请按片段改写 Markdown 后重试一次；B 类（文风）只提示、不阻塞。",
       promptSnippet: "生成新的 Word/PPT 初稿时优先用编辑流水线（每步有检查、产物可回放）。",
       parameters: Type.Object({
         goal: Type.String({ minLength: 4, maxLength: 6000, description: "要生成的文档目标与背景（越具体越好）" }),
@@ -6914,6 +6949,8 @@ execute: async (_toolCallId, params, signal) => {
         template: Type.Optional(Type.String({ maxLength: 200, description: "指定模板：模板库文件名或相对路径（如 10_规划研究报告模板.md）；缺省按目标关键词自动匹配" })),
         clarificationAnswers: Type.Optional(Type.Array(Type.String({ maxLength: 4000 }), { description: "用户对澄清问题的回答；有值则跳过澄清闸门" })),
         sourceMarkdown: Type.Optional(Type.String({ maxLength: 200000, description: "已有 Markdown 正文（docx/pptx 均支持）；提供时跳过 Planner/Writer，直接排版并验收；pptx 按标题分页、段落作要点" })),
+        styleLintExempt: Type.Optional(Type.Array(Type.String({ maxLength: 60 }), { description: "显式豁免的风格 lint 规则 id（如 dash_density）；仅在确属误报时使用，会在阶段报告里留痕" })),
+        styleLintExemptReason: Type.Optional(Type.String({ maxLength: 300, description: "豁免理由（与 styleLintExempt 一起传入）" })),
       }),
       execute: async (_toolCallId, params, signal) => {
         const ctx = activeWriteContext("editorial_pipeline");
@@ -6983,8 +7020,16 @@ execute: async (_toolCallId, params, signal) => {
             autoClarify: RUNTIME_FLAGS.officeFormat && !RUNTIME_FLAGS.writingOneShot,
             clarificationAnswers: Array.isArray(params.clarificationAnswers) ? params.clarificationAnswers.map(String) : [],
             sourceMarkdown: params.sourceMarkdown ? String(params.sourceMarkdown) : "",
+            // 风格 lint 执行契约（方案 §4.3）：本 Run 内第一次命中 A 类 error 交回主会话重写，第二次照常排版并标"需修订"。
+            styleRewriteAttempt: Number(entry.styleLintRewrites || 0),
+            styleLintExempt: Array.isArray(params.styleLintExempt) ? params.styleLintExempt.map(String) : [],
+            styleLintExemptReason: params.styleLintExemptReason ? String(params.styleLintExemptReason) : "",
             scene: params.scene ? String(params.scene) : (writingIntent?.scene?.scene || ""),
-            template: explicitTemplate || writingIntent?.template || null,
+            // 模板事实源统一（方案 §4.2）：显式指定 > 本轮能力计划已解析的模板 > 按工具入参重新匹配。
+            template: explicitTemplate
+              || resolveTemplateTarget(entry.task?.capabilityPlan?.template?.relPath || "")
+              || writingIntent?.template
+              || null,
             cover: RUNTIME_FLAGS.officeFormat && format === "docx"
               ? { docType: writingIntent?.scene?.scene || "report" }
               : null,
@@ -7001,6 +7046,20 @@ execute: async (_toolCallId, params, signal) => {
               ? `需要先向用户确认：${question.text}\n可选：${(question.options || []).join(" / ")}\n请调用 ask_user 提问；用户回答后再次调用本工具，并在 clarificationAnswers 里带上回答。`
               : `需要先补充关键信息：${(result.clarification?.missing || []).join("、")}`;
             return { content: [{ type: "text", text }], details: { pipeline: true, status: "needs_clarification", clarification: result.clarification } };
+          }
+          if (result.status === "needs_style_revision") {
+            entry.styleLintRewrites = Number(entry.styleLintRewrites || 0) + 1;
+            const errors = result.styleLint?.errors || [];
+            const text = [
+              "风格 lint 未通过（STYLE_LINT_FAILED）：A 类格式/标点问题必须修正后才能排版。",
+              ...errors.slice(0, 10).map((item) => `- [${item.rule}] ${item.message}${item.context ? `（原文：${item.context}）` : ""}`),
+              "请按上述命中片段改写 Markdown 正文，然后用同一份 sourceMarkdown 重新调用本工具一次；第二次仍命中将照常排版并在交付里标注需修订。确属误报的规则可用 styleLintExempt + styleLintExemptReason 显式豁免。",
+            ].join("\n");
+            return {
+              content: [{ type: "text", text }],
+              isError: true,
+              details: { pipeline: true, status: "needs_style_revision", code: "STYLE_LINT_FAILED", styleLint: result.styleLint || null },
+            };
           }
           if (result.deliverable && result.status === "completed") {
             entry.pipelineProduced = true;
@@ -7050,6 +7109,8 @@ execute: async (_toolCallId, params, signal) => {
             headline,
             result.checks?.length ? `检查：${result.checks.join("；")}` : "",
             result.issues?.length ? `待改进：${result.issues.slice(0, 6).join("；")}` : "",
+            result.styleLint?.warnings?.length ? `文风提示（不阻塞）：${result.styleLint.warnings.slice(0, 3).map((item) => item.message).join("；")}` : "",
+            result.styleLint?.exempted?.length ? `风格 lint 豁免：${[...new Set(result.styleLint.exempted.map((item) => item.rule))].join("、")}` : "",
             "后续可用 officecli 对该文件做精修（图表/样式/批注等）；若验收未过，请如实告知用户未通过项，不要宣称已通过。",
           ].filter(Boolean);
           return {
@@ -8068,6 +8129,8 @@ promptWithContext(clientId, text, images = [], effort, references = [], runConte
     entry.officeGateOn = officeGateActiveFor(entry.task?.capabilityPlan?.route, entry.mode);
     entry.pipelineProduced = false;
     entry.pipelineReminderSent = false;
+    // 风格 lint 的"重写一次"额度按 Run 重置（方案 2026-12-14-002 §4.3 执行契约）。
+    entry.styleLintRewrites = 0;
     // 2026-11-29（B）：写入解锁是"本次运行"的授权，每个 Run 重新申请。
     entry.officeWriteUnlock = false;
     entry.manualOfficeAllowed = /(脚本|代码|手工生成|自己生成|allow-manual)/i.test(String(entry.task?.goal || ""));
@@ -8319,12 +8382,25 @@ promptWithContext(clientId, text, images = [], effort, references = [], runConte
       const taskBlock = entry.task
         ? `${taskSummary(entry.task)}\n- 当前对话边界：${modeDescription(entry.mode)}`
         : "";
+      // 写作风格卡：只在写作路由（template/generate/edit）的 Work 会话注入；Chat/Review/只读路由不注入。
+      let styleCardText = "";
+      try {
+        const plan = entry.task?.capabilityPlan;
+        if (isWritingRoute(plan?.route, entry.mode)) {
+          styleCardText = renderStyleCardPrompt(loadStyleCard({
+            template: plan?.template || null,
+            sceneId: plan?.scene?.id || "",
+            workspace: entry.workspace || workspace,
+          }));
+        }
+      } catch {}
       if (RUNTIME_FLAGS.contextSections) {
         const sections = buildContextSections({
           dynamicContext: dynamicText,
           skillsCatalog: skillsCatalogText,
           taskSummary: taskBlock,
           referencesSummary,
+          styleCard: styleCardText,
           recoveredAnswers,
           userText: text,
         });
@@ -8352,6 +8428,7 @@ promptWithContext(clientId, text, images = [], effort, references = [], runConte
           text = `## 恢复的用户回答\n${recoveredAnswers.map((a) => `- ${a.question}: ${a.answer}`).join("\n")}\n请把这些回答视为对上次中断提问的确认，并继续原任务。\n\n${text}`;
         }
         if (referencesSummary) text = referencesSummary + "\n\n" + text;
+        if (styleCardText) text = styleCardText + "\n\n" + text;
         if (taskBlock) text = taskBlock + "\n\n" + text;
       }
       if (entry.teamNotice) text = entry.teamNotice + "\n\n" + text;

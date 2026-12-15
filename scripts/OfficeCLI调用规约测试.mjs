@@ -57,15 +57,11 @@ test("read + close → 放行（只释放 resident，不改内容）", () => {
   const r = policy({ route: "read", command: "close", args: "close a.docx" });
   assert.equal(r.allowed, true);
 });
-test("template + set + 未产出 → 拒绝", () => {
-  const r = policy({ route: "template", command: "set", args: "set a.docx", pipelineProduced: false });
-  assert.equal(r.allowed, false);
-  assert.equal(r.code, "OFFICE_PIPELINE_REQUIRED");
-});
-test("template + set + 已产出 → 放行", () => {
-  const r = policy({ route: "template", command: "set", args: "set a.docx", pipelineProduced: true });
+test("template + set → 放行并带软引导（能力层交给 agent，2026-12-14 起）", () => {
+  const r = policy({ route: "template", command: "set", args: "set a.docx" });
   assert.equal(r.allowed, true);
   assert.equal(r.preflight, "lazy");
+  assert.ok(r.advisory.includes("editorial_pipeline"), "放行时必须提示优先走流水线");
 });
 test("template + 澄清待回答 + set → 澄清优先", () => {
   const r = policy({
@@ -77,10 +73,28 @@ test("template + 澄清待回答 + set → 澄清优先", () => {
   assert.equal(r.allowed, false);
   assert.equal(r.code, "CLARIFICATION_REQUIRED");
 });
-test("template + add --type markdown → 始终拒绝", () => {
-  const r = policy({ route: "template", command: "add", args: "add a.docx / --type markdown --prop src=a.md", pipelineProduced: true });
-  assert.equal(r.allowed, false);
-  assert.equal(r.code, "OFFICE_PIPELINE_REQUIRED");
+test("template + add --type markdown → 放行并提示优先走 sourceMarkdown", () => {
+  const r = policy({ route: "template", command: "add", args: "add a.docx / --type markdown --prop src=a.md" });
+  assert.equal(r.allowed, true);
+  assert.ok(r.advisory.includes("sourceMarkdown"));
+});
+test("未知子命令 → 按写处理并返回可用命令清单", () => {
+  const r = policy({ route: "template", command: "summarize", args: "summarize a.docx" });
+  assert.equal(r.allowed, true);
+  assert.ok(r.advisory.includes("未知子命令"));
+  assert.ok(r.advisory.includes("view/get/query"));
+});
+test("已知命令不带未知提示；被拒时也不带", () => {
+  assert.equal(policy({ route: "read", command: "view", args: "view a.docx text" }).advisory, "");
+  assert.equal(policy({ route: "read", command: "set", args: "set a.docx" }).advisory, "");
+});
+test("安全层不变：read 路由写命令仍拒绝、Chat 仍不可见", () => {
+  const read = policy({ route: "read", command: "set", args: "set a.docx" });
+  assert.equal(read.allowed, false);
+  assert.equal(read.code, "OFFICE_READONLY_ONLY");
+  const chat = policy({ mode: "chat", route: "template", command: "set", args: "set a.docx" });
+  assert.equal(chat.allowed, false);
+  assert.equal(chat.code, "OFFICE_TOOL_UNAVAILABLE");
 });
 
 console.log("\n▶ 命令分级");

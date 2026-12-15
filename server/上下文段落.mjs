@@ -22,6 +22,7 @@ export const SECTION_ORDER = Object.freeze([
   "dynamic-context",
   "skills",
   "task-references",
+  "style-card",
   "recovered-answers",
   "user-input",
 ]);
@@ -33,6 +34,8 @@ const DEFAULTS = Object.freeze({
   "dynamic-context": { label: "动态上下文", target: "prompt", cacheHint: "dynamic", budgetChars: 6000 },
   skills: { label: "技能目录", target: "prompt", cacheHint: "dynamic", budgetChars: 10000 },
   "task-references": { label: "任务与引用", target: "prompt", cacheHint: "dynamic", budgetChars: 3000 },
+  // 写作风格卡（方案 2026-12-14-002）：整卡 ≤4KB，段落预算按字节算，这里给足字符预算避免二次截断。
+  "style-card": { label: "写作风格卡", target: "prompt", cacheHint: "dynamic", budgetChars: 4500 },
   "recovered-answers": { label: "恢复的用户回答", target: "prompt", cacheHint: "dynamic", budgetChars: 2000 },
   "user-input": { label: "用户本轮输入", target: "prompt", cacheHint: "dynamic", budgetChars: 20000 },
 });
@@ -68,6 +71,7 @@ export function buildContextSections({
   skillsCatalog = "",
   taskSummary = "",
   referencesSummary = "",
+  styleCard = "",
   recoveredAnswers = [],
   userText = "",
 } = {}) {
@@ -82,6 +86,7 @@ export function buildContextSections({
     section("dynamic-context", dynamicContext),
     section("skills", skillsCatalog),
     section("task-references", taskAndRefs),
+    section("style-card", styleCard),
     section("recovered-answers", recovered),
     section("user-input", userText),
   ];

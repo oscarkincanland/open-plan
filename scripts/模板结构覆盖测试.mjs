@@ -117,13 +117,13 @@ await testAsync("端到端 docx：章节写全 → 0 处覆盖缺失；少一节
   const 少路径 = path.join(dir, "少一节.docx");
   try {
     fs.writeFileSync(全路径, await buildDocx(必备));
-    const 全 = await runDocxQa(全路径, { structure: 结构, coverageMode: "strict" });
+    const 全 = await runDocxQa(全路径, { structure: 结构 });
     const 全缺 = (全.issues || []).filter((item) => item.rule === "template_coverage");
     assert.deepEqual(全缺.map((item) => item.message), [], "章节写全时不得再报覆盖缺失（会误伤真实产物）");
 
     const 去掉 = 结构.requiredSections[2];
     fs.writeFileSync(少路径, await buildDocx(必备.filter((item) => item !== 去掉)));
-    const 少 = await runDocxQa(少路径, { structure: 结构, coverageMode: "strict" });
+    const 少 = await runDocxQa(少路径, { structure: 结构 });
     const 少缺 = (少.issues || []).filter((item) => item.rule === "template_coverage");
     assert.equal(少缺.length, 1, `少一节应只报 1 处，实际 ${少缺.length} 处`);
     assert.ok(String(少缺[0].message).includes(去掉), `缺失应点名「${去掉}」，实际「${少缺[0].message}」`);

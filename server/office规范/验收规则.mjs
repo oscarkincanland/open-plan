@@ -18,7 +18,9 @@ export const QA_RULES = Object.freeze([
   { id: "heading_hierarchy", label: "标题层级", severity: "error" },
   { id: "placeholder", label: "占位符残留", severity: "error" },
   { id: "font_floor", label: "字号下限", severity: "error" },
-  { id: "template_coverage", label: "模板覆盖率", severity: "error" },
+  // 2026-12-14（方案 2026-12-14-002 §4.4）：模板"必须覆盖章节"不再阻断交付，一律告警；
+  // 改由文体必备要素（server/office规范/文体要素.mjs）与风格 lint 把关。
+  { id: "template_coverage", label: "模板覆盖率", severity: "warn" },
 ]);
 
 export function decodeXml(value) {
@@ -216,7 +218,7 @@ export function checkFontFloor(xml) {
  * @param {string} file docx 绝对路径
  * @param {{structure?:object}} [options] 模板结构（提供时追加覆盖率检查）
  */
-export async function runDocxQa(file, { structure = null, coverageMode = "balanced" } = {}) {
+export async function runDocxQa(file, { structure = null } = {}) {
   const checks = [];
   const issues = [];
   if (!fs.existsSync(file)) {
@@ -255,13 +257,12 @@ export async function runDocxQa(file, { structure = null, coverageMode = "balanc
   if (structure) {
     const coverage = assertCoverage(structure, text);
     checks.push(`模板覆盖率 ${(coverage.coverage * 100).toFixed(0)}%（${coverage.covered}/${coverage.total}）`);
-    const sectionSeverity = coverage.inferred || coverageMode === "advisory" ? "warn" : "error";
-    const assetSeverity = coverage.inferred || coverageMode !== "strict" ? "warn" : "error";
+    // 覆盖率只提示：章节骨架是建议，不是硬约束（方案 2026-12-14-002 §4.4）。
     for (const item of (coverage.missingSections || []).slice(0, 20)) {
-      issues.push({ rule: "template_coverage", severity: sectionSeverity, message: `模板必备章节缺失：${item}` });
+      issues.push({ rule: "template_coverage", severity: "warn", message: `模板建议章节未覆盖：${item}` });
     }
     for (const item of (coverage.missingAssets || []).slice(0, 20)) {
-      issues.push({ rule: "template_coverage", severity: assetSeverity, message: `模板必备图表缺失：${item}` });
+      issues.push({ rule: "template_coverage", severity: "warn", message: `模板建议图表未覆盖：${item}` });
     }
   }
 

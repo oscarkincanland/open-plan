@@ -721,6 +721,20 @@ export async function buildPptxFromSlides(target, slides = []) {
  * Markdown → blocks v2（计划 008 / P1-2）。
  * 支持标题、段落、管道表格；代码块跳过；图片按段落文本保留。
  */
+/**
+ * 三级编号行（1.1.1 / 1.1.1.1）。
+ *
+ * 2026-11-29：模型常把「三级标题」写成普通行或整行加粗，而不是 `####`，
+ * 结果在 Word 里退化成正文、也不再加粗（实测一份框架稿 147 个 1.1.1 全部丢样式）。
+ * 这里只认**章节式**编号：首段 1–2 位、每段 1–3 位、至少两级点号、后接中文，
+ * 避免把日期（2024.12.31）或版本号当成标题。
+ *
+ * 2026-12-14：导出给风格 lint（server/office规范/风格检查.mjs）复用，避免第二份编号判定。
+ */
+export function isNumberedHeading(text) {
+  return /^\d{1,2}(?:\.\d{1,3}){2,3}[　\s]+[\u4e00-\u9fa5]/.test(String(text || ""));
+}
+
 export function markdownToBlocks(markdown) {
   const lines = String(markdown || "").split(/\r?\n/);
   const blocks = [];
@@ -739,15 +753,6 @@ export function markdownToBlocks(markdown) {
     }
     table = [];
   };
-  /**
-   * 三级编号行（1.1.1 / 1.1.1.1）。
-   *
-   * 2026-11-29：模型常把「三级标题」写成普通行或整行加粗，而不是 `####`，
-   * 结果在 Word 里退化成正文、也不再加粗（实测一份框架稿 147 个 1.1.1 全部丢样式）。
-   * 这里只认**章节式**编号：首段 1–2 位、每段 1–3 位、至少两级点号、后接中文，
-   * 避免把日期（2024.12.31）或版本号当成标题。
-   */
-  const isNumberedHeading = (text) => /^\d{1,2}(?:\.\d{1,3}){2,3}[　\s]+[\u4e00-\u9fa5]/.test(String(text || ""));
   const boldOnly = (line) => {
     const match = String(line || "").match(/^\*\*(.+?)\*\*$|^__(.+?)__$/);
     return match ? String(match[1] ?? match[2] ?? "").trim() : "";

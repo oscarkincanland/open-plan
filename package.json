@@ -147,6 +147,8 @@
     "test:budget-restrict": "node scripts/预算受限收尾测试.mjs",
     "test:subagent-orchestrator": "node scripts/子代理编排器测试.mjs",
     "test:editorial-pipeline": "node scripts/编辑流水线测试.mjs",
+    "test:style-card": "node scripts/风格卡测试.mjs",
+    "test:style-lint": "node scripts/风格检查测试.mjs",
     "test:capability-contract": "node scripts/能力契约测试.mjs",
     "test:workflow-contract": "node scripts/工作流契约测试.mjs",
     "test:domain-guard": "node scripts/领域硬约束测试.mjs",

@@ -124,33 +124,32 @@ await test("覆盖完整 → 通过", async () => {
   const result = await runDocxQa(file, { structure });
   assert.equal(result.passed, true);
 });
-await test("漏章节 → 覆盖率报错", async () => {
+await test("漏章节 → 覆盖率告警且不阻断（2026-12-14 起）", async () => {
   const file = await makeDocx(paragraph("第一章 概述 图1-1 表1-1"));
   const result = await runDocxQa(file, { structure });
-  assert.equal(result.passed, false);
-  assert.ok(result.issues.some((i) => i.rule === "template_coverage"));
+  assert.equal(result.passed, true);
+  const hit = result.issues.find((i) => i.rule === "template_coverage");
+  assert.ok(hit, "仍应点名缺失章节");
+  assert.equal(hit.severity, "warn");
+  assert.ok(hit.message.includes("1.1 项目概况"));
 });
-await test("缺图表 → 覆盖率报错", async () => {
+await test("缺图表 → 覆盖率告警且不阻断", async () => {
   const file = await makeDocx(paragraph("第一章 概述 1.1 项目概况 表1-1"));
   const result = await runDocxQa(file, { structure });
-  assert.ok(result.issues.some((i) => i.rule === "template_coverage" && i.message.includes("图1-1")));
+  assert.equal(result.passed, true);
+  assert.ok(result.issues.some((i) => i.rule === "template_coverage" && i.severity === "warn" && i.message.includes("图1-1")));
 });
 await test("空结构 → 跳过覆盖率", async () => {
   const file = await makeDocx(paragraph("正文"));
   const result = await runDocxQa(file, { structure: {} });
   assert.equal(result.passed, true);
 });
-await test("coverageMode=advisory：缺失降为告警且 passed", async () => {
+await test("覆盖率告警不影响 passed（精简稿与完整稿口径一致）", async () => {
   const file = await makeDocx(paragraph("正文"));
-  const result = await runDocxQa(file, { structure, coverageMode: "advisory" });
+  const result = await runDocxQa(file, { structure });
   assert.equal(result.passed, true);
   assert.ok(result.issues.every((item) => item.severity !== "error"));
-});
-await test("coverageMode=strict：图表缺失也是 error", async () => {
-  const file = await makeDocx(paragraph("正文"));
-  const result = await runDocxQa(file, { structure, coverageMode: "strict" });
-  assert.equal(result.passed, false);
-  assert.ok(result.issues.some((item) => item.rule === "template_coverage" && item.severity === "error"));
+  assert.ok(result.issues.some((item) => item.rule === "template_coverage"));
 });
 
 console.log("\n▶ 端到端与产物验证（4 例）");
