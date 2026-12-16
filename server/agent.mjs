@@ -7077,12 +7077,13 @@ execute: async (_toolCallId, params, signal) => {
               || null,
             // Phase 1：已解析的模板契约透传到 runEditorialPipeline（与 template 同源）。
             profile: resolvedProfile,
-            // Phase 0（2026-12-16）：cover.docType 优先取显式 params.scene，其次写作意图场景，最后 report。
+            // Phase 2：取消 cover/toc/pageNumbers 一刀切写死，改为由 resolvedProfile.structure.frontMatter
+            // 与 layout.docx 驱动（无封面/无目录的公文/汇报不再被硬塞封面与目录）；调用方显式传参仍可覆盖。
             cover: RUNTIME_FLAGS.officeFormat && format === "docx"
-              ? { docType: params.scene ? String(params.scene) : (writingIntent?.scene?.scene || "report") }
+              ? { docType: params.scene ? String(params.scene) : (resolvedProfile?.structure?.frontMatter?.coverRecipe || writingIntent?.scene?.scene || "report") }
               : null,
-            toc: RUNTIME_FLAGS.officeFormat && format === "docx",
-            pageNumbers: RUNTIME_FLAGS.officeFormat && format === "docx",
+            toc: RUNTIME_FLAGS.officeFormat && format === "docx" ? Boolean(resolvedProfile?.structure?.frontMatter?.toc?.enabled) : false,
+            pageNumbers: RUNTIME_FLAGS.officeFormat && format === "docx" ? Boolean(resolvedProfile?.layout?.docx?.footer?.pageNumber) : false,
             qa: RUNTIME_FLAGS.officeFormat && format === "docx",
             signal,
           });

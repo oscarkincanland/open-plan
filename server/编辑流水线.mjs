@@ -201,6 +201,24 @@ export function assembleContentBlocks(content) {
 }
 
 /**
+ * 从本章实际生成的 blocks 提取首尾结论摘要与核心指标口径（NB-4）。
+ * 供 writeChaptered 的 runningState 跨章衔接：首句 + 尾句作为结论摘要，
+ * 含「总投资/里程/交通量」等关键词+数值的片段作为核心指标口径。
+ */
+export function summarizeChapterBlocks(title, blocks) {
+  const texts = (Array.isArray(blocks) ? blocks : [])
+    .filter((b) => String(b?.type || "").toLowerCase() === "paragraph" && String(b?.text || "").trim())
+    .map((b) => String(b.text).trim());
+  const head = texts[0] || "";
+  const tail = texts.length > 1 ? texts[texts.length - 1] : "";
+  const summary = `${String(title || "")}：${head}${tail && tail !== head ? `…${tail}` : ""}`.slice(0, 160);
+  const joined = texts.join(" ");
+  const metricPattern = /(?:总投资|投资额|投资|里程|交通量|客流量|客流|客运量|货运量|占地面积|占地|用地面积|人口|增长|速度|宽度|车道|日交通量|断面流量|分担率)[^\d]{0,6}\d+(?:\.\d+)?(?:%|亿|万|公里|千米|米|人次|辆|个|公顷|亩|pcu[^\s]*)?/g;
+  const metrics = [...new Set((joined.match(metricPattern) || []).map((m) => m.trim()))].slice(0, 6);
+  return { summary, metrics };
+}
+
+/**
  * Evaluator 的确定性检查（§5.2：内容覆盖、格式合规、文件可打开、结构完整）。
  * @returns {{ok: boolean, structural: boolean, checks: string[], issues: string[]}}
  *   structural=true 表示产物本身坏了（不可修复，直接 fail）；
@@ -388,7 +406,8 @@ export async function runEditorialPipeline({
   }
 
   // P1-2：已有 Markdown 时跳过 Planner/Writer，直接解析为 blocks（不调用模型）。
-  const sourceBlocks = sourceMarkdown ? markdownToBlocks(sourceMarkdown) : null;
+  // Phase 2：透传 profile（用于称谓/落款/列表/图题等语义块识别）与 workspace（图片路径边界）。
+  const sourceBlocks = sourceMarkdown ? markdownToBlocks(sourceMarkdown, { profile: resolvedProfile, workspace }) : null;
   const sourceHeadings = sourceBlocks
     ? sourceBlocks.filter((block) => block.type === "heading").map((block) => block.text)
     : [];
@@ -495,12 +514,21 @@ export async function runEditorialPipeline({
         content = { content: { slides }, checks: [] };
         effectiveCover = null;
       } else {
+        // Phase 2：cover-page/title-header 文首形态下文档标题被消费进封面/版头，不再作为正文标题，
+        // 大纲章节覆盖检查应只核对正文章节（排除首行标题）。
+        const fmMode = resolvedProfile?.structure?.frontMatter?.mode;
+        const titleConsumed = fmMode === "cover-page" || fmMode === "title-header";
+        const bodyHeadings = titleConsumed ? sourceHeadings.slice(1) : sourceHeadings;
         outline = {
-          outline: { title, sections: sourceHeadings.map((text) => ({ title: text })) },
+          outline: { title, sections: bodyHeadings.map((text) => ({ title: text })) },
           checks: [`Markdown 直通：${sourceBlocks.length} 个内容块`],
         };
         content = { content: { sections: [] }, checks: [] };
-        effectiveCover = cover ? { ...cover, title: String(cover.title || title).slice(0, 80) } : null;
+        effectiveCover = cover
+          ? { ...cover, title: String(cover.title || title).slice(0, 80) }
+          : (titleConsumed
+            ? { title: String(title).slice(0, 80) }
+            : null);
       }
       emit("pipeline_stage_finished", { pipelineId, stage: "planner", label: STAGE_LABELS.planner, status: "skipped", checks: ["sourceMarkdown 直通，跳过 Planner"] });
       emit("pipeline_stage_finished", { pipelineId, stage: "writer", label: STAGE_LABELS.writer, status: "skipped", checks: ["sourceMarkdown 直通，跳过 Writer"] });
@@ -511,6 +539,18 @@ export async function runEditorialPipeline({
       // Phase 1：Planner 从 profile.structure 读章节范围/编号范式/文首形态/逐章要点，替换硬编码「3-9章」/「5-12页」。
       const st = resolvedProfile?.structure || {};
       const range = Array.isArray(st.chapterRange) && st.chapterRange.length ? st.chapterRange : null;
+      // NB-4：Planner 注入 frontMatter 形态（封面/目录/称谓/落款），不再硬编码「无封面无目录」。
+      const frontMatter = st.frontMatter && typeof st.frontMatter === "object" ? st.frontMatter : null;
+      const frontMatterDesc = frontMatter ? (() => {
+        const parts = [];
+        if (frontMatter.mode === "cover-page") parts.push("独立封面页");
+        else if (frontMatter.mode === "title-header") parts.push("标题版头（无独立封面）");
+        else if (frontMatter.mode === "none") parts.push("无封面无版头");
+        if (frontMatter.toc?.enabled) parts.push("含目录");
+        if (frontMatter.salutation) parts.push("称谓顶格");
+        if (frontMatter.signatureBlock) parts.push("文末落款");
+        return parts.length ? `【文首形态】${parts.join("、")}` : "";
+      })() : "";
       const chapterOutline = (Array.isArray(st.chapters) && st.chapters.length)
         ? st.chapters.map((ch) => `${ch?.title || ""}${ch?.guidance ? `（${ch.guidance}）` : ""}`).join("；")
         : (Array.isArray(templateStructure?.chapters) && templateStructure.chapters.length ? templateStructure.chapters.join("、") : "");
@@ -521,6 +561,7 @@ export async function runEditorialPipeline({
         answersText,
         resolvedProfile?.writing?.persona ? `【文体定位】${resolvedProfile.writing.persona}` : "",
         resolvedProfile ? `【模板契约】${resolvedProfile.title}；${range ? `范围 ${range[0]}–${range[1]} ${normalizedFormat === "pptx" ? "页" : "章"}` : "（按通用）"}；编号：${st.headingScheme?.levels?.join(" → ") || "（按通用）"}` : "",
+        frontMatterDesc,
         chapterOutline ? `【建议章节】${chapterOutline}（按目标取舍，不必逐项照搬）` : "",
         templateStructure?.requiredSections?.length ? `【模板建议小节】${templateStructure.requiredSections.slice(0, 30).join("、")}（可合并或改名）` : "",
         sceneInfo?.structure?.length ? `【场景建议骨架】${sceneInfo.structure.join("、")}（可按目标调整）` : "",
@@ -549,9 +590,13 @@ export async function runEditorialPipeline({
     });
 
     // ---- Stage 2 Writer：大纲 → 正文内容（draft.md / slides.json）----
+    // Phase 2：cover-page/title-header 文首形态下即使未显式传 cover，也从大纲标题推导封面/版头标题。
+    const writerFmMode = resolvedProfile?.structure?.frontMatter?.mode;
     effectiveCover = cover
       ? { ...cover, title: String(cover.title || outline.outline?.title || goal).slice(0, 80) }
-      : null;
+      : (writerFmMode === "cover-page" || writerFmMode === "title-header"
+        ? { title: String(outline.outline?.title || goal).slice(0, 80) }
+        : null);
     content = await runStage("writer", async () => {
       if (signal?.aborted) throw new Error("流水线已取消");
       const outlineText = JSON.stringify(outline.outline, null, 1);
@@ -568,7 +613,7 @@ export async function runEditorialPipeline({
         // Phase 1：分章写入的轻量 runningState——前序章节结论摘要 + 图表编号游标 + 核心指标口径，
         // 保证跨章连贯与图表连续编号（第二/后续章提示词携带）。
         const profileChapters = Array.isArray(resolvedProfile?.structure?.chapters) ? resolvedProfile.structure.chapters : [];
-        const runningState = { summaries: [], figureCursor: 0, tableCursor: 0 };
+        const runningState = { summaries: [], metrics: [], figureCursor: 0, tableCursor: 0 };
         for (let index = 0; index < outlineSections.length; index += 1) {
           if (signal?.aborted) throw new Error("流水线已取消");
           const section = outlineSections[index];
@@ -585,6 +630,7 @@ export async function runEditorialPipeline({
             chapterContract?.requiredFigures?.length ? `【必备图件】${chapterContract.requiredFigures.join("、")}` : "",
             `【全文章节顺序】${outlineSections.map((item) => String(item?.title || "")).join("、")}`,
             runningState.summaries.length ? `【前序章节结论】${runningState.summaries.join("；")}` : "",
+            runningState.metrics?.length ? `【前序核心指标口径】${runningState.metrics.join("；")}` : "",
             `【图表编号】全篇已用图 ${runningState.figureCursor} 张、表 ${runningState.tableCursor} 张；本章从 图${index + 1}-1 / 表${index + 1}-1 起连续编号`,
             styleCardPrompt,
             '只输出 JSON：{"blocks":[{"type":"heading|paragraph|table","text":"…","rows":[[...]]}]}，不要输出其它内容。',
@@ -609,8 +655,14 @@ export async function runEditorialPipeline({
           const chapterPath = path.join(intermediateDir, `${fileBase}.writer.ch-${index + 1}.json`);
           fs.writeFileSync(chapterPath, JSON.stringify({ title: String(section?.title || ""), blocks }, null, 2), "utf8");
           collected.push({ title: String(section?.title || ""), blocks });
-          // runningState 更新：前序结论摘要 + 图表编号游标递增（按本章产出的图/表引用计数）。
-          runningState.summaries.push(`${String(section?.title || "")}：${String(section?.summary || "").slice(0, 80) || "已完成"}`);
+          // runningState 更新（NB-4）：从本章实际生成的 blocks 提取首尾结论摘要与核心指标口径，
+          // 而非只复制大纲 section.summary；图表编号游标按本章产出的图/表引用计数递增。
+          const chapterState = summarizeChapterBlocks(section?.title, blocks);
+          runningState.summaries.push(chapterState.summary);
+          for (const metric of chapterState.metrics) {
+            if (!runningState.metrics.includes(metric)) runningState.metrics.push(metric);
+          }
+          if (runningState.metrics.length > 24) runningState.metrics = runningState.metrics.slice(-24);
           const blockText = JSON.stringify(blocks);
           runningState.figureCursor += (blockText.match(/图\s*\d+/g) || []).length;
           runningState.tableCursor += (blockText.match(/表\s*\d+/g) || []).length;
@@ -687,23 +739,29 @@ export async function runEditorialPipeline({
             title: String(slide?.title || ""),
             bullets: Array.isArray(slide?.bullets) ? slide.bullets.map((b) => String(b)) : [],
             table: slide?.table && Array.isArray(slide.table.headers) ? slide.table : null,
+            ...(slide?.layout ? { layout: String(slide.layout) } : {}),
+            ...(slide?.subtitle ? { subtitle: String(slide.subtitle) } : {}),
+            ...(slide?.metaLines ? { metaLines: Array.isArray(slide.metaLines) ? slide.metaLines.map(String) : [] } : {}),
           }));
           if (!slides.length) throw new Error("没有可排版的幻灯片内容");
-          const built = await buildPptxFromSlides(deliverablePath, slides);
+          const built = await buildPptxFromSlides(deliverablePath, slides, { profile: resolvedProfile });
           return { artifact: deliverableRelative, checks: [`原生生成 ${built.slides} 页`], built };
         }
         const blocks = sourceBlocks ? [...sourceBlocks] : assembleContentBlocks(content.content);
         if (!blocks.length) throw new Error("没有可排版的内容块");
-        const useStyle = Boolean(sceneId || templateInfo || style || effectiveCover || toc || pageNumbers);
-        const built = await buildDocxFromBlocks(deliverablePath, blocks, useStyle ? { scene: sceneId, style, cover: effectiveCover, toc, pageNumbers } : {});
+        const useStyle = Boolean(sceneId || templateInfo || style || effectiveCover || toc || pageNumbers || resolvedProfile);
+        // Phase 2：resolvedProfile 与 workspace 完整透传到 Formatter（四体字体/文首形态/目录/页眉页脚/三线表）。
+        const built = await buildDocxFromBlocks(deliverablePath, blocks, useStyle ? { scene: sceneId, style, cover: effectiveCover, toc, pageNumbers, profile: resolvedProfile, workspace } : {});
         // 2026-11-29：模板用没用上必须写在阶段检查里；Phase 1 接 Q2：未命中专项模板时显式标明并给候选提示。
         const candidateHint = Array.isArray(resolvedProfile?.candidateProfiles) && resolvedProfile.candidateProfiles.length
           ? `；候选模板：${resolvedProfile.candidateProfiles.slice(0, 3).map((c) => c.title).join(" / ")}`
           : "";
+        // NB-3：在 isFallback 之后优先判 resolvedProfile——无 sourceDoc 的已命中自定义 Profile
+        // （或 official-doc/academic 等通用场景 Profile）不误报「模板：未匹配」。
         const templateCheck = resolvedProfile?.isFallback
           ? `模板：未命中专项模板（使用通用报告版式）${candidateHint}`
-          : (templateInfo
-            ? `模板：${resolvedProfile?.title || templateInfo.title || templateInfo.file}（${templateInfo.relPath || resolvedProfile?.profileId || ""}）`
+          : (resolvedProfile
+            ? `模板：${resolvedProfile.title}（${templateInfo?.relPath || resolvedProfile.profileId || ""}）`
             : "模板：未匹配（使用通用 report 版式）");
         return { artifact: deliverableRelative, checks: [`原生生成 ${built.blocks} 个内容块`, ...(built.styled ? [`版式：${sceneId}`] : []), templateCheck, ...(built.postProcess || [])], built };
       });

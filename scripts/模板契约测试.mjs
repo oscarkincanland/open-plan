@@ -392,6 +392,43 @@ test("NB-3：buildTemplateGeneratePrompt 缺省 type/ext 时按 .md 后缀判 Wo
   assert.ok(md.includes("Word 报告（.docx）"), ".md 后缀应判 Word 报告");
   assert.ok(!md.includes("HTML PPT"), ".md 不应判 HTML PPT");
 });
+test("NB-2（Phase 2 复验收）：11_PPT 移除误填 targetWords，继承底座 [2000, 8000]", () => {
+  const p = resolveTemplateProfile({ template: "templates/traffic-material/11_PPT汇报模板.md", format: "pptx" });
+  assert.deepEqual(p.writing?.targetWords, [2000, 8000], "11_PPT targetWords 应继承底座");
+});
+test("NB-5（Phase 2 复验收）：06 补齐第 7 章且 headingScheme.levels 首级为阿拉伯数字「1」", () => {
+  const p = resolveTemplateProfile({ template: "templates/traffic-material/06_选址和用地预审论证模板.md", format: "docx" });
+  assert.equal(p.structure?.chapters?.length, 7, "06 应为 7 章");
+  assert.equal(p.structure?.chapters?.[6]?.title?.includes("附件与附图目录"), true, "第 7 章应为附件与附图目录");
+  assert.equal(p.structure?.headingScheme?.levels?.[0], "1", "首级编号应为阿拉伯数字「1」");
+});
+test("NB-1（Phase 2 复验收）：loadStyleCard 缓存键含 Profile 文件签名，工作区改同名 Profile 不再命中旧缓存", () => {
+  clearStyleCardCache();
+  clearProfileCache();
+  const probeFile = path.join(wsProfilesDir, "cache-probe.profile.json");
+  const writeProbe = (tone) => {
+    fs.writeFileSync(probeFile, JSON.stringify({
+      schemaVersion: 1, id: "cache-probe", extends: "base-engineering-report",
+      identity: { title: "缓存探针", category: "generic", targetFormats: ["docx"], defaultFormat: "docx", keywords: ["缓存探针专用"], sceneCompat: "report" },
+      structure: { chapterRange: [1, 2], headingScheme: { levels: ["1."], maxDepth: 2 }, frontMatter: { mode: "none" }, chapters: [], specialTables: [] },
+      writing: { persona: "探针", targetWords: [100, 500], preferredMode: "auto", styleCard: { tone: [tone], syntax: ["探针句式"], paragraph: ["探针段落"], punctuation: ["全角"], numbering: ["1."], forbidden: [], examples: [] } },
+      layout: { docx: { preset: "report-doc", referenceDocx: null }, pptx: null },
+      review: { styleLint: { enabledRules: [], disabledRules: [], overrides: {} }, qaRules: { fontFloorPt: 9, requireCjkIndent: true, checkCoverOverflow: true, maxLineSpacingVariants: 4 }, essentials: [], evaluatorRubric: [] },
+    }, null, 2), "utf8");
+  };
+  writeProbe("工作区覆盖语气ALPHA");
+  const p1 = resolveTemplateProfile({ text: "缓存探针专用", format: "docx", workspace: ws });
+  const card1 = loadStyleCard({ profile: p1, workspace: ws });
+  assert.ok(card1.fields.tone.lines.some((l) => l.text.includes("ALPHA")), "首读应得 ALPHA 语气");
+  // 修改同一文件内容为 BETA（mtime+size 变化 → 新签名）
+  writeProbe("工作区覆盖语气BETA");
+  const p2 = resolveTemplateProfile({ text: "缓存探针专用", format: "docx", workspace: ws });
+  assert.notEqual(p2.signature, p1.signature, "修改后签名应变化");
+  const card2 = loadStyleCard({ profile: p2, workspace: ws });
+  assert.ok(card2.fields.tone.lines.some((l) => l.text.includes("BETA")), "二次读取应得 BETA 语气（缓存键含签名）");
+  assert.equal(card2.fields.tone.lines.some((l) => l.text.includes("ALPHA")), false, "不得残留 ALPHA 旧缓存");
+  fs.rmSync(probeFile, { force: true });
+});
 test("NB-4：assembleContentBlocks 支持字符串 level h2/H3/4/非法值兜底", () => {
   const blocks = assembleContentBlocks({
     sections: [{

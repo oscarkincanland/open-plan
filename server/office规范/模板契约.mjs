@@ -357,6 +357,9 @@ function buildResult(entry, { matchedBy, matched = [], score = 0, candidates = [
     matched,
     score,
     source: entry.source,
+    // NB-1：附带文件路径与 mtime+size 签名，供下游缓存键区分「同名不同源/同源已修改」的 Profile。
+    file: entry.file || "",
+    signature: entry.signature || "",
     candidateProfiles: candidates,
     sourceDoc,
     identity: r.identity || {},

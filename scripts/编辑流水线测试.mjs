@@ -188,9 +188,14 @@ await test("writingIntent 重算透传 entry.references", () => {
   const source = fs.readFileSync(path.join(ROOT, "server", "agent.mjs"), "utf8");
   assert.match(source, /routeTaskIntent\(\{ text: writingText, task: \{ mode: "agent" \}, references: entry\.references \}\)/);
 });
-await test("cover.docType 优先取显式 params.scene", () => {
+await test("cover.docType 优先取显式 params.scene，其次 profile.coverRecipe（Phase 2）", () => {
   const source = fs.readFileSync(path.join(ROOT, "server", "agent.mjs"), "utf8");
-  assert.match(source, /docType: params\.scene \? String\(params\.scene\) : \(writingIntent\?\.scene\?\.scene \|\| "report"\)/);
+  assert.match(source, /docType: params\.scene \? String\(params\.scene\) : \(resolvedProfile\?\.structure\?\.frontMatter\?\.coverRecipe \|\| writingIntent\?\.scene\?\.scene \|\| "report"\)/);
+});
+await test("cover/toc/pageNumbers 由 profile 驱动而非一刀切写死（Phase 2）", () => {
+  const source = fs.readFileSync(path.join(ROOT, "server", "agent.mjs"), "utf8");
+  assert.match(source, /toc: RUNTIME_FLAGS\.officeFormat && format === "docx" \? Boolean\(resolvedProfile\?\.structure\?\.frontMatter\?\.toc\?\.enabled\) : false/);
+  assert.match(source, /pageNumbers: RUNTIME_FLAGS\.officeFormat && format === "docx" \? Boolean\(resolvedProfile\?\.layout\?\.docx\?\.footer\?\.pageNumber\) : false/);
 });
 await test("office_format_applied.recipe 非空且为真实配方 ID", () => {
   const source = fs.readFileSync(path.join(ROOT, "server", "agent.mjs"), "utf8");

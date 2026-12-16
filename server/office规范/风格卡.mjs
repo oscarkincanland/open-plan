@@ -813,7 +813,8 @@ export function loadStyleCard({ template = null, sceneId = "", workspace = "", p
     String(sceneId || ""),
     fileSignature(baseFile),
     fileSignature(SCENE_CARD_FILE),
-    resolvedProfile ? `${resolvedProfile.profileId}|${resolvedProfile.source}` : "",
+    // NB-1：缓存键补齐 Profile 文件路径 + mtime+size 签名，工作区修改同名 Profile 后不再命中旧缓存。
+    resolvedProfile ? `${resolvedProfile.profileId}|${resolvedProfile.source}|${resolvedProfile.file || ""}|${resolvedProfile.signature || ""}` : "",
     voice ? `${voice.file}|${fileSignature(voice.file)}` : "",
   ].join("\u0000");
   const cached = CACHE.get(key);

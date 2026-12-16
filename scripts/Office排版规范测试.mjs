@@ -9,7 +9,7 @@
 import assert from "node:assert/strict";
 import {
   FONT_SIZES, LINE_SPACING, INDENT, PAGE_MARGINS, PALETTES,
-  resolveFontSize, resolveLineSpacing, resolvePageMargins, assertTokenIntegrity,
+  resolveFontSize, resolveLineSpacing, resolvePageMargins, assertTokenIntegrity, cjkFirstLineTwips,
 } from "../server/office规范/设计令牌.mjs";
 import { estimateTextWidthEm, splitTitleLines, calcTitleLayout, calcCoverSpacing } from "../server/office规范/封面布局.mjs";
 import { COVER_RECIPES, selectCoverRecipe, getCoverRecipe, assertRecipeInvariants } from "../server/office规范/封面配方.mjs";
@@ -27,11 +27,24 @@ test("令牌完整性自检无问题", () => assert.deepEqual(assertTokenIntegri
 test("三号 = 16pt / 32 半磅", () => assert.deepEqual(resolveFontSize("三号"), { pt: 16, halfPoints: 32, name: "三号" }));
 test("14pt 字符串可解析", () => assert.equal(resolveFontSize("14pt").halfPoints, 28));
 test("非法字号回退 12pt", () => assert.equal(resolveFontSize("巨大").pt, 12));
-test("行距四档", () => assert.equal(Object.keys(LINE_SPACING).length, 4));
+test("行距五档", () => assert.equal(Object.keys(LINE_SPACING).length, 5));
 test("固定 28pt 使用 exact", () => assert.equal(resolveLineSpacing("fixed28").rule, "exact"));
+test("固定 29pt = 580 twips exact", () => {
+  assert.equal(resolveLineSpacing("fixed29").rule, "exact");
+  assert.equal(resolveLineSpacing("fixed29").line, 580);
+});
 test("CJK 缩进 480/420", () => assert.deepEqual([INDENT.simsun, INDENT.yahei], [480, 420]));
-test("页边距三套 + 12 套配色", () => {
-  assert.equal(Object.keys(PAGE_MARGINS).length, 3);
+test("2 字符首行缩进动态计算（16→640/14→560/12→480）", () => {
+  assert.equal(cjkFirstLineTwips(16), 640);
+  assert.equal(cjkFirstLineTwips(14), 560);
+  assert.equal(cjkFirstLineTwips(12), 480);
+  assert.equal(cjkFirstLineTwips(0), 0);
+  assert.equal(cjkFirstLineTwips("10.5"), 420);
+});
+test("页边距四套 + 12 套配色", () => {
+  assert.equal(Object.keys(PAGE_MARGINS).length, 4);
+  assert.equal(PAGE_MARGINS.reportDoc.top, 1417);
+  assert.equal(PAGE_MARGINS.reportDoc.left, 1814);
   assert.equal(PALETTES.length, 12);
 });
 

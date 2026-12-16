@@ -13,7 +13,7 @@
   },
   "structure": {
     "chapterRange": [7, 7],
-    "headingScheme": { "levels": ["第一章", "1.1", "1.1.1", "（1）"], "maxDepth": 4, "chapterSpace": true },
+    "headingScheme": { "levels": ["1", "1.1", "1.1.1", "（1）"], "maxDepth": 4, "chapterSpace": true },
     "frontMatter": {
       "mode": "cover-page",
       "coverRecipe": "R2",
@@ -28,7 +28,8 @@
       { "title": "3 耕地和永久基本农田占用及保护", "required": true, "guidance": "占用规模、永久基本农田占用与补划", "requiredTables": ["耕地占用与补划表"], "requiredFigures": [] },
       { "title": "4 项目用地情况", "required": true, "guidance": "用地规模、地类、占用标准", "requiredTables": ["用地规模一览表"], "requiredFigures": [] },
       { "title": "5 补划及耕地保护方案", "required": true, "guidance": "耕地补划方案与保护措施", "requiredTables": ["永久基本农田补划表"], "requiredFigures": [] },
-      { "title": "6 论证结论", "required": true, "guidance": "报批前校核 + 论证结论", "requiredTables": [], "requiredFigures": [] }
+      { "title": "6 论证结论", "required": true, "guidance": "报批前校核 + 论证结论", "requiredTables": [], "requiredFigures": [] },
+      { "title": "7 附件与附图目录", "required": true, "guidance": "附件清单、附图目录与编号", "requiredTables": [], "requiredFigures": [] }
     ],
     "specialTables": [
       { "name": "耕地占用与补划表", "columns": ["地类", "占用面积", "补划面积", "质量等别"] },
