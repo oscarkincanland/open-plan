@@ -831,7 +831,8 @@ export function isNumberedHeading(text) {
 function parseInlineRuns(text) {
   const source = String(text ?? "");
   const runs = [];
-  const pattern = /(\*\*[^*]+\*\*|\*[^*\n]+\*)/g;
+  // NB-C：未闭合 `**` 不得被当作未闭合 `*` 的起始（`**未闭合 和 *半个` 不应把中间文本误配对为斜体）。
+  const pattern = /(\*\*[^*]+\*\*|(?<!\*)\*(?!\*)[^*\n]+\*(?!\*))/g;
   let last = 0;
   for (const m of source.matchAll(pattern)) {
     if (m.index > last) runs.push({ text: source.slice(last, m.index), bold: false, italic: false });
@@ -959,7 +960,8 @@ export function markdownToBlocks(markdown, options = {}) {
       continue;
     }
     const ul = trimmed.match(/^[-*+]\s+(.+)$/);
-    const ol = trimmed.match(/^(\d{1,3})[.、]\s+(.+)$/);
+    // P1-6：兼容 `1. 条目`（点号后必须空格）与 `2、条目`（中文顿号后可不空格）。
+    const ol = trimmed.match(/^(\d{1,3})(?:\.\s+|、\s*)(.+)$/);
     if (ul || ol) {
       flushParagraph();
       flushTable();
@@ -1031,7 +1033,7 @@ function probeImageSize(buffer) {
   if (buf.length < 24) return null;
   // PNG：签名 8 字节 + IHDR（width/height 在偏移 16–23，大端）
   if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) {
-    return { width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) };
+    return { width: buf.readUInt32BE(16), height: buf.readUInt32BE(20), format: "png" };
   }
   // JPEG：扫描 SOF0/SOF2 标记（FF C0 / FF C2）
   if (buf[0] === 0xff && buf[1] === 0xd8) {
@@ -1040,7 +1042,7 @@ function probeImageSize(buffer) {
       if (buf[offset] !== 0xff) { offset += 1; continue; }
       const marker = buf[offset + 1];
       if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
-        return { height: buf.readUInt16BE(offset + 5), width: buf.readUInt16BE(offset + 7) };
+        return { height: buf.readUInt16BE(offset + 5), width: buf.readUInt16BE(offset + 7), format: "jpg" };
       }
       const segmentLength = buf.readUInt16BE(offset + 2);
       offset += 2 + segmentLength;
@@ -1054,20 +1056,22 @@ function probeImageSize(buffer) {
  * 缺失 / 越界 / 读取失败返回 null（调用方回退说明文本）。
  */
 async function readImageSafe(imagePath, workspace) {
+  // P1-1：未显式提供 workspace 时默认拒绝读取任何本地图片（杜绝调用方漏传导致任意文件读取）。
+  if (!workspace) return null;
   let abs;
   try {
     abs = path.isAbsolute(String(imagePath || ""))
       ? path.resolve(imagePath)
-      : (workspace ? path.resolve(workspace, String(imagePath || "")) : path.resolve(String(imagePath || "")));
+      : path.resolve(workspace, String(imagePath || ""));
   } catch { return null; }
-  if (workspace) {
-    const ws = path.resolve(workspace);
-    if (!(abs.startsWith(ws + path.sep) || abs === ws)) return null;
-  }
+  // P1-1：用 path.relative 归一化后判定，防范 Windows 盘符大小写或前缀绕过。
+  const ws = path.resolve(workspace);
+  const rel = path.relative(ws, abs);
+  if (rel.startsWith("..") || path.isAbsolute(rel)) return null;
   try {
     const buffer = await fs.promises.readFile(abs);
     const dims = probeImageSize(buffer);
-    return { buffer, width: dims?.width || 480, height: dims?.height || 320 };
+    return { buffer, width: dims?.width || 480, height: dims?.height || 320, format: dims?.format || "png" };
   } catch { return null; }
 }
 
@@ -1084,7 +1088,7 @@ export async function buildDocxFromBlocks(target, blocks = [], options = {}) {
   const {
     Document, Packer, Paragraph, TextRun, HeadingLevel, Table, TableRow, TableCell, WidthType,
     AlignmentType, Header, Footer, PageNumber, TableOfContents, PageBreak, BorderStyle, ShadingType,
-    VerticalAlign, HeightRule, TableLayoutType, ImageRun,
+    VerticalAlign, HeightRule, TableLayoutType, ImageRun, NumberFormat, LevelFormat, LevelSuffix,
   } = await import("docx");
 
   const profile = options.profile || null;
@@ -1225,17 +1229,27 @@ export async function buildDocxFromBlocks(target, blocks = [], options = {}) {
 
   const children = [];
 
+  // 有序列表统一引用一个 decimal 编号配置（P1-6：绝不套用无序 bullet）。
+  const ORDERED_LIST_REFERENCE = "editorial-ordered-list";
+  const orderedListNumbering = {
+    reference: ORDERED_LIST_REFERENCE,
+    levels: [
+      { level: 0, format: LevelFormat.DECIMAL, text: "%1.", alignment: AlignmentType.START, suffix: LevelSuffix.SPACE },
+    ],
+  };
+
   // ---- 文首形态（cover-page / title-header / none）----
   let bodyBlocks = Array.isArray(blocks) ? blocks : [];
   let coverTitle = String(options.cover?.title || "").trim();
   let coverSubtitle = String(options.cover?.subtitle || "").trim();
   const coverMeta = Array.isArray(options.cover?.metaLines) ? options.cover.metaLines : [];
   const fmMode = frontMatter?.mode || null;
+  const coverEnabled = options.cover !== false;
   const coverRecipe = options.cover
     ? selectCoverRecipe(options.cover.docType || frontMatter?.coverRecipe || "report")
     : (fmMode === "cover-page" ? selectCoverRecipe(frontMatter?.coverRecipe || "R2") : null);
 
-  if (fmMode === "cover-page" || fmMode === "title-header") {
+  if (coverEnabled && (fmMode === "cover-page" || fmMode === "title-header")) {
     // 消费首个「非章节式」H1 作为主标题（避免正文重复标题）；章节式标题（第X章/纯编号）不消费，
     // 避免把 assembleContentBlocks 产出的「第1章」误当成封面标题。
     const titleIdx = bodyBlocks.findIndex((b) => /^(heading|h1)$/i.test(String(b?.type || "")) && !isChapterLikeHeading(b?.text));
@@ -1251,7 +1265,7 @@ export async function buildDocxFromBlocks(target, blocks = [], options = {}) {
     }
   }
 
-  if (fmMode === "cover-page" && (coverTitle || coverMeta.length || options.cover)) {
+  if (fmMode === "cover-page" && coverEnabled && (coverTitle || coverMeta.length || options.cover)) {
     const align = coverRecipe?.titleAlign === "left" ? AlignmentType.LEFT : AlignmentType.CENTER;
     const titleParagraphs = coverTitle ? [new Paragraph({
       children: [runFor(coverTitle, fonts.coverTitle, { color: coverRecipe?.titleColor || "#1F2933" })],
@@ -1293,9 +1307,15 @@ export async function buildDocxFromBlocks(target, blocks = [], options = {}) {
       if (coverRecipe?.accentStyle === "top-bar") {
         children.push(new Paragraph({ children: [new TextRun({ text: "", size: 2 })], shading: { type: ShadingType.CLEAR, fill: accent }, spacing: { after: 240 } }));
       }
+      if (coverRecipe?.accentStyle === "double-rule") {
+        children.push(new Paragraph({ children: [new TextRun({ text: "", size: 2 })], border: { top: { style: BorderStyle.DOUBLE, size: 6, color: accent } }, spacing: { after: 240 } }));
+      }
       children.push(...contentBlock);
       if (coverRecipe?.accentStyle === "bottom-block") {
         children.push(new Paragraph({ children: [new TextRun({ text: "", size: 2 })], shading: { type: ShadingType.CLEAR, fill: accent }, spacing: { before: 240 } }));
+      }
+      if (coverRecipe?.accentStyle === "double-rule") {
+        children.push(new Paragraph({ children: [new TextRun({ text: "", size: 2 })], border: { bottom: { style: BorderStyle.DOUBLE, size: 6, color: accent } }, spacing: { before: 240 } }));
       }
     }
     // 三不变量：外层无边框表格 + 行高 exact=页面高 + margin=0。
@@ -1317,7 +1337,7 @@ export async function buildDocxFromBlocks(target, blocks = [], options = {}) {
     children.length = 0;
     children.push(wrapper);
     children.push(new Paragraph({ children: [new PageBreak()] }));
-  } else if (fmMode === "title-header" && (coverTitle || coverSubtitle)) {
+  } else if (fmMode === "title-header" && coverEnabled && (coverTitle || coverSubtitle)) {
     if (coverTitle) {
       children.push(new Paragraph({
         children: [runFor(coverTitle, fonts.coverTitle)],
@@ -1367,7 +1387,9 @@ export async function buildDocxFromBlocks(target, blocks = [], options = {}) {
   }
 
   // ---- 目录（O-18）：TableOfContents + updateFields 后处理 ----
-  const tocEnabled = Boolean(options.toc) || Boolean(frontMatter?.toc?.enabled);
+  const tocEnabled = options.toc !== undefined ? Boolean(options.toc) : Boolean(frontMatter?.toc?.enabled);
+  // P1-2：目录罗马页码 / 正文阿拉伯页码分节；显式 toc:false 时由覆盖契约（P1-4）保证不启用。
+  const romanPageNumbers = Boolean(tocEnabled && frontMatter?.toc?.romanPageNumbers);
   if (tocEnabled) {
     children.push(new Paragraph({
       children: [new TextRun({ text: "目录", font: fonts.h1.eastAsia, size: Math.round(fonts.h1.pt * 2), bold: true })],
@@ -1382,10 +1404,11 @@ export async function buildDocxFromBlocks(target, blocks = [], options = {}) {
     children.push(new Paragraph({ children: [new PageBreak()] }));
   }
 
+  const bodyStartIndex = children.length;
   for (const block of bodyBlocks) {
     const kind = String(block?.type || "paragraph").toLowerCase();
     const text = String(block?.text ?? "").trim();
-    if (!text && kind !== "image" && kind !== "table" && kind !== "pagebreak" && kind !== "toc" && kind !== "sectionBreak") continue;
+    if (!text && kind !== "image" && kind !== "table" && kind !== "pagebreak" && kind !== "toc" && kind !== "sectionbreak" && kind !== "list") continue;
     if (kind === "heading" || /^h[1-4]$/.test(kind)) {
       const requested = kind === "h1" ? 1 : kind === "h2" ? 2 : kind === "h3" ? 3 : kind === "h4" ? 4 : Number(block?.level) || 1;
       const level = requested <= 1 ? HeadingLevel.HEADING_1
@@ -1401,11 +1424,17 @@ export async function buildDocxFromBlocks(target, blocks = [], options = {}) {
     } else if (kind === "image" && block?.path) {
       const data = await readImageSafe(block.path, options.workspace);
       if (data) {
+        // P1-5：按真实探测格式写入（png/jpg），并按版心最大宽度等比缩放避免大图溢出。
+        const format = String(block.format || data.format || "png").toLowerCase();
+        const maxWidth = 500;
+        let w = Number(block.width) || data.width || 480;
+        let h = Number(block.height) || data.height || 320;
+        if (w > maxWidth) { h = Math.round(h * maxWidth / w); w = maxWidth; }
         children.push(new Paragraph({
           children: [new ImageRun({
-            type: block.format === "png" ? "png" : "jpg",
+            type: format === "png" ? "png" : "jpg",
             data: data.buffer,
-            transformation: { width: Number(block.width) || data.width || 480, height: Number(block.height) || data.height || 320 },
+            transformation: { width: w, height: h },
           })],
         }));
       } else if (block?.alt) {
@@ -1445,13 +1474,15 @@ export async function buildDocxFromBlocks(target, blocks = [], options = {}) {
       }));
     } else if (kind === "list" && Array.isArray(block?.items)) {
       for (const item of block.items) {
-        const marker = block.ordered ? "" : "";
         const itemRuns = Array.isArray(item?.runs) && item.runs.length
           ? item.runs.map((r) => new TextRun({ text: String(r?.text ?? ""), font: { ascii: fonts.body.ascii, eastAsia: fonts.body.eastAsia, hAnsi: fonts.body.ascii }, size: Math.round(fonts.body.pt * 2), ...(r?.bold ? { bold: true } : {}), ...(r?.italic ? { italics: true } : {}) }))
           : [runFor(String(item?.text ?? ""), fonts.body)];
         children.push(new Paragraph({
-          children: [...(marker ? [new TextRun({ text: marker })] : []), ...itemRuns],
-          bullet: block.ordered ? { level: 0 } : { level: 0 },
+          children: itemRuns,
+          // P1-6：有序列表引用 decimal 编号配置（绝不套用无序 bullet）；无序列表保持圆点。
+          ...(block.ordered
+            ? { numbering: { reference: ORDERED_LIST_REFERENCE, level: 0 } }
+            : { bullet: { level: 0 } }),
           spacing: { line: line.line, lineRule: line.rule },
           ...(firstLine ? { indent: { left: 420 } } : {}),
         }));
@@ -1481,10 +1512,12 @@ export async function buildDocxFromBlocks(target, blocks = [], options = {}) {
     }
   }
   if (!children.length) children.push(new Paragraph(""));
+  const frontChildren = children.slice(0, bodyStartIndex);
+  const bodyChildren = children.slice(bodyStartIndex);
 
-  const pageNumbersEnabled = Boolean(options.pageNumbers) || Boolean(layout?.footer?.pageNumber);
-  const headerEnabled = Boolean(options.header) || Boolean(layout?.header?.enabled);
-  const footerEnabled = Boolean(options.footer) || Boolean(layout?.footer?.enabled);
+  const pageNumbersEnabled = options.pageNumbers !== undefined ? Boolean(options.pageNumbers) : Boolean(layout?.footer?.pageNumber);
+  const headerEnabled = options.header !== undefined ? Boolean(options.header) : Boolean(layout?.header?.enabled);
+  const footerEnabled = options.footer !== undefined ? Boolean(options.footer) : Boolean(layout?.footer?.enabled);
   const titleText = coverTitle || String(profile?.title || "").trim();
 
   const sectionProperties = {
@@ -1530,18 +1563,48 @@ export async function buildDocxFromBlocks(target, blocks = [], options = {}) {
     bodyFont: hasProfile ? fonts.body.eastAsia : options.style?.font,
     headingFont: hasProfile ? fonts.h1.eastAsia : scene?.font?.heading,
   });
-  const doc = new Document({
-    ...(docStyles ? { styles: docStyles } : {}),
-    sections: [{ properties: sectionProperties, headers, footers, children }],
-  });
+  const hasOrderedList = bodyBlocks.some((b) => String(b?.type || "").toLowerCase() === "list" && b?.ordered === true);
+  const numbering = hasOrderedList ? { config: [orderedListNumbering] } : undefined;
+
+  let doc;
+  if (romanPageNumbers) {
+    // 前置节（封面 + 目录）用罗马页码，正文节用十进制页码（P1-2）。
+    const frontSectionProperties = {
+      page: {
+        size: { width: PAGE_SIZE.width, height: PAGE_SIZE.height },
+        margin: { top: margins.top, bottom: margins.bottom, left: margins.left, right: margins.right },
+        pageNumbers: { start: 1, formatType: NumberFormat.UPPER_ROMAN },
+      },
+      ...(fmMode === "cover-page" || fmMode === "title-header" ? { titlePage: true } : {}),
+    };
+    const bodySectionProperties = {
+      page: {
+        size: { width: PAGE_SIZE.width, height: PAGE_SIZE.height },
+        margin: { top: margins.top, bottom: margins.bottom, left: margins.left, right: margins.right },
+        pageNumbers: { start: 1, formatType: NumberFormat.DECIMAL },
+      },
+    };
+    doc = new Document({
+      ...(docStyles ? { styles: docStyles } : {}),
+      ...(numbering ? { numbering } : {}),
+      sections: [
+        { properties: frontSectionProperties, headers, footers, children: frontChildren },
+        { properties: bodySectionProperties, headers, footers, children: bodyChildren },
+      ],
+    });
+  } else {
+    doc = new Document({
+      ...(docStyles ? { styles: docStyles } : {}),
+      ...(numbering ? { numbering } : {}),
+      sections: [{ properties: sectionProperties, headers, footers, children }],
+    });
+  }
   await fs.promises.mkdir(path.dirname(target), { recursive: true });
   await fs.promises.writeFile(target, await Packer.toBuffer(doc));
 
   let postProcess = [];
-  if (tocEnabled || pageNumbersEnabled) {
-    const result = await postProcessDocx(target, { toc: tocEnabled, pageNumbers: pageNumbersEnabled });
-    postProcess = result.changes;
-  }
+  const result = await postProcessDocx(target, { toc: tocEnabled, pageNumbers: pageNumbersEnabled });
+  postProcess = result.changes;
   return { file: target, blocks: blocks.length, engine: "native", styled, postProcess };
 }
 

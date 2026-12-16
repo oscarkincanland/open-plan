@@ -83,6 +83,13 @@ export function fixPageNumberType(documentXml, { start = 1 } = {}) {
   return { xml, changed };
 }
 
+/** 移除 docx-js 无条件写入的空 <w:pgNumType/>（页码禁用时属噪声，避免 WPS 困惑）。 */
+export function stripEmptyPageNumberType(documentXml) {
+  const xml = String(documentXml || "");
+  const next = xml.replace(/<w:pgNumType\s*\/>/g, "");
+  return { xml: next, changed: next !== xml };
+}
+
 /**
  * 对 docx 执行后处理。
  * @param {string} file docx 绝对路径
@@ -127,6 +134,17 @@ export async function postProcessDocx(file, { toc = false, pageNumbers = false, 
       if (result.changed) {
         zip.file(DOCUMENT, result.xml);
         changes.push(`已设置正文页码起始为 ${start}`);
+      }
+    }
+  } else {
+    // 页码禁用时移除空 <w:pgNumType/>（P1-4：显式 false 覆盖契约，去除 docx-js 无条件写入的空节点）。
+    const entry = zip.file(DOCUMENT);
+    if (entry) {
+      const current = await entry.async("string");
+      const result = stripEmptyPageNumberType(current);
+      if (result.changed) {
+        zip.file(DOCUMENT, result.xml);
+        changes.push("已移除空 pgNumType（页码禁用）");
       }
     }
   }

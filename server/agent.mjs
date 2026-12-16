@@ -7079,7 +7079,9 @@ execute: async (_toolCallId, params, signal) => {
             profile: resolvedProfile,
             // Phase 2：取消 cover/toc/pageNumbers 一刀切写死，改为由 resolvedProfile.structure.frontMatter
             // 与 layout.docx 驱动（无封面/无目录的公文/汇报不再被硬塞封面与目录）；调用方显式传参仍可覆盖。
+            // NB-B：仅在 cover-page 形态（或无 profile）时传 cover，避免 title-header 形态被硬塞多余 cover 对象。
             cover: RUNTIME_FLAGS.officeFormat && format === "docx"
+              && (resolvedProfile?.structure?.frontMatter?.mode === "cover-page" || !resolvedProfile)
               ? { docType: params.scene ? String(params.scene) : (resolvedProfile?.structure?.frontMatter?.coverRecipe || writingIntent?.scene?.scene || "report") }
               : null,
             toc: RUNTIME_FLAGS.officeFormat && format === "docx" ? Boolean(resolvedProfile?.structure?.frontMatter?.toc?.enabled) : false,
