@@ -66,7 +66,7 @@
       "disabledRules": ["date_cn"],
       "overrides": { "para_length": { "maxChars": 420 } }
     },
-    "qaRules": { "fontFloorPt": 9, "requireCjkIndent": true, "checkCoverOverflow": true, "maxLineSpacingVariants": 4 },
+    "qaRules": { "bodyFontFloorPt": 10.5, "headerFooterFontFloorPt": 9, "requireCjkIndent": true, "checkCoverOverflow": true, "maxLineSpacingVariants": 4 },
     "essentials": [
       { "id": "comparison", "label": "方案比选矩阵", "detect": "regex_present", "pattern": "比选|方案比较|比选矩阵" },
       { "id": "service_level", "label": "服务水平/通行能力", "detect": "regex_present", "pattern": "服务水平|通行能力" }

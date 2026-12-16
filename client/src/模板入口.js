@@ -6,7 +6,7 @@
  */
 
 /** 分类标识（@ 面板 label 后缀 + hint）。 */
-export const TEMPLATE_CATEGORY_TAG = Object.freeze({ sucaiku: "报告模板", htmlppt: "HTML 模板" });
+export const TEMPLATE_CATEGORY_TAG = Object.freeze({ sucaiku: "报告模板", htmlppt: "HTML PPT", htmlreport: "HTML 报告/看板" });
 
 /**
  * 把 /api/templates 条目映射为 @ 引用项：报告模板（sucaiku）置顶，label 为可读 title + 分类标识。
@@ -19,17 +19,22 @@ export function mapTemplatesToReferenceItems(templates = []) {
     .map((item) => {
       const category = String(item?.category || "");
       const title = String(item?.title || item?.name || item?.relPath || "");
+      const presetLabel = String(item?.presetLabel || "");
       const tag = TEMPLATE_CATEGORY_TAG[category] || "";
+      // 报告模板在分类标识后追加版式档标签（公文档/报告档/PPT 主题），仍保留「报告模板」分类标识。
+      const suffix = tag ? (presetLabel && category === "sucaiku" ? `${tag} · ${presetLabel}` : tag) : "";
       return {
         kind: "template",
         target: String(item?.relPath || item?.path || item?.name || ""),
-        label: tag ? `${title}（${tag}）` : title,
+        label: suffix ? `${title}（${suffix}）` : title,
         category,
-        hint: tag || "模板",
+        presetLabel,
+        defaultFormat: String(item?.defaultFormat || ""),
+        hint: presetLabel || tag || "模板",
       };
     })
     .filter((item) => item.target);
-  // 稳定排序：sucaiku（报告模板）置顶，其余（htmlppt 等）保持原顺序可达。
+  // 稳定排序：sucaiku（报告模板）置顶，其余（htmlppt/htmlreport 等）保持原顺序可达。
   return items.sort((a, b) => (a.category === "sucaiku" ? 0 : 1) - (b.category === "sucaiku" ? 0 : 1));
 }
 

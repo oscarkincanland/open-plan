@@ -80,7 +80,7 @@
       "disabledRules": ["date_cn"],
       "overrides": { "para_length": { "maxChars": 420 } }
     },
-    "qaRules": { "fontFloorPt": 9, "requireCjkIndent": true, "checkCoverOverflow": true, "maxLineSpacingVariants": 4 },
+    "qaRules": { "bodyFontFloorPt": 10.5, "headerFooterFontFloorPt": 9, "requireCjkIndent": true, "checkCoverOverflow": true, "maxLineSpacingVariants": 4 },
     "essentials": [
       { "id": "main_conclusion", "label": "主要结论前置（1.4）", "detect": "heading_match", "pattern": "主要结论|技术经济指标" },
       { "id": "investment", "label": "投资估算表", "detect": "regex_present", "pattern": "投资估算|总投资" },

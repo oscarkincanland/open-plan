@@ -324,7 +324,7 @@ export function applyRunTraceEvent(trace, event) {
     case "pipeline_started": {
       if (!trace.startedAt) trace.startedAt = at;
       advancePhase(trace, "executing", at);
-      trace.pipeline = { id: String(data.pipelineId || "pipeline"), stages: [], status: "running", deliverable: null, startedAt: at, endedAt: null };
+      trace.pipeline = { id: String(data.pipelineId || "pipeline"), stages: [], status: "running", deliverable: null, templateTitle: String(data.templateTitle || ""), presetLabel: String(data.presetLabel || ""), isFallback: Boolean(data.isFallback), startedAt: at, endedAt: null };
       break;
     }
     case "pipeline_stage_started":

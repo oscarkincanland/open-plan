@@ -4144,10 +4144,15 @@ case "runtime_connecting":
             const blocks = [...(m.blocks || [])];
             let block = blocks.find((item) => item.type === "pipeline" && item.id === (data.pipelineId || "pipeline"));
             if (!block) {
-              block = { type: "pipeline", id: data.pipelineId || newId(), pipelineId: data.pipelineId || null, format: data.format || null, status: "running", stages: [], deliverable: "" };
+              block = { type: "pipeline", id: data.pipelineId || newId(), pipelineId: data.pipelineId || null, format: data.format || null, status: "running", stages: [], deliverable: "", templateTitle: "", presetLabel: "", isFallback: false };
               blocks.push(block);
             }
             if (type === "pipeline_started" && data.format) block.format = data.format;
+            if (type === "pipeline_started") {
+              if (data.templateTitle) block.templateTitle = String(data.templateTitle);
+              if (data.presetLabel) block.presetLabel = String(data.presetLabel);
+              block.isFallback = Boolean(data.isFallback);
+            }
             const stageId = String(data.stage || "");
             if (stageId && type !== "pipeline_finished") {
               const stages = [...(block.stages || [])];
@@ -10218,6 +10223,13 @@ function PipelineCard({ block, onOpenFile }) {
         <span className="pipeline-card-title">
           <strong>编辑流水线 · {block.format === "pptx" ? "PPT" : "Word"}</strong>
           <small>{stages.length ? stages.map((stage) => stage.label || stage.stage).join(" → ") : "规划 → 撰写 → 排版 → 验收"}</small>
+          {(block.templateTitle || block.isFallback) && (
+            <small className="pipeline-card-template">
+              {block.isFallback
+                ? "通用报告版式（未命中专项模板）"
+                : `${block.templateTitle}${block.presetLabel ? ` · ${block.presetLabel}` : ""}`}
+            </small>
+          )}
         </span>
         <span className="pipeline-card-status">{block.status === "running" && <i />} {statusText}</span>
         <span className={`pipeline-card-chevron ${expanded ? "open" : ""}`}><Icon name="chevronRight" size={12} /></span>

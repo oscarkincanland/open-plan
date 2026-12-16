@@ -286,11 +286,11 @@ function checkSemicolonAfterPeriod(body) {
   return issues;
 }
 
-function checkDashDensity(body) {
+function checkDashDensity(body, { maxCount = 12, perChars = 300 } = {}) {
   const count = (body.match(/——/g) || []).length;
   const chars = body.replace(/\s+/g, "").length;
-  if (count > 12 && count * 300 > chars) {
-    return [issue("dash_density", `破折号 ${count} 处 / 全文 ${chars} 字（约每 ${Math.round(chars / count)} 字 1 处），超过上限（≤12 处且不密于每 300 字 1 处）`, "")];
+  if (count > maxCount && count * perChars > chars) {
+    return [issue("dash_density", `破折号 ${count} 处 / 全文 ${chars} 字（约每 ${Math.round(chars / count)} 字 1 处），超过上限（≤${maxCount} 处且不密于每 ${perChars} 字 1 处）`, "")];
   }
   return [];
 }
@@ -317,13 +317,13 @@ function checkDateCn(body) {
   return issues;
 }
 
-function checkParaLength(paragraphs) {
+function checkParaLength(paragraphs, { maxChars = 300 } = {}) {
   const issues = [];
   for (const paragraph of paragraphs) {
     const length = paragraph.replace(/\s+/g, "").length;
-    if (length <= 300) continue;
+    if (length <= maxChars) continue;
     if (issues.length >= MAX_PER_RULE) break;
-    issues.push(issue("para_length", `单段 ${length} 字，超过 300 字上限（一段一意，长段按语义拆分）`, paragraph.slice(0, 60)));
+    issues.push(issue("para_length", `单段 ${length} 字，超过 ${maxChars} 字上限（一段一意，长段按语义拆分）`, paragraph.slice(0, 60)));
   }
   return issues;
 }
@@ -468,6 +468,33 @@ function checkAbbr(body, sceneId) {
 }
 
 /**
+ * 从 ResolvedTemplateProfile.review.styleLint 解析规则启用集与阈值覆盖。
+ * enabledRules（非空时作为 A 类白名单）、disabledRules（显式关闭，A/B 通用）、
+ * overrides（阈值覆盖，如 para_length.maxChars / dash_density.maxCount）、
+ * warnOverrides（B 类开关，如 { data_missing: false } 豁免该文风提示）。
+ */
+function resolveStyleLintConfig(profile) {
+  const cfg = profile?.review?.styleLint || {};
+  const enabledRules = Array.isArray(cfg.enabledRules) ? cfg.enabledRules.map((item) => String(item || "").trim()).filter(Boolean) : [];
+  const disabledRules = new Set(Array.isArray(cfg.disabledRules) ? cfg.disabledRules.map((item) => String(item || "").trim()).filter(Boolean) : []);
+  const overrides = cfg.overrides && typeof cfg.overrides === "object" && !Array.isArray(cfg.overrides) ? cfg.overrides : {};
+  const warnOverrides = cfg.warnOverrides && typeof cfg.warnOverrides === "object" && !Array.isArray(cfg.warnOverrides) ? cfg.warnOverrides : {};
+  return { enabledRules, disabledRules, overrides, warnOverrides };
+}
+
+/**
+ * 规则是否启用。A 类：enabledRules 非空时按白名单，否则全开（除 disabledRules）；
+ * B 类：恒为 warn，绝不因 profile 升格为 error，仅 disabledRules 或 warnOverrides[id]===false 关闭。
+ */
+function isRuleEnabled(ruleId, category, config) {
+  if (config.disabledRules.has(ruleId)) return false;
+  if (category === "A") {
+    return config.enabledRules.length === 0 || config.enabledRules.includes(ruleId);
+  }
+  return config.warnOverrides[ruleId] !== false;
+}
+
+/**
  * 风格 lint（纯函数）。
  * @param {string} text Markdown 正文或产物文本
  * @param {object} [options]
@@ -475,10 +502,11 @@ function checkAbbr(body, sceneId) {
  * @param {"docx"|"pptx"} [options.format]
  * @param {string} [options.outline] 产物标题大纲（`#` 前缀）；缺省时从 text 里解析标题
  * @param {object|null} [options.styleCard] 风格卡（标点口径与模板冲突时以风格卡为准）
+ * @param {object|null} [options.profile] 已解析的 ResolvedTemplateProfile（消费 review.styleLint 规则开关与阈值）
  * @param {"line"|"blank"} [options.paragraphSplit] line=产物文本（一行一段）；blank=Markdown（空行分段）
  * @param {string[]} [options.exempt] 显式豁免的规则 id（留痕，不计入 error）
  */
-export function runStyleLint(text, { sceneId = "", format = "docx", outline = "", styleCard = null, paragraphSplit = "line", exempt = [] } = {}) {
+export function runStyleLint(text, { sceneId = "", format = "docx", outline = "", styleCard = null, profile = null, paragraphSplit = "line", exempt = [] } = {}) {
   const body = stripNoise(text);
   const paragraphs = splitParagraphs(body, paragraphSplit);
   const headings = collectHeadings(outline || text);
@@ -487,16 +515,21 @@ export function runStyleLint(text, { sceneId = "", format = "docx", outline = ""
   const allowEmDashRange = /20\d{2}—20\d{2}/.test(cardText);
   const isPptx = format === "pptx";
   const exemptSet = new Set((Array.isArray(exempt) ? exempt : []).map((item) => String(item || "").trim()).filter(Boolean));
+  // Phase 3：按 Profile 裁剪规则启用集与阈值（B 类始终只 warn，不因配置升格）。
+  const lintCfg = resolveStyleLintConfig(profile);
+  const enabled = (ruleId, category = "A") => isRuleEnabled(ruleId, category, lintCfg);
+  const dashOverride = lintCfg.overrides.dash_density && typeof lintCfg.overrides.dash_density === "object" ? lintCfg.overrides.dash_density : {};
+  const paraOverride = lintCfg.overrides.para_length && typeof lintCfg.overrides.para_length === "object" ? lintCfg.overrides.para_length : {};
 
   const issues = [];
   issues.push(...checkPairs(body));
   issues.push(...checkSixAngleBracket(body));
   issues.push(...checkYearRange(body, allowEmDashRange));
-  issues.push(...checkDashDensity(body));
+  issues.push(...checkDashDensity(body, dashOverride));
   if (!isPptx) {
     issues.push(...checkAttachmentPunctuation(body));
     issues.push(...checkSemicolonAfterPeriod(body));
-    issues.push(...checkParaLength(paragraphs));
+    issues.push(...checkParaLength(paragraphs, paraOverride));
     issues.push(...checkHeadingNumbering(headings));
     if (sceneId === "official-doc") issues.push(...checkDateCn(body));
   }
@@ -517,6 +550,7 @@ export function runStyleLint(text, { sceneId = "", format = "docx", outline = ""
       exempted.push({ rule: item.rule, message: item.message, context: item.context });
       continue;
     }
+    if (!enabled(item.rule, item.category)) continue;
     if (kept.length < MAX_TOTAL) kept.push(item);
   }
   const errors = kept.filter((item) => item.severity === "error");
@@ -541,7 +575,7 @@ export function runStyleLint(text, { sceneId = "", format = "docx", outline = ""
  * 对产物文件跑风格 lint：原生引擎读文本（docx 再读 outline 还原标题层级）。
  * @returns {Promise<{passed:boolean, issues:Array, exempted:Array, checks:string[], stats:object|null, text:string}>}
  */
-export async function runStyleLintOnFile(file, { styleCard = null, sceneId = "", format = "docx", exempt = [] } = {}) {
+export async function runStyleLintOnFile(file, { styleCard = null, sceneId = "", format = "docx", profile = null, exempt = [] } = {}) {
   const cwd = path.dirname(file);
   const view = await runNativeOfficeCommand(["view", file, "text"], { cwd });
   const text = String(view?.text || "");
@@ -554,6 +588,7 @@ export async function runStyleLintOnFile(file, { styleCard = null, sceneId = "",
     format,
     outline: String(outlineView?.text || ""),
     styleCard,
+    profile,
     paragraphSplit: "line",
     exempt,
   });

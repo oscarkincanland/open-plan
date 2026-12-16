@@ -71,7 +71,7 @@
       "disabledRules": ["date_cn"],
       "overrides": { "para_length": { "maxChars": 420 } }
     },
-    "qaRules": { "fontFloorPt": 9, "requireCjkIndent": true, "checkCoverOverflow": true, "maxLineSpacingVariants": 4 },
+    "qaRules": { "bodyFontFloorPt": 10.5, "headerFooterFontFloorPt": 9, "requireCjkIndent": true, "checkCoverOverflow": true, "maxLineSpacingVariants": 4 },
     "essentials": [
       { "id": "plan_compliance", "label": "国土空间规划符合性", "detect": "regex_present", "pattern": "国土空间规划|规划符合性" },
       { "id": "unavoidability", "label": "不可避让性论证", "detect": "regex_present", "pattern": "不可避让" },

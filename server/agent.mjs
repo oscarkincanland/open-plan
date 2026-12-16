@@ -763,7 +763,7 @@ import { createTeamService, formatTeamSummary, buildMemberTeamPrompt, TEAM_MAX_W
 import { runEditorialPipeline, safePipelineName } from "./编辑流水线.mjs";
 // 模板显式指定（2026-11-29）：工具入参 template 按名称/相对路径解析，不再只靠关键词猜。
 import { resolveTemplateTarget, templateTargets } from "./office规范/模板匹配.mjs";
-import { resolveTemplateProfile, renderTemplateContract } from "./office规范/模板契约.mjs";
+import { resolveTemplateProfile, renderTemplateContract, presetLabelOf } from "./office规范/模板契约.mjs";
 // 写作风格卡（方案 2026-12-14-002 P0）：写作路由每轮注入模板风格语料；内容层，不随 officeFormat 开关关闭。
 import { loadStyleCard, renderStyleCardPrompt } from "./office规范/风格卡.mjs";
 // 封面配方（Phase 0）：office_format_applied.recipe 填入实际命中的配方 ID（R1–R7），不再硬编码 ""。
@@ -7128,6 +7128,10 @@ execute: async (_toolCallId, params, signal) => {
               recipe: format === "docx" ? selectCoverRecipe(coverDocType).id : "",
               route: result.template ? "template" : "generate",
               profileId: result.profile?.profileId || resolvedProfile?.profileId || "",
+              // Phase 3：office_format_applied 增补模板名/版式档/兜底标记（additive，不改事件名）。
+              templateTitle: result.profile?.title || resolvedProfile?.title || "",
+              presetLabel: presetLabelOf(resolvedProfile, format),
+              isFallback: Boolean(result.profile?.isFallback || resolvedProfile?.isFallback),
             });
           }
           if (RUNTIME_FLAGS.officeFormat && format === "docx" && result.deliverable) {

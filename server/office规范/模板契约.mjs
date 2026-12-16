@@ -32,6 +32,24 @@ export const FALLBACK_PROFILE_ID = "report";
 /** 匹配优先级权重（供下游与测试理解；resolveTemplateProfile 内部已按此排序）。 */
 export const MATCHED_BY = Object.freeze({ explicit: "explicit", keyword: "keyword", scene: "scene", fallback: "fallback" });
 
+/** 版式档预设 → 可读标签（前端阶段条 / 事件 / 模板库展示共用，单一事实源，避免各模块各写一份映射）。 */
+export const PRESET_LABELS = Object.freeze({
+  "official-doc": "公文档",
+  "report-doc": "报告档",
+  "presentation": "PPT 主题",
+});
+
+/**
+ * 从 ResolvedTemplateProfile 读取版式档标签。
+ * 无 profile 返回空串；format=pptx 优先读 layout.pptx.preset，否则读 layout.docx.preset，再回退 pptx。
+ */
+export function presetLabelOf(profile, format = "") {
+  if (!profile) return "";
+  const layout = profile.layout || {};
+  const preset = (format === "pptx" ? (layout.pptx?.preset || layout.docx?.preset) : (layout.docx?.preset || layout.pptx?.preset)) || "";
+  return PRESET_LABELS[preset] || "";
+}
+
 // ---------------------------------------------------------------------------
 // 基础工具
 // ---------------------------------------------------------------------------

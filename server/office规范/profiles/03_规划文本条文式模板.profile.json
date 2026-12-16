@@ -78,7 +78,8 @@
     "styleLint": {
       "enabledRules": ["pair_quotes", "year_range_hyphen", "heading_numbering"],
       "disabledRules": ["date_cn", "dash_density"],
-      "overrides": { "para_length": { "maxChars": 200 } }
+      "overrides": { "para_length": { "maxChars": 200 } },
+      "warnOverrides": { "data_missing": false }
     },
     "qaRules": { "fontFloorPt": 10.5, "requireCjkIndent": true, "checkCoverOverflow": true, "maxLineSpacingVariants": 4 },
     "essentials": [

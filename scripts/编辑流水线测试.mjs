@@ -244,6 +244,33 @@ await test("buildTemplateGeneratePrompt：.md → Word 报告，.html → HTML P
   assert.equal(buildTemplateGeneratePrompt(null, "主题"), "", "无模板返回空串");
 });
 
+console.log("\n▶ Phase 3 前端阶段条与模板库拆分（源码断言）");
+await test("PipelineCard 展示模板名/版式档/Q2 兑底提示", () => {
+  const panel = fs.readFileSync(path.join(ROOT, "client", "src", "components", "ChatPanel.jsx"), "utf8");
+  assert.ok(panel.includes("templateTitle"), "ChatPanel 应透传 templateTitle");
+  assert.ok(panel.includes("presetLabel"), "ChatPanel 应透传 presetLabel");
+  assert.ok(panel.includes("isFallback"), "ChatPanel 应透传 isFallback");
+  assert.ok(panel.includes("通用报告版式（未命中专项模板）"), "PipelineCard 应展示 Q2 兑底提示");
+});
+await test("运行轨迹归约 pipeline_started 透传模板名/版式档/兑底", () => {
+  const trace = fs.readFileSync(path.join(ROOT, "client", "src", "运行轨迹.js"), "utf8");
+  assert.ok(trace.includes("templateTitle"), "运行轨迹应透传 templateTitle");
+  assert.ok(trace.includes("presetLabel"), "运行轨迹应透传 presetLabel");
+  assert.ok(trace.includes("isFallback"), "运行轨迹应透传 isFallback");
+});
+await test("TemplateLibrary/@ 面板在 htmlppt/htmlreport 拆分分类下行为一致", () => {
+  const entry = fs.readFileSync(path.join(ROOT, "client", "src", "模板入口.js"), "utf8");
+  assert.ok(entry.includes("htmlreport"), "模板入口应登记 htmlreport 分类标识");
+  const lib = fs.readFileSync(path.join(ROOT, "client", "src", "components", "TemplateLibrary.jsx"), "utf8");
+  assert.ok(lib.includes("presetLabel"), "TemplateLibrary 应展示版式档标签");
+});
+await test("事件注册表 pipeline_started / office_format_applied 已登记 additive 字段", () => {
+  const registry = fs.readFileSync(path.join(ROOT, "server", "事件注册表.mjs"), "utf8");
+  assert.ok(registry.includes("templateTitle"), "事件注册表应登记 templateTitle");
+  assert.ok(registry.includes("presetLabel"), "事件注册表应登记 presetLabel");
+  assert.ok(registry.includes("isFallback"), "事件注册表应登记 isFallback");
+});
+
 console.log("\n▶ revise 回环（≤1 轮）");
 await test("内容缺漏触发 revise→补写→复渲染→通过；Formatter 跑两遍", async () => {
   events.length = 0;

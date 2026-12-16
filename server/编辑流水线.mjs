@@ -24,7 +24,8 @@ import { buildDocxFromBlocks, buildPptxFromSlides, runNativeOfficeCommand, markd
 import { assessClarification } from "./task.mjs";
 import { selectScene, getScene } from "./office规范/场景选择.mjs";
 import { matchTemplate } from "./office规范/模板匹配.mjs";
-import { resolveTemplateProfile, renderTemplateContract } from "./office规范/模板契约.mjs";
+import { resolveTemplateProfile, renderTemplateContract, presetLabelOf } from "./office规范/模板契约.mjs";
+import { selectCoverRecipe } from "./office规范/封面配方.mjs";
 import { parseTemplateStructure, assertCoverage } from "./office规范/模板结构.mjs";
 import { loadStyleCard, renderStyleCardPrompt } from "./office规范/风格卡.mjs";
 import { runStyleLint, runStyleLintOnFile } from "./office规范/风格检查.mjs";
@@ -425,6 +426,7 @@ export async function runEditorialPipeline({
       sceneId,
       format: normalizedFormat,
       styleCard,
+      profile: resolvedProfile,
       paragraphSplit: "blank",
       exempt: styleLintExempt,
     });
@@ -465,7 +467,25 @@ export async function runEditorialPipeline({
   }
 
   const stageResults = [];
-  emit("pipeline_started", { pipelineId, format: normalizedFormat, goal: String(goal).slice(0, 400), deliverable: deliverableRelative, scene: sceneId, template: templateInfo?.relPath || null, profileId: resolvedProfile?.profileId || null });
+  // Phase 3：pipeline_started 输出当前命中模板名、版式档、是否兜底与真实封面配方（前端阶段条透传）。
+  const pipelineTemplateTitle = resolvedProfile?.title || templateInfo?.title || "";
+  const pipelinePresetLabel = presetLabelOf(resolvedProfile, normalizedFormat);
+  const pipelineRecipe = normalizedFormat === "docx"
+    ? (resolvedProfile?.structure?.frontMatter?.coverRecipe || selectCoverRecipe(resolvedProfile?.identity?.sceneCompat || sceneId || "report").id)
+    : "";
+  emit("pipeline_started", {
+    pipelineId,
+    format: normalizedFormat,
+    goal: String(goal).slice(0, 400),
+    deliverable: deliverableRelative,
+    scene: sceneId,
+    template: templateInfo?.relPath || "",
+    profileId: resolvedProfile?.profileId || "",
+    templateTitle: pipelineTemplateTitle,
+    presetLabel: pipelinePresetLabel,
+    isFallback: Boolean(resolvedProfile?.isFallback),
+    recipe: pipelineRecipe,
+  });
 
   const runStage = async (stage, fn) => {
     emit("pipeline_stage_started", { pipelineId, stage, label: STAGE_LABELS[stage] || stage, format: normalizedFormat });
@@ -779,7 +799,7 @@ export async function runEditorialPipeline({
         let qaEnvironment = false;
         if (qa) {
           if (normalizedFormat === "docx") {
-            const qaResult = await runDocxQa(deliverablePath, { structure: templateStructure });
+            const qaResult = await runDocxQa(deliverablePath, { structure: templateStructure, profile: resolvedProfile });
             checks.push(...qaResult.checks);
             if (!qaResult.passed) {
               qaPassed = false;
@@ -801,7 +821,7 @@ export async function runEditorialPipeline({
           if (cliWarnings.length) checks.push(`officecli 告警 ${cliWarnings.length} 条（不阻塞）`);
         }
         // 写后风格 lint（方案 §4.3 接入点 ②）：A 类 error 影响验收，B 类只展示、不进 qaPassed。
-        const lint = await runStyleLintOnFile(deliverablePath, { styleCard, sceneId, format: normalizedFormat, exempt: styleLintExempt });
+        const lint = await runStyleLintOnFile(deliverablePath, { styleCard, sceneId, format: normalizedFormat, profile: resolvedProfile, exempt: styleLintExempt });
         checks.push(...lint.checks);
         const lintErrors = lint.issues.filter((item) => item.severity === "error");
         styleWarnings = lint.issues.filter((item) => item.severity === "warn");
@@ -815,8 +835,9 @@ export async function runEditorialPipeline({
         if (lint.exempted.length) {
           checks.push(`风格 lint 豁免 ${lint.exempted.length} 条${styleLintExemptReason ? `（理由：${String(styleLintExemptReason).slice(0, 120)}）` : ""}`);
         }
-        // 文体必备要素（方案 §4.4）：公文缺主送机关/署名/成文日期等仍要检出。
-        const essentials = normalizedFormat === "docx" ? checkGenreEssentials(lint.text, { sceneId }) : { passed: true, issues: [], checks: [] };
+        // 文体必备要素（方案 §4.4）：公文缺主送机关/署名/成文日期等仍要检出；
+        // Phase 3：透传 profile，通用模板要素（主要结论前置/交评对照表等）按模板名动态检出。
+        const essentials = normalizedFormat === "docx" ? checkGenreEssentials(lint.text, { sceneId, profile: resolvedProfile }) : { passed: true, issues: [], checks: [] };
         checks.push(...essentials.checks);
         if (!essentials.passed) {
           qaPassed = false;
@@ -833,10 +854,15 @@ export async function runEditorialPipeline({
         if (modelReview && !sourceBlocks && deterministic.ok && runModelTask) {
           try {
             const digest = buildReviewDigest(content.content, normalizedFormat);
+            // Phase 3：Evaluator 语义复核注入 profile.review.evaluatorRubric 与 profile.writing.styleCard.forbidden。
+            const rubricLines = Array.isArray(resolvedProfile?.review?.evaluatorRubric) ? resolvedProfile.review.evaluatorRubric : [];
+            const forbiddenLines = Array.isArray(resolvedProfile?.writing?.styleCard?.forbidden) ? resolvedProfile.writing.styleCard.forbidden : [];
             const reviewPrompt = [
               "你是独立的交付验收者。请核查以下文档是否覆盖大纲、是否有明显缺漏或空话：",
               `【目标】${goal}`,
               `【大纲】${JSON.stringify(outline.outline).slice(0, 2000)}`,
+              ...(rubricLines.length ? [`【验收标准】${rubricLines.map((item, index) => `${index + 1}. ${item}`).join("；")}`] : []),
+              ...(forbiddenLines.length ? [`【禁用红线】${forbiddenLines.join("；")}`] : []),
               `【产物摘要】${digest}`,
               '只输出 JSON：{"verdict":"pass|revise|fail","issues":["…"]}，不要输出其它内容。',
             ].join("\n");

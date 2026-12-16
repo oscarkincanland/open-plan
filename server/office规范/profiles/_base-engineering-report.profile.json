@@ -67,7 +67,7 @@
       "disabledRules": ["date_cn"],
       "overrides": { "para_length": { "maxChars": 420 } }
     },
-    "qaRules": { "fontFloorPt": 9, "requireCjkIndent": true, "checkCoverOverflow": true, "maxLineSpacingVariants": 4 },
+    "qaRules": { "bodyFontFloorPt": 10.5, "headerFooterFontFloorPt": 9, "requireCjkIndent": true, "checkCoverOverflow": true, "maxLineSpacingVariants": 4 },
     "essentials": [],
     "evaluatorRubric": ["核查是否包含主要结论与关键技术经济指标表", "核查交通量预测是否注明基年、特征年及统计口径", "核查工程方案是否有比选过程而非单一结论"]
   }

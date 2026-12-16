@@ -72,7 +72,7 @@
     "qaRules": { "fontFloorPt": 10.5, "requireCjkIndent": true, "checkCoverOverflow": true, "maxLineSpacingVariants": 4 },
     "essentials": [
       { "id": "conclusion_first", "label": "结论强前置", "detect": "regex_present", "pattern": "技术指标评价|相关建议" },
-      { "id": "five_column_table", "label": "交评五列结论对照表", "detect": "regex_present", "pattern": "评价类别|规范值|设计值" }
+      { "id": "five_column_table", "label": "交评五列结论对照表", "detect": "table_columns_match", "columns": ["评价类别", "指标", "规范值", "设计值", "结论"] }
     ],
     "evaluatorRubric": ["核查结论是否强前置", "核查五列结论对照表是否齐全", "核查内部设施评价是否逐项「规范—方案—结论」"]
   }

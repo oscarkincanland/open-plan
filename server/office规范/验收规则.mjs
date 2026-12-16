@@ -105,14 +105,14 @@ export function checkCoverOverflow(xml) {
   return issues;
 }
 
-/** 3. 行距一致：正文行距取值不超过 2 种（标题/正文各一种）。 */
-export function checkLineSpacing(xml) {
+/** 3. 行距一致：正文行距取值不超过 maxVariants 种（默认 2：标题/正文各一种；Profile 可放宽）。 */
+export function checkLineSpacing(xml, maxVariants = 2) {
   const values = new Set();
   for (const match of String(xml).matchAll(/<w:spacing\b[^>]*w:line="(\d+)"/g)) {
     const value = Number(match[1]);
     if (value > 0 && value !== 240) values.add(value);
   }
-  if (values.size > 2) {
+  if (values.size > maxVariants) {
     return [{ rule: "line_spacing", severity: "warn", message: `行距取值过多（${[...values].join(", ")}），建议统一` }];
   }
   return [];
@@ -200,32 +200,85 @@ export function checkPlaceholders(text) {
   return issues;
 }
 
-/** 9. 字号下限：正文不小于 10.5pt（21 半磅）。 */
-export function checkFontFloor(xml) {
+/** 收集某段 OOXML 内小于 floorPt 的字号（半磅值 → pt）。 */
+function collectSmallSizes(xmlSource, floorPt) {
   const small = [];
-  for (const match of String(xml).matchAll(/<w:sz\b[^>]*w:val="(\d+)"/g)) {
+  for (const match of String(xmlSource || "").matchAll(/<w:sz\b[^>]*w:val="(\d+)"/g)) {
     const value = Number(match[1]);
-    if (value > 0 && value < 21) small.push(value / 2);
+    if (value > 0 && value < floorPt * 2) small.push(value / 2);
   }
+  return small;
+}
+
+/** 把 document.xml 拆成正文区（非表格）与表格区，供分层字号下限分别判定。 */
+function splitBodyAndTables(xml) {
+  const source = String(xml || "");
+  const tables = source.match(/<w:tbl\b[\s\S]*?<\/w:tbl>/g) || [];
+  let body = source;
+  for (const table of tables) body = body.replace(table, "");
+  return { body, tables: tables.join("") };
+}
+
+/**
+ * 9. 字号下限（分层）：正文不小于 bodyFloorPt（默认 10.5pt），
+ * 表格（密排表）不小于 tableFloorPt（默认同正文；Profile 可放宽到 9pt 等）。
+ */
+export function checkFontFloor(xml, { bodyFloorPt = 10.5, tableFloorPt = null } = {}) {
+  const tableFloor = tableFloorPt == null ? bodyFloorPt : tableFloorPt;
+  const { body, tables } = splitBodyAndTables(xml);
+  const issues = [];
+  const bodySmall = collectSmallSizes(body, bodyFloorPt);
+  if (bodySmall.length) {
+    issues.push({ rule: "font_floor", severity: "error", message: `正文存在小于 ${bodyFloorPt}pt 的字号：${[...new Set(bodySmall)].join(", ")}pt` });
+  }
+  const tableSmall = collectSmallSizes(tables, tableFloor);
+  if (tableSmall.length) {
+    issues.push({ rule: "font_floor", severity: "error", message: `表格存在小于 ${tableFloor}pt 的字号：${[...new Set(tableSmall)].join(", ")}pt` });
+  }
+  return issues;
+}
+
+/** 页眉/页脚字号下限：单独读取 headerN.xml / footerN.xml 判定（Profile 可放宽到 9pt）。 */
+export function checkHeaderFooterFontFloor(hfXml, floorPt = 10.5) {
+  const small = collectSmallSizes(hfXml, floorPt);
   if (small.length) {
-    return [{ rule: "font_floor", severity: "error", message: `存在小于 10.5pt 的字号：${[...new Set(small)].join(", ")}pt` }];
+    return [{ rule: "font_floor", severity: "error", message: `页眉/页脚存在小于 ${floorPt}pt 的字号：${[...new Set(small)].join(", ")}pt` }];
   }
   return [];
+}
+
+/** 从 ResolvedTemplateProfile.review.qaRules 解析有效 QA 配置（无 profile 时回退默认，向后兼容）。 */
+function resolveQaRules(profile) {
+  const qa = profile?.review?.qaRules || {};
+  const num = (value) => (Number(value) > 0 ? Number(value) : null);
+  const bodyFontFloorPt = num(qa.bodyFontFloorPt) ?? num(qa.fontFloorPt) ?? 10.5;
+  const headerFooterFontFloorPt = num(qa.headerFooterFontFloorPt) ?? bodyFontFloorPt;
+  return {
+    requireCjkIndent: qa.requireCjkIndent !== false,
+    checkCoverOverflow: qa.checkCoverOverflow !== false,
+    maxLineSpacingVariants: num(qa.maxLineSpacingVariants) ?? 2,
+    bodyFontFloorPt,
+    headerFooterFontFloorPt,
+  };
 }
 
 /**
  * 运行 docx 规则闸门。
  * @param {string} file docx 绝对路径
- * @param {{structure?:object}} [options] 模板结构（提供时追加覆盖率检查）
+ * @param {{structure?:object, profile?:object}} [options]
+ *   structure：模板结构（提供时追加覆盖率检查）
+ *   profile：已解析的 ResolvedTemplateProfile（消费 review.qaRules 分层字号/缩进/封面/行距开关）
  */
-export async function runDocxQa(file, { structure = null } = {}) {
+export async function runDocxQa(file, { structure = null, profile = null } = {}) {
   const checks = [];
   const issues = [];
+  const qaRules = resolveQaRules(profile);
   if (!fs.existsSync(file)) {
     return { passed: false, issues: [{ rule: "file", severity: "error", message: "产物文件不存在" }], checks, text: "" };
   }
   let zip;
   let xml = "";
+  const headerFooterXml = [];
   try {
     zip = await JSZip.loadAsync(await fs.promises.readFile(file));
     const entry = zip.file("word/document.xml");
@@ -233,6 +286,9 @@ export async function runDocxQa(file, { structure = null } = {}) {
       return { passed: false, issues: [{ rule: "file", severity: "error", message: "缺少 word/document.xml（非有效 docx）" }], checks, text: "" };
     }
     xml = await entry.async("string");
+    for (const [name, zipEntry] of Object.entries(zip.files)) {
+      if (/^word\/(?:header|footer)\d*\.xml$/.test(name)) headerFooterXml.push(await zipEntry.async("string"));
+    }
     checks.push("document.xml 可读");
   } catch (error) {
     return { passed: false, issues: [{ rule: "file", severity: "error", message: `docx 解析失败：${String(error?.message || error).slice(0, 200)}` }], checks, text: "" };
@@ -243,15 +299,20 @@ export async function runDocxQa(file, { structure = null } = {}) {
 
   const groups = [
     checkBlankPages(xml),
-    checkCoverOverflow(xml),
-    checkLineSpacing(xml),
+    qaRules.checkCoverOverflow ? checkCoverOverflow(xml) : [],
+    checkLineSpacing(xml, qaRules.maxLineSpacingVariants),
     checkTableMargins(xml),
     checkImageRatio(xml),
-    checkCjkIndent(xml),
+    qaRules.requireCjkIndent ? checkCjkIndent(xml) : [],
     checkHeadingHierarchy(xml),
     checkPlaceholders(text),
-    checkFontFloor(xml),
+    checkFontFloor(xml, { bodyFloorPt: qaRules.bodyFontFloorPt, tableFloorPt: qaRules.headerFooterFontFloorPt }),
   ];
+  if (headerFooterXml.length) {
+    for (const hf of headerFooterXml) groups.push(checkHeaderFooterFontFloor(hf, qaRules.headerFooterFontFloorPt));
+  }
+  if (!qaRules.checkCoverOverflow) checks.push("封面溢出检查跳过（无封面文体）");
+  if (!qaRules.requireCjkIndent) checks.push("首行缩进检查跳过（无缩进文体）");
   for (const group of groups) issues.push(...group);
 
   if (structure) {

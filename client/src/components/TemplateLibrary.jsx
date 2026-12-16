@@ -393,6 +393,7 @@ export default function TemplateLibrary({ onExit, onOpenFile, onAtMention }) {
                   <div className="tpl-card-meta">
                     <span className="tpl-card-ext">{t.ext.toUpperCase()}</span>
                     <span className="tpl-card-size">{formatSize(t.size)}</span>
+                    {t.presetLabel && <span className="tpl-card-preset">{t.presetLabel}</span>}
                   </div>
                   <div className="tpl-card-cat">{categories.find((c) => c.id === t.category)?.name || t.category}</div>
                 </button>
@@ -405,6 +406,7 @@ export default function TemplateLibrary({ onExit, onOpenFile, onAtMention }) {
                   <Icon name={extIcon(t.ext)} size={16} />
                   <span className="tpl-list-title">{t.title}</span>
                   <span className="tpl-list-ext">{t.ext.toUpperCase()}</span>
+                  {t.presetLabel && <span className="tpl-list-preset">{t.presetLabel}</span>}
                   <span className="tpl-list-size">{formatSize(t.size)}</span>
                   <span className="tpl-list-cat"><Icon name={categories.find((c) => c.id === t.category)?.icon || "file"} size={12} /></span>
                 </button>
@@ -423,6 +425,7 @@ export default function TemplateLibrary({ onExit, onOpenFile, onAtMention }) {
                 <span className="tpl-preview-ext">{preview.ext?.toUpperCase()}</span>
                 <span>{formatSize(preview.size || 0)}</span>
                 <span>{categories.find((c) => c.id === preview.category)?.name}</span>
+                {preview.presetLabel && <span className="tpl-preview-preset">{preview.presetLabel}</span>}
               </div>
               <button
                 className="btn-sm tpl-preview-at"

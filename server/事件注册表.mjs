@@ -106,7 +106,7 @@ const REGISTRY = [
 
   // ---- Editorial Pipeline（方案 §5.2）----
   // 流水线每步产出中间产物并独立发事件，前端展示为可折叠阶段条。
-  { type: "pipeline_started", lifecycle: true, persist: true, note: "编辑流水线开始（Planner→Writer→Formatter→Evaluator）" },
+  { type: "pipeline_started", lifecycle: true, persist: true, note: "编辑流水线开始（Planner→Writer→Formatter→Evaluator）", schema: { required: ["pipelineId"], types: { pipelineId: "string", format: "string", scene: "string", template: "string", profileId: "string", templateTitle: "string", presetLabel: "string", isFallback: "boolean", recipe: "string" } } },
   { type: "pipeline_stage_started", lifecycle: true, persist: true, note: "流水线阶段开始（含 stage/目标/中间产物路径）" },
   { type: "pipeline_stage_finished", lifecycle: true, persist: true, note: "流水线阶段完成（含产物路径与检查结论）" },
   { type: "pipeline_finished", lifecycle: true, persist: true, note: "编辑流水线结束（交付产物/回环/失败终态）" },
@@ -159,7 +159,7 @@ const REGISTRY = [
   { type: "runtime_health", lifecycle: true, persist: true, note: "运行健康快照" },
   { type: "officecli_failed", lifecycle: true, persist: true, note: "Office CLI 失败" },
   { type: "office_engine_selected", lifecycle: true, persist: true, note: "Office 操作实际执行引擎（native / cli），用于简单文本走原生的可观测性", schema: { required: ["engine", "command"], types: { engine: "string", command: "string", file: "string" } } },
-  { type: "office_format_applied", lifecycle: true, persist: true, note: "Office 版式规范命中（场景/模板/配方）", schema: { required: ["scene"], types: { scene: "string", template: "string", recipe: "string", route: "string", profileId: "string" } } },
+  { type: "office_format_applied", lifecycle: true, persist: true, note: "Office 版式规范命中（场景/模板/配方）", schema: { required: ["scene"], types: { scene: "string", template: "string", recipe: "string", route: "string", profileId: "string", templateTitle: "string", presetLabel: "string", isFallback: "boolean" } } },
   { type: "office_qa_finished", lifecycle: true, persist: true, note: "Office 规则闸门完成（含模板覆盖率）", schema: { required: ["passed"], types: { passed: "boolean", issues: "array", checks: "array", file: "string" } } },
   { type: "review_write_blocked", lifecycle: true, persist: true, note: "Review 原文写回被保护拦截" },
 

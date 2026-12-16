@@ -70,7 +70,8 @@
     "styleLint": {
       "enabledRules": ["pair_quotes", "year_range_hyphen"],
       "disabledRules": ["dash_density", "date_cn"],
-      "overrides": { "dash_density": { "maxCount": 20 } }
+      "overrides": { "dash_density": { "maxCount": 20 } },
+      "warnOverrides": { "parallel_overuse": false }
     },
     "qaRules": { "fontFloorPt": 10.5, "requireCjkIndent": true, "checkCoverOverflow": true, "maxLineSpacingVariants": 4 },
     "essentials": [

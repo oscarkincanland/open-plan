@@ -48,8 +48,8 @@
     }
   },
   "review": {
-    "styleLint": { "enabledRules": ["pair_quotes", "year_range_hyphen"], "disabledRules": [], "overrides": {} },
-    "qaRules": { "fontFloorPt": 9, "requireCjkIndent": true, "checkCoverOverflow": true, "maxLineSpacingVariants": 4 },
+    "styleLint": { "enabledRules": [], "disabledRules": [], "overrides": {} },
+    "qaRules": { "bodyFontFloorPt": 10.5, "headerFooterFontFloorPt": 9, "requireCjkIndent": true, "checkCoverOverflow": true, "maxLineSpacingVariants": 4 },
     "essentials": [],
     "evaluatorRubric": ["核查结论是否先行", "核查数据是否有出处"]
   }
