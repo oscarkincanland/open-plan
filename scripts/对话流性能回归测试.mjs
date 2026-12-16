@@ -141,7 +141,7 @@ try {
   assert.match(serverSource, /historyHasMore/, "长会话 Chat 视图应返回历史窗口元数据");
   assert.match(chatPanelSource, /const MemoMessage = React\.memo\(Message/, "历史消息应按消息对象 memo，避免流式更新重渲染整页");
   assert.match(chatPanelSource, /const agentPhaseRef = useRef\(""\)/, "重复 token 不应反复触发相同的 React 状态更新");
-  assert.match(chatPanelSource, /elapsedMs < 32/, "流式正文应合帧更新，避免每个 token 都触发 Markdown 渲染");
+  assert.match(chatPanelSource, /elapsedMs < 16/, "流式正文应合帧更新（16ms 单帧节流），避免每个 token 都触发 Markdown 渲染");
   assert.match(chatPanelSource, /const queueToolOutput = useCallback/);
   // 2026-11-06：输出要回到「拥有该工具卡的那条消息」（hydrate 后实时尾部可能属于历史块），
   // 因此分支内先用 findToolBlockOwner 定位，再 queueToolOutput(owner.messageId) 合并。
@@ -333,18 +333,15 @@ try {
   // 正常逐字显示，同时要能在短时间内追上没有 token 的 assistant_final。
   assert.equal(计算展示字符数({ remaining: 30, elapsedMs: 20, reducedMotion: true }), 30);
   assert.ok(计算展示字符数({ remaining: 30, elapsedMs: 20 }) >= 1);
-  // 2026-12-08：常速由 90 字/秒调慢到 55（用户反馈逐字感消失——模型输出 104 字/秒
-  // 快于打字机，积压总是触发全速追赶）。这里改为断言「逐字可感知」的速率区间，
-  // 不再写死某一帧的精确字数，避免后续微调节奏就必须改测试。
+  // 2026-12-15-005 H2 新基线：常速 180 字/秒 + 0.15s 追赶窗口 + 去掉标点停顿。
   {
     const perFrame = 计算展示字符数({ remaining: 10, elapsedMs: 16 });
-    assert.ok(perFrame >= 1 && perFrame < 2, `常规回复应逐字揭示（16ms 约 1 字），实际 ${perFrame}`);
-    // 常速区间校验：用小于追赶阈值的积压量，避免被 catch-up 路径接管。
-    // 积压 20 字、窗口 0.6s → catchUp≈34 < 55，走常速路径。
-    const smallBurst = 计算展示字符数({ remaining: 20, elapsedMs: 1000 });
-    assert.ok(smallBurst >= 15 && smallBurst <= 25, `常速应在 55 字/秒附近，实际 ${smallBurst}`);
+    assert.ok(perFrame >= 2 && perFrame <= 4, `16ms 单帧应揭示约 3 字（180 字/秒），实际 ${perFrame}`);
+    // 常速区间校验：积压 20 字在 0.15s 窗口下 catchUp≈134 < 180，走常速路径。
+    const normalRate = 计算展示字符数({ remaining: 20, elapsedMs: 100 });
+    assert.ok(normalRate >= 17 && normalRate <= 20, `100ms 应按 180 字/秒揭示约 18 字，实际 ${normalRate}`);
   }
-  assert.ok(计算展示字符数({ remaining: 800, elapsedMs: 16 }) >= 20, "大积压仍要追赶，不能无限拖慢");
+  assert.ok(计算展示字符数({ remaining: 800, elapsedMs: 16 }) >= 60, "大积压仍要快速追赶，不能无限拖慢");
 
   // A3（2026-12-07-004）：流式清理不能破坏代码块/行内代码/表格。
   assert.equal(stripStreamingMarkdown("## 标题\n**重点**\n- 列表"), "标题\n重点\n列表");

@@ -35,37 +35,63 @@ function changeTypeOf(change) {
  * 不折叠、不放进过程折叠体：它是结论旁边的交付事实（规范 §2 折叠体外常显）。
  */
 export default function RunChangesCard({ changes = [], onOpenChanges, onOpenFile }) {
+  const [expanded, setExpanded] = React.useState(false);
   const list = Array.isArray(changes) ? changes.filter((item) => item?.path) : [];
   if (!list.length) return null;
   const shown = list.slice(0, 6);
   const hidden = list.length - shown.length;
+  // 2026-12-15-006 阶段 3：默认折叠为单行紧凑汇总条，点击展开才列文件（消除与 ArtifactCard 的视觉双份重复）。
+  const counts = { added: 0, modified: 0, deleted: 0, renamed: 0 };
+  for (const change of list) {
+    const type = changeTypeOf(change);
+    if (type.className === "deleted") counts.deleted += 1;
+    else if (type.className === "added") counts.added += 1;
+    else if (type.className === "renamed") counts.renamed += 1;
+    else counts.modified += 1;
+  }
+  const summaryBits = [
+    counts.added ? `+${counts.added}` : "",
+    counts.modified ? `~${counts.modified}` : "",
+    counts.deleted ? `-${counts.deleted}` : "",
+    counts.renamed ? `重命名 ${counts.renamed}` : "",
+  ].filter(Boolean).join(" ");
   return (
-    <div className="rc-card" aria-label="本轮改动">
+    <div className={`rc-card${expanded ? " open" : ""}`} aria-label="本轮改动">
       <div className="rc-head">
         <Icon name="edit" size={12} />
-        <span className="rc-title">本轮改动 · {list.length} 个文件</span>
+        <span className="rc-title">本轮文件变更 · {list.length} 个文件{summaryBits ? `：${summaryBits}` : ""}</span>
+        <button
+          type="button"
+          className="rc-toggle"
+          aria-expanded={expanded}
+          onClick={() => setExpanded((value) => !value)}
+        >{expanded ? "收起" : "展开"}</button>
         {onOpenChanges && (
           <button type="button" className="rc-open" onClick={onOpenChanges}>查看 diff</button>
         )}
       </div>
-      <ul className="rc-list">
-        {shown.map((change, index) => {
-          const type = changeTypeOf(change);
-          return (
-            <li className="rc-row" key={`${change.path}:${index}`}>
-              <button
-                type="button"
-                className="rc-path"
-                title={change.path}
-                onClick={() => onOpenFile?.(change.path)}
-              >{change.path}</button>
-              <span className={`rc-status is-${type.className}`}>{type.label}</span>
-            </li>
-          );
-        })}
-      </ul>
-      {hidden > 0 && (
-        <div className="rc-more">{onOpenChanges ? `还有 ${hidden} 个文件，查看 diff` : `还有 ${hidden} 个文件`}</div>
+      {expanded && (
+        <>
+          <ul className="rc-list">
+            {shown.map((change, index) => {
+              const type = changeTypeOf(change);
+              return (
+                <li className="rc-row" key={`${change.path}:${index}`}>
+                  <button
+                    type="button"
+                    className="rc-path"
+                    title={change.path}
+                    onClick={() => onOpenFile?.(change.path)}
+                  >{change.path}</button>
+                  <span className={`rc-status is-${type.className}`}>{type.label}</span>
+                </li>
+              );
+            })}
+          </ul>
+          {hidden > 0 && (
+            <div className="rc-more">{onOpenChanges ? `还有 ${hidden} 个文件，查看 diff` : `还有 ${hidden} 个文件`}</div>
+          )}
+        </>
       )}
     </div>
   );

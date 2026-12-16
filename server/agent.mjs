@@ -17,6 +17,7 @@ import {
   defineTool,
   PI_COMPACTION_POLICY,
   piRuntimeManager,
+  supportsMidConvoSystemMessages,
 } from "./Pi运行时管理.mjs";
 import { SessionManager, SettingsManager } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
@@ -52,7 +53,7 @@ import { importLocalPiSessionFile, readCredentials, readModelsConfig, readModels
 import { resolveReferences, readReference, contextSummary } from "./context.mjs";
 import { recordRunEvent, updateRunTodo, getRun, isRunTerminal } from "./runs.mjs";
 import { markRunTiming, attachRunTimingSpans } from "./首字延迟.mjs";
-import { modeDescription, modeLabel, normalizeTaskMode, taskSummary, toolPolicyForMode, routeTaskIntent, allModeToolNames, resolveWritingThinkingLevel, isWritingRoute } from "./task.mjs";
+import { modeDescription, modeLabel, normalizeTaskMode, taskSummary, toolPolicyForMode, routeTaskIntent, allModeToolNames, resolveActiveAgentTools, resolveWritingThinkingLevel, isWritingRoute } from "./task.mjs";
 // 2026-12-07-006 §4.4：专家 Agent 定义与派发（复用智能体广场的 .oaw/agents.json）。
 import { listDispatchAgents, resolveDispatchAgent } from "./智能体管理.mjs";
 import { renderExpertCatalog, buildExpertPrompt, readMemoryDigest, readSkillDigest, buildMemorySection, expertChartTools } from "./专家派发.mjs";
@@ -1408,6 +1409,9 @@ class AgentManager extends EventEmitter {
     for (const [key, entry] of idle) {
       const stale = now - Number(entry.lastActiveAt || 0) > IDLE_MS;
       if (!stale && excess <= 0) break;
+      // 2026-12-15-004 B4：淘汰前先通知该会话的 SSE 连接收流（触发前端自动重连到重建后的会话），
+      // 否则旧连接仍挂在旧通道上，重建会话后最长 5s 事件黑洞。
+      try { entry.channel?.emitter?.emit("evicted", { reason: "idle_evicted" }); } catch {}
       try { piRuntimeManager.dispose(entry.runtimeId, entry.session); } catch {}
       this.sessions.delete(key);
       excess -= 1;
@@ -1429,13 +1433,37 @@ class AgentManager extends EventEmitter {
         if (!entry?.busy) continue;
         const lastActivity = Math.max(entry.lastPiEventAt || 0, entry.busyStartedAt || 0);
         if (lastActivity && now - lastActivity > RUNTIME_FLAGS.agentBusyWatchdogMs) {
-          entry.busy = false;
-          entry.busyWatchdogClearedAt = now;
-          console.warn(`[agent] busy 看门狗放行：${key} 已 ${Math.round((now - lastActivity) / 1000)}s 无事件活动`);
+          this.resetStuckEntry(key, entry, now, lastActivity);
         }
       }
     }, 60_000);
     if (typeof this.busyWatchdogTimer.unref === "function") this.busyWatchdogTimer.unref();
+  }
+
+  /**
+   * 2026-12-15-004 B3：busy 看门狗强制解卡。
+   * 除 busy 外还要重置链条计数与挂死的 promptChain，并推进代际号让旧链迟到 settle
+   * 不再扣减新链计数；否则 compact/setModel/_enqueuePrompt 仍永久阻塞。
+   */
+  resetStuckEntry(key, entry, now = Date.now(), lastActivity = Math.max(entry?.lastPiEventAt || 0, entry?.busyStartedAt || 0)) {
+    if (!entry) return 0;
+    const chainGeneration = (entry.chainGeneration || 0) + 1;
+    const stuckRunId = entry.activeRunId || null;
+    entry.chainGeneration = chainGeneration;
+    entry.busy = false;
+    entry.queuedCount = 0;
+    entry.chainDepth = 0;
+    entry.promptChain = Promise.resolve();
+    entry.busyWatchdogClearedAt = now;
+    console.warn(`[agent] busy 看门狗放行：${key} 已 ${Math.round((now - lastActivity) / 1000)}s 无事件活动（runId=${stuckRunId || "none"} threadId=${entry.threadId || "none"} chainGeneration=${chainGeneration}）`);
+    // 复用已注册事件 runtime_error 通知当前会话：提示用户上一次执行超时已自动恢复（不新增事件类型）。
+    try {
+      emitChannelSafe(entry, "runtime_error", {
+        message: "上次执行超时已自动恢复，请重试或继续发送",
+        code: "BUSY_WATCHDOG_RESET",
+      });
+    } catch {}
+    return chainGeneration;
   }
 
   /** A4：per-client 会话占用快照（/api/agent/diagnostics 暴露），区分"正常占用"与"卡死"。 */
@@ -7167,10 +7195,35 @@ execute: async (_toolCallId, params, signal) => {
       piRuntimeManager.markFailure(runtimeRecord.runtimeId, error, { recovering: true, reason: "session_create_failed" });
       throw error;
     }
+    // 2026-12-15-005 H5：显式传入 options.mode 时，创建期直接按该模式（Work 再按域裁剪）激活工具，
+    // 避免先全量激活再在首轮 _promptEntry 重建两次 system prompt；resumeSession 未传 mode 时保持既有逻辑。
+    const requestedInitMode = String(options.mode || "").trim();
+    const initialModeState = (() => {
+      if (!requestedInitMode) return null;
+      const normalized = normalizeTaskMode(requestedInitMode);
+      const fullPolicy = toolPolicyForMode(normalized);
+      let baseTools = fullPolicy.tools;
+      if (normalized === "agent" && String(process.env.OAW_AGENT_TOOL_DOMAINS ?? "1").toLowerCase() !== "0") {
+        baseTools = resolveActiveAgentTools({ mode: "agent", activeModule: options.activeModule || "", text: "" });
+      }
+      const dyn = normalized === "agent"
+        ? [...mcpToolDefinitions.map((tool) => tool.name), ...piExtensionToolNames, "run_subagent"]
+        : normalized === "chat" ? ["run_subagent"] : [];
+      const tools = [...new Set([...baseTools, ...dyn])];
+      return {
+        mode: normalized,
+        baseTools,
+        policy: { ...fullPolicy, tools },
+        key: `${normalized}:${options.profile || "通用 Agent"}:${dyn.join(",")}:${baseTools.join(",")}`,
+      };
+    })();
     // 显式激活全部自定义工具（pi SDK 仅激活 tools 白名单中的工具，customTools 需手动激活，
     // 否则 kb_search/map_read/ask_user 等对模型不可见）。工具全集同 sessionToolNames，不再另列清单。
     try {
-      piRuntimeManager.setActiveTools(runtimeRecord.runtimeId, session, [...session.getActiveToolNames(), ...sessionToolNames]);
+      const activeToolsToApply = initialModeState
+        ? [...initialModeState.policy.tools, ...(initialModeState.mode === "agent" ? extensionToolNamesFromLoader(loader) : [])]
+        : [...session.getActiveToolNames(), ...sessionToolNames];
+      piRuntimeManager.setActiveTools(runtimeRecord.runtimeId, session, activeToolsToApply);
     } catch {}
 
     // event channel with history for SSE replay
@@ -7416,6 +7469,7 @@ execute: async (_toolCallId, params, signal) => {
             entry.runToolCount = Number(entry.runToolCount || 0) + 1;
             // 记录在飞的工具，异常结束时用于补齐 tool_end
             entry.activeTools.set(String(ev.toolCallId || ""), ev.toolName || "");
+            if (["bash", "officecli"].includes(String(ev.toolName || ""))) entry.usedFlushTools = true;
           }
           // 工具调用开始：传递工具名 + 输入参数（pi SDK 字段是 args）
           emit("tool_start", {
@@ -7717,6 +7771,12 @@ execute: async (_toolCallId, params, signal) => {
     }));
 
     entry = { lastActiveAt: Date.now(), session, sessionManager: sessionManager || null, channel, busy: false, compacting: false, compactionKind: null, compactionPromise: null, compactionRunId: null, loader, clientId, eventClientId: options.eventClientId || (String(clientId).includes("::") ? String(clientId).split("::")[0] : clientId), workspace, threadId: options.threadId || null, runtimeId: runtimeRecord.runtimeId, references: [], currentFile: null, activeRunId: null, turnRunId: null, activeTools: new Map(), task: null, mode: "agent", modePolicy: null, modePolicyKey: "", mcpToolNames: mcpToolRegistrations.map((item) => item.name), mcpReadOnlyToolNames: mcpToolRegistrations.filter((item) => item.tool.annotations?.readOnlyHint === true && item.tool.annotations?.destructiveHint !== true).map((item) => item.name), piExtensionToolNames, hasSubagent: true, teamService: null, reviewConfirmed: false, reviewAwaitingConfirmation: false, reviewProtectedPaths: new Set(), reviewSources: [], readRevisions: new Map(), readRevisionRunId: null, lastAgentError: null, lastSettledError: null, lastAssistantText: "", lastFinalText: "", turnStarted: false, toolStarted: false, firstResponseReceived: false, activeToolCount: 0, lastPiEventAt: Date.now(), pendingAbortPromise: null, lastResourceReloadAt: Date.now(), lastAgentsSignature: agentsFileSignature(workspace), resourceReloadPromise: null, requestedThinkingLevel: null, effectiveThinkingLevel: null, promptChain: Promise.resolve(), queuedCount: 0, chainDepth: 0, promptChars: estimateRestoredContextChars(session), lastUsage: null, lastCompactionAt: 0, autoCompacting: false };
+    if (initialModeState) {
+      entry.mode = initialModeState.mode;
+      entry.modePolicy = initialModeState.policy;
+      entry.modePolicyKey = initialModeState.key;
+      if (initialModeState.mode === "agent") entry.activatedAgentTools = [...initialModeState.baseTools];
+    }
     try {
       emitChannelSafe(entry, "context_files_resolved", {
         workspace,
@@ -7899,7 +7959,11 @@ promptWithContext(clientId, text, images = [], effort, references = [], runConte
     entry.queuedCount += 1;
     entry.chainDepth = (entry.chainDepth || 0) + 1;
     const queuedAt = Date.now();
+    // 2026-12-15-004 B3：入队捕获链条代际；busyWatchdog 重置旧链后，旧任务迟到执行/收尾
+    // 不得扣减新链的 queuedCount/chainDepth，也不再重复执行。
+    const generation = entry.chainGeneration || 0;
     const operation = entry.promptChain.then(async () => {
+      if (generation !== (entry.chainGeneration || 0)) return;
       entry.queuedCount = Math.max(0, entry.queuedCount - 1);
       try {
         // 排队等待时长：上一轮还没收尾（或正在压缩）时，这段时间会直接叠加到本轮首字延迟上。
@@ -7911,7 +7975,9 @@ promptWithContext(clientId, text, images = [], effort, references = [], runConte
         entry.compactionCheckMs = Date.now() - compactionStartedAt;
         return await this._promptEntry(entry, payload.text, payload.images, payload.effort, payload.references, payload.runContext);
       } finally {
-        entry.chainDepth = Math.max(0, (entry.chainDepth || 0) - 1);
+        if (generation === (entry.chainGeneration || 0)) {
+          entry.chainDepth = Math.max(0, (entry.chainDepth || 0) - 1);
+        }
       }
     });
     // 保留链路继续执行，同时不让前一个失败阻断后续排队请求。
@@ -8173,6 +8239,8 @@ promptWithContext(clientId, text, images = [], effort, references = [], runConte
     }
     entry.lastAgentError = null;
     entry.lastSettledError = null;
+    // 2026-12-15-005 H4：记录本轮是否调用过 officecli/bash（决定收尾是否需要等待异步落盘轮询）。
+    if (!isStreaming) entry.usedFlushTools = false;
     entry.lastAssistantText = "";
     entry.lastAssistantState = null;
     entry.finalAnswerNudged = false;
@@ -8220,7 +8288,30 @@ promptWithContext(clientId, text, images = [], effort, references = [], runConte
       // 因重新扫描资源目录额外等待。
       // 按本轮模式收缩 Pi 的可用工具集合。该策略必须在 prompt 前应用，
       // Chat/Office 发生异常时直接中止，避免以更宽权限继续执行。
-      const baseModePolicy = toolPolicyForMode(entry.mode);
+      const fullModePolicy = toolPolicyForMode(entry.mode);
+      // 2026-12-15-005 H5：Work 工具按域按需激活（默认开启；OAW_AGENT_TOOL_DOMAINS=0 可回退全量）。
+      // toolPolicyForMode("agent") 无参仍返回完整白名单（allModeToolNames 注册全集不变）。
+      let baseModePolicy = fullModePolicy;
+      const domainFilterEnabled = String(process.env.OAW_AGENT_TOOL_DOMAINS ?? "1").toLowerCase() !== "0";
+      if (entry.mode === "agent" && domainFilterEnabled) {
+        const activeAgentTools = resolveActiveAgentTools({
+          mode: entry.mode,
+          activeModule: entry.task?.activeModule || "",
+          mapProject: entry.task?.mapProject || "",
+          creativeCanvas: entry.task?.creativeCanvas || "",
+          chartWorkbench: entry.task?.chartWorkbench || "",
+          text: `${entry.task?.goal || ""}\n${entry.lastPromptText || ""}`,
+          references: [...(entry.task?.references || []), ...(entry.references || [])],
+          // 审查 P1-4：透传附件文件名与已声明能力域信号（suggested/ready/required），与 planTaskCapabilities 对齐。
+          attachments: Array.isArray(entry.task?.attachments) ? entry.task.attachments : [],
+          capabilityPlan: entry.task?.capabilityPlan || null,
+          previousTools: entry.activatedAgentTools || [],
+          focusedPreview: entry.task?.focusedPreview || null,
+          teamIntent: entry.task?.teamIntent || "auto",
+        });
+        entry.activatedAgentTools = activeAgentTools;
+        baseModePolicy = { ...fullModePolicy, tools: activeAgentTools };
+      }
       const modeDynamicTools = entry.mode === "chat"
         ? [...(entry.mcpReadOnlyToolNames || []), ...(entry.hasSubagent ? ["run_subagent"] : [])]
         : entry.mode === "agent"
@@ -8232,8 +8323,9 @@ promptWithContext(clientId, text, images = [], effort, references = [], runConte
       const modePolicyStartedAt = Date.now();
       let modePolicyApplied = 0;
       try {
-        const modePolicyKey = `${modePolicy.mode}:${entry.task?.agentProfile || "通用 Agent"}:${modeDynamicTools.join(",")}`;
-        if (entry.modePolicyKey !== modePolicyKey) {
+        const modePolicyKey = `${modePolicy.mode}:${entry.task?.agentProfile || "通用 Agent"}:${modeDynamicTools.join(",")}:${baseModePolicy.tools.join(",")}`;
+        const policyChanged = entry.modePolicyKey !== modePolicyKey;
+        if (policyChanged) {
           // 扩展工具只在 Agent 模式放行：Chat/Office 保持最小权限，
           // 避免扩展（如 subagent）绕过只读或仅-Office 编辑的约束。
           const extensionToolsForMode = modePolicy.mode === "agent" ? extensionToolNamesFromLoader(entry.loader) : [];
@@ -8246,6 +8338,10 @@ promptWithContext(clientId, text, images = [], effort, references = [], runConte
             toolPolicyVersion: "task-tool-policy-v1",
             toolPolicy: { mode: modePolicy.mode, tools: [...modePolicy.tools] },
           });
+        }
+        // 首轮仍必须广播 mode_policy（兼容对话流阶段行）；_create(options.mode) 预置同名 key 时也不会漏发。
+        if (policyChanged || entry.modePolicyAnnouncedKey !== modePolicyKey) {
+          entry.modePolicyAnnouncedKey = modePolicyKey;
           emitChannelSafe(entry, "mode_policy", {
             runId: entry.activeRunId,
             mode: modePolicy.mode,
@@ -8432,6 +8528,11 @@ promptWithContext(clientId, text, images = [], effort, references = [], runConte
         if (taskBlock) text = taskBlock + "\n\n" + text;
       }
       if (entry.teamNotice) text = entry.teamNotice + "\n\n" + text;
+      // 2026-12-15-005 H1：不支持中途 system 补丁的模型，把完整记忆安全拼在本轮 User Message 尾部。
+      if (entry.pendingUserMemoryText) {
+        text = `${text}\n\n${entry.pendingUserMemoryText}`;
+        entry.pendingUserMemoryText = "";
+      }
       // 把本轮记忆交给 before_agent_start 扩展；键是最终 prompt + 工作区，扩展取后即删。
       if (entry.pendingMemoryInjection?.text) {
         putMemoryInjection({
@@ -8440,6 +8541,8 @@ promptWithContext(clientId, text, images = [], effort, references = [], runConte
           text: entry.pendingMemoryInjection.text,
           metrics: entry.pendingMemoryInjection.metrics,
         });
+        entry.pendingMemoryInjection = null;
+      } else {
         entry.pendingMemoryInjection = null;
       }
       entry.promptChars += text.length;
@@ -8740,32 +8843,45 @@ promptWithContext(clientId, text, images = [], effort, references = [], runConte
       // 团队绑定 Run：Run 结束/取消时关闭并中止仍在执行的队友，避免后台会话悬挂。
       try { entry.teamService?.close("run_finished"); } catch {}
       entry.teamService = null;
-      entry.busy = false;
       // Run 收尾：撤销 runId 反查映射，避免长会话中映射越积越多。
       if (entry.activeRunId) this.runEntryKeys.delete(entry.activeRunId);
       entry.activeRunId = null;
-      // 排队中的模型切换在本轮结束后生效：运行中的任务始终用旧模型跑完，
-      // 结束后把用户选择的模型真正应用上，并广播一条 model_switched 供界面画分割线。
-      if (entry.pendingModelSpec) {
-        const pendingSpec = entry.pendingModelSpec;
-        entry.pendingModelSpec = "";
-        try {
-          const applied = await this.applyModelSpec(entry, pendingSpec);
-          emitChannelSafe(entry, "model_switched", {
-            from: applied.from || null,
-            to: applied.model,
-            reason: "queued",
-            effective: "now",
-          });
-        } catch (error) {
-          emitChannelSafe(entry, "model_switched", {
-            from: null,
-            to: pendingSpec,
-            reason: "queued",
-            effective: "failed",
-            message: String(error?.message || error).slice(0, 200),
-          });
-        }
+      // 2026-12-15-003：排队中的模型切换在本轮结束后生效：运行中的任务始终用旧模型跑完。
+      // 先消费 pendingModelSpec 再释放 busy（避免 applyModelSpec 期间并发窗口）；
+      // 用 try/finally 保证 applyModelSpec 异常时也一定释放 busy。
+      try {
+        if (entry.pendingModelSpec) await this._drainPendingModel(entry);
+      } finally {
+        entry.busy = false;
+      }
+    }
+  }
+
+  /**
+   * 2026-12-15-003：排空排队中的模型切换（运行结束 / 压缩结束）。
+   * applyModelSpec 期间用户再次切模型会重新写入 pendingModelSpec，循环排空；
+   * 最多 8 轮上限防止极端情况下死循环。
+   */
+  async _drainPendingModel(entry) {
+    for (let i = 0; i < 8 && entry.pendingModelSpec; i += 1) {
+      const pendingSpec = entry.pendingModelSpec;
+      entry.pendingModelSpec = "";
+      try {
+        const applied = await this.applyModelSpec(entry, pendingSpec);
+        emitChannelSafe(entry, "model_switched", {
+          from: applied.from || null,
+          to: applied.model,
+          reason: applied.fallback ? "fallback" : "queued",
+          effective: "now",
+        });
+      } catch (error) {
+        emitChannelSafe(entry, "model_switched", {
+          from: currentModelSpec(entry),
+          to: pendingSpec,
+          reason: "queued",
+          effective: "failed",
+          message: String(error?.message || error).slice(0, 200),
+        });
       }
     }
   }
@@ -8878,11 +8994,16 @@ promptWithContext(clientId, text, images = [], effort, references = [], runConte
       entry.compactionPromise = null;
       entry.compactionRunId = null;
       entry.compactionKind = null;
-      entry.compacting = false;
+      // 2026-12-15-003：压缩期间排队的模型切换在这里消费；先排空再释放 compacting。
+      try {
+        if (entry.pendingModelSpec) await this._drainPendingModel(entry);
+      } finally {
+        entry.compacting = false;
+      }
     }
   }
 
-  async newThread(clientId, threadId, cwd = getWorkspace()) {
+  async newThread(clientId, threadId, cwd = getWorkspace(), options = {}) {
     const workspace = normalizeWorkspace(cwd) || normalizeWorkspace(getWorkspace());
     if (!workspace) throw new Error("当前工作区不存在或不是文件夹");
     const old = this.sessions.get(clientId);
@@ -8891,7 +9012,11 @@ promptWithContext(clientId, text, images = [], effort, references = [], runConte
       piRuntimeManager.dispose(old.runtimeId, old.session);
       this.sessions.delete(clientId);
     }
-    const entry = await this._create(clientId, { cwd: workspace, threadId });
+    const entry = await this._create(clientId, {
+      cwd: workspace,
+      threadId,
+      ...(options.mode ? { mode: normalizeTaskMode(options.mode), activeModule: options.activeModule || "" } : {}),
+    });
     return { ok: true, threadId, sessionId: entry.session.sessionId, runtimeId: entry.runtimeId, cwd: workspace };
   }
 
@@ -8972,7 +9097,10 @@ promptWithContext(clientId, text, images = [], effort, references = [], runConte
    */
   buildDynamicContext(entry, file, sharedMemCtx = null) {
     try {
-      if (entry) entry.pendingMemoryInjection = null;
+      if (entry) {
+        entry.pendingMemoryInjection = null;
+        entry.pendingUserMemoryText = "";
+      }
       const ws = entry?.workspace || getWorkspace();
       let memCtx = sharedMemCtx ?? readMemoryContext(ws);
       let recall = null;
@@ -9061,10 +9189,17 @@ promptWithContext(clientId, text, images = [], effort, references = [], runConte
           });
         }
       }
-      // 2026-11-24：记忆不再拼进用户消息；交给 before_agent_start 扩展写入 system prompt。
-      entry.pendingMemoryInjection = memoryText
+      // 2026-12-15-005 H1：护住 KV Cache——仅支持中途 system 补丁的模型把记忆交给
+      // before_agent_start 扩展写入 sections.memory；其余模型（含无 compat 的自定义/中转）
+      // 不写 system prompt，改为完整拼入本轮 User Message 尾部（不进入 dynamic-context 的 6000 字截断）。
+      const memoryAllowed = Boolean(RUNTIME_FLAGS.memoryRecall && memoryText);
+      const midConvoSupported = supportsMidConvoSystemMessages(entry?.session?.model);
+      entry.pendingMemoryInjection = memoryAllowed && midConvoSupported
         ? { text: memoryText, metrics: injection.metrics }
         : null;
+      entry.pendingUserMemoryText = memoryAllowed && !midConvoSupported
+        ? `${MEMORY_INJECTION_HEAD}\n${memoryText}\n${MEMORY_INJECTION_TAIL}`
+        : "";
       return lines.join("\n");
     } catch {
       return "";
@@ -9150,27 +9285,42 @@ promptWithContext(clientId, text, images = [], effort, references = [], runConte
   }
 
   /**
-   * H2-2 记忆自动抽取：创建一次隔离的只读子会话，返回模型输出文本。
-   * 调用方负责 shouldExtract / 解析 / 入库；本方法只做执行，避免污染主会话上下文。
+   * H2-2 记忆自动抽取（2026-12-15-005 H7：改为无工具单次轻量补全，不再创建完整 Pi Runtime）。
+   * 行为变更说明：原实现创建只读子会话并带 read/grep/find/ls 工具；现输入已含本轮对话摘要与
+   * 工作区记忆索引，直接用 piRuntimeManager.completeText 抽取，天然不产生垃圾 .jsonl 会话文件。
    */
   async extractMemory({ workspace, threadId = null, userText = "", assistantText = "" } = {}) {
     const root = normalizeWorkspace(workspace) || normalizeWorkspace(getWorkspace());
     if (!root) throw new Error("记忆抽取需要有效工作区");
-    const clientId = `memory_extract_${crypto.randomUUID().replaceAll("-", "").slice(0, 12)}`;
-    const child = await this._create(clientId, { cwd: root, threadId, profile: "记忆抽取" });
-    try {
-      try { piRuntimeManager.setActiveTools(child.runtimeId, child.session, ["read", "grep", "find", "ls"]); } catch {}
-      const { scanMemoryManifest } = await import("./记忆召回.mjs");
-      const manifest = scanMemoryManifest(root);
-      const prompt = buildExtractionPrompt({ userText, assistantText, workspace: root, manifest });
-      await child.session.prompt(prompt);
-      const assistant = [...(child.session.messages || [])].reverse().find((message) => message?.role === "assistant");
-      return (assistant?.content || []).filter((part) => part?.type === "text").map((part) => part.text).join("\n").trim();
-    } finally {
-      try { await child.session.abort?.(); } catch {}
-      try { piRuntimeManager.dispose(child.runtimeId, child.session); } catch {}
-      this.sessions.delete(clientId);
+    const { scanMemoryManifest } = await import("./记忆召回.mjs");
+    const manifest = scanMemoryManifest(root);
+    const prompt = buildExtractionPrompt({ userText, assistantText, workspace: root, manifest });
+    const spec = configuredModelSpec();
+    const runtime = await this.modelRuntime();
+    let model = null;
+    if (spec) {
+      const separator = spec.indexOf("/");
+      if (separator > 0 && separator < spec.length - 1) {
+        const provider = spec.slice(0, separator);
+        const id = spec.slice(separator + 1);
+        model = applyModelCompatibility(runtime.getModel(provider, id))
+          || applyModelCompatibility(localStoredModels().find((item) => item.provider === provider && item.id === id))
+          || null;
+      }
     }
+    if (!model) {
+      const first = localStoredModels()[0];
+      model = first ? applyModelCompatibility(first) : null;
+    }
+    if (!model) throw new Error("记忆抽取缺少可用模型");
+    const result = await piRuntimeManager.completeText({
+      model,
+      system: "你是记忆抽取器。只输出符合要求的 JSON，不要输出其他内容。",
+      prompt,
+      timeoutMs: 45000,
+      maxTokens: 300,
+    });
+    return result.text || "";
   }
 
   /** 当前会话的上下文用量快照：优先真实 usage，服务重启后按恢复字符数估算。 */

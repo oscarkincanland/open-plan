@@ -37,7 +37,7 @@ import * as map from "./map.mjs";
 import { createDemoAnalysis } from "./地图演示.mjs";
 import * as mapAnalysis from "./map-analysis.mjs";
 import { parseReferences, resolveReferences, readReference, contextSummary } from "./context.mjs";
-import { beginRun, recordRunEvent, updateRunStep, finishRun, getRun, listRuns, listRunStallCandidates, listRunSummaries, runSummaryView, materializeSkippedOf, rollbackRun, recoverActiveRuns, requestRunCancellation, filterRunChanges, listRunArtifacts, validatableRunArtifacts, listPendingCancellations, clearPendingCancellation, awaitBeforeBlobs, flushPendingRunSaves, startOwnerHeartbeat, stopOwnerHeartbeat, setRunLifecycleInvalidator } from "./runs.mjs";
+import { beginRun, recordRunEvent, updateRunStep, finishRun, getRun, listRuns, listRunStallCandidates, listRunSummaries, runSummaryView, materializeSkippedOf, rollbackRun, recoverActiveRuns, requestRunCancellation, filterRunChanges, listRunArtifacts, validatableRunArtifacts, listPendingCancellations, clearPendingCancellation, awaitBeforeBlobs, flushPendingRunSaves, startOwnerHeartbeat, stopOwnerHeartbeat, setRunLifecycleInvalidator, prewarmSnapshotHashCache } from "./runs.mjs";
 import { markInterruptedJobsAsync } from "./后台任务.mjs";
 import { attachRunTimingMeta, finishRunTiming, mergeClientTiming, latencySummary, recentLatencySamples, STAGE_KEYS } from "./首字延迟.mjs";
 import { appendEvent, eventStoreInfo, getReadCursor, listEvents, markReadCursor, subscribeEvents } from "./事件存储.mjs";
@@ -3917,23 +3917,42 @@ function buildSessionMeta(f, h, text, { truncated = false } = {}) {
   };
 }
 
-// 根据 id 查找对应的会话文件（先按文件名匹配，再按首行 session id 匹配）
+// 根据 id 查找对应的会话文件（2026-12-15-005 H3：先复用 sessionIdIndex 做 O(1) 命中）
+function isKnownUnpersistedSession(id) {
+  const key = String(id || "");
+  if (!key) return false;
+  try {
+    for (const entry of agentManager?.sessions?.values?.() || []) {
+      const matchesThread = entry?.threadId && String(entry.threadId) === key;
+      const matchesSession = entry?.session?.sessionId && String(entry.session.sessionId) === key;
+      if (!matchesThread && !matchesSession) continue;
+      const file = entry?.session?.sessionFile || entry?.sessionManager?.getSessionFile?.() || "";
+      // 已知内存会话但尚未落盘（新建会话首轮前）：直接返回 null，避免全量扫目录。
+      if (!file || !fs.existsSync(file)) return true;
+    }
+  } catch {}
+  return false;
+}
+
 function findSessionFile(id) {
+  const key = String(id || "");
+  if (!key) return null;
+  // 1) 先查既有索引（listSessionFiles 构建）：命中即 O(1)，校验文件仍存在。
+  const cachedIndex = sessionIdIndex.get(key);
+  if (cachedIndex && cachedIndex.fullPath && fs.existsSync(cachedIndex.fullPath)) return cachedIndex;
+  // 2) 已知内存中尚未落盘的新会话：直接返回 null，不扫描 368+ 历史文件。
+  if (isKnownUnpersistedSession(key)) return null;
+  // 3) 未命中索引才刷新目录（填充 sessionIdIndex），再按文件名/索引匹配。
   const files = listSessionFiles();
-  const byName = files.find((f) => f.fileName === id + ".jsonl" || f.fileName === id + ".json" || f.fileName.startsWith(id));
+  const byName = files.find((f) => f.fileName === key + ".jsonl" || f.fileName === key + ".json" || f.fileName.startsWith(key));
   if (byName) return byName;
-  const indexed = sessionIdIndex.get(String(id));
+  const indexed = sessionIdIndex.get(key);
   if (indexed && files.some((f) => f.fullPath === indexed.fullPath)) return indexed;
-  // 兜底按首行 session id 匹配：只读文件头（首行），不要把每个会话全文塞进
-  // sessionTextCache——368 个会话 × 平均 600KB ≈ 216MB，一次查找就能把堆顶到
-  // 500MB+（实测启动后即 520MB，长期运行后涨到 1.1GB 并被 0xC0000409 杀掉）。
+  // 4) 兜底按首行 session id 匹配：只读文件头（复用 readSessionHeaderCached，不整读 MB 级文件）。
   for (const f of files) {
     try {
-      const head = readFileHead(f.fullPath, { size: f.size ?? 0 }, SESSION_HEADER_BYTES);
-      const firstLine = head.split(/\r?\n/)[0];
-      if (!firstLine) continue;
-      const h = JSON.parse(firstLine);
-      if (h && (h.id === id || h.sessionId === id)) return f;
+      const h = readSessionHeaderCached(f);
+      if (h && (h.id === key || h.sessionId === key)) return f;
     } catch {}
   }
   return null;
@@ -3951,10 +3970,10 @@ function materializeWritableSession(found) {
 }
 
 function readSessionHeader(found) {
+  // 2026-12-15-005 H3：复用首行 64KB 指纹缓存，不再整读 MB 级文件只取第一行。
   if (!found?.fullPath) return {};
   try {
-    const firstLine = readSessionTextCached(found).split(/\r?\n/)[0];
-    return firstLine ? JSON.parse(firstLine) : {};
+    return readSessionHeaderCached(found) || {};
   } catch {
     return {};
   }
@@ -4544,6 +4563,8 @@ app.post("/api/workspace/switch", (req, res) => {
     });
   }
   if (!setWorkspace(workspace)) return res.status(400).json({ error: "工作区切换失败", code: "WORKSPACE_SWITCH_FAILED" });
+  // 2026-12-15-005 H6：切换工作区后后台异步预热快照哈希缓存（返回不等待）。
+  void prewarmSnapshotHashCache(getWorkspace());
   res.json({ ok: true, workspace: getWorkspace(), files: listWorkspace() });
 });
 
@@ -5794,6 +5815,9 @@ app.post("/api/agent/prompt", async (req, res) => {
       workflowId,
     };
     const previousOfficeRoute = entry?.lastOfficeRoute || (() => {
+      // 2026-12-15-005 H3：新会话（尚无落盘文件）跳过全量 listRuns 扫盘。
+      const sessionFile = entry?.session?.sessionFile || entry?.sessionManager?.getSessionFile?.() || "";
+      if (!sessionFile || !fs.existsSync(sessionFile)) return null;
       try {
         const latest = listRuns({
           threadId: entry?.threadId || thread || "",
@@ -5842,6 +5866,8 @@ app.post("/api/agent/prompt", async (req, res) => {
       text: normalizedText,
       threadId: thread || null,
       currentFile: taskInput?.currentFile || null,
+      // 审查 P1-4：透传附件文件名，供 Work 工具按域激活与能力规划保持同一 CAD/地图判定口径。
+      attachments: (Array.isArray(attachments) ? attachments : []).map((item) => ({ name: String(item?.name || "") })).filter((item) => item.name),
       references: resolved,
       workflowId,
       capabilityPlan,
@@ -5916,11 +5942,13 @@ app.post("/api/agent/prompt", async (req, res) => {
     }
     // 出错也检测产物（agent 可能已部分写入文件）；清单走内容哈希口径，
     // 只碰了 mtime、内容没变的文件不算变更。
-    if (run) await waitForFlush(run?.before || [], runWorkspace);
+    let catchAfterSnapshot = null;
+    const catchFlushOptions = { needsFlushPoll: Boolean(entry?.usedFlushTools), onSnapshot: (snapshot) => { catchAfterSnapshot = snapshot; } };
+    if (run) await waitForFlush(run?.before || [], runWorkspace, catchFlushOptions);
     // 2026-11-11-010：validatableRunArtifacts 跳过 deleted 与画布内部文件（误报修复）。
     const changed = run
-      ? validatableRunArtifacts(run, runWorkspace)
-      : await waitForFlush(run?.before || [], runWorkspace);
+      ? validatableRunArtifacts(run, runWorkspace, catchAfterSnapshot)
+      : await waitForFlush(run?.before || [], runWorkspace, catchFlushOptions);
     const validations = validateArtifacts(changed, runWorkspace);
     const stagedValidations = run ? validateStagedArtifacts(run.id) : [];
     if (changed.length) {
@@ -5942,7 +5970,7 @@ app.post("/api/agent/prompt", async (req, res) => {
       if (runtimeHealth && !userAborted) recordRunEvent(run.id, "runtime_error", { code: diagnostic.errorCode, message: diagnostic.message, runtime: runtimeHealth });
       const cancelled = userAborted || getRun(run.id)?.status === "cancel_requested";
       const failureCompletion = resolveRunCompletion(entry, cancelled ? "cancelled" : "failed", { artifacts: changed.length, validations: [...validations, ...stagedValidations], runId: run.id });
-      const failed = finishRun(run.id, { status: cancelled ? "cancelled" : "failed", sessionId: entry?.session?.sessionId || null, error: cancelled ? "用户请求取消" : e.message, summary: cancelled ? "任务已中断" : "Agent 执行失败", validations: [...validations, ...stagedValidations], completion: failureCompletion });
+      const failed = finishRun(run.id, { status: cancelled ? "cancelled" : "failed", sessionId: entry?.session?.sessionId || null, error: cancelled ? "用户请求取消" : e.message, summary: cancelled ? "任务已中断" : "Agent 执行失败", validations: [...validations, ...stagedValidations], completion: failureCompletion, afterSnapshot: catchAfterSnapshot });
       if (entry) emitChannel(entry, "run_finished", { runId: run.id, task, artifacts: failed?.artifacts || [], references: resolved, reviewSources: entry.reviewSources || [], status: failed?.status || (cancelled ? "cancelled" : "failed"), error: failed?.error || null, verificationStatus: failed?.verificationStatus || "not_checked", completion: failed?.completion || failureCompletion, finalText: getRunFinalText(getRun(run.id)), model: getRun(run.id)?.model || null, finalMessageId: getRun(run.id)?.finalMessageId || null });
     }
     res.status(500).json({ error: diagnostic.message, requestId: req.requestId, retryable: diagnostic.retryable });
@@ -5991,9 +6019,10 @@ async function executeContinuation({ key, entry, run, task, references, workflow
     await agentManager.promptWithContext(key, promptText || continuationPrompt(task, task.recoveryAction), [], undefined, references, { runId: run.id, task, workflow });
     if (entry?.lastFinalText) recordRunEvent(run.id, "assistant_final", { text: entry.lastFinalText });
     const continuationWorkspace = entry.workspace || run.cwd || getWorkspace();
-    await waitForFlush(before, continuationWorkspace);
+    let continuationAfterSnapshot = null;
+    await waitForFlush(before, continuationWorkspace, { needsFlushPoll: Boolean(entry?.usedFlushTools), onSnapshot: (snapshot) => { continuationAfterSnapshot = snapshot; } });
     // 内容哈希口径：只碰了 mtime 的文件不算变更；validatableRunArtifacts 再跳过 deleted 与画布内部文件
-    const changed = validatableRunArtifacts(run, continuationWorkspace);
+    const changed = validatableRunArtifacts(run, continuationWorkspace, continuationAfterSnapshot);
     const validations = validateArtifacts(changed, continuationWorkspace);
     const stagedValidations = validateStagedArtifacts(run.id);
     const allValidations = [...validations, ...stagedValidations];
@@ -6008,6 +6037,7 @@ async function executeContinuation({ key, entry, run, task, references, workflow
       validations: allValidations,
       publishPaths,
       completion: resolveRunCompletion(entry, status, { artifacts: changed.length + publishableStagedValidations.length, validations: allValidations, runId: run.id }),
+      afterSnapshot: continuationAfterSnapshot,
     });
     const productPaths = [...changed, ...publishableStagedValidations.map((item) => item.path).filter(Boolean)];
     if (productPaths.length) emitChannel(entry, "file_changed", { files: productPaths, runId: run.id });
@@ -6328,11 +6358,11 @@ const goalRoundTimer = setInterval(() => { void tickGoalRounds(); }, GOAL_ROUND_
 goalRoundTimer.unref?.();
 
 app.post("/api/agent/new", async (req, res) => {
-  const { client, thread, cwd, projectId, label, agentId } = req.body || {};
+  const { client, thread, cwd, projectId, label, agentId, mode, activeModule } = req.body || {};
   if (!client || !thread) return res.status(400).json({ error: "client and thread required" });
   try {
     const workspace = normalizeWorkspace(cwd || getWorkspace()) || getWorkspace();
-    const result = await agentManager.newThread(agentKey(client, thread), thread, workspace);
+    const result = await agentManager.newThread(agentKey(client, thread), thread, workspace, { mode, activeModule });
     annotateSessionThread(result.sessionId, thread);
     const project = projectManager.getProject(projectId) || projectManager.getProjectForWorkspace(workspace);
     // v0.13.7 Agent 继承：新建会话可携带 agentId 落盘到 header；
@@ -6427,12 +6457,14 @@ app.get("/api/agent/stream", async (req, res) => {
   let heartbeat = null;
   let entry = null;
   let onEvent = null;
+  let onEvicted = null;
   let streamId = null;
   const cleanup = () => {
     if (closed) return;
     closed = true;
     if (heartbeat) clearInterval(heartbeat);
     if (entry && onEvent) entry.channel.emitter.off("event", onEvent);
+    if (entry && onEvicted) entry.channel.emitter.off("evicted", onEvicted);
     if (streamId) releaseServerStream(streamId);
   };
   // 登记 + 同键去重：切会话/切工作区会重连对话流，旧连接不主动收掉就会一直占着
@@ -6527,7 +6559,8 @@ app.get("/api/agent/stream", async (req, res) => {
     try {
       if (entry && !closed) {
         const current = agentManager.peekRuntime?.(agentKey(client, thread));
-        if (current && current !== entry) {
+        // 2026-12-15-004 B4：current === null（空闲会话已被淘汰）同样触发重连，不再漏判。
+        if (current !== entry) {
           write(`data: ${JSON.stringify({
             type: "stream_resync",
             at: new Date().toISOString(),
@@ -6590,6 +6623,20 @@ try {
   // 前端只能靠刷新重新读取历史才能“恢复”。
   onEvent = (ev) => send(ev);
   entry.channel.emitter.on("event", onEvent);
+  // 2026-12-15-004 B4：空闲会话被淘汰时立即告知并收流，触发前端 EventSource 自动重连，
+  // 避免旧连接挂在已淘汰通道上出现 0~5s 事件黑洞。
+  onEvicted = (payload = {}) => {
+    try {
+      write(`data: ${JSON.stringify({
+        type: "stream_resync",
+        at: new Date().toISOString(),
+        data: { client, thread, reason: payload?.reason || "idle_evicted", streamId: "" },
+      })}\n\n`);
+    } catch {}
+    cleanup();
+    try { res.end(); } catch {}
+  };
+  entry.channel.emitter.on("evicted", onEvicted);
   // 参考 pi-web：连接建立后发送可被客户端确认的应用层握手，
   // 不把浏览器 EventSource 的 onopen 当作 Agent 已就绪。
   const connectedModel = entry.modelFallbackSpec || (entry.session?.model?.provider && entry.session?.model?.id ? `${entry.session.model.provider}/${entry.session.model.id}` : null);
@@ -8641,6 +8688,9 @@ httpServer = app.listen(PORT, HOST, () => {
         console.warn(`[runs] 恢复中断 Run 失败：${String(error?.message || error).slice(0, 200)}`);
       }
     }
+    // 2026-12-15-005 H6/H3：首屏之后后台异步预热快照哈希缓存与 Office CLI 探测（不阻塞启动）。
+    void prewarmSnapshotHashCache(getWorkspace());
+    void checkOfficecli?.().catch?.(() => {});
     // 后台任务不自动重跑：异步扫描，让出事件循环，避免首屏请求被长时间阻塞。
     void markInterruptedJobsAsync()
       .then((interrupted) => {
@@ -8697,26 +8747,34 @@ const cancelWatchdogTimer = setInterval(() => {
       if (!cancelAt || now - cancelAt < CANCEL_STALL_MS) continue;
       if (lastEventAt && now - lastEventAt < CANCEL_STALL_MS) continue;
       const pendingKey = agentKey(run.clientId, run.threadId);
-      // 兜底结算：正常 abort 路径已经结算过；若中断来自其他入口（例如任务中心取消），
-      // 这里再结算一次，避免 ask_user 继续挂到 5 分钟超时后 promptChain 才排空。
-      agentManager.settlePendingAsk?.(pendingKey, {
-        status: "cancelled",
-        answer: "[系统提醒] 本轮任务已被用户取消，请立即停止执行，不要再调用工具，直接在正文里说明本轮已取消。",
-      });
+      // 2026-12-15-004 B1：先解析 entry 并判定旧 Run 是否仍是当前活跃 Run。
+      // 只有 isActiveOnEntry 为真时才允许结算 ask_user、改 busy/activeRunId 与广播 run_finished，
+      // 绝不误伤同会话正在运行的新 Run。
       const entry = agentManager.resolveLiveEntry(pendingKey, { runId: run.id });
-      const completion = resolveRunCompletion(entry, "cancelled", { artifacts: 0, runId: run.id });
+      const isActiveOnEntry = Boolean(entry && entry.activeRunId === run.id);
+      if (isActiveOnEntry) {
+        // 兜底结算：正常 abort 路径已经结算过；若中断来自其他入口（例如任务中心取消），
+        // 这里再结算一次，避免 ask_user 继续挂到 5 分钟超时后 promptChain 才排空。
+        agentManager.settlePendingAsk?.(pendingKey, {
+          status: "cancelled",
+          answer: "[系统提醒] 本轮任务已被用户取消，请立即停止执行，不要再调用工具，直接在正文里说明本轮已取消。",
+        });
+      }
+      // 审查 P2-2：旧 Run 不再是活跃 Run 时不得借用同会话新 Run 的 entry。
+      const completion = resolveRunCompletion(isActiveOnEntry ? entry : null, "cancelled", { artifacts: 0, runId: run.id });
       const finished = finishRun(run.id, {
         status: "cancelled",
-        sessionId: run.sessionId || entry?.session?.sessionId || null,
+        sessionId: run.sessionId || (isActiveOnEntry ? entry?.session?.sessionId : null) || null,
         error: "用户请求中断（等待模型收尾超时，已按中断收尾）",
         summary: "任务已中断",
         completion,
       });
       clearPendingCancellation(pending.id);
-      if (entry) {
+      if (isActiveOnEntry) {
         // 让活跃会话也回到空闲：否则下一条消息会被判定为 steer 插进这个已收尾的回合。
         entry.cancelRequested = false;
         entry.busy = false;
+        entry.activeRunId = null;
         emitChannel(entry, "run_finished", {
           runId: run.id,
           task: run.task || null,
@@ -8787,19 +8845,22 @@ async function reapStalledRunsOnce() {
       const runtimeBusy = Boolean(entry?.busy) || ["running", "queued", "compacting"].includes(String(runtime?.status || ""));
       // 运行时仍在忙：可能只是长工具在跑，交给它自己收尾。
       if (runtimeBusy && entry?.activeRunId === run.id) continue;
+      // 2026-12-15-004 B1：只有旧 Run 仍是该 entry 当前活跃 Run 时才允许触碰 entry 与广播 run_finished。
+      const isActiveOnEntry = Boolean(entry && entry.activeRunId === run.id);
       const idleMinutes = Math.round((Date.now() - lastAt) / 60000);
-      const completion = resolveRunCompletion(entry, "cancelled", { artifacts: 0, runId: run.id });
+      // 审查 P2-2：旧 Run 不再是活跃 Run 时不得借用同会话新 Run 的 entry。
+      const completion = resolveRunCompletion(isActiveOnEntry ? entry : null, "cancelled", { artifacts: 0, runId: run.id });
       const finished = finishRun(run.id, {
         status: "cancelled",
-        sessionId: run.sessionId || entry?.session?.sessionId || null,
+        sessionId: run.sessionId || (isActiveOnEntry ? entry?.session?.sessionId : null) || null,
         error: `运行已静默 ${idleMinutes} 分钟且运行时不再执行，按中断收尾`,
         summary: "任务已中断（运行无响应）",
         completion,
       });
-      if (entry) {
+      if (isActiveOnEntry) {
         entry.busy = false;
         entry.cancelRequested = false;
-        if (entry.activeRunId === run.id) entry.activeRunId = null;
+        entry.activeRunId = null;
         emitChannel(entry, "run_finished", {
           runId: run.id,
           task: run.task || null,

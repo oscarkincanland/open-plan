@@ -84,20 +84,32 @@ function snapshotSignature(snapshot) {
   return JSON.stringify({ files: snapshot.files || {}, truncated: Boolean(snapshot.truncated) });
 }
 
-export async function waitForFlush(before, workspace = getWorkspace()) {
+export async function waitForFlush(before, workspace = getWorkspace(), options = {}) {
   let lastSnapshot = before;
   let lastSignature = snapshotSignature(before);
   // T1：先做一次即时快照。没有变化时直接返回，不再固定等 1.5s；
   // 只有确实检测到变化才进入轮询，等待异步写入稳定（最多 4 轮 / 4.5s）。
   // 只比较文件集合与哈希，不比较 capturedAt，否则永远判不出“已稳定”。
+  // 2026-12-15-005 H4：needsFlushPoll === false（未调用 officecli/bash 的纯 write/edit 轮）
+  // 首轮拍照后直接 break，省去 1.5s–4.5s 白等；快照经 onSnapshot 回传给收尾复用。
   for (let i = 0; i < 4; i++) {
     const snapshot = snapshotWorkspace(workspace);
     const signature = snapshotSignature(snapshot);
-    if (signature === lastSignature) break;
+    if (options.needsFlushPoll === false) {
+      lastSnapshot = snapshot;
+      lastSignature = signature;
+      break;
+    }
+    if (signature === lastSignature) {
+      lastSnapshot = snapshot;
+      lastSignature = signature;
+      break;
+    }
     lastSnapshot = snapshot;
     lastSignature = signature;
     if (i < 3) await new Promise((r) => setTimeout(r, 1500));
   }
+  try { options.onSnapshot?.(lastSnapshot); } catch {}
   return diffWorkspace(before, lastSnapshot);
 }
 
@@ -434,6 +446,12 @@ export function 创建执行句柄(初始依赖 = {}) {
   }) {
     const manager = 管理器();
     const tracksWorkspace = run?.snapshotMode !== "none";
+    // 2026-12-15-005 H4：waitForFlush 拍到的最新快照；供 validatableRunArtifacts / finishRun 复用。
+    let afterSnapshot = null;
+    const flushOptions = () => ({
+      needsFlushPoll: Boolean(entry?.usedFlushTools),
+      onSnapshot: (snapshot) => { afterSnapshot = snapshot; },
+    });
     try {
       await manager.promptWithContext(key, text, images, effort, resolved, { runId: run.id, task, workflow, admissionReadyAt: Number(admissionReadyAt) || 0 });
     } catch (e) {
@@ -463,8 +481,8 @@ export function 创建执行句柄(初始依赖 = {}) {
       // 出错也检测产物（agent 可能已部分写入文件）；清单走内容哈希口径，
       // 只碰了 mtime、内容没变的文件不算变更。validatableRunArtifacts：跳过 deleted 与画布内部文件。
       const stagedElsewhere = otherRunsStagedPaths(run?.id || "");
-      if (tracksWorkspace) await deps.waitForFlush(before, runWorkspace);
-      const changed = deps.runs.validatableRunArtifacts(run, runWorkspace)
+      if (tracksWorkspace) await deps.waitForFlush(before, runWorkspace, flushOptions());
+      const changed = deps.runs.validatableRunArtifacts(run, runWorkspace, afterSnapshot)
         .filter((p) => !stagedElsewhere.has(String(p).replace(/\\/g, "/")));
       const validations = deps.validateArtifacts(changed, runWorkspace);
       const stagedValidations = run ? deps.validateStagedArtifacts(run.id) : [];
@@ -507,6 +525,7 @@ export function 创建执行句柄(初始依赖 = {}) {
         summary: cancelled ? "任务已中断" : (truncatedRecoverable ? "部分完成（模型流被截断）" : "Agent 执行失败"),
         validations: [...validations, ...stagedValidations],
         completion: failureCompletion,
+        afterSnapshot,
       });
       if (entry) deps.emit(entry, "run_finished", { runId: run.id, task, artifacts: failed?.artifacts || [], references: resolved, reviewSources: entry.reviewSources || [], status: failed?.status || (cancelled ? "cancelled" : "failed"), verificationStatus: failed?.verificationStatus || "not_checked", completion: failed?.completion || failureCompletion, finalText: getRunFinalText(deps.runs.getRun(run.id)), model: deps.runs.getRun(run.id)?.model || null, finalMessageId: deps.runs.getRun(run.id)?.finalMessageId || null });
       通知("执行失败", { runId: run.id, aborted: Boolean(userAborted) });
@@ -518,11 +537,11 @@ export function 创建执行句柄(初始依赖 = {}) {
     // 把最终权威文本写入 run 记录（assistant_final），前端 run_finished 用它兜底渲染
     if (run && entry?.lastFinalText) deps.runs.recordRunEvent(run.id, "assistant_final", { text: entry.lastFinalText });
     const stagedElsewhere = otherRunsStagedPaths(run?.id || "");
-    if (tracksWorkspace) await deps.waitForFlush(before, runWorkspace);
+    if (tracksWorkspace) await deps.waitForFlush(before, runWorkspace, flushOptions());
     // 产物清单走内容哈希口径（与 run.artifacts 相同），而非 mtime 差异：
     // 后者会把 Office/CLI 只是读取过、内容未变的文件也算成本轮产物。
     // 2026-11-11-010：validatableRunArtifacts 跳过 deleted 与画布内部文件。
-    const changed = deps.runs.validatableRunArtifacts(run, runWorkspace)
+    const changed = deps.runs.validatableRunArtifacts(run, runWorkspace, afterSnapshot)
       .filter((p) => !stagedElsewhere.has(String(p).replace(/\\/g, "/")));
     const validations = deps.validateArtifacts(changed, runWorkspace);
     const stagedValidations = run ? deps.validateStagedArtifacts(run.id) : [];
@@ -547,7 +566,7 @@ export function 创建执行句柄(初始依赖 = {}) {
         deps.recordDiagnostic?.("chat_discussion_archive_failed", { message: String(error?.message || error).slice(0, 200) });
       }
     }
-    const completed = run ? deps.runs.finishRun(run.id, { status: finalStatus, sessionId: entry?.session?.sessionId || null, summary: cancelled ? "任务已取消" : (publishedCount ? `本轮对话完成，共处理 ${publishedCount} 个文件${verificationNote}` : "本轮对话完成，未检测到文件变更"), validations: allValidations, publishPaths: run ? publishPaths : null, completion: resolveRunCompletion(entry, finalStatus, { artifacts: publishedCount, validations: allValidations, finalText: entry?.lastFinalText || "" }) }) : null;
+    const completed = run ? deps.runs.finishRun(run.id, { status: finalStatus, sessionId: entry?.session?.sessionId || null, summary: cancelled ? "任务已取消" : (publishedCount ? `本轮对话完成，共处理 ${publishedCount} 个文件${verificationNote}` : "本轮对话完成，未检测到文件变更"), validations: allValidations, publishPaths: run ? publishPaths : null, completion: resolveRunCompletion(entry, finalStatus, { artifacts: publishedCount, validations: allValidations, finalText: entry?.lastFinalText || "" }), afterSnapshot }) : null;
     if (entry) {
       const productPaths = [...changed, ...publishableStagedValidations.map((item) => item.path).filter(Boolean)];
       if (productPaths.length) deps.emit(entry, "file_changed", { files: productPaths, runId: run?.id || null });

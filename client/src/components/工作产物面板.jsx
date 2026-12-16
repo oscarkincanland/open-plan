@@ -1,9 +1,11 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { confirmArtifactAcceptance, getRun, getRunAcceptance, listPublishedArtifacts, listRuns, publishArtifact, rollbackPublishedArtifact } from "../api.js";
+import { confirmArtifactAcceptance, getRun, getRunAcceptance, listPublishedArtifacts, listRuns, publishArtifact, rollbackPublishedArtifact, revealInSystem } from "../api.js";
 import Icon from "./Icon.jsx";
 import 文件类型图标 from "./文件类型图标.jsx";
-import { notifyError, askText, askConfirm } from "./Feedback.jsx";
+import ContextMenu from "./ContextMenu.jsx";
+import { notifyError, notifySuccess, askText, askConfirm } from "./Feedback.jsx";
 import { artifactStatusInfo } from "./验收状态.js";
+import { artifactTypeLabel, formatFileSize } from "../产物类型.js";
 import FileChangesPanel from "./FileChangesPanel.jsx";
 import 子代理详情面板 from "./子代理详情面板.jsx";
 import { projectRunView } from "../运行展示投影.js";
@@ -26,10 +28,27 @@ function isSuspectedArtifact(artifact) {
 const COMPLETION_LABELS = { success: "已达成", partial: "部分完成", blocked: "受阻", failed: "失败" };
 
 function ArtifactSummaryCard({ run }) {
+  const [expanded, setExpanded] = useState(false);
+  const [canExpand, setCanExpand] = useState(false);
+  const textRef = useRef(null);
+  const completion = run && run.completion && typeof run.completion === "object" ? run.completion : {};
+  const status = String(completion.status || run?.status || "");
+  const summary = String(completion.summary || run?.summary || "").trim();
+  const summaryText = summary || "本轮尚未记录完成结论；任务结束后会在这里显示 Agent 的最终答复。";
+  // 审查 P2-9：单行结论；超过 2 行时允许点击展开/收起。
+  useEffect(() => {
+    const node = textRef.current;
+    if (!node || typeof window === "undefined") return;
+    const lineHeight = Number.parseFloat(window.getComputedStyle(node).lineHeight) || 20;
+    const clone = node.cloneNode(true);
+    clone.className = "artifact-run-summary-text";
+    clone.style.cssText = `position:absolute;visibility:hidden;pointer-events:none;display:block;-webkit-line-clamp:unset;overflow:visible;width:${node.clientWidth || 1}px`;
+    node.parentElement?.appendChild(clone);
+    const fullHeight = clone.scrollHeight;
+    clone.remove();
+    setCanExpand(fullHeight > lineHeight * 2 + 1);
+  }, [summaryText]);
   if (!run) return null;
-  const completion = run.completion && typeof run.completion === "object" ? run.completion : {};
-  const status = String(completion.status || run.status || "");
-  const summary = String(completion.summary || run.summary || "").trim();
   const incomplete = Array.isArray(completion.incomplete) ? completion.incomplete.filter(Boolean).slice(0, 6) : [];
   const blockers = Array.isArray(completion.blockers) ? completion.blockers.filter(Boolean).slice(0, 6) : [];
   return (
@@ -39,7 +58,20 @@ function ArtifactSummaryCard({ run }) {
         <span className={`artifact-run-status ${status || "unknown"}`}>{COMPLETION_LABELS[status] || statusText[run.status] || "进行中"}</span>
         {run.verificationStatus && <small>验证：{run.verificationStatus}</small>}
       </div>
-      <p className="artifact-run-summary-text">{summary || "本轮尚未记录完成结论；任务结束后会在这里显示 Agent 的最终答复。"}</p>
+      <p
+        ref={textRef}
+        className={`artifact-run-summary-text${expanded ? " expanded" : ""}${canExpand ? " expandable" : ""}`}
+        title={canExpand ? (expanded ? "点击收起结论" : "点击展开完整结论") : summaryText}
+        role={canExpand ? "button" : undefined}
+        tabIndex={canExpand ? 0 : undefined}
+        aria-expanded={canExpand ? expanded : undefined}
+        onClick={canExpand ? () => setExpanded((value) => !value) : undefined}
+        onKeyDown={canExpand ? (event) => {
+          if (event.key !== "Enter" && event.key !== " ") return;
+          event.preventDefault();
+          setExpanded((value) => !value);
+        } : undefined}
+      >{summaryText}</p>
       {incomplete.length > 0 && <div className="artifact-run-summary-list"><strong>未完成项</strong>{incomplete.map((item) => <span key={item}>{item}</span>)}</div>}
       {blockers.length > 0 && <div className="artifact-run-summary-list warn"><strong>阻塞</strong>{blockers.map((item) => <span key={item}>{item}</span>)}</div>}
     </div>
@@ -61,6 +93,9 @@ export function ArtifactPanel({ workspace, projectId, currentSessionId, selected
   const [loading, setLoading] = useState(false);
   const [action, setAction] = useState("");
   const [acceptance, setAcceptance] = useState({});
+  // 2026-12-15-006 阶段 2：正式成果版本默认折叠；行操作更多菜单复用 ContextMenu。
+  const [versionsOpen, setVersionsOpen] = useState(false);
+  const [rowMenu, setRowMenu] = useState(null); // { x, y, artifact, run }
   // 交互 6：读取失败、请求中、确实为空、保留旧数据必须是不同状态。
   // 旧实现把 Promise.all 的失败吞进 catch{}，界面照常显示"暂未生成产物"，
   // 用户无法区分"没做"与"读不到"。
@@ -158,12 +193,6 @@ export function ArtifactPanel({ workspace, projectId, currentSessionId, selected
     const scoped = (runs || []).filter((run) => Boolean(currentSessionId) && run.sessionId === currentSessionId);
     return scoped[0] || null;
   }, [runs, currentSessionId]);
-  const latestChanges = useMemo(() => {
-    if (!latestRun) return [];
-    const view = projectRunView(latestRun, Array.isArray(latestRun.events) ? latestRun.events : []);
-    return view.changes || [];
-  }, [latestRun]);
-
   const runAction = async (key, callback) => {
     setAction(key);
     try { await callback(); await refresh(); } catch (error) { notifyError(error.message || "成果操作失败"); }
@@ -179,25 +208,44 @@ export function ArtifactPanel({ workspace, projectId, currentSessionId, selected
     const info = artifactStatusInfo({ publication, result, resultStatus, runStatus: run.status });
     const canConfirm = !isStaged && run.status === "completed" && !publication && result && !result.readyToPublish && resultStatus !== "failed";
     const canPublish = !isStaged && info.canPublish;
+    const sizeBytes = Number(artifact.size);
+    const sizeText = Number.isFinite(sizeBytes) && sizeBytes > 0 ? formatFileSize(sizeBytes) : "";
+    const metaText = [artifactTypeLabel(artifact.path), sizeText].filter(Boolean).join(" · ");
+    const suspectTitle = artifact.source === "unattributed"
+      ? "本轮没有写入台账记录该文件，可能来自并发运行；仅作线索，未自动计入交付"
+      : "本轮确有写入（台账只到工作区级，bash / officecli 不回报具体路径），按“运行窗口内变更”归属到本轮；若同一工作区有并行运行，可能来自它";
+    const pill = isStaged
+      ? { tone: "suspect", label: "任务中暂存", hint: "任务仍在执行，文件已暂存、尚未物化到工作区；任务结束后可预览与固定" }
+      : (artifact.source === "unattributed" || artifact.source === "run-window")
+        ? { tone: "suspect", label: artifact.source === "unattributed" ? "未归属线索" : "待确认", hint: suspectTitle }
+        : { tone: info.tone, label: info.label, hint: info.hint };
     return (
       <div className="preview-artifact" key={`${artifact.artifactId || artifact.path}-${index}`}>
         {isStaged ? (
           <span className="preview-artifact-main" title={`${artifact.path}（任务结束后可预览）`}>
             <文件类型图标 file={artifact.path} size={14} />
-            <span><strong>{name}</strong><small>任务执行中 · 暂存未落盘</small></span>
+            <span><strong>{name}</strong><small>{metaText || "任务执行中 · 暂存未落盘"}</small></span>
           </span>
         ) : (
           <button className="preview-artifact-main" onClick={() => onOpenFile?.(artifact.path, undefined, run.cwd)} title={artifact.path}>
             <文件类型图标 file={artifact.path} size={14} />
-            <span><strong>{name}</strong><small>{statusText[run.status] || run.status || "已完成"} · {String(artifact.path || "").replace(name, "").replace(/[\\/]$/, "") || "工作区根目录"}</small></span>
+            <span><strong>{name}</strong><small>{metaText || "未标注类型"}</small></span>
           </button>
         )}
-        {isStaged && <span className="preview-artifact-status suspect" title="任务仍在执行，文件已暂存、尚未物化到工作区；任务结束后可预览与固定">任务中暂存</span>}
-        {!isStaged && artifact.source === "unattributed" && <span className="preview-artifact-status suspect" title="本轮没有写入台账记录该文件，可能来自并发运行；仅作线索，未自动计入交付">未归属线索</span>}
-        {!isStaged && artifact.source === "run-window" && <span className="preview-artifact-status suspect" title="本轮确有写入（台账只到工作区级，bash / officecli 不回报具体路径），按“运行窗口内变更”归属到本轮；若同一工作区有并行运行，可能来自它">待确认</span>}
-        {!isStaged && <span className={`preview-artifact-status ${info.tone}`} title={info.hint}>{info.label}</span>}
+        <span className={`preview-artifact-status ${pill.tone}`} title={pill.hint}>{pill.label}</span>
         {canConfirm && <button className="btn-xs" disabled={action === `confirm-${artifact.artifactId}`} onClick={() => runAction(`confirm-${artifact.artifactId}`, async () => { const note = await askText("请输入人工确认说明（可选）", "已检查内容、格式和页面显示"); if (note !== null) await confirmArtifactAcceptance(run.id, artifact.artifactId, note); })}>人工确认</button>}
         {canPublish && <button className="btn-xs" disabled={action === `publish-${artifact.artifactId}`} onClick={() => runAction(`publish-${artifact.artifactId}`, () => publishArtifact(run.id, artifact.artifactId))}>固定成果</button>}
+        <button
+          type="button"
+          className="btn-xs preview-artifact-more"
+          aria-haspopup="menu"
+          aria-label={`更多操作：${name}`}
+          title="更多操作"
+          onClick={(event) => {
+            const box = event.currentTarget.getBoundingClientRect();
+            setRowMenu({ x: Math.max(8, box.right - 180), y: box.bottom + 4, artifact, run, canPublish });
+          }}
+        >···</button>
       </div>
     );
   };
@@ -214,8 +262,11 @@ export function ArtifactPanel({ workspace, projectId, currentSessionId, selected
 
   return (
     <div className="preview-artifact-panel artifact-workspace">
-      <div className="artifact-workspace-head">
-        <div><span className="artifact-eyebrow">工作产物 · {artifactScope === "session" ? "当前会话" : artifactScopePinned ? "历史轮次" : "当前轮次"}</span><h3>{artifactScopePinned ? "历史轮次产物" : "产物验收与固定"}</h3><p>先打开预览确认内容，再固定为正式成果。只有「文件格式验收通过 + 所属任务成功结束 + 尚未固定」的文件才可固定；格式验收通过不等于任务成功，失败任务的文件不能固定。固定后若存在上一正式版本可一键回滚，首个版本没有历史版本，需手动恢复。</p></div>
+      <div className="artifact-workspace-head artifact-workspace-compact">
+        <div className="artifact-head-title">
+          <span className="artifact-eyebrow">工作产物</span>
+          <h3>本轮产物</h3>
+        </div>
         <div className="artifact-scope-wrap">
           <div className="artifact-scope-switch" role="tablist" aria-label="产物范围">
             <button type="button" className={artifactScope === "run" ? "active" : ""} onClick={() => onArtifactScopeChange?.("run")} role="tab" aria-selected={artifactScope === "run"} title="只看本轮（默认跟随最新一次运行；点此回到最新）">本轮</button>
@@ -223,32 +274,20 @@ export function ArtifactPanel({ workspace, projectId, currentSessionId, selected
           </div>
           {artifactScope === "run" && artifactScopePinned && <small className="artifact-pinned-hint">正在查看历史轮次；点“本轮”回到最新</small>}
         </div>
-        <button className="btn-sm" onClick={refresh} disabled={loading} title="刷新产物"><Icon name="refresh" size={12} /> {loading ? "读取中…" : "刷新"}</button>
+        <div className="artifact-head-actions">
+          <button className="btn-sm" onClick={() => revealInSystem(".", workspace).catch(() => {})} title="在文件管理器中打开工作区目录"><Icon name="folderOpen" size={12} /> 目录</button>
+          <button className="btn-sm" onClick={refresh} disabled={loading} title="刷新产物"><Icon name="refresh" size={12} /> {loading ? "读取中…" : "刷新"}</button>
+        </div>
       </div>
-      <ArtifactSegmentBar segment={segment} linksCount={links.length} onSegmentChange={onSegmentChange} />
+      {links.length > 0 && <ArtifactSegmentBar segment={segment} linksCount={links.length} onSegmentChange={onSegmentChange} />}
       <ArtifactSummaryCard run={latestRun} />
-      <div className="artifact-summary-grid">
-        <div><strong>{entries.length}</strong><span>{artifactScope === "run" ? (artifactScopePinned ? "历史轮次产物" : "本轮产物") : "会话产物"}</span></div>
-        <div title="仅统计：格式验收通过、所属任务成功结束、且尚未固定的文件"><strong>{readyCount}</strong><span>待固定</span></div>
-        <div><strong>{published.length}</strong><span>正式版本</span></div>
-      </div>
       {suspectedEntries.length > 0 && (
         <div className="model-feedback warn">
           疑似变更 {suspectedEntries.length} 项（运行窗口内检测到、没有明确台账归属，可能与并行 Run 或上一步操作有关）；已单列，不计入本轮产物。
         </div>
       )}
-      {latestRun && latestChanges.length > 0 && (
-        <div className="artifact-changes-card">
-          <FileChangesPanel
-            runId={latestRun.id}
-            changes={latestChanges}
-            detection={{ truncated: Boolean(latestRun.snapshotTruncated) }}
-            onOpenFile={(relative) => onOpenFile?.(relative)}
-          />
-        </div>
-      )}
       <div className="artifact-list-card">
-        <div className="artifact-list-head"><span>{artifactScope === "run" ? (artifactScopePinned ? "历史轮次文件" : "本轮文件") : "会话文件"}</span><small>{currentSessionId ? (artifactScope === "run" ? "已按当前 Run 筛选" : "已按当前会话筛选") : "当前工作区"}</small></div>
+        <div className="artifact-list-head"><span>{artifactScope === "run" ? (artifactScopePinned ? "历史轮次文件" : "本轮文件") : "会话文件"}</span><small>{entries.length} 个 · 待固定 {readyCount}{currentSessionId ? (artifactScope === "run" ? " · 已按当前 Run 筛选" : " · 已按当前会话筛选") : " · 当前工作区"}</small></div>
         {/* 交互 6：读取失败必须自报家门并给重试，不能退化成"暂未生成产物"。 */}
         {loadError && (
           <div className="preview-empty artifact-load-error" role="alert">
@@ -275,11 +314,46 @@ export function ArtifactPanel({ workspace, projectId, currentSessionId, selected
           </>
         )}
       </div>
-      {published.length > 0 && <div className="preview-publications artifact-publications"><div className="artifact-list-head"><span>正式成果版本</span><small>{rollbackableCount ? `可回滚 ${rollbackableCount} 个（回到上一正式版本）` : "当前没有可回滚的历史版本"}</small></div>{published.map((item) => {
-        const rolledBack = item.status === "rolled_back";
-        const canRollback = !rolledBack && !!item.rollbackTarget;
-        return <div className="preview-publication" key={item.id}><span title={item.path}><Icon name="check" size={12} /> {artifactName(item.path)} · v{item.version}{rolledBack ? " · 已回滚" : ""}</span>{canRollback ? <button className="btn-xs" onClick={async () => { if (!(await askConfirm(`回滚「${artifactName(item.path)}」到上一正式版本？当前 v${item.version} 会保留为历史。`))) return; runAction(`rollback-${item.id}`, () => rollbackPublishedArtifact(item.id)); }}>回滚</button> : <small className="preview-publication-note">{rolledBack ? "已回滚" : "首个版本 · 无历史版本可回滚"}</small>}</div>;
-      })}</div>}
+      {published.length > 0 && <div className="preview-publications artifact-publications">
+        <button type="button" className="artifact-list-head artifact-versions-toggle" aria-expanded={versionsOpen} onClick={() => setVersionsOpen((value) => !value)}>
+          <span><Icon name={versionsOpen ? "chevronDown" : "chevronRight"} size={12} /> 正式成果版本（{published.length}）</span>
+          <small>{rollbackableCount ? `可回滚 ${rollbackableCount} 个（回到上一正式版本）` : "当前没有可回滚的历史版本"}</small>
+        </button>
+        {versionsOpen && published.map((item) => {
+          const rolledBack = item.status === "rolled_back";
+          const canRollback = !rolledBack && !!item.rollbackTarget;
+          return <div className="preview-publication" key={item.id}><span title={item.path}><Icon name="check" size={12} /> {artifactName(item.path)} · v{item.version}{rolledBack ? " · 已回滚" : ""}</span>{canRollback ? <button className="btn-xs" onClick={async () => { if (!(await askConfirm(`回滚「${artifactName(item.path)}」到上一正式版本？当前 v${item.version} 会保留为历史。`))) return; runAction(`rollback-${item.id}`, () => rollbackPublishedArtifact(item.id)); }}>回滚</button> : <small className="preview-publication-note">{rolledBack ? "已回滚" : "首个版本 · 无历史版本可回滚"}</small>}</div>;
+        })}
+      </div>}
+      {rowMenu && (
+        <ContextMenu
+          x={rowMenu.x}
+          y={rowMenu.y}
+          autoFocus
+          onClose={() => setRowMenu(null)}
+          items={[
+            // 审查 P1-7：staged 暂存产物尚未物化到工作区，禁用/隐藏「打开预览」避免 onOpenFile。
+            ...(rowMenu.artifact.source === "staged" ? [] : [{ icon: "externalLink", label: "打开预览", onClick: () => onOpenFile?.(rowMenu.artifact.path, undefined, rowMenu.run.cwd) }]),
+            ...(rowMenu.canPublish ? [{ icon: "check", label: "固定成果", onClick: () => runAction(`publish-${rowMenu.artifact.artifactId}`, () => publishArtifact(rowMenu.run.id, rowMenu.artifact.artifactId)) }] : []),
+            { separator: true },
+            {
+              icon: "copy",
+              label: "复制相对路径",
+              // 审查 P2-11：复制路径补成功/失败反馈。
+              onClick: () => {
+                const text = String(rowMenu.artifact.path || "");
+                try {
+                  const result = navigator.clipboard?.writeText?.(text);
+                  if (!result || typeof result.then !== "function") throw new Error("当前环境不支持剪贴板");
+                  result.then(() => notifySuccess("已复制相对路径")).catch((error) => notifyError(`复制失败：${error?.message || error}`));
+                } catch (error) {
+                  notifyError(`复制失败：${error?.message || error}`);
+                }
+              },
+            },
+          ]}
+        />
+      )}
     </div>
   );
 }

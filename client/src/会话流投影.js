@@ -35,6 +35,17 @@ export function advanceTypewriter(fullText, shown, elapsedMs, reducedMotion, rhy
   return Math.min(total, current + Math.max(0, Number(next) || 0));
 }
 
+/**
+ * 打字机展示进度归一（纯函数，Node 可测；2026-12-16 审查 P1-3）：
+ * - enabled=false（历史/收尾）始终返回全文长度，文本增长时不得截断；
+ * - enabled=true 时回退时 clamp 到总长度，避免 shown 超出文本。
+ */
+export function resolveTypewriterShown({ totalLength = 0, shown = 0, enabled = false } = {}) {
+  const length = Math.max(0, Math.floor(Number(totalLength) || 0));
+  if (!enabled) return length;
+  return Math.max(0, Math.min(length, Math.floor(Number(shown) || 0)));
+}
+
 /** 工具行对象摘要：与 ToolCard 的输入提取同源（args 优先、常用字段次之），超长截断。 */
 export function toolObjectText(name, input) {
   let text = typeof input === "string" ? input : input != null ? JSON.stringify(input) : "";

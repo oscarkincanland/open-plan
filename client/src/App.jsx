@@ -26,6 +26,7 @@ import { applyLocale } from "./i18n.js";
 import { notifyRunFinished } from "./任务通知.js";
 import Logo from "./components/Logo.jsx";
 import TaskCenter from "./components/任务中心.jsx";
+import 工作区进度浮层 from "./components/工作区进度浮层.jsx";
 import WorkProductPanel, { ArtifactPanel, RunChangesPanel } from "./components/工作产物面板.jsx";
 import 工作区开始页 from "./components/工作区开始页.jsx";
 import 画布标签栏 from "./components/画布标签栏.jsx";
@@ -510,13 +511,18 @@ export default function App() {
   // 工作区画布：一个容器 + 浏览器式标签，取代 previewOpen/browserPanelOpen/filesTabOpen/newchatTabOpen 四个独立开关。
   const [canvasTabs, setCanvasTabs] = useState([]);
   const [canvasActiveId, setCanvasActiveId] = useState("");
-  const [canvasCollapsed, setCanvasCollapsed] = useState(false);
+  // 2026-12-15-003：刷新后首帧即收起（填补 canvasBooted === false 空窗），需要时由用户手动展开右栏。
+  const [canvasCollapsed, setCanvasCollapsed] = useState(true);
   const [canvasMaximized, setCanvasMaximized] = useState(false);
   // 2026-11-29 P0（切片 C）：按 tabId 保存预览上下文（滚动/选区/页码），用于任务信封 focusedPreview。
   const [previewContexts, setPreviewContexts] = useState({});
   const [canvasSideOpen, setCanvasSideOpen] = useState(false);
   const [canvasBooted, setCanvasBooted] = useState(false);
+  // 2026-12-15-004 B6：文档异步恢复期间禁止持久化 effect 用不含 doc 的旧标签覆盖 localStorage。
+  const [canvasPersistTick, setCanvasPersistTick] = useState(0);
   const pendingDocRestoreRef = useRef([]);
+  const docRestoringRef = useRef(false);
+  const docRestoreSeqRef = useRef(0);
   const pendingActiveCanvasIdRef = useRef("");
   const openDocRef = useRef(null);
   const canvasTabsRef = useRef([]);
@@ -571,6 +577,13 @@ export default function App() {
   const boundCanvasSlug = (() => {
     const tab = canvasTabs.find((item) => item.id === canvasActiveId);
     if (!tab || tab.kind !== "design") return null;
+    const slug = String(tab.payload?.slug || "").trim();
+    return slug || null;
+  })();
+  // 2026-12-15-005 H5：当前激活的图表工作台 slug，随任务下发供 Work 工具按域激活。
+  const boundChartSlug = (() => {
+    const tab = canvasTabs.find((item) => item.id === canvasActiveId);
+    if (!tab || tab.kind !== "chartWorkbench") return null;
     const slug = String(tab.payload?.slug || "").trim();
     return slug || null;
   })();
@@ -758,15 +771,6 @@ export default function App() {
   const currentMapProject = currentMapContext?.mapProject || "zhejiang-map";
   // 2026-12-07-006 §4.3：工作区地图项目列表——未绑定会话也能打开只读预览。
   // 只用于“入口可用/默认最近项目”，不改会话 header 的 mapProject 语义。
-  const refreshMapProjects = useCallback(async () => {
-    try {
-      const result = await listMapProjectsApi();
-      const list = Array.isArray(result?.projects) ? result.projects : [];
-      setMapProjects(list.filter((item) => item?.project && item.archived !== true));
-    } catch {
-      setMapProjects([]);
-    }
-  }, []);
   const latestMapProjectName = useMemo(() => {
     const sorted = [...mapProjects].sort((left, right) => String(right?.updatedAt || "").localeCompare(String(left?.updatedAt || "")));
     return String(sorted[0]?.project || "");
@@ -955,7 +959,18 @@ export default function App() {
   const [workspaces, setWorkspaces] = useState([]);
   const [projects, setProjects] = useState([]);
   const [currentWorkspace, setCurrentWorkspace] = useState("");
-  // 地图项目列表跟随工作区刷新（必须放在 currentWorkspace 声明之后，避免 TDZ）。
+  // 2026-12-07-006 §4.3 / 2026-12-15-003：地图项目列表跟随工作区刷新（声明放在 currentWorkspace 之后避免 TDZ）；
+  // 工作区未就绪时不抢跑请求（避免刷新竞态提前触发地图预览联动）。
+  const refreshMapProjects = useCallback(async () => {
+    if (!currentWorkspace) return;
+    try {
+      const result = await listMapProjectsApi();
+      const list = Array.isArray(result?.projects) ? result.projects : [];
+      setMapProjects(list.filter((item) => item?.project && item.archived !== true));
+    } catch {
+      setMapProjects([]);
+    }
+  }, [currentWorkspace]);
   useEffect(() => { void refreshMapProjects(); }, [currentWorkspace, refreshMapProjects]);
   // 启动加载状态：files/sessions/projects/workspaces 各自记录 ready/error，
   // 失败时保留上一次可用数据并给出可重试的提示，而不是静默伪装成空结果。
@@ -981,6 +996,10 @@ export default function App() {
       const saved = loadCanvasState(currentWorkspace);
       const savedDocs = (saved.tabs || []).filter((tab) => tab.kind === "doc" && tab.payload?.name).map((tab) => String(tab.payload.name));
       pendingDocRestoreRef.current = savedDocs;
+      // 2026-12-15-004 B6：有待恢复文档时先锁住持久化，直到异步恢复完成（或取消）后再落盘。
+      // 审查 P1-1：切换工作区进入 restore() 时同步推进代际，旧工作区恢复的 finally 不得提前解锁新工作区。
+      docRestoreSeqRef.current += 1;
+      docRestoringRef.current = savedDocs.length > 0;
       pendingActiveCanvasIdRef.current = saved.activeId || "";
       const allowed = (saved.tabs || [])
         .filter((tab) => tab.kind !== "doc" && tab.kind !== "subagent")
@@ -1018,7 +1037,9 @@ export default function App() {
   }, [currentWorkspace]);
 
   useEffect(() => {
+    // 2026-12-15-004 B6：工作区尚未完成恢复、或文档还在异步恢复期间，禁止用旧/空标签覆盖目标工作区的持久化状态。
     if (!canvasBooted || !currentWorkspace) return;
+    if (canvasRestoreRef.current !== currentWorkspace || docRestoringRef.current) return;
     saveCanvasState(currentWorkspace, {
       tabs: canvasTabs,
       activeId: canvasActiveId,
@@ -1027,7 +1048,7 @@ export default function App() {
       width: canvasWidth,
       sideWidth: canvasSideWidth,
     });
-  }, [canvasActiveId, canvasBooted, canvasMaximized, canvasSideOpen, canvasSideWidth, canvasTabs, canvasWidth, currentWorkspace]);
+  }, [canvasActiveId, canvasBooted, canvasMaximized, canvasPersistTick, canvasSideOpen, canvasSideWidth, canvasTabs, canvasWidth, currentWorkspace]);
 
   // ---- 创作画布（2026-11-09 计划 2026-11-09-003；flag creativeCanvas，默认关）----
   // 多画布多标签：一画布一标签（工作区 + slug 去重）；slug 为空表示“新建”占位标签，
@@ -1226,8 +1247,13 @@ export default function App() {
   const fileChangeTimerRef = useRef(null);
   const previewToggleRef = useRef(null);
   const taskCenterRef = useRef(null);
+  const taskCenterAnchorRef = useRef(null);
   const topbarToolsRef = useRef(null);
   const [topbarMenuOpen, setTopbarMenuOpen] = useState(false);
+  // 审查 P1-8：运行记录（任务中心）按钮切换开关与 aria-expanded 需要受控的打开状态。
+  const [taskCenterOpen, setTaskCenterOpen] = useState(false);
+  // 2026-12-15-006 阶段 1：ChatPanel 上报的任务进度/本轮产物统计，供右上角工作区与进度浮层展示。
+  const [taskProgress, setTaskProgress] = useState({ items: [], running: false, progress: null, changedCount: 0, artifactCount: 0 });
   const pendingChatInsertRef = useRef([]);
   const { theme, toggleTheme } = useTheme();
 
@@ -1342,6 +1368,9 @@ export default function App() {
   // 现在：只接受字符串工作区，连续点击去重，失败保留旧会话与草稿并给出可重试提示，
   // 成功后才提交 thread 与清空旧上下文。
   const handleNewSession = useCallback(async (workspaceArg, options = {}) => {
+    setTopbarMenuOpen(false); // 2026-12-15-006：新建/切会话时关闭工作区浮层，避免残留上一会话进度
+    // 审查 P1-6：切换开始时同步复位任务进度，避免 await 期间残留上一会话运行态与计数。
+    setTaskProgress({ items: [], running: false, progress: null, changedCount: 0, artifactCount: 0 });
     const requested = typeof workspaceArg === "string" ? workspaceArg.trim() : "";
     const targetWorkspace = requested || currentWorkspaceRef.current || currentWorkspace;
     if (newSessionInFlightRef.current) return null;
@@ -1733,9 +1762,11 @@ export default function App() {
           }
           const tid = String(threadIdHint || "");
           const clearKey = target.slug ? `slug:${target.slug}` : `thread:${tid || "current"}`;
-          const existingTimer = chartActivityClearRef.current.get(clearKey);
-          if (existingTimer) {
-            clearTimeout(existingTimer);
+          // 2026-12-15-004 B10：按线程隔离清理定时器（存 { timer, threadId }），
+          // 其他线程 run_finished 不得清掉本线程活动条目的清除定时器。
+          const existingEntry = chartActivityClearRef.current.get(clearKey);
+          if (existingEntry) {
+            clearTimeout(existingEntry.timer ?? existingEntry);
             chartActivityClearRef.current.delete(clearKey);
           }
           const commit = (nextActive) => {
@@ -1762,10 +1793,12 @@ export default function App() {
           }
           // 至少保留 800ms，避免快速写入的 start/end 被 React 批量成一帧、用户完全看不到。
           const timer = window.setTimeout(() => {
-            chartActivityClearRef.current.delete(clearKey);
+            if (chartActivityClearRef.current.get(clearKey)?.timer === timer) {
+              chartActivityClearRef.current.delete(clearKey);
+            }
             commit(false);
           }, 800);
-          chartActivityClearRef.current.set(clearKey, timer);
+          chartActivityClearRef.current.set(clearKey, { timer, threadId: tid });
         };
         if (event.type === "subagent_tool") {
           const data = event.data || {};
@@ -1859,8 +1892,13 @@ export default function App() {
             for (const [callId, entry] of chartToolCallsRef.current) {
               if (!entry?.threadId || entry.threadId === finishedThreadId) chartToolCallsRef.current.delete(callId);
             }
-            for (const timer of chartActivityClearRef.current.values()) clearTimeout(timer);
-            chartActivityClearRef.current.clear();
+            // 2026-12-15-004 B10：只清理属于本线程的图表活动清除定时器（并行会话互不影响）。
+            for (const [clearKey, entry] of chartActivityClearRef.current) {
+              if (entry?.threadId === finishedThreadId) {
+                clearTimeout(entry.timer);
+                chartActivityClearRef.current.delete(clearKey);
+              }
+            }
           }
         }
         if (event.type === "canvas_created") {
@@ -2012,6 +2050,16 @@ export default function App() {
         canvasRefreshTimerRef.current = null;
       }
       canvasRefreshPendingRef.current.clear();
+      // 2026-12-15-004 B10：effect 卸载/清理时补齐图表刷新与活动清除定时器，避免泄漏到已卸载组件。
+      if (chartRefreshTimerRef.current) {
+        clearTimeout(chartRefreshTimerRef.current);
+        chartRefreshTimerRef.current = null;
+      }
+      chartRefreshPendingRef.current.clear();
+      for (const entry of chartActivityClearRef.current.values()) {
+        clearTimeout(entry?.timer ?? entry);
+      }
+      chartActivityClearRef.current.clear();
       slot?.release();
     };
   }, [clientId, refreshSessions]);
@@ -2050,8 +2098,17 @@ export default function App() {
       setScopeError("workspaces", null);
       const savedWorkspace = loadUIState()?.workspace;
       const restored = list.find((item) => sameWorkspacePath(item.path, savedWorkspace));
-      if (restored) setCurrentWorkspace(restored.path);
-      else if (list[0]) setCurrentWorkspace(list[0].path);
+      const nextWorkspace = restored?.path || list[0]?.path || "";
+      if (nextWorkspace) {
+        // 2026-12-15-004 B6/B11：仅当工作区真正变化时才重置画布启动标记（同路径刷新不锁死 canvasBooted），
+        // 并同步 currentWorkspaceRef，避免紧接着的文件请求仍带旧工作区路径。
+        if (!sameWorkspacePath(nextWorkspace, currentWorkspaceRef.current)) {
+          currentWorkspaceRef.current = nextWorkspace;
+          setCanvasBooted(false);
+          canvasRestoreRef.current = "";
+        }
+        setCurrentWorkspace(nextWorkspace);
+      }
       return list;
     } catch (error) {
       // 保留上一次可用工作区，避免界面卡在“等待工作区列表就绪”。
@@ -2118,22 +2175,13 @@ export default function App() {
       preview = null;
     }
     // 2026-12-07-006 §4.3：未绑定会话也允许只读预览最近项目。
-    // 手动打开的只读预览（payload.unbound）不因"未绑定"被清掉；
-    // 空画布 + Work + 工作区有项目时才兜底补建，已有标签不抢焦点。
+    // 手动打开的只读预览（payload.unbound）不因"未绑定"被清掉。
+    // 2026-12-15-003（用户确认）：空画布不再自动兜底塞入未绑定地图预览标签——刷新后不再自发出现地图，
+    // 只在 ① 点开已绑定地图项目的历史会话 ② 手动「+ → 地图预览」③ Agent 在当前会话新建/绑定地图项目 时建标签。
     if (!boundProject) {
       if (preview && !preview.payload?.unbound) {
         setCanvasTabs((prev) => prev.filter((tab) => tab.kind !== "mapPreview"));
         setCanvasActiveId((prev) => (prev === "view:mapPreview" ? "" : prev));
-        return;
-      }
-      if (!preview && !(canvasTabsRef.current || []).length && activeModule !== "map"
-        && conversationMode === "agent" && latestMapProjectName) {
-        openCanvasView("mapPreview", {
-          project: latestMapProjectName,
-          view: null,
-          sessionId: sessionKey,
-          unbound: true,
-        });
       }
       return;
     }
@@ -2173,10 +2221,11 @@ export default function App() {
         : tab)));
       return;
     }
-    if (action.type === "open" && !preview && !(canvasTabsRef.current || []).length && activeModule !== "map") {
-      openCanvasView("mapPreview", { ...action.payload, unbound: false });
+    if (action.type === "open" && canvasBooted && !preview && !(canvasTabsRef.current || []).length && activeModule !== "map") {
+      // 同上：会话绑定兜底补建不展开右栏；必须等启动恢复完成后再补建。
+      openCanvasView("mapPreview", { ...action.payload, unbound: false }, { silent: true });
     }
-  }, [currentSessionId, threadId, currentMapContext, activeModule, conversationMode, latestMapProjectName, openCanvasView]);
+  }, [currentSessionId, threadId, currentMapContext, activeModule, conversationMode, latestMapProjectName, openCanvasView, canvasBooted]);
 
   useEffect(() => {
     refreshFiles();
@@ -2226,6 +2275,9 @@ export default function App() {
   // 切换失败（目录不存在/不可写/点了失效项目）会把聊天区历史一起清空，
   // 表现为"整个项目历史崩溃"。现在只在切换成功后清空，失败时保留原会话仅提示错误。
   const handleWorkspaceChange = useCallback(async (dir) => {
+    setTopbarMenuOpen(false); // 2026-12-15-006：切工作区时关闭工作区浮层
+    // 审查 P1-6：实时复位任务进度，避免 await 期间残留上一工作区的运行态与计数。
+    setTaskProgress({ items: [], running: false, progress: null, changedCount: 0, artifactCount: 0 });
     const requestedPath = String(dir || "").trim();
     if (!requestedPath || sameWorkspacePath(requestedPath, currentWorkspace)) return;
     const switchSeq = ++workspaceSwitchSeqRef.current;
@@ -2243,6 +2295,11 @@ export default function App() {
       if (switchSeq !== workspaceSwitchSeqRef.current) return;
       // 先同步 ref 再触发任何文件请求：refreshFiles 与 handleNewSession 都从
       // currentWorkspaceRef 取身份，晚一拍就会把新工作区的请求发到旧路径上。
+      // 2026-12-15-004 B6：真实切换工作区时重置画布启动标记与恢复归属，等新工作区恢复完成后再落盘。
+      if (!sameWorkspacePath(r.workspace, currentWorkspaceRef.current)) {
+        setCanvasBooted(false);
+        canvasRestoreRef.current = "";
+      }
       currentWorkspaceRef.current = r.workspace;
       setCurrentWorkspace(r.workspace);
       // 切换成功后才丢弃旧工作区的会话视图与预览标签。
@@ -2310,7 +2367,9 @@ export default function App() {
     void refreshFiles(nextDir);
   }, [refreshFiles]);
 
-  const open = useCallback(async (name, thread = threadId, cwd = currentWorkspace) => {
+  // 2026-12-15-003：options.silent === true 时只恢复文档标签与激活状态，不展开右栏（供启动恢复使用）；
+  // 用户手动点选文件/会话仍保持非静默展开。
+  const open = useCallback(async (name, thread = threadId, cwd = currentWorkspace, options = {}) => {
     const requestSeq = ++docRequestSeqRef.current;
     // 中止上一次未完成的打开请求：旧响应（可能来自另一个工作区的同名文件）不得写入新预览。
     docAbortRef.current?.abort();
@@ -2349,7 +2408,7 @@ export default function App() {
       const docTab = createDocTab(id, name);
       setCanvasTabs((prev) => openCanvasTab(prev, docTab).tabs);
       setCanvasActiveId(docTab.id);
-      setCanvasCollapsed(false);
+      if (options?.silent !== true) setCanvasCollapsed(false);
       // 单次 setTabs：按「工作区 + 相对路径」去重，不同工作区的同名文件是不同标签。
       setTabs((prev) => {
         const exists = prev.find((t) => (t.id || t.name) === id);
@@ -2384,9 +2443,12 @@ export default function App() {
    * 这样刷新/切回后右侧预览与切走前一致。文件已被删除时 `open()` 走既有提示，
    * 不会把坏标签留在界面上。
    */
-  const restoreSessionDocs = useCallback(async (session, workspaceOverride, threadOverride) => {
+  const restoreSessionDocs = useCallback(async (session, workspaceOverride, threadOverride, loadSeq = null) => {
     const key = String(session?.id || "");
     if (!key) return;
+    // 2026-12-15-004 B9：快速切会话时旧会话的文档恢复不得串进新会话或抢焦点。
+    const stale = () => loadSeq != null && loadSeq !== sessionLoadSeqRef.current;
+    if (stale()) return;
     activeSessionKeyRef.current = key;
     const saved = loadSessionDocs(key);
     // 先清掉上一个会话的文档标签（非文档标签属于工作区工具，保留）。
@@ -2395,27 +2457,50 @@ export default function App() {
     if (!saved.docs.length) return;
     const cwd = workspaceOverride || session?.cwd || currentWorkspaceRef.current || currentWorkspace;
     for (const doc of saved.docs) {
+      if (stale()) return;
       try {
         await openDocRef.current?.(doc.name, threadOverride || session?.threadId, cwd);
       } catch {}
+      if (stale()) return;
     }
+    if (stale()) return;
     // `open()` 会把最后打开的文档设为激活；恢复用户当时激活的那个。
     if (saved.activeId) setCanvasActiveId(saved.activeId);
   }, []);
 
   useEffect(() => {
-    if (!pendingDocRestoreRef.current.length || !currentWorkspace || !openDocRef.current) return;
+    if (!pendingDocRestoreRef.current.length || !currentWorkspace || !openDocRef.current || !canvasBooted) return undefined;
     const names = [...pendingDocRestoreRef.current];
     const activeId = pendingActiveCanvasIdRef.current;
+    const targetWorkspace = currentWorkspace;
+    const targetThread = threadId;
+    const seq = ++docRestoreSeqRef.current;
     pendingDocRestoreRef.current = [];
     pendingActiveCanvasIdRef.current = "";
+    docRestoringRef.current = true;
+    let cancelled = false;
     (async () => {
-      for (const name of names) {
-        await openDocRef.current(name, threadId, currentWorkspace);
+      try {
+        for (const name of names) {
+          if (cancelled || currentWorkspaceRef.current !== targetWorkspace) return;
+          // 2026-12-15-003：启动恢复只静默还原标签，不展开已收起的右栏（手动选会话仍非静默）。
+          await openDocRef.current?.(name, targetThread, targetWorkspace, { silent: true });
+          if (cancelled || currentWorkspaceRef.current !== targetWorkspace) return;
+        }
+        if (!cancelled && currentWorkspaceRef.current === targetWorkspace && activeId) setCanvasActiveId(activeId);
+      } finally {
+        // 只有仍是当前恢复代际时才解锁；清理/切工作区后由新恢复流程接管。
+        if (docRestoreSeqRef.current === seq) {
+          docRestoringRef.current = false;
+          // 恢复结束后主动触发一次持久化，把异步补回的文档标签落盘。
+          if (!cancelled && currentWorkspaceRef.current === targetWorkspace) {
+            setCanvasPersistTick((value) => value + 1);
+          }
+        }
       }
-      if (activeId) setCanvasActiveId(activeId);
     })();
-  }, [currentWorkspace, threadId]);
+    return () => { cancelled = true; };
+  }, [canvasBooted, currentWorkspace, threadId]);
 
   const handleChatOpenFile = useCallback((name) => {
     if (activeModule === "map") mapBridgeRef.current?.onOpenFile?.(name);
@@ -2551,6 +2636,9 @@ export default function App() {
 
   // 点击历史会话：加载该会话的消息记录，并尝试打开关联文件
   const handleSelectSession = useCallback(async (session) => {
+    setTopbarMenuOpen(false); // 2026-12-15-006：切会话时关闭工作区浮层
+    // 审查 P1-6：切会话开始时同步复位任务进度，避免异步加载期间顶栏微角标残留上一会话状态。
+    setTaskProgress({ items: [], running: false, progress: null, changedCount: 0, artifactCount: 0 });
     // 切走前先保存当前会话打开了哪些预览；切回时按会话恢复（2026-12-08）。
     persistSessionDocs();
     // 会话切换：重置右栏“改动/产物”的 runId 与范围，
@@ -2578,6 +2666,13 @@ export default function App() {
         const switched = await switchWorkspace(targetWorkspace);
         if (loadSeq !== sessionLoadSeqRef.current) return;
         resumedWorkspace = switched.workspace;
+        // 2026-12-15-004 B6/B11：真实切换工作区时同步 ref，重置画布启动标记与恢复归属，
+        // 防止持久化 effect 在新工作区恢复完成前用旧标签覆盖其保存状态。
+        if (!sameWorkspacePath(switched.workspace, currentWorkspaceRef.current)) {
+          currentWorkspaceRef.current = switched.workspace;
+          setCanvasBooted(false);
+          canvasRestoreRef.current = "";
+        }
         setCurrentWorkspace(switched.workspace);
         currentDirRef.current = "";
         setCurrentDir("");
@@ -2673,7 +2768,7 @@ export default function App() {
       setThreadId(conversationId);
       // 右侧预览跟随会话：恢复该会话上次打开的文档标签（刷新/切回同一形态）。
       // 放在 setCurrentSessionId 之后：水合完成后画布恢复/地图预览逻辑不会再覆盖它。
-      void restoreSessionDocs(session, resumedWorkspace, conversationId);
+      void restoreSessionDocs(session, resumedWorkspace, conversationId, loadSeq);
       // 会话切换后强制刷新产物面板：即使面板在切换前已打开，也要按新 sessionId 重读。
       setArtifactVersion((value) => value + 1);
       // 恢复该会话记录的地图项目与视口（header 由 /api/sessions 列表或详情带回）。
@@ -3235,13 +3330,19 @@ export default function App() {
     closeCanvasTabById("view:workflows");
     requestAnimationFrame(() => previewToggleRef.current?.focus());
   }, [closeCanvasTabById]);
-  // 顶栏整合菜单：点击外部 / Escape 关闭
+  // 顶栏整合菜单：点击外部 / Escape 关闭；Escape 焦点归还到工作区按钮；浮层通过 portal 渲染需按类名判内。
   useEffect(() => {
     if (!topbarMenuOpen) return undefined;
     const onPointerDown = (event) => {
-      if (!topbarToolsRef.current?.contains(event.target)) setTopbarMenuOpen(false);
+      if (topbarToolsRef.current?.contains(event.target)) return;
+      if (event.target?.closest?.(".workspace-progress-popover")) return;
+      setTopbarMenuOpen(false);
     };
-    const onKeyDown = (event) => { if (event.key === "Escape") setTopbarMenuOpen(false); };
+    const onKeyDown = (event) => {
+      if (event.key !== "Escape") return;
+      setTopbarMenuOpen(false);
+      requestAnimationFrame(() => previewToggleRef.current?.focus());
+    };
     document.addEventListener("pointerdown", onPointerDown);
     window.addEventListener("keydown", onKeyDown);
     return () => {
@@ -3298,6 +3399,12 @@ export default function App() {
       try {
         if (saved.workspace && !sameWorkspacePath(saved.workspace, currentWorkspace)) {
           const switched = await switchWorkspace(saved.workspace);
+          // 2026-12-15-004 B6/B11：启动恢复切换工作区时同步 ref，并重置画布启动标记/恢复归属。
+          if (!sameWorkspacePath(switched.workspace, currentWorkspaceRef.current)) {
+            setCanvasBooted(false);
+            canvasRestoreRef.current = "";
+          }
+          currentWorkspaceRef.current = switched.workspace;
           setCurrentWorkspace(switched.workspace);
           setFiles(switched.files || []);
         }
@@ -3435,6 +3542,8 @@ export default function App() {
        // 2026-11-21-001：当前创作画布 slug 随任务下发（与 mapProject 同款会话绑定）。
        // 地图模块遮住画布槽时画布不可操作，不能把隐藏画布当上下文。
        creativeCanvas={activeModule === "map" ? null : boundCanvasSlug}
+      activeModule={activeModule || ""}
+      chartWorkbench={activeModule === "map" ? null : boundChartSlug}
       focusedPreview={focusedPreview}
       models={models}
       defaultModel={defaultModel}
@@ -3453,6 +3562,8 @@ export default function App() {
       onTeamChange={handleTeamChange}
       onModeChange={setConversationMode}
       onPhaseChange={setConversationPhase}
+      onTaskProgressChange={setTaskProgress}
+      onOpenWorkspacePopover={() => { setTopbarMenuOpen(true); taskCenterRef.current?.close?.(); }}
       onBrowserActivity={handleBrowserActivity}
       historyMessages={historyMessages}
       historyThreadId={historyThreadId}
@@ -3741,19 +3852,54 @@ export default function App() {
               </button>
             </提示气泡>
             <div className="topbar-tools" ref={topbarToolsRef}>
+              {/* 2026-12-15-006：左=运行记录/任务中心（独立图标按钮），右=工作区与进度浮层 */}
+              <提示气泡 label="运行记录">
+                <button
+                  ref={taskCenterAnchorRef}
+                  type="button"
+                  className="btn-sm topbar-tools-toggle"
+                  data-ui-id="task-center-trigger"
+                  onClick={() => { setTopbarMenuOpen(false); taskCenterRef.current?.toggle?.(); }}
+                  aria-label="运行记录"
+                  aria-haspopup="dialog"
+                  aria-expanded={taskCenterOpen}
+                  title="任务中心：运行状态、事件与失败原因"
+                >
+                  <Icon name="list" size={14} />
+                  {Object.values(unreadByThread).reduce((sum, count) => sum + Number(count || 0), 0) > 0 && <i className="topbar-tools-dot" aria-hidden="true" />}
+                </button>
+              </提示气泡>
               <提示气泡 label="工作区">
                 <button
                   ref={previewToggleRef}
                   className={`btn-sm topbar-tools-toggle ${topbarMenuOpen ? "active" : ""}`}
-                  onClick={() => { setTopbarMenuOpen(false); ensureStartPage(); }}
+                  data-ui-id="workspace-progress-trigger"
+                  onClick={() => { setTopbarMenuOpen((value) => !value); taskCenterRef.current?.close?.(); }}
                   aria-label="工作区"
                   aria-haspopup="dialog"
-                  title="打开工作区开始页：文件、产物、改动、浏览器、任务中心与最近会话"
+                  aria-expanded={topbarMenuOpen}
+                  title="工作区与进度：变更、本轮产物、工作区文件与计划进度"
                 >
                   <Icon name="columns" size={14} />
-                  {(Object.values(unreadByThread).reduce((sum, count) => sum + Number(count || 0), 0) > 0 || artifactNotice) && <i className="topbar-tools-dot" aria-hidden="true" />}
+                  {(taskProgress.items?.length > 0 || taskProgress.running || (taskProgress.changedCount || 0) > 0 || (taskProgress.artifactCount || 0) > 0 || artifactNotice) && <i className="topbar-tools-dot" aria-hidden="true" />}
                 </button>
               </提示气泡>
+              <工作区进度浮层
+                open={topbarMenuOpen}
+                anchorRef={previewToggleRef}
+                workspaceName={currentProject?.name || String(currentWorkspace || "").split(/[\\/]/).filter(Boolean).pop() || "工作区"}
+                mode={conversationMode}
+                changedCount={taskProgress.changedCount || 0}
+                artifactCount={taskProgress.artifactCount || 0}
+                hasArtifactNotice={Boolean(artifactNotice)}
+                progressItems={taskProgress.items || []}
+                running={Boolean(taskProgress.running)}
+                onOpenChanges={() => { setTopbarMenuOpen(false); openChangesForRun(""); }}
+                onOpenArtifacts={() => { setTopbarMenuOpen(false); openArtifactsForRun(""); }}
+                onOpenFiles={() => { setTopbarMenuOpen(false); setCanvasCollapsed(false); setCanvasSideOpen(true); if (canvasTabs.length === 0) openCanvasView("artifacts"); }}
+                onOpenStartPage={() => { setTopbarMenuOpen(false); ensureStartPage(); }}
+                onClose={() => { setTopbarMenuOpen(false); requestAnimationFrame(() => previewToggleRef.current?.focus()); }}
+              />
               <TaskCenter
                 ref={taskCenterRef}
                 sessions={visibleSessions}
@@ -3767,7 +3913,8 @@ export default function App() {
                 onFocusRun={(run) => chatInputRef.current?.focusRun?.(run?.id)}
                 onOpenRun={handleOpenRun}
                 eventVersion={eventVersion}
-                anchorRef={previewToggleRef}
+                anchorRef={taskCenterAnchorRef}
+                onOpenChange={setTaskCenterOpen}
                 hideTrigger
               />
             </div>

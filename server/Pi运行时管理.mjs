@@ -72,6 +72,16 @@ function positiveInteger(value, fallback) {
 // 并发 OAuth 刷新双写被吊销、跨供应商凭据覆写丢失。现有 凭据.json 格式与
 // AuthStorage 兼容（{provider:{type:"api_key"|"oauth",...}}），无需迁移。
 
+/**
+ * 2026-12-15-005 H1：模型是否支持「对话中途 system 消息补丁」。
+ * 只有显式声明 compat.supportsMidConvoSystemMessages === true 的模型才把动态记忆写进
+ * systemPromptOptions.sections.memory；其余模型一律下沉到本轮 User Message 尾部，
+ * 避免每轮改写第 0 条 System Prompt 击穿头部 KV Cache。
+ */
+export function supportsMidConvoSystemMessages(model) {
+  return model?.compat?.supportsMidConvoSystemMessages === true;
+}
+
 function modelSnapshot(model) {
   if (!model) return null;
   return {
@@ -185,6 +195,26 @@ export function contextTokensFromUsage(usage) {
  * Pi 的唯一生命周期入口。业务层只通过本类创建、恢复、停止、压缩和调用会话，
  * Pi SDK 的依赖、凭据目录以及能力降级都集中在这里，后续可以替换为 Pi 原生 runtime。
  */
+// 2026-12-15-005 H7：运行时记录防抖落盘（300ms 合并写）+ 退出前同步刷盘钩子。
+// 审查 P2-4：WeakRef 避免短生命周期 manager 被模块级 Set 永久持有；
+// 仅挂同步刷盘钩子（exit + beforeExit），不直接监听 SIGINT/SIGTERM，避免非 index 脚本首次 Ctrl+C 不退出。
+const persistHookManagers = new Set();
+let persistHooksRegistered = false;
+function registerPersistHooks(manager) {
+  persistHookManagers.add(new WeakRef(manager));
+  if (persistHooksRegistered) return;
+  persistHooksRegistered = true;
+  const flushAll = () => {
+    for (const ref of [...persistHookManagers]) {
+      const item = ref?.deref?.() ?? ref;
+      if (!item) { persistHookManagers.delete(ref); continue; }
+      try { item.flushPersist?.(); } catch {}
+    }
+  };
+  process.once("beforeExit", flushAll);
+  process.once("exit", flushAll);
+}
+
 export class PiRuntimeManager {
   constructor({ recordFile = RUNTIME_RECORD_FILE, agentConcurrency = process.env.OAW_MAX_AGENT_RUNS, officeConcurrency = process.env.OAW_MAX_OFFICECLI, network = {} } = {}) {
     this.recordFile = recordFile;
@@ -192,9 +222,11 @@ export class PiRuntimeManager {
     this.networkAdapterInstance = null;
     this.modelRuntimePromise = null;
     this.modelRuntimeError = "";
+    this.persistTimer = null;
     this.records = loadRuntimeRecordsFrom(recordFile);
     this.agentLimiter = new AsyncLimiter(positiveInteger(agentConcurrency, DEFAULT_AGENT_CONCURRENCY), "agent");
     this.officeLimiter = new AsyncLimiter(positiveInteger(officeConcurrency, DEFAULT_OFFICE_CONCURRENCY), "officecli");
+    registerPersistHooks(this);
     this.markPersistedRuntimesRecovering();
   }
 
@@ -562,6 +594,65 @@ export class PiRuntimeManager {
     }
   }
 
+  /**
+   * 2026-12-15-005 H7：轻量单次文本补全封装（无工具、不创建会话、不落垃圾 .jsonl）。
+   * 供后台记忆抽取等轻量场景使用（AGENTS §5.1：Pi SDK 调用统一经本模块封装）。
+   */
+  async completeText({ model = null, system = "", prompt = "", timeoutMs = 60000, maxTokens = 512 } = {}) {
+    const runtime = await this.modelRuntime();
+    let resolved = model;
+    if (typeof model === "string") {
+      const spec = model.trim();
+      const separator = spec.indexOf("/");
+      if (separator > 0 && separator < spec.length - 1) {
+        resolved = runtime.getModel?.(spec.slice(0, separator), spec.slice(separator + 1)) || null;
+      } else {
+        resolved = null;
+      }
+    }
+    if (!resolved) throw new Error("completeText 缺少可用模型");
+    const limit = Math.max(3000, Math.min(120000, Number(timeoutMs) || 60000));
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), limit);
+    const startedAt = Date.now();
+    const sessionId = `complete-${crypto.randomUUID()}`;
+    const isOpencodeGateway = (() => {
+      const provider = String(resolved?.provider || "");
+      if (provider === "opencode" || provider === "opencode-go") return true;
+      if (/^PLAN_OPENCODE/i.test(provider)) return true;
+      try { return new URL(resolved?.baseUrl).hostname === "opencode.ai"; } catch { return false; }
+    })();
+    const messages = [];
+    if (String(system || "").trim()) messages.push({ role: "system", content: String(system), timestamp: Date.now() });
+    messages.push({ role: "user", content: String(prompt || ""), timestamp: Date.now() });
+    try {
+      const response = await runtime.completeSimple(resolved, { messages }, {
+        signal: controller.signal,
+        timeoutMs: limit,
+        maxRetries: 0,
+        maxRetryDelayMs: 1000,
+        reasoning: undefined,
+        maxTokens: Math.max(16, Number(maxTokens) || 512),
+        fetch: this.networkAdapter().fetch,
+        sessionId,
+        ...(isOpencodeGateway ? { headers: { "x-opencode-session": sessionId, "x-opencode-client": "pi" } } : {}),
+      });
+      if (response?.stopReason === "error" || response?.errorMessage) {
+        const error = new Error(response.errorMessage || "模型返回错误");
+        error.code = "PI_SETTLED_ERROR";
+        error.provider = resolved?.provider || null;
+        error.model = resolved?.id || null;
+        throw error;
+      }
+      const text = Array.isArray(response?.content)
+        ? response.content.filter((item) => item?.type === "text").map((item) => String(item.text || "")).join("").trim()
+        : String(response?.text || response?.content || "").trim();
+      return { text, response, latencyMs: Date.now() - startedAt };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   setActiveTools(runtimeId, session, tools) {
     try {
       session.setActiveToolsByName([...new Set(Array.isArray(tools) ? tools : [])]);
@@ -688,6 +779,21 @@ export class PiRuntimeManager {
 
   trimAndPersist() {
     this.records = this.records.slice(-RUNTIME_RECORD_LIMIT);
+    // 2026-12-15-005 H7：300ms debounce 合并写盘，避免每次状态更新都同步序列化整份记录。
+    if (this.persistTimer) return;
+    this.persistTimer = setTimeout(() => {
+      this.persistTimer = null;
+      this.flushPersist();
+    }, 300);
+    this.persistTimer.unref?.();
+  }
+
+  flushPersist() {
+    if (this.persistTimer) {
+      clearTimeout(this.persistTimer);
+      this.persistTimer = null;
+    }
+    this.records = (this.records || []).slice(-RUNTIME_RECORD_LIMIT);
     ensureDirectory(path.dirname(this.recordFile));
     try { atomicWriteJson(this.recordFile, this.records.map((record) => safeRuntimeRecord(record))); } catch {}
   }

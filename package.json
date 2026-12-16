@@ -351,7 +351,12 @@
     "test:goal-round": "node scripts/目标续轮测试.mjs",
     "test:context-compaction": "node scripts/上下文压缩诊断测试.mjs",
     "test:approval-tri-state": "node scripts/审批结算三态验证.mjs",
-    "test:desktop-port": "node scripts/桌面端口稳定性测试.mjs"
+    "test:desktop-port": "node scripts/桌面端口稳定性测试.mjs",
+    "test:model-queue-ui": "node scripts/模型排队与输入栏溢出回归测试.mjs",
+    "test:run-watchdog": "node scripts/Run看门狗与恢复边界回归测试.mjs",
+    "test:session-canvas-race": "node scripts/会话画布并发竞态回归测试.mjs",
+    "test:harness-perf": "node scripts/Harness提速与缓存稳定性回归测试.mjs",
+    "test:workspace-popover-artifacts": "node scripts/工作区浮层与产物精简测试.mjs"
   },
   "dependencies": {
     "@codemirror/commands": "^6.11.1",

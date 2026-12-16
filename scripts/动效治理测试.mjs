@@ -244,7 +244,7 @@ assert.match(闸门块, /\.summary-product\.fresh:nth-child\(n\+7\) \{ animation
 // ============================ 4. 立即落定（连续事件/重连/回放） ============================
 // 流式揭示：闸门命中时一帧落定，不逐字重打
 assert.match(对话面板, /instant: isMotionReduced\(\)/, "文本揭示应读取统一闸门");
-assert.match(对话面板, /if \(!active\.instant && elapsedMs < 32 && active\.pending\.length < 24\)/, "闸门命中时应跳过节流");
+assert.match(对话面板, /if \(!active\.instant && elapsedMs < 16 && active\.pending\.length < 24\)/, "闸门命中时应跳过节流");
 assert.match(对话面板, /reducedMotion: active\.instant === true/, "闸门命中时应一次揭示完剩余文本");
 assert.doesNotMatch(对话面板, /const reducedMotion = typeof window !== "undefined" && window\.matchMedia/, "不应每帧重新读 matchMedia");
 assert.match(对话面板, /state\.instant = isMotionReduced\(\)/, "补齐权威全文时应刷新闸门标记");

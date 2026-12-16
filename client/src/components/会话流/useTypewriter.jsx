@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { isMotionReduced } from "../../界面外观.js";
-import { advanceTypewriter } from "../../会话流投影.js";
+import { advanceTypewriter, resolveTypewriterShown } from "../../会话流投影.js";
 
 /**
  * 打字机 hook（精修计划 2026-10-31-002 F2）：
@@ -9,31 +9,69 @@ import { advanceTypewriter } from "../../会话流投影.js";
  */
 export default function useTypewriter(fullText, { enabled = false } = {}) {
   const total = String(fullText || "");
+  // 2026-12-15-005 H2：total 存入 ref，rAF 循环 effect 仅依赖 [enabled]；
+  // 文本增长时不再 cancelAnimationFrame + 重建 Effect（每个 token 都重置 rAF/节奏）。
+  const totalRef = useRef(total);
+  totalRef.current = total;
   const [shown, setShown] = useState(() => (enabled ? 0 : total.length));
   const shownRef = useRef(shown);
   // 拟人节奏的跨帧停顿债（方案 2026-11-20-001 E1）：换文本/重开时重置。
   const rhythmRef = useRef({});
+  const startRef = useRef(null);
 
   useEffect(() => {
     rhythmRef.current = {};
     if (!enabled) {
-      shownRef.current = total.length;
-      setShown(total.length);
+      startRef.current = null;
+      shownRef.current = totalRef.current.length;
+      setShown(totalRef.current.length);
       return undefined;
     }
     let raf = 0;
+    let active = true;
     let last = performance.now();
     const tick = (now) => {
-      const next = advanceTypewriter(total, shownRef.current, now - last, isMotionReduced(), rhythmRef.current);
+      if (!active) return;
+      raf = 0;
+      const text = totalRef.current;
+      const next = advanceTypewriter(text, shownRef.current, Math.max(1, now - last), isMotionReduced(), rhythmRef.current);
       last = now;
       if (next !== shownRef.current) {
         shownRef.current = next;
         setShown(next);
       }
-      if (next < total.length) raf = requestAnimationFrame(tick);
+      if (next < text.length) raf = requestAnimationFrame(tick);
     };
-    raf = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(raf);
+    startRef.current = () => {
+      if (!active || raf) return;
+      last = performance.now();
+      raf = requestAnimationFrame(tick);
+    };
+    startRef.current();
+    return () => {
+      active = false;
+      startRef.current = null;
+      if (raf) cancelAnimationFrame(raf);
+      raf = 0;
+    };
+  }, [enabled]);
+
+  // 审查 P1-3：disabled 时全文增长同步 shown（避免 slice 永久截断）；enabled 时 total 变短 clamp。
+  // total 增长时只唤醒已有循环（若已停）；不取消当前 rAF，不重建 Effect。
+  useEffect(() => {
+    if (!enabled) {
+      const next = resolveTypewriterShown({ totalLength: total.length, shown: shownRef.current, enabled: false });
+      shownRef.current = next;
+      setShown(next);
+      return;
+    }
+    if (shownRef.current > total.length) {
+      const next = resolveTypewriterShown({ totalLength: total.length, shown: shownRef.current, enabled: true });
+      shownRef.current = next;
+      setShown(next);
+      return;
+    }
+    if (shownRef.current < total.length) startRef.current?.();
   }, [total, enabled]);
 
   return shown;

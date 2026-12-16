@@ -229,14 +229,18 @@ export function appendEvent({ clientId = null, threadId = null, runId = null, ty
   if (!shouldPersistEvent(type)) { noteEventTypeStat(type, false); return null; }
   noteEventTypeStat(type, true);
   loadStore();
+  // 2026-12-15-005 H7：单进程模式下 appendEvent 为同步临界区（JS 单线程，无并发追加），
+  // 省略每条事件 openSync("wx")/rmSync/Atomics.wait 文件锁开销；多进程部署可设置
+  // OAW_EVENT_MULTI_PROCESS=1 切回旧文件锁路径。落盘保持同步，归档语义完全不变。
+  const multiProcess = /^(?:1|true|yes|on)$/i.test(String(process.env.OAW_EVENT_MULTI_PROCESS || ""));
   let lockFd;
   try {
-    lockFd = acquireEventLock();
-      // 归档检查：活动文件超过阈值先切片，避免单文件无限增长
-      try { rotateEventLog(); } catch (error) { console.warn("[events] 归档检查失败：", error?.message || error); }
-      // 另一进程可能在当前进程上次读取后追加过事件，分配序号前必须同步新增部分。
-      // 只读新增字节（早先是整读活动文件，几 MB 的事件流会让每次追加都变成百毫秒级）。
-      syncAppendedEvents();
+    if (multiProcess) lockFd = acquireEventLock();
+    // 归档检查：活动文件超过阈值先切片，避免单文件无限增长
+    try { rotateEventLog(); } catch (error) { console.warn("[events] 归档检查失败：", error?.message || error); }
+    // 另一进程可能在当前进程上次读取后追加过事件，分配序号前必须同步新增部分。
+    // 单进程无并发写入时该增量同步为空操作（保留跨进程兜底语义）。
+    syncAppendedEvents();
     const event = {
       eventId: `event_${crypto.randomUUID()}`,
       seq: ++nextSeq,
@@ -252,8 +256,10 @@ export function appendEvent({ clientId = null, threadId = null, runId = null, ty
     activeFileOffset = fileSizeOf(EVENT_FILE);
     events.push(event);
     if (events.length > MAX_MEMORY_EVENTS) events = events.slice(-MAX_MEMORY_EVENTS);
-    releaseEventLock(lockFd);
-    lockFd = undefined;
+    if (lockFd !== undefined) {
+      releaseEventLock(lockFd);
+      lockFd = undefined;
+    }
     emitter.emit("event", event);
     return event;
   } catch (error) {

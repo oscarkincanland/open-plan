@@ -126,21 +126,39 @@ test("模型弹层：供应商条 + 渐变滑轨 + 星标保留", () => {
   assert.match(styles, /linear-gradient\(90deg, var\(--success\), var\(--accent\)\)/, "思考深度滑轨应为渐变轨道");
   assert.match(styles, /\.model-thinking-control input\[type="range"\]::-webkit-slider-thumb \{/, "滑杆应有白色圆钮");
   assert.match(chatPanel, /onToggleFavorite=\{toggleFavoriteModel\}/, "收藏星标必须保留");
-  // 2026-11-18：第二行允许被 modelMsg 临时提示覆盖（模型诊断信息优先），基础口径仍在。
-  assert.match(chatPanel, /<small>\{modelMsg \|\| `\$\{selectedProviderMeta\.label\} · \$\{selectedEffort\.shortLabel\}`\}<\/small>/, "触发器第二行应显示供应商与思考档位");
+  // 2026-12-15-003：第二行恒定显示供应商与思考档位并单行省略；modelMsg 收敛到工具栏 .model-msg 单处展示。
+  assert.match(chatPanel, /<small>\{`\$\{selectedProviderMeta\.label\} · \$\{selectedEffort\.shortLabel\}`\}<\/small>/, "触发器第二行应显示供应商与思考档位");
+  assert.match(styles, /\.model-control-current small \{[^}]*white-space: nowrap;/, "触发器第二行应强制单行省略");
+  assert.match(styles, /\.chat-toolbar \.model-msg \{[^}]*white-space: nowrap;/, "工具栏模型提示应单行省略");
+  assert.match(chatPanel, /className=\{`model-msg\$\{pendingModel \? " pending" : ""\}`\}[\s\S]{0,160}?\{modelMsg\}</, "modelMsg 应只在工具栏 .model-msg 展示");
 });
 
 console.log("\n▶ 顶栏工作区入口");
 
-// 2026-11-12（用户确认）：顶栏「工作区」不再是弹窗卡片面板，改为直接打开开始页；
-// 原面板里的能力全部搬进开始页，避免两套入口并存。
-test("顶栏入口直接打开工作区开始页，不再弹面板", () => {
+// 2026-11-12（用户确认）：顶栏「工作区」不再是弹窗卡片面板，不再直接推开开始页；
+// 2026-12-15-006（用户确认）：改为弹出 MiniMax Code 风格紧凑「工作区与进度浮层」，
+// 开始页收进浮层底部轻链接，浮层通过 createPortal 定位、不挤占右侧画布。
+test("顶栏入口弹出紧凑工作区与进度浮层（不直接推开开始页、不弹旧面板）", () => {
   assert.match(app, /aria-label="工作区"/, "入口按钮要有可读标签");
-  assert.match(app, /onClick=\{\(\) => \{ setTopbarMenuOpen\(false\); ensureStartPage\(\); \}\}/, "入口应打开开始页");
+  assert.match(app, /data-ui-id="workspace-progress-trigger"/, "入口应有稳定测试标识");
+  assert.match(app, /onClick=\{\(\) => \{ setTopbarMenuOpen\(\(value\) => !value\); taskCenterRef\.current\?\.close\?\.\(\); \}\}/, "点击入口应切换工作区浮层并关闭任务中心");
+  assert.match(app, /aria-expanded=\{topbarMenuOpen\}/, "入口按钮应暴露展开状态");
+  assert.match(app, /import 工作区进度浮层 from "\.\/components\/工作区进度浮层\.jsx"/, "应复用独立浮层组件");
+  assert.match(app, /<工作区进度浮层/, "应渲染工作区进度浮层");
+  assert.match(app, /onOpenStartPage=\{\(\) => \{ setTopbarMenuOpen\(false\); ensureStartPage\(\); \}\}/, "开始页入口应挂在浮层内");
+  assert.match(app, /onClose=\{\(\) => \{ setTopbarMenuOpen\(false\); requestAnimationFrame\(\(\) => previewToggleRef\.current\?\.focus\(\)\); \}\}/, "浮层关闭后应把焦点归还触发按钮");
+  assert.match(app, /data-ui-id="task-center-trigger"/, "任务中心应有独立顶栏图标按钮");
+  assert.match(app, /onClick=\{\(\) => \{ setTopbarMenuOpen\(false\); taskCenterRef\.current\?\.toggle\?\.\(\); \}\}/, "审查 P1-8：任务中心按钮切换开关前应关闭工作区浮层（互斥）");
+  const popover = read("client/src/components/工作区进度浮层.jsx");
+  assert.match(popover, /createPortal\(/, "浮层应通过 Portal 挂到 body，避免被祖先 overflow 裁切");
+  assert.match(popover, /role="dialog"[\s\S]{0,80}?aria-label="工作区与进度"/, "浮层应有 dialog 语义");
+  assert.match(popover, /环境信息/, "浮层应包含环境信息区块");
+  assert.match(popover, /当前无进行中的计划步骤/, "浮层应有空进度提示");
   assert.doesNotMatch(app, /topbar-tools-panel/, "不应再有旧的工作区弹窗面板");
   assert.doesNotMatch(app, /role="dialog" aria-label="工作区"/, "面板 dialog 语义应已移除");
   assert.doesNotMatch(app, /className="topbar-tools-menu"/, "不应再有下拉菜单");
   assert.doesNotMatch(styles, /\.topbar-tools-menu \{/, "不应再有下拉菜单样式");
+  assert.match(styles, /\.workspace-progress-popover \{[\s\S]{0,240}?position: fixed;/, "浮层应有固定定位样式");
 });
 
 test("开始页承接原面板能力，且不新增终端或诊断页", () => {

@@ -1877,6 +1877,10 @@ html[data-marquee-style="static"] .message-process-fold.run-activity-fold.is-liv
 .rc-title { color: var(--text); }
 .rc-open { margin-left: auto; padding: 1px 9px; border: 1px solid var(--border); border-radius: 999px; background: transparent; color: var(--accent); font: inherit; font-size: 12px; cursor: pointer; }
 .rc-open:hover { background: color-mix(in srgb, var(--accent) 8%, transparent); }
+.rc-toggle { padding: 1px 9px; border: 1px solid var(--border); border-radius: 999px; background: transparent; color: var(--muted); font: inherit; font-size: 12px; cursor: pointer; }
+.rc-toggle:hover { background: color-mix(in srgb, var(--accent) 8%, transparent); color: var(--text); }
+.rc-card:not(.open) .rc-head { border-bottom: 0; }
+.rc-card:not(.open) .rc-open { margin-left: 0; }
 .rc-list { display: grid; gap: 2px; margin: 0; padding: 6px 8px; list-style: none; }
 .rc-row { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 2px 4px; }
 .rc-path { flex: 1; min-width: 0; overflow: hidden; padding: 0; border: 0; background: transparent; color: var(--text); font: inherit; font-size: 12px; text-align: left; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
@@ -2353,6 +2357,8 @@ html[data-marquee-style="static"] .message-process-fold.run-activity-fold.is-liv
 .model-switch-divider b { color: var(--muted); font-weight: 600; }
 /* 运行中切换模型：提示保持可见（排队到本轮结束），用警示色区别于普通状态提示 */
 .model-msg.pending { color: var(--warning); }
+/* 工具条内模型提示（2026-12-15-003）：单行省略，不挤压左侧模型按钮或撑出输入框 */
+.chat-toolbar .model-msg { flex: 0 1 auto; min-width: 0; max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* 计划 007 块 C：通道回退持久提示（不自动消失），带“切回原模型/知道了”两个动作。 */
 .model-fallback-chip {
   display: inline-flex;
@@ -6823,7 +6829,7 @@ button.msg-reference-chip:hover { background: color-mix(in srgb, var(--accent) 1
 .model-control-trigger > .icon { margin-left: auto; color: var(--dim); flex: 0 0 auto; }
 .model-control-current { display: flex; flex-direction: column; min-width: 0; line-height: 1.15; }
 .model-control-current strong { max-width: 145px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 10px; }
-.model-control-current small { color: var(--accent); font-size: 10px; }
+.model-control-current small { color: var(--accent); font-size: 10px; max-width: 145px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .model-provider-mark {
   display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto;
   border-radius: var(--radius-sm); color: #101411; background: #b9dd62; font-family: Georgia, serif; font-size: 11px; font-weight: 800; line-height: 1;
@@ -13487,7 +13493,9 @@ html[data-boot-state="timeout"] .oaw-boot-timeout { display: block; }
 .artifact-run-status.success { color: var(--success); }
 .artifact-run-status.partial, .artifact-run-status.blocked { color: var(--warning); }
 .artifact-run-status.failed { color: var(--error); }
-.artifact-run-summary-text { margin: 7px 0 0; color: var(--text); font-size: 12px; line-height: 1.65; white-space: pre-wrap; }
+.artifact-run-summary-text { margin: 7px 0 0; color: var(--text); font-size: 12px; line-height: 1.65; white-space: pre-wrap; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 1; overflow: hidden; }
+.artifact-run-summary-text.expandable { cursor: pointer; }
+.artifact-run-summary-text.expanded { display: block; -webkit-line-clamp: unset; overflow: visible; }
 .artifact-run-summary-list { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 8px; color: var(--muted); font-size: 11px; }
 .artifact-run-summary-list strong { flex: 0 0 100%; color: var(--text); font-size: 11px; }
 .artifact-run-summary-list span { padding: 1px 6px; border-radius: 4px; background: var(--selected); }
@@ -15264,3 +15272,100 @@ html[data-font-smoothing="on"] body { -webkit-font-smoothing: antialiased; -moz-
 .settings-window .sp-val { font-size: calc(11px * var(--ui-font-scale)); }
 .settings-window .settings-nav-foot { font-size: calc(10px * var(--ui-font-scale)); }
 .center-chat-slot:not(.map-mode) .chat-input textarea { font-size: calc(13px * var(--ui-font-scale)); }
+
+/* ==========================================================================
+   2026-12-15-006：MiniMax Code 风格工作区与进度浮层
+   —— 仅消费已登记语义令牌（--panel-bg / --panel2-bg / --border / --text 等），
+   自动适配浅色/深色主题；位置与宽度由组件按 anchorRef 计算，避免挤占画布。
+   ========================================================================== */
+.workspace-progress-popover {
+  position: fixed;
+  z-index: var(--z-topbar-pop);
+  display: flex;
+  flex-direction: column;
+  max-width: calc(100vw - 16px);
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--panel-bg);
+  color: var(--text);
+  box-shadow: 0 14px 35px color-mix(in srgb, var(--pure-black) 30%, transparent);
+}
+.wpp-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex: 0 0 auto; padding: 8px 10px; border-bottom: 1px solid var(--border); background: color-mix(in srgb, var(--panel2-bg) 70%, var(--panel-bg)); }
+.wpp-head-title { display: inline-flex; align-items: center; gap: 6px; min-width: 0; font-size: 11px; }
+.wpp-head-title strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; font-weight: 600; }
+.wpp-head-title small { flex: 0 0 auto; color: var(--dim); font-size: 10px; }
+.wpp-mode-dot { flex: 0 0 auto; width: 7px; height: 7px; border-radius: 50%; background: var(--dim); }
+.wpp-mode-dot.running { background: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 20%, transparent); }
+.wpp-close { display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto; width: 22px; height: 22px; padding: 0; border: 1px solid transparent; border-radius: var(--radius-sm); background: transparent; color: var(--dim); cursor: pointer; }
+.wpp-close:hover { background: var(--selected); color: var(--text); }
+.wpp-close:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.wpp-section { display: flex; flex-direction: column; min-height: 0; border-bottom: 1px solid var(--border); }
+.wpp-section:last-child { border-bottom: 0; }
+.wpp-section-head { display: flex; align-items: center; gap: 6px; width: 100%; padding: 7px 10px; border: 0; background: transparent; color: var(--dim); font: inherit; font-size: 10.5px; text-align: left; cursor: pointer; }
+.wpp-section-head:hover { background: var(--selected); }
+.wpp-section-head:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.wpp-section-head > span { color: var(--text); font-size: 11px; font-weight: 600; }
+.wpp-section-head small { margin-left: auto; overflow: hidden; color: var(--dim); font-size: 10px; font-weight: 400; text-overflow: ellipsis; white-space: nowrap; }
+.wpp-env { display: flex; flex-direction: column; gap: 1px; padding: 0 6px 6px; }
+.wpp-env-row { display: flex; align-items: center; gap: 7px; width: 100%; padding: 6px; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--text); font: inherit; font-size: 11px; text-align: left; cursor: pointer; }
+.wpp-env-row:hover { background: var(--selected); }
+.wpp-env-row:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
+.wpp-env-mark { display: inline-grid; place-items: center; flex: 0 0 auto; width: 12px; color: var(--dim); font-size: 11px; line-height: 1; }
+.wpp-env-row .icon { flex: 0 0 auto; color: var(--dim); }
+.wpp-env-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wpp-env-row > small { flex: 0 0 auto; min-width: 14px; color: var(--dim); font-size: 10px; font-variant-numeric: tabular-nums; text-align: right; }
+.wpp-dot { flex: 0 0 auto; width: 6px; height: 6px; border-radius: 50%; background: var(--danger); }
+.wpp-start-link { align-self: flex-start; margin-top: 2px; padding: 4px 6px; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--accent); font: inherit; font-size: 10px; cursor: pointer; }
+.wpp-start-link:hover { background: color-mix(in srgb, var(--accent) 10%, transparent); }
+.wpp-start-link:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.wpp-progress { padding: 0 6px 8px; }
+.wpp-progress-list { display: flex; flex-direction: column; gap: 1px; max-height: 280px; margin: 0; padding: 0; overflow-y: auto; list-style: none; }
+.wpp-progress-item { display: flex; align-items: center; gap: 7px; min-width: 0; padding: 4px 5px; border-radius: var(--radius-sm); color: var(--muted); font-size: 11px; }
+.wpp-progress-item:hover { background: var(--selected); }
+.wpp-progress-num { display: inline-grid; place-items: center; flex: 0 0 auto; width: 17px; height: 17px; border: 1px solid var(--border); border-radius: 50%; background: var(--panel2-bg); color: var(--dim); font-size: 9.5px; font-variant-numeric: tabular-nums; line-height: 1; }
+.wpp-progress-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wpp-progress-item.is-done { color: var(--dim); }
+.wpp-progress-item.is-done .wpp-progress-num { border-color: color-mix(in srgb, var(--success) 45%, var(--border)); background: color-mix(in srgb, var(--success) 16%, transparent); color: var(--success); }
+.wpp-progress-item.is-done .wpp-progress-title { color: var(--dim); text-decoration: line-through; }
+.wpp-progress-item.is-in-progress { color: var(--text); }
+.wpp-progress-item.is-in-progress .wpp-progress-num { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--accent); }
+.wpp-progress-item.is-in-progress .wpp-progress-title { color: var(--text); font-weight: 600; }
+.wpp-progress-tag { flex: 0 0 auto; padding: 1px 5px; border-radius: 999px; background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--accent); font-size: 9.5px; }
+.wpp-empty { padding: 6px 6px 10px; color: var(--dim); font-size: 10.5px; }
+[data-skin="glass"] .workspace-progress-popover { background: var(--panel-bg); }
+
+/* 2026-12-15-006 阶段 2：本轮产物紧凑头部 / 行 / 更多菜单 / 版本折叠 */
+.artifact-workspace-head.artifact-workspace-compact { align-items: center; flex-wrap: wrap; gap: 8px 10px; padding: 10px 12px; border-radius: var(--radius-xl); background: color-mix(in srgb, var(--panel2-bg) 55%, var(--panel-bg)); }
+.artifact-workspace-head.artifact-workspace-compact .artifact-eyebrow { margin-bottom: 1px; font-size: 9.5px; }
+.artifact-workspace-head.artifact-workspace-compact h3 { margin: 0; font-size: 14px; line-height: 1.3; }
+.artifact-head-title { min-width: 0; }
+.artifact-head-actions { display: inline-flex; align-items: center; gap: 5px; flex: 0 0 auto; margin-left: auto; }
+.artifact-head-actions .btn-sm { padding: 3px 8px; font-size: 10.5px; }
+.artifact-versions-toggle { width: 100%; padding: 10px 0 7px; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--text); font: inherit; text-align: left; cursor: pointer; }
+.artifact-versions-toggle:hover small { color: var(--text); }
+.artifact-versions-toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.artifact-versions-toggle > span { display: inline-flex; align-items: center; gap: 5px; font-size: 11px; font-weight: 600; }
+.preview-artifact-more { min-width: 22px; padding: 2px 6px; color: var(--dim); letter-spacing: 0.04em; line-height: 1; }
+.preview-artifact-more:hover { color: var(--text); }
+.preview-artifact-status { flex: 0 0 auto; padding: 1px 6px; border: 1px solid var(--border); border-radius: 999px; background: var(--selected); font-size: 10px; white-space: nowrap; }
+.artifact-list-card .preview-artifact { gap: 6px; padding: 8px 0; }
+.artifact-publications { padding-bottom: 4px; }
+
+/* 2026-12-15-006 阶段 2：FileChangesPanel 顶部改动统计胶囊 */
+.file-changes-counts { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 4px; }
+.change-count { padding: 1px 6px; border: 1px solid var(--border); border-radius: 999px; background: color-mix(in srgb, var(--panel2-bg) 60%, transparent); color: var(--muted); font-size: 10px; font-variant-numeric: tabular-nums; }
+.change-count.is-added { color: var(--success); border-color: color-mix(in srgb, var(--success) 40%, var(--border)); }
+.change-count.is-modified { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 40%, var(--border)); }
+.change-count.is-deleted { color: var(--error); border-color: color-mix(in srgb, var(--error) 40%, var(--border)); }
+
+/* 2026-12-15-006 阶段 3：ArtifactCard 收紧行高与内边距，hover/focus-within 凸显次要按钮 */
+.ac-card .product-card { padding: 3px 5px; }
+.ac-card .product-card-main { gap: 7px; padding: 2px; }
+.ac-card .product-card-icon { width: 26px; height: 26px; }
+.ac-card .product-card-meta strong { font-size: 11.5px; }
+.ac-card .product-card-actions { opacity: 0.72; }
+.ac-card .product-card:hover .product-card-actions,
+.ac-card .product-card:focus-within .product-card-actions { opacity: 1; }
+.ac-card .product-card-open { padding: 3px 8px; font-size: 10.5px; }
+.ac-card .ac-more { padding: 5px 8px; }

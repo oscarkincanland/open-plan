@@ -102,7 +102,7 @@ function TaskCard({ run, selected, onSelect, projectName = "" }) {
   );
 }
 
-function TaskCenterInternal({ sessions = [], projects = [], currentProjectId = "", currentWorkspace = "", currentThreadId = "", currentSessionId = "", eventVersion = 0, unreadCount = 0, onSelectSession, onFocusRun, onOpenRun, fullPage = false, onClose, anchorRef = null, hideTrigger = false }, ref) {
+function TaskCenterInternal({ sessions = [], projects = [], currentProjectId = "", currentWorkspace = "", currentThreadId = "", currentSessionId = "", eventVersion = 0, unreadCount = 0, onSelectSession, onFocusRun, onOpenRun, fullPage = false, onClose, onOpenChange, anchorRef = null, hideTrigger = false }, ref) {
   const [open, setOpen] = useState(false);
   const [runs, setRuns] = useState([]);
   const [selectedId, setSelectedId] = useState(null);
@@ -151,11 +151,24 @@ function TaskCenterInternal({ sessions = [], projects = [], currentProjectId = "
     if (returnFocus) requestAnimationFrame(() => { const anchor = (anchorRef && anchorRef.current) || triggerRef.current; anchor?.focus?.(); });
   }, []);
 
+  // 审查 P1-8：顶栏「运行记录」按钮需要二次点击收起与 aria-expanded 同步，因此暴露 toggle/isOpen 并上报打开状态。
+  useEffect(() => {
+    onOpenChange?.(open);
+  }, [open, onOpenChange]);
+
   // 顶栏入口整合后触发钮不再常驻：外部菜单通过 ref 直接开合任务中心
   useImperativeHandle(ref, () => ({
     open: () => { setOpen(true); setSelectedId(null); setDetail(null); },
     close: () => closePanel({ returnFocus: false }),
-  }), [closePanel]);
+    toggle: () => {
+      setOpen((value) => {
+        const next = !value;
+        if (next) { setSelectedId(null); setDetail(null); }
+        return next;
+      });
+    },
+    isOpen: () => open,
+  }), [closePanel, open]);
 
   useEffect(() => {
     if (!open || fullPage) return undefined;

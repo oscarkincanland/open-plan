@@ -65,7 +65,9 @@ test("回退/失败提示持久显示（不自动消失）", () => {
   assert.match(chatSource, /模型切换失败：\$.*（仍在用原模型）/, "model_switched failed 提示不得自动消失（无 setTimeout 清除）");
   const failedBranch = chatSource.slice(chatSource.indexOf('data.effective === "failed"'), chatSource.indexOf('data.effective === "failed"') + 400);
   assert.ok(!failedBranch.includes("setTimeout"), "failed 分支不得自动清除提示");
-  assert.match(chatSource, /\{modelMsg \|\| `\$\{selectedProviderMeta\.label\}/, "模型触发器副标题应优先显示 modelMsg");
+  // 2026-12-15-003：modelMsg 收敛为工具栏 .model-msg 单处展示，副标题恒定显示供应商/思考深度。
+  assert.match(chatSource, /<small>\{`\$\{selectedProviderMeta\.label\} · \$\{selectedEffort\.shortLabel\}`\}<\/small>/, "模型触发器副标题应单行显示供应商与思考深度");
+  assert.match(chatSource, /className=\{`model-msg\$\{pendingModel \? " pending" : ""\}`\}[\s\S]{0,120}?\}>?\{modelMsg\}/, "modelMsg 应在工具栏 .model-msg 单处展示");
 });
 
 console.log("\n▶ B. 服务端契约（隔离实例端到端）");

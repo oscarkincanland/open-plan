@@ -181,7 +181,9 @@ const RECENT_SCAN_LIMIT = Math.max(200, Number(process.env.OAW_RUN_RECENT_LIMIT)
 const RECENT_SCAN_TIME_BUDGET_MS = Math.max(500, Number(process.env.OAW_RUN_RECENT_SCAN_MS) || 4000);
 const MAX_BLOB_BYTES = 4 * 1024 * 1024;
 const MAX_BLOB_TOTAL = 80 * 1024 * 1024;
-const ACTIVE_RUN_STATUSES = new Set(["running", "queued", "waiting_user", "recovering", "cancel_requested"]);
+// 2026-12-15-004 B2："finishing" 也是真实存在的非终态（收尾中），必须纳入活跃集合，
+// 否则重启恢复/取消判定都会把它当终态跳过，永久卡在活跃态。
+const ACTIVE_RUN_STATUSES = new Set(["running", "queued", "waiting_user", "recovering", "cancel_requested", "finishing"]);
 const TERMINAL_RUN_STATUSES = new Set(["completed", "failed", "cancelled", "aborted"]);
 // Run 终态缓存：id → 是否已终态（true/false）。token/thinking 等高频事件需要一个
 // 常数级判断，不能每条都读一次 Run JSON；finishRun 会把状态置 true。
@@ -378,6 +380,59 @@ export function snapshotWorkspace(root = getWorkspace()) {
   const out = { root: path.resolve(root), capturedAt: new Date().toISOString(), files: {}, size: 0, truncated: false };
   walk(out.root, out.root, out, { remaining: 120 * 1024 * 1024 });
   return out;
+}
+
+// 2026-12-15-005 H6：后台异步分批预热 snapshotHashCache（100% 保留 SHA1 语义）。
+// 启动/切换工作区后调用；每 batchSize 个文件 setImmediate 让出事件循环，避免阻塞首屏请求。
+const snapshotPrewarmInFlight = new Map();
+export function prewarmSnapshotHashCache(root = getWorkspace(), { batchSize = 16, budgetBytes = 120 * 1024 * 1024 } = {}) {
+  const resolvedSource = String(root || "");
+  if (!resolvedSource) return Promise.resolve({ root: "", hashed: 0, scanned: 0, truncated: false });
+  const resolved = path.resolve(resolvedSource);
+  if (snapshotPrewarmInFlight.has(resolved)) return snapshotPrewarmInFlight.get(resolved);
+  const task = (async () => {
+    const budget = { remaining: Math.max(0, Number(budgetBytes) || 120 * 1024 * 1024) };
+    let hashed = 0;
+    let scanned = 0;
+    let handled = 0;
+    let truncated = false;
+    const batch = Math.max(1, Number(batchSize) || 16);
+    const yieldBatch = async () => {
+      if (handled > 0 && handled % batch === 0) await new Promise((resolve) => setImmediate(resolve));
+    };
+    const walkAsync = async (dir) => {
+      if (scanned >= MAX_FILES) { truncated = true; return; }
+      let entries = [];
+      try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+      entries.sort((a, b) => a.name.localeCompare(b.name));
+      for (const entry of entries) {
+        if (scanned >= MAX_FILES) { truncated = true; break; }
+        if (entry.name.startsWith(".") || SNAPSHOT_SKIP_DIRS.has(entry.name)) continue;
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) { await walkAsync(full); continue; }
+        try {
+          const st = fs.statSync(full);
+          const rel = path.relative(resolved, full).replace(/\\/g, "/");
+          scanned += 1;
+          handled += 1;
+          const cached = hashCacheFor(resolved, rel);
+          const hit = cached && cached.size === st.size && cached.mtime === st.mtimeMs && cached.hash;
+          if (!hit && st.size <= 16 * 1024 * 1024 && budget.remaining >= st.size) {
+            const hash = hashFile(full);
+            rememberHash(resolved, rel, st.size, st.mtimeMs, hash);
+            budget.remaining -= st.size;
+            hashed += 1;
+          }
+          await yieldBatch();
+        } catch {}
+      }
+    };
+    try { await walkAsync(resolved); } catch {}
+    return { root: resolved, hashed, scanned, truncated };
+  })().catch((error) => ({ root: resolved, hashed: 0, scanned: 0, truncated: false, error: String(error?.message || error) }))
+    .finally(() => { snapshotPrewarmInFlight.delete(resolved); });
+  snapshotPrewarmInFlight.set(resolved, task);
+  return task;
 }
 
 async function copyBeforeBlobs(runId, snapshot) {
@@ -655,7 +710,8 @@ export async function listRunStallCandidates({ limit = 200, olderThanMs = 0, chu
   return out;
 }
 
-const STALL_ACTIVE_STATUSES = new Set(["running", "queued", "recovering"]);
+// 2026-12-15-004 B2：取消中与收尾中同样可能静默停滞，纳入停滞候选集合。
+const STALL_ACTIVE_STATUSES = new Set(["running", "queued", "recovering", "cancel_requested", "finishing"]);
 
 /** 读 Run 文件头尾各一小段，取 status 与最后一个事件时间（不解析整份 JSON）。 */
 function peekRunFile(file, stat) {
@@ -1395,9 +1451,10 @@ function changedFiles(before, after, { runId = "" } = {}) {
  * 内容没变"的文件也算成变更（Office/CLI 读取、外部同步、快照哈希预算耗尽都会触发），
  * 因此这里复用 Run 自己的 before 快照与 run.artifacts 完全相同的比较逻辑。
  */
-export function listRunArtifacts(run, root = "") {
+export function listRunArtifacts(run, root = "", afterSnapshot = null) {
   if (!run || run.snapshotMode === "none") return [];
-  const after = snapshotWorkspace(root || run.cwd);
+  // 2026-12-15-005 H4：可复用收尾阶段已拍的最新快照，避免重复全量拍快照。
+  const after = afterSnapshot || snapshotWorkspace(root || run.cwd);
   return filterRunChanges(run, changedFiles(run.before, after, { runId: run.id }));
 }
 
@@ -1407,8 +1464,8 @@ export function listRunArtifacts(run, root = "") {
  *    （否则"产物文件不存在"把整轮误降级为失败，实测 run_59da1789）；
  * ② 跳过画布内部文件（project/**、operations.jsonl）：非交付物，无需结构校验。
  */
-export function validatableRunArtifacts(run, root = "") {
-  return listRunArtifacts(run, root)
+export function validatableRunArtifacts(run, root = "", afterSnapshot = null) {
+  return listRunArtifacts(run, root, afterSnapshot)
     .filter((item) => item?.status !== "deleted" && !isCanvasInternalArtifactPath(item?.path) && !isChartInternalArtifactPath(item?.path))
     .map((item) => item.path);
 }
@@ -1491,16 +1548,18 @@ function copyAfterBlobs(run, artifacts, after) {
   }
 }
 
-export function finishRun(id, { status = "completed", error = null, summary = "", sessionId = null, validations = [], publishPaths = null, completion = null } = {}) {
+export function finishRun(id, { status = "completed", error = null, summary = "", sessionId = null, validations = [], publishPaths = null, completion = null, afterSnapshot = null } = {}) {
   const run = loadRun(id);
   if (!run) return null;
   // 并发收尾（例如 SSE 重放、后台异常兜底、取消请求同时到达）只能落一次终态。
   // 否则第二次会重复发布/丢失产物并再次追加 run_finished，前端恢复时就会出现两条结论。
   if (isTerminalRun(run)) {
-    // 终态早退也要释放本次 Run 可能残留的锁（重复收尾/并发收尾路径）。
+    // 终态早退也要释放本次 Run 可能残留的锁（重复收尾/并发收尾路径），并清理待取消表，
+    // 否则中断看门狗会每 5s 重复命中已终态 Run 的残留记录（2026-12-15-004 B5）。
     releaseRunLocks(run.id);
     rememberTerminalRun(id, true);
     activeRunIndex.delete(id);
+    pendingCancellations.delete(run.id);
     return run;
   }
   const persistWriteEvent = (type, data) => appendEvent({
@@ -1537,11 +1596,19 @@ export function finishRun(id, { status = "completed", error = null, summary = ""
     finalStatus = "failed";
     finalError ||= "产物校验失败，未发布临时产物";
   }
+  // 2026-12-15-004 B5：try 上移到产物发布之前，保证 publishStagedRun/discardStagedRun 抛错
+  // 也会走 catch 补写 failed 终态与 finally 清理，不会留下永远停在活跃态的 Run。
+  let publishedStagedCount = 0;
+  // 审查 P2-5：publishStagedRun 可能部分写盘后抛错，此时不得继续复用发布前 afterSnapshot。
+  let publishFailed = false;
+  try {
     if (finalStatus === "completed") {
       try {
         const staged = publishStagedRun(run.id, run.cwd, { threadId: run.threadId, onEvent: persistWriteEvent, paths: effectivePublishPaths });
+        publishedStagedCount = Array.isArray(staged) ? staged.length : 0;
         run.staging = { ...(run.staging || {}), status: "published", files: staged };
       } catch (publishError) {
+        publishFailed = true;
         const publishMessage = `临时产物发布失败：${publishError?.message || publishError}`;
         discardStagedRun(run.id, { reason: "publish_failed", onEvent: persistWriteEvent });
         run.staging = { ...(run.staging || {}), status: "discarded", files: [] };
@@ -1560,14 +1627,17 @@ export function finishRun(id, { status = "completed", error = null, summary = ""
     }
     // 收尾清理本轮自己造出来的中间文件：只删"运行前快照里没有 + 落在临时目录/备份后缀"的文件，
     // 有据可依，不碰用户原有内容。Agent 的自清理经常被别的步骤覆盖（实测：删了又被发布回来）。
+    let cleaned = [];
     try {
-      const cleaned = cleanupRunTempArtifacts(run, persistWriteEvent);
+      cleaned = cleanupRunTempArtifacts(run, persistWriteEvent);
       if (cleaned.length) run.tempCleaned = cleaned;
     } catch {}
-  try {
     const shouldTrackWorkspace = run.snapshotMode !== "none";
+    // 2026-12-15-005 H4：仅当本轮没有暂存发布、也没有清理临时文件时，才复用收尾前
+    // waitForFlush 拍到的 afterSnapshot；否则必须重拍，保证 after 快照 100% 真实。
+    const canReuseAfterSnapshot = Boolean(afterSnapshot && publishedStagedCount === 0 && !publishFailed && cleaned.length === 0);
     const after = shouldTrackWorkspace
-      ? snapshotWorkspace(run.cwd)
+      ? (canReuseAfterSnapshot ? afterSnapshot : snapshotWorkspace(run.cwd))
       : { root: path.resolve(run.cwd), capturedAt: new Date().toISOString(), files: {}, size: 0, truncated: false };
     // 变更来源①：前后快照 diff（带 before/after，可回滚）。工作区大于快照上限时会截断。
     const snapshotChanges = shouldTrackWorkspace ? changedFiles(run.before, after) : [];
@@ -1768,9 +1838,45 @@ export function finishRun(id, { status = "completed", error = null, summary = ""
       console.warn("[runs] Goal 统计失败：", error?.message || error);
     }
     return saved;
+  } catch (error) {
+    // 2026-12-15-004 B5：收尾链路任一步骤抛错时，若 Run 仍未落终态则补写 failed 终态，
+    // 避免磁盘上永远停在非终态（任务中心/恢复逻辑会一直把它当活跃 Run）。
+    try {
+      if (!isTerminalRun(run)) {
+        const fallbackAt = new Date().toISOString();
+        run.status = "failed";
+        run.error = run.error || `收尾流程失败：${String(error?.message || error).slice(0, 300)}`;
+        run.summary = run.summary || "任务收尾失败，已自动终止";
+        run.finishedAt = fallbackAt;
+        run.events = Array.isArray(run.events) ? run.events : [];
+        const seq = Number(run.eventSeq || run.events[run.events.length - 1]?.seq || run.events.length || 0) + 1;
+        run.eventSeq = seq;
+        const finishedData = {
+          status: "failed",
+          artifacts: [],
+          artifactCount: 0,
+          materializeSkipped: [],
+          verificationStatus: run.verificationStatus || "not_checked",
+          completion: run.completion || null,
+          finalText: run.finalText || null,
+          finalMessageId: run.finalMessageId || null,
+          snapshotTruncated: Boolean(run.snapshotTruncated),
+          eventsTruncated: Boolean(run.eventsTruncated),
+        };
+        run.events.push({ seq, type: "run_finished", data: finishedData, at: fallbackAt });
+        saveRun(run);
+        appendEvent({ clientId: run.clientId, threadId: run.threadId, runId: run.id, type: "run_finished", data: finishedData });
+        rememberTerminalRun(run.id, true);
+      }
+    } catch (fallbackError) {
+      console.warn(`[runs] finishRun 异常兜底补写 failed 失败：${String(fallbackError?.message || fallbackError).slice(0, 200)}`);
+    }
+    throw error;
   } finally {
     releaseRunLocks(run.id);
     activeRunIndex.delete(run.id);
+    // 无论成功/失败/异常，已落终态的 Run 都不该继续留在待取消表里（否则中断看门狗每 5s 重复命中）。
+    pendingCancellations.delete(run.id);
     // Run 落终态：会话列表 runStatus 变化，失效 /api/sessions 缓存。
     notifyRunLifecycleChanged();
     if (isTerminalRun(run)) rememberTerminalRun(run.id, true);
@@ -1905,7 +2011,10 @@ export function recoverActiveRuns({ onlyIds = null } = {}) {
           headStatus = m?.[1] || "";
         } finally { fs.closeSync(fd); }
       } catch {}
-      if (headStatus !== "recovering") continue;
+      // 2026-12-15-004 B2：2 小时外的文件不再只认 recovering——任何仍处于活跃状态
+      // （running/queued/waiting_user/recovering/cancel_requested/finishing）的 Run
+      // 都要进入下面的完成证据判定与超时收口，避免崩溃/休眠后僵尸 Run 永久卡死。
+      if (!ACTIVE_RUN_STATUSES.has(headStatus)) continue;
     }
     const run = loadRun(id);
     if (!run || !ACTIVE_RUN_STATUSES.has(run.status)) continue;
@@ -1917,16 +2026,21 @@ export function recoverActiveRuns({ onlyIds = null } = {}) {
       skipped.push(run.id);
       continue;
     }
-    // 上次重启已经标记为 recovering、这次重启仍然挂着：先看客观完成证据。
-    // 有终稿/agent_end → 按完成收尾；没有 → 才判失败（discard staging + 补 run_finished）。
-    if (run.status === "recovering") {
+    if (allowList && !allowList.has(run.id)) continue;
+    // 2026-12-15-004 B2：所有 >2h 文件（或启动已超阈值）的非终态 Run 统一走完成证据判定：
+    // 有终稿/agent_end → completed；无完成证据 → failed（error 保留含“未收口”的既有口径）。
+    // recovering 维持既有重启语义；其余状态按超时收口。
+    const startedAtMs = Date.parse(run.startedAt || "");
+    const longRunning = Number.isFinite(startedAtMs) && Date.now() - startedAtMs > RECOVER_MAX_RUNNING_MS;
+    if (run.status === "recovering" || age > CANDIDATE_MAX_AGE_MS || longRunning) {
       const evidence = runCompletionEvidence(run);
       // A1：先补孤儿工具终态再收尾（终态围栏会吞掉收尾后的事件）。
       sealOrphanRunTools(run.id, run.events);
+      const hours = Math.round(RECOVER_MAX_RUNNING_MS / 3600_000);
       if (evidence.finished) {
         const finished = finishRun(run.id, {
           status: "completed",
-          summary: run.summary || "服务重启后按已产出终稿自动收尾",
+          summary: run.summary || (run.status === "recovering" ? "服务重启后按已产出终稿自动收尾" : "运行超时后按已产出终稿自动收尾"),
           completion: recoveredCompletion(run, evidence),
         });
         if (finished) recovered.push(`${run.id}(按终稿收尾)`);
@@ -1934,25 +2048,12 @@ export function recoverActiveRuns({ onlyIds = null } = {}) {
       }
       const finished = finishRun(run.id, {
         status: "failed",
-        error: run.error || "服务重启两次后未被恢复，任务已终止",
-        summary: "任务在服务重启后未被继续，已自动收尾",
+        error: run.error || (run.status === "recovering"
+          ? "服务重启两次后未被恢复，任务已终止"
+          : `运行超过 ${hours} 小时未收口，已自动收尾`),
+        summary: run.status === "recovering" ? "任务在服务重启后未被继续，已自动收尾" : "任务长时间未收口，已自动收尾",
       });
-      if (finished) recovered.push(`${run.id}(收尾)`);
-      continue;
-    }
-    if (allowList && !allowList.has(run.id)) continue;
-    // 长期未收口：重启时已经没有旧进程，超过阈值不可能再继续。
-    // 有终稿按完成收尾，没有才判失败；避免“运行中”永久悬挂。
-    const startedAtMs = Date.parse(run.startedAt || "");
-    if (Number.isFinite(startedAtMs) && Date.now() - startedAtMs > RECOVER_MAX_RUNNING_MS) {
-      const evidence = runCompletionEvidence(run);
-      // A1：先补孤儿工具终态再收尾（终态围栏会吞掉收尾后的事件）。
-      sealOrphanRunTools(run.id, run.events);
-      const hours = Math.round(RECOVER_MAX_RUNNING_MS / 3600_000);
-      const finished = evidence.finished
-        ? finishRun(run.id, { status: "completed", summary: run.summary || "运行超时后按已产出终稿自动收尾", completion: recoveredCompletion(run, evidence) })
-        : finishRun(run.id, { status: "failed", error: run.error || `运行超过 ${hours} 小时未收口，已自动收尾`, summary: "任务长时间未收口，已自动收尾" });
-      if (finished) recovered.push(`${run.id}(${evidence.finished ? "按终稿收尾" : "超时收尾"})`);
+      if (finished) recovered.push(`${run.id}(${run.status === "recovering" ? "收尾" : "超时收尾"})`);
       continue;
     }
     run.status = "recovering";
