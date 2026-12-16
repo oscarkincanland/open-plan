@@ -77,6 +77,13 @@ test("official-doc → R1", () => assert.equal(selectCoverRecipe("official-doc")
 test("report → R2", () => assert.equal(selectCoverRecipe("report").id, "R2"));
 test("未知类型 → R2 兜底", () => assert.equal(selectCoverRecipe("unknown-type").id, "R2"));
 test("getCoverRecipe 大小写不敏感", () => assert.equal(getCoverRecipe("r3").id, "R3"));
+test("直接传配方 ID R1 命中 R1（不回落 R2）", () => assert.equal(selectCoverRecipe("R1").id, "R1"));
+test("直接传配方 ID 大小写不敏感（r3/R3/R7）", () => {
+  assert.equal(selectCoverRecipe("r3").id, "R3");
+  assert.equal(selectCoverRecipe("R3").id, "R3");
+  assert.equal(selectCoverRecipe("R7").id, "R7");
+});
+test("直接传配方 ID 不影响原有 docType 映射（report → R2）", () => assert.equal(selectCoverRecipe("report").id, "R2"));
 
 console.log("\n▶ 场景与选择器（20 例）");
 test("7 个场景", () => assert.equal(sceneIds().length, 7));

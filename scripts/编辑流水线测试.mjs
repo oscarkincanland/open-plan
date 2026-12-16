@@ -21,6 +21,7 @@ import {
   buildReviewDigest,
   diagnoseUnparsable,
   evaluateGeneratedFile,
+  assembleContentBlocks,
   runEditorialPipeline,
 } from "../server/编辑流水线.mjs";
 
@@ -60,6 +61,28 @@ test("buildReviewDigest 覆盖全部章节且不截断到前 6000 字", () => {
   const digest = buildReviewDigest({ sections }, "docx");
   assert.ok(digest.includes("第1章"));
   assert.ok(digest.includes("第12章"));
+});
+test("assembleContentBlocks 保留 H2/H3 子标题层级（不扁平化为段落）", () => {
+  const blocks = assembleContentBlocks({
+    sections: [
+      {
+        title: "第一章 概述",
+        blocks: [
+          { type: "heading", text: "1.1 项目概况", level: 2 },
+          { type: "heading", text: "1.1.1 区位分析", level: 3 },
+          { type: "h2", text: "1.2 研究范围" },
+          { type: "h4", text: "1.2.1 边界说明" },
+          { type: "paragraph", text: "正文内容。" },
+          { type: "table", rows: [["指标", "值"], ["人口", "120万"]] },
+        ],
+      },
+    ],
+  });
+  const headings = blocks.filter((b) => b.type === "heading");
+  assert.equal(headings.length, 5, "章题 + 4 个子标题共 5 个 heading");
+  assert.deepEqual(headings.map((h) => h.level), [1, 2, 3, 2, 4], "子标题级别应按 level / h1–h4 保留");
+  assert.ok(blocks.some((b) => b.type === "paragraph" && b.text === "正文内容。"), "正文保持 paragraph");
+  assert.ok(blocks.some((b) => b.type === "table" && Array.isArray(b.rows)), "表格保持 table");
 });
 test("safePipelineName 清洗非法字符", () => {
   assert.equal(safePipelineName("生成: 2026年*规划<报告>.docx"), "生成_ 2026年_规划_报告_");
@@ -155,6 +178,37 @@ await test("editorial_pipeline 工具不再限制 requirements 1000 字", () => 
   assert.match(source, /goal: Type\.String\(\{ minLength: 4, maxLength: 6000/);
 });
 
+console.log("\n▶ Phase 0 透传修复（agent.mjs 接线）");
+await test("writingIntent 重算透传 entry.references", () => {
+  const source = fs.readFileSync(path.join(ROOT, "server", "agent.mjs"), "utf8");
+  assert.match(source, /routeTaskIntent\(\{ text: writingText, task: \{ mode: "agent" \}, references: entry\.references \}\)/);
+});
+await test("cover.docType 优先取显式 params.scene", () => {
+  const source = fs.readFileSync(path.join(ROOT, "server", "agent.mjs"), "utf8");
+  assert.match(source, /docType: params\.scene \? String\(params\.scene\) : \(writingIntent\?\.scene\?\.scene \|\| "report"\)/);
+});
+await test("office_format_applied.recipe 非空且为真实配方 ID", () => {
+  const source = fs.readFileSync(path.join(ROOT, "server", "agent.mjs"), "utf8");
+  assert.match(source, /recipe: format === "docx" \? selectCoverRecipe\(coverDocType\)\.id : ""/);
+  assert.match(source, /import \{ selectCoverRecipe \} from "\.\/office规范\/封面配方\.mjs";/);
+});
+
+console.log("\n▶ Phase 0 前端入口修复（@ 面板 + 模板库生成）");
+await test("@ 面板不再 slice(0,40) 且报告模板置顶、带分类标识", () => {
+  const source = fs.readFileSync(path.join(ROOT, "client", "src", "components", "ChatPanel.jsx"), "utf8");
+  assert.ok(!source.includes("setTemplateReferenceItems(templates.slice(0, 40))"), "不应再对模板做 slice(0,40) 截断");
+  assert.ok(source.includes("setTemplateReferenceItems(templates)"), "模板列表应全量写入（14 份报告模板可达）");
+  assert.ok(source.includes('sucaiku: "报告模板"'), "报告模板应有分类标识");
+  assert.ok(source.includes('a.category === "sucaiku" ? 0 : 1'), "报告模板（sucaiku）应排在前面");
+});
+await test("「用此模板生成」按模板类型分流指令（.md → Word 报告，.html → HTML PPT/网页）", () => {
+  const source = fs.readFileSync(path.join(ROOT, "client", "src", "components", "TemplateLibrary.jsx"), "utf8");
+  assert.ok(source.includes("isMarkdownTemplate"), "应区分 Markdown 模板");
+  assert.ok(source.includes('生成一份主题为「${genTopic.trim()}」的 Word 报告（.docx）'), ".md 模板应生成 Word 报告");
+  assert.ok(source.includes('生成一份主题为「${genTopic.trim()}」的 HTML PPT 或网页'), ".html 模板应生成 HTML PPT/网页");
+  assert.ok(!source.includes('生成主题为「${genTopic.trim()}」的 HTML PPT，保存到工作区'), "不应再对所有模板写死 HTML PPT");
+});
+
 console.log("\n▶ revise 回环（≤1 轮）");
 await test("内容缺漏触发 revise→补写→复渲染→通过；Formatter 跑两遍", async () => {
   events.length = 0;
@@ -176,6 +230,51 @@ await test("内容缺漏触发 revise→补写→复渲染→通过；Formatter 
   assert.equal(formatterRounds, 2, "revise 后 Formatter 应复渲染一次");
   const evaluatorStatuses = events.filter((e) => e.type === "pipeline_stage_finished" && e.stage === "evaluator").map((e) => e.status);
   assert.deepEqual(evaluatorStatuses, ["revise", "done"], "验收结论应为 revise→done");
+});
+await test("Revise 提示词携带 goal/requirements/outline/styleCard 且不截断 >6000 字长文", async () => {
+  // 构造 >6000 字符的内容（多段短段落，避免触发单段 >300 字 lint），末尾放哨兵证明未被截断。
+  const chapterBlocks = [];
+  for (let i = 0; i < 130; i += 1) {
+    chapterBlocks.push({ type: "paragraph", text: `第${i}段：这是验证长文修订不截断的正文内容，保持简洁以便通过风格 lint 校验。` });
+  }
+  chapterBlocks.push({ type: "paragraph", text: "【末尾哨兵】证明长文未被 6000 字符截断" });
+  const roundOneJson = JSON.stringify({ sections: [{ title: "第一章 长文", blocks: chapterBlocks }] });
+  assert.ok(roundOneJson.length > 6000, `首稿 JSON 应 >6000 字符，实际 ${roundOneJson.length}`);
+
+  let writerCalls = 0;
+  let capturedRevisePrompt = "";
+  const reviseModel = async (prompt, { stage } = {}) => {
+    if (stage === "planner") return '{"title":"长文报告","sections":[{"title":"第一章 长文"},{"title":"第二章 附录"}]}';
+    if (stage === "writer") {
+      writerCalls += 1;
+      if (writerCalls === 1) {
+        return JSON.stringify({ sections: [{ title: "第一章 长文", blocks: chapterBlocks }] });
+      }
+      capturedRevisePrompt = prompt;
+      return JSON.stringify({
+        sections: [
+          { title: "第一章 长文", blocks: chapterBlocks },
+          { title: "第二章 附录", blocks: [{ type: "paragraph", text: "附录内容。" }] },
+        ],
+      });
+    }
+    return "判定：pass";
+  };
+  const result = await runEditorialPipeline({
+    format: "docx",
+    goal: "长文修订回归报告",
+    requirements: "这是一段明确的要求文字，用于验证 revise 提示词完整携带",
+    workspace: tmp,
+    emit,
+    runModelTask: reviseModel,
+  });
+  assert.equal(result.status, "completed");
+  assert.ok(writerCalls >= 2, `应触发 revise（Writer 至少调用 2 次），实际 ${writerCalls}`);
+  assert.ok(capturedRevisePrompt.includes("【目标】"), "revise 提示词应携带 goal");
+  assert.ok(capturedRevisePrompt.includes("【要求】"), "revise 提示词应携带 requirements");
+  assert.ok(capturedRevisePrompt.includes("【大纲】"), "revise 提示词应携带 outline");
+  assert.ok(capturedRevisePrompt.includes("<style_card"), "revise 提示词应携带 styleCard");
+  assert.ok(capturedRevisePrompt.includes("【末尾哨兵】证明长文未被 6000 字符截断"), "revise 提示词不得截断长文（末尾哨兵应在）");
 });
 await test("结构性损坏直接 fail，不做无效回环", async () => {
   events.length = 0;

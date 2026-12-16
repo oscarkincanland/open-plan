@@ -1912,21 +1912,32 @@ export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "
         return items.filter((item) => item.target);
       })
       .catch(() => []);
+    // Phase 0（2026-12-16）：报告模板（sucaiku）置顶、HTML 模板（htmlppt）在后；
+    // 显示清晰 title + 分类标识，不再让所有条目都显示为 example.html；
+    // 不做 slice(0,40) 截断，14 份交通规划报告模板全部可被 @ 到（搜索过滤由统一面板按 label 匹配）。
+    const TEMPLATE_CATEGORY_TAG = { sucaiku: "报告模板", htmlppt: "HTML 模板" };
     const loadTemplates = fetch("/api/templates", { cache: "no-store" })
       .then((response) => (response.ok ? response.json() : { items: [] }))
       .then((data) => (Array.isArray(data?.items) ? data.items : [])
-        .map((item) => ({
-          kind: "template",
-          target: String(item.relPath || item.path || item.name || ""),
-          label: String(item.name || item.title || item.relPath || ""),
-        }))
-        .filter((item) => item.target))
+        .map((item) => {
+          const category = String(item.category || "");
+          const title = String(item.title || item.name || item.relPath || "");
+          const tag = TEMPLATE_CATEGORY_TAG[category] || "";
+          return {
+            kind: "template",
+            target: String(item.relPath || item.path || item.name || ""),
+            label: tag ? `${title}（${tag}）` : title,
+            category,
+          };
+        })
+        .filter((item) => item.target)
+        .sort((a, b) => (a.category === "sucaiku" ? 0 : 1) - (b.category === "sucaiku" ? 0 : 1)))
       .catch(() => []);
     Promise.all([loadKnowledge, loadTemplates])
       .then(([knowledge, templates]) => {
         if (cancelled) return;
         setKbReferenceItems(knowledge.slice(0, 40));
-        setTemplateReferenceItems(templates.slice(0, 40));
+        setTemplateReferenceItems(templates);
       })
       .finally(() => { if (!cancelled) setReferenceSourceLoading(false); });
     return () => { cancelled = true; };

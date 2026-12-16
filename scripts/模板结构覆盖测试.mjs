@@ -63,6 +63,29 @@ test("主要文书模板解析出必备小节（数量下限 + 来源可解释�
   }
 });
 
+test("01/02/03 阿拉伯数字编号的格式规范与常见错误均能提取 > 0（Phase 0）", () => {
+  // 01 用「## 3. 格式规范」「## 7. 常见错误与规避」，02/03 用「## 3. 格式规范」「## 8. 常见错误与规避」。
+  for (const file of ["01_年度工作报告模板.md", "02_五年发展规划模板.md", "03_规划文本条文式模板.md"]) {
+    const 结构 = parse(file);
+    assert.ok(结构.formatRules.length > 0, `${file} formatRules 应 > 0，实际 ${结构.formatRules.length}`);
+    assert.ok(结构.pitfalls.length > 0, `${file} pitfalls 应 > 0，实际 ${结构.pitfalls.length}`);
+  }
+});
+
+test("04–10 既有中文编号模板的 formatRules/pitfalls 不退化", () => {
+  const 下限 = [
+    ["04_工程可行性研究报告模板.md", 10, 10],
+    ["05_线位论证预可模板.md", 10, 10],
+    ["08_汇报材料模板.md", 10, 10],
+    ["09_物流园区规划模板.md", 10, 10],
+  ];
+  for (const [file, fmt下限, pit下限] of 下限) {
+    const 结构 = parse(file);
+    assert.ok(结构.formatRules.length >= fmt下限, `${file} formatRules ${结构.formatRules.length} < ${fmt下限}`);
+    assert.ok(结构.pitfalls.length >= pit下限, `${file} pitfalls ${结构.pitfalls.length} < ${pit下限}`);
+  }
+});
+
 test("解析不出章节的模板必须显式标记 inferred（不得静默零缺失）", () => {
   for (const file of ["00_总览通用规范.md", "00_格式数据汇总.md", "11_PPT汇报模板.md", "12_素材库深挖.md"]) {
     const 结构 = parse(file);

@@ -151,6 +151,16 @@ function parseTableNumbers(sectionText) {
   return unique(out);
 }
 
+/** 从「常见错误」章节提取：表格首列（04–10 表格式）+ 无序列表（01/02/03 列表式）。 */
+function parsePitfallItems(sectionText) {
+  const bullets = splitLines(sectionText)
+    .map((line) => line.match(/^\s*[-*]\s*(.+)$/))
+    .filter(Boolean)
+    .map((match) => cleanTitle(match[1]))
+    .filter(Boolean);
+  return unique([...parseTableFirstColumn(sectionText), ...bullets]);
+}
+
 /**
  * 解析模板结构。
  * @param {string} markdown 模板正文
@@ -190,15 +200,17 @@ export function parseTemplateStructure(markdown) {
   const figures = unique([...parseFigureNumbers(figureSection), ...parseFigureNumbers(structureSection)]);
   const tables = unique([...parseTableNumbers(tableSection), ...parseTableNumbers(figureSection)]);
 
-  const formatSection = level2Section(lines, /^##\s*三、\s*格式规范/);
+  // Phase 0（2026-12-16）：兼容阿拉伯数字编号（01/02/03 用「## 3. 格式规范」「## 7/8. 常见错误」）
+  // 与中文编号（04–10 用「## 三、格式规范」「## 七、常见错误」，11 用「## 四、字号与字体规范」「## 九、常见错误」）。
+  const formatSection = level2Section(lines, /^##\s*(?:(?:[一二三四五六七八九十]+、)|(?:[0-9]+\.)\s*)?(?:格式规范|字号与字体规范)/);
   const formatRules = unique(
     splitLines(formatSection)
       .map((line) => line.replace(/^[-*]\s*/, "").trim())
       .filter((line) => line && /(字号|行距|缩进|页边距|磅|pt|twips)/i.test(line)),
   ).slice(0, 40);
 
-  const pitfallSection = level2Section(lines, /^##\s*七、\s*常见错误/);
-  const pitfalls = parseTableFirstColumn(pitfallSection).slice(0, 40);
+  const pitfallSection = level2Section(lines, /^##\s*(?:(?:[一二三四五六七八九十]+、)|(?:[0-9]+\.)\s*)?常见错误/);
+  const pitfalls = parsePitfallItems(pitfallSection).slice(0, 40);
 
   // 没有显式 ✅/标注表时视为推断结构：覆盖率缺失降为告警（章节兜底不等于模板给了必备标注）。
   const inferred = explicitRequired.length === 0;

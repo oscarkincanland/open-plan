@@ -260,11 +260,17 @@ export default function TemplateLibrary({ onExit, onOpenFile, onAtMention }) {
     );
   };
 
-  // 一键生成：携带主题指令返回对话（复用 @模板 标记机制）
+  // 一键生成：携带主题指令返回对话（复用 @模板 标记机制）。
+  // Phase 0（2026-12-16）：按模板类型分流——.md 报告模板生成 Word 报告（.docx），
+  // .html 模板生成 HTML PPT/网页，不再对所有模板写死“HTML PPT”。
   const confirmGenerate = () => {
     if (!genTopic.trim() || !preview) return;
     const ref = preview.relPath || preview.name;
-    const prompt = `@模板[${ref}] 请参考该模板的风格与结构，生成主题为「${genTopic.trim()}」的 HTML PPT，保存到工作区后告诉我文件名`;
+    const isMarkdownTemplate = preview.type === "markdown" || String(preview.ext || "").toLowerCase() === "md";
+    const outputHint = isMarkdownTemplate
+      ? `生成一份主题为「${genTopic.trim()}」的 Word 报告（.docx）`
+      : `生成一份主题为「${genTopic.trim()}」的 HTML PPT 或网页`;
+    const prompt = `@模板[${ref}] 请参考该模板的风格与结构，${outputHint}，保存到工作区后告诉我文件名`;
     if (onAtMention) {
       onAtMention(prompt);
       onExit?.();

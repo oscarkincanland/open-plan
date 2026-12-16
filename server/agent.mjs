@@ -765,6 +765,8 @@ import { runEditorialPipeline, safePipelineName } from "./编辑流水线.mjs";
 import { resolveTemplateTarget, templateTargets } from "./office规范/模板匹配.mjs";
 // 写作风格卡（方案 2026-12-14-002 P0）：写作路由每轮注入模板风格语料；内容层，不随 officeFormat 开关关闭。
 import { loadStyleCard, renderStyleCardPrompt } from "./office规范/风格卡.mjs";
+// 封面配方（Phase 0）：office_format_applied.recipe 填入实际命中的配方 ID（R1–R7），不再硬编码 ""。
+import { selectCoverRecipe } from "./office规范/封面配方.mjs";
 
 // 子代理委派幂等缓存（开关 subagentIdempotent，默认关）：Pi 重放同一 tool call 时复用同一次
 // 编排，避免重复创建真实子会话。键含会话前缀，避免跨会话 toolCallId 撞车。
@@ -7025,8 +7027,10 @@ execute: async (_toolCallId, params, signal) => {
             return outcome?.text || "";
           };
           const writingText = `${String(params.goal || "")} ${String(params.requirements || "")}`;
+          // Phase 0（2026-12-16）：重算 writingIntent 透传 entry.references，让 @模板 引用与场景/模板
+          // 匹配结果与 planTaskCapabilities 的调用约定一致（routeTaskIntent 接收 references）。
           const writingIntent = RUNTIME_FLAGS.officeFormat
-            ? routeTaskIntent({ text: writingText, task: { mode: "agent" } })
+            ? routeTaskIntent({ text: writingText, task: { mode: "agent" }, references: entry.references })
             : null;
           // 2026-11-29：显式模板优先于关键词匹配；名称写错时直接给出候选清单，不回退到"通用版式"。
           const explicitTemplate = params.template ? resolveTemplateTarget(String(params.template)) : null;
@@ -7058,8 +7062,9 @@ execute: async (_toolCallId, params, signal) => {
               || resolveTemplateTarget(entry.task?.capabilityPlan?.template?.relPath || "")
               || writingIntent?.template
               || null,
+            // Phase 0（2026-12-16）：cover.docType 优先取显式 params.scene，其次写作意图场景，最后 report。
             cover: RUNTIME_FLAGS.officeFormat && format === "docx"
-              ? { docType: writingIntent?.scene?.scene || "report" }
+              ? { docType: params.scene ? String(params.scene) : (writingIntent?.scene?.scene || "report") }
               : null,
             toc: RUNTIME_FLAGS.officeFormat && format === "docx",
             pageNumbers: RUNTIME_FLAGS.officeFormat && format === "docx",
@@ -7094,12 +7099,15 @@ execute: async (_toolCallId, params, signal) => {
             entry.pipelineFailureCount = 0;
           }
           if (RUNTIME_FLAGS.officeFormat && (result.scene || result.template)) {
+            // Phase 0（2026-12-16）：recipe 填实际命中的封面配方 ID（与 cover.docType 同源解析），
+            // 不再硬编码 ""；pptx 无 docx 封面配方，保持空串。
+            const coverDocType = params.scene ? String(params.scene) : (writingIntent?.scene?.scene || "report");
             writeEvent("office_format_applied", {
               runId: ctx.runId,
               workspace: ctx.workspace,
               scene: result.scene?.id || "report",
               template: result.template?.relPath || "",
-              recipe: "",
+              recipe: format === "docx" ? selectCoverRecipe(coverDocType).id : "",
               route: result.template ? "template" : "generate",
             });
           }

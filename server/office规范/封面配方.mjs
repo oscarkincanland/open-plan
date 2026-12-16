@@ -116,10 +116,13 @@ const DOC_TYPE_TO_RECIPE = Object.freeze({
   speech: "R7",
 });
 
-/** 按文档类型选择配方；未知类型回落到报告配方。 */
+/** 按文档类型选择配方；未知类型回落到报告配方。
+ * 兼容直接传入配方 ID（R1–R7，大小写不敏感，如 "r3" / "R3"），命中对应配方不再错误回落 R2。 */
 export function selectCoverRecipe(docType, industry = "") {
   const key = String(docType || "").trim().toLowerCase();
-  const id = DOC_TYPE_TO_RECIPE[key] || "R2";
+  const directId = key.toUpperCase();
+  const direct = COVER_RECIPES.find((item) => item.id === directId);
+  const id = direct ? directId : (DOC_TYPE_TO_RECIPE[key] || "R2");
   const found = COVER_RECIPES.find((item) => item.id === id) || COVER_RECIPES[1];
   return { ...found, industry: String(industry || ""), requestedType: key || null };
 }

@@ -166,6 +166,38 @@ export function buildReviewDigest(content, format = "docx") {
 }
 
 /**
+ * 把 Writer 产出的结构化内容（content.sections[].blocks[]）组装成 Formatter 的 blocks。
+ * 保留多级标题（heading / h1–h4，含 level），禁止把子标题静默降级为普通段落（2026-12-16 Phase 0）。
+ * 与 server/文档引擎.mjs 的 block 结构契约一致：heading 用 { type:"heading", text, level }，
+ * h1–h4 直接映射 1–4 级；table 用 rows；其余文本回退为 paragraph。
+ */
+export function assembleContentBlocks(content) {
+  const blocks = [];
+  const sections = Array.isArray(content?.sections) ? content.sections : [];
+  for (const section of sections) {
+    blocks.push({ type: "heading", text: String(section?.title || "").trim(), level: 1 });
+    for (const block of Array.isArray(section?.blocks) ? section.blocks : []) {
+      const blockType = String(block?.type || "").toLowerCase();
+      if (blockType === "table" && Array.isArray(block?.rows)) {
+        blocks.push({ type: "table", rows: block.rows });
+      } else if (blockType === "heading" || /^h[1-4]$/.test(blockType)) {
+        const text = String(block?.text || "").trim();
+        if (!text) continue;
+        const level = blockType === "h1" ? 1
+          : blockType === "h2" ? 2
+            : blockType === "h3" ? 3
+              : blockType === "h4" ? 4
+                : (Number(block?.level) || 1);
+        blocks.push({ type: "heading", text, level });
+      } else if (String(block?.text || "").trim()) {
+        blocks.push({ type: "paragraph", text: String(block.text) });
+      }
+    }
+  }
+  return blocks;
+}
+
+/**
  * Evaluator 的确定性检查（§5.2：内容覆盖、格式合规、文件可打开、结构完整）。
  * @returns {{ok: boolean, structural: boolean, checks: string[], issues: string[]}}
  *   structural=true 表示产物本身坏了（不可修复，直接 fail）；
@@ -296,8 +328,12 @@ export async function runEditorialPipeline({
   }
 
   // ---- 场景与模板（O-04 / O-13 / O-14）----
-  const sceneInfo = scene ? getScene(scene) : selectScene(`${goal} ${requirements}`);
-  const sceneId = sceneInfo?.id || sceneInfo?.scene || scene || "report";
+  // 自动命中场景时 selectScene 只返回 { scene, label, matched, confidence, negated }，
+  // 不含完整场景定义（structure/font/page/cover 等）；补查 getScene 让 Planner 能拿到
+  // 真实场景骨架。手动传 scene 走 getScene（返回 { id, ...scene }）保持不变。
+  const selectedScene = scene ? getScene(scene) : selectScene(`${goal} ${requirements}`);
+  const sceneId = selectedScene?.id || selectedScene?.scene || scene || "report";
+  const sceneInfo = selectedScene?.id ? selectedScene : (getScene(sceneId) || selectedScene);
   const templateInfo = template || matchTemplate({ text: `${goal} ${requirements}` });
   const templateStructure = templateInfo?.absPath && fs.existsSync(templateInfo.absPath)
     ? parseTemplateStructure(fs.readFileSync(templateInfo.absPath, "utf8"))
@@ -618,21 +654,9 @@ export async function runEditorialPipeline({
           const built = await buildPptxFromSlides(deliverablePath, slides);
           return { artifact: deliverableRelative, checks: [`原生生成 ${built.slides} 页`], built };
         }
-        const blocks = sourceBlocks ? [...sourceBlocks] : [];
-        if (!sourceBlocks) {
-          for (const section of content.content?.sections || []) {
-            blocks.push({ type: "heading", text: String(section?.title || ""), level: 1 });
-            for (const block of Array.isArray(section?.blocks) ? section.blocks : []) {
-              if (String(block?.type || "").toLowerCase() === "table" && Array.isArray(block?.rows)) {
-                blocks.push({ type: "table", rows: block.rows });
-              } else if (String(block?.text || "").trim()) {
-                blocks.push({ type: "paragraph", text: String(block.text) });
-              }
-            }
-          }
-        }
+        const blocks = sourceBlocks ? [...sourceBlocks] : assembleContentBlocks(content.content);
         if (!blocks.length) throw new Error("没有可排版的内容块");
-        const useStyle = Boolean(scene || style || effectiveCover || toc || pageNumbers);
+        const useStyle = Boolean(sceneId || templateInfo || style || effectiveCover || toc || pageNumbers);
         const built = await buildDocxFromBlocks(deliverablePath, blocks, useStyle ? { scene: sceneId, style, cover: effectiveCover, toc, pageNumbers } : {});
         // 2026-11-29：模板用没用上必须写在阶段检查里——此前 template=null 但卡片上看不出来，
         // 用户只能从成稿反推"是不是按模板生成的"。
@@ -749,9 +773,34 @@ export async function runEditorialPipeline({
         checks: ["按验收意见补写内容"],
         issues: evaluation.issues.slice(0, 6),
       });
+      // Phase 0（2026-12-16）：Revise 回补 goal/requirements/outline/styleCard/模板结构，
+      // 并取消 JSON.stringify(content.content).slice(0, 6000) 硬截断——长文修订必须完整透传，
+      // 否则后半部被腰斩、文档完整性丢失。
       const revisePrompt = normalizedFormat === "pptx"
-        ? `以下 PPT 内容验收未通过，请修订并补全后重新输出完整 JSON（格式不变，只输出 JSON）：\n【验收意见】${evaluation.issues.join("；").slice(0, 1200)}\n【原内容】${JSON.stringify(content.content).slice(0, 6000)}`
-        : `以下文档内容验收未通过，请修订并补全后重新输出完整 JSON（格式不变，只输出 JSON）：\n【验收意见】${evaluation.issues.join("；").slice(0, 1200)}\n【原内容】${JSON.stringify(content.content).slice(0, 6000)}`;
+        ? [
+            `以下 PPT 内容验收未通过，请修订并补全后重新输出完整 JSON（格式不变，只输出 JSON）：`,
+            `【目标】${goal}`,
+            requirements ? `【要求】${requirements}` : "",
+            `【大纲】${JSON.stringify(outline.outline)}`,
+            styleCardPrompt,
+            `【验收意见】${evaluation.issues.join("；").slice(0, 1200)}`,
+            `【原内容】${JSON.stringify(content.content)}`,
+          ].filter(Boolean).join("\n")
+        : [
+            `以下文档内容验收未通过，请修订并补全后重新输出完整 JSON（格式不变，只输出 JSON）：`,
+            `【目标】${goal}`,
+            requirements ? `【要求】${requirements}` : "",
+            `【大纲】${JSON.stringify(outline.outline)}`,
+            styleCardPrompt,
+            templateStructure?.formatRules?.length
+              ? `【模板格式规则】${templateStructure.formatRules.slice(0, 20).join("；")}`
+              : "",
+            templateStructure?.pitfalls?.length
+              ? `【模板常见错误】${templateStructure.pitfalls.slice(0, 20).join("；")}`
+              : "",
+            `【验收意见】${evaluation.issues.join("；").slice(0, 1200)}`,
+            `【原内容】${JSON.stringify(content.content)}`,
+          ].filter(Boolean).join("\n");
       const revisedRaw = runModelTask ? await runModelTask(revisePrompt, { stage: "writer" }) : "";
       const revised = parseLooseJson(revisedRaw);
       if (revised) content.content = revised;
