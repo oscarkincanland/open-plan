@@ -763,6 +763,7 @@ import { createTeamService, formatTeamSummary, buildMemberTeamPrompt, TEAM_MAX_W
 import { runEditorialPipeline, safePipelineName } from "./编辑流水线.mjs";
 // 模板显式指定（2026-11-29）：工具入参 template 按名称/相对路径解析，不再只靠关键词猜。
 import { resolveTemplateTarget, templateTargets } from "./office规范/模板匹配.mjs";
+import { resolveTemplateProfile, renderTemplateContract } from "./office规范/模板契约.mjs";
 // 写作风格卡（方案 2026-12-14-002 P0）：写作路由每轮注入模板风格语料；内容层，不随 officeFormat 开关关闭。
 import { loadStyleCard, renderStyleCardPrompt } from "./office规范/风格卡.mjs";
 // 封面配方（Phase 0）：office_format_applied.recipe 填入实际命中的配方 ID（R1–R7），不再硬编码 ""。
@@ -7040,6 +7041,18 @@ execute: async (_toolCallId, params, signal) => {
               isError: true,
             };
           }
+          // Phase 1：统一解析模板契约（唯一事实源，含工作区自定义 Profile）。
+          let resolvedProfile = null;
+          try {
+            resolvedProfile = resolveTemplateProfile({
+              template: explicitTemplate?.relPath || entry.task?.capabilityPlan?.template?.relPath || writingIntent?.template?.relPath || "",
+              text: writingText,
+              references: entry.references,
+              scene: params.scene ? String(params.scene) : (writingIntent?.scene?.scene || ""),
+              format,
+              workspace: entry?.workspace || workspace,
+            });
+          } catch { /* 契约加载失败不阻断主链；runEditorialPipeline 内部会再次解析并保留兜底。 */ }
           const result = await runEditorialPipeline({
             format,
             goal: String(params.goal || ""),
@@ -7062,6 +7075,8 @@ execute: async (_toolCallId, params, signal) => {
               || resolveTemplateTarget(entry.task?.capabilityPlan?.template?.relPath || "")
               || writingIntent?.template
               || null,
+            // Phase 1：已解析的模板契约透传到 runEditorialPipeline（与 template 同源）。
+            profile: resolvedProfile,
             // Phase 0（2026-12-16）：cover.docType 优先取显式 params.scene，其次写作意图场景，最后 report。
             cover: RUNTIME_FLAGS.officeFormat && format === "docx"
               ? { docType: params.scene ? String(params.scene) : (writingIntent?.scene?.scene || "report") }
@@ -7109,6 +7124,7 @@ execute: async (_toolCallId, params, signal) => {
               template: result.template?.relPath || "",
               recipe: format === "docx" ? selectCoverRecipe(coverDocType).id : "",
               route: result.template ? "template" : "generate",
+              profileId: result.profile?.profileId || resolvedProfile?.profileId || "",
             });
           }
           if (RUNTIME_FLAGS.officeFormat && format === "docx" && result.deliverable) {
@@ -8487,14 +8503,29 @@ promptWithContext(clientId, text, images = [], effort, references = [], runConte
         ? `${taskSummary(entry.task)}\n- 当前对话边界：${modeDescription(entry.mode)}`
         : "";
       // 写作风格卡：只在写作路由（template/generate/edit）的 Work 会话注入；Chat/Review/只读路由不注入。
+      // Phase 1：升级为紧凑 <template_contract>（≤5KB，含精编风格卡 + 章节范围/编号范式/逐章要点/必备表型/字数定位），
+      // 直通路径与多阶段路径同源受益；解析不到 Profile 时回退旧 <style_card>（保持兼容）。
       let styleCardText = "";
       try {
         const plan = entry.task?.capabilityPlan;
         if (isWritingRoute(plan?.route, entry.mode)) {
-          styleCardText = renderStyleCardPrompt(loadStyleCard({
+          const workspaceRoot = entry.workspace || workspace;
+          let contractText = "";
+          try {
+            const resolved = resolveTemplateProfile({
+              template: plan?.template?.relPath || "",
+              text,
+              references: entry.references,
+              scene: plan?.scene?.id || "",
+              format: "",
+              workspace: workspaceRoot,
+            });
+            contractText = renderTemplateContract(resolved);
+          } catch {}
+          styleCardText = contractText || renderStyleCardPrompt(loadStyleCard({
             template: plan?.template || null,
             sceneId: plan?.scene?.id || "",
-            workspace: entry.workspace || workspace,
+            workspace: workspaceRoot,
           }));
         }
       } catch {}

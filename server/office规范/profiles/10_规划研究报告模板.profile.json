@@ -1,0 +1,81 @@
+{
+  "schemaVersion": 1,
+  "id": "traffic-planning-research",
+  "extends": "base-official-doc",
+  "identity": {
+    "title": "规划研究报告",
+    "category": "sucaiku",
+    "targetFormats": ["docx"],
+    "defaultFormat": "docx",
+    "sourceDoc": "templates/traffic-material/10_规划研究报告模板.md",
+    "keywords": ["规划研究报告", "规划研究", "专题研究", "评估研究", "研究报告"],
+    "sceneCompat": "official-doc"
+  },
+  "structure": {
+    "chapterRange": [5, 6],
+    "headingScheme": { "levels": ["一、", "（一）", "1、", "（1）"], "maxDepth": 4 },
+    "frontMatter": {
+      "mode": "cover-page",
+      "coverRecipe": "R2",
+      "coverFields": ["title", "subtitle", "org", "date"],
+      "toc": { "enabled": true, "depth": "1-3" },
+      "salutation": false,
+      "signatureBlock": false
+    },
+    "chapters": [
+      { "title": "前言", "required": true, "guidance": "研究背景、目的、技术路线", "requiredTables": [], "requiredFigures": [] },
+      { "title": "一、研究概述", "required": true, "guidance": "研究范围、依据、方法", "requiredTables": [], "requiredFigures": [] },
+      { "title": "二、现状评估分析", "required": true, "guidance": "现状数据 + 问题诊断 + 评估结论", "requiredTables": ["现状评估表"], "requiredFigures": [] },
+      { "title": "三、案例分析和经验借鉴", "required": true, "guidance": "研究类特色章：国内外案例借鉴 + 经验启示", "requiredTables": ["案例对比表"], "requiredFigures": [] },
+      { "title": "四、总体方案研究", "required": true, "guidance": "总体方案 + 专题论证", "requiredTables": [], "requiredFigures": ["方案示意图"] },
+      { "title": "五、措施和建议", "required": true, "guidance": "可落地的措施建议，评审稿配套修改说明表", "requiredTables": ["评审意见修改说明表"], "requiredFigures": [] }
+    ],
+    "specialTables": [
+      { "name": "案例对比表", "columns": ["案例", "做法", "成效", "借鉴点"] },
+      { "name": "评审意见修改说明表", "columns": ["评审意见", "修改情况", "说明"] }
+    ]
+  },
+  "writing": {
+    "persona": "专题研究评估体，国内外案例借鉴、现状评估、总体方案研究规范",
+    "targetWords": [30000, 80000],
+    "preferredMode": "chaptered",
+    "styleCard": {
+      "tone": ["专题研究评估体：客观、有依据、有案例支撑", "封面小标宋 22pt；前言黑体 16pt；H1 黑体 16pt、正文仿宋 16pt"],
+      "syntax": ["案例借鉴按「案例—做法—成效—借鉴点」逐项", "现状评估用数据诊断问题，不空泛"],
+      "paragraph": ["固定 29 磅行距；每段 100–300 字；3–8 万字（60–150 页）"],
+      "punctuation": ["全角中文标点；三级标题用「1、」不用「1.」"],
+      "numbering": ["层级：一、→（一）→1、→（1），三级用「1、」"],
+      "forbidden": ["禁止案例借鉴无出处", "禁止现状评估无数据", "禁止措施建议不落地"],
+      "examples": ["三、案例分析和经验借鉴\n（二）国内案例：上海虹桥枢纽坚持站城一体，实现客流 3 分钟换乘。借鉴点：强化综合交通枢纽的一体化设计与运营协同。"]
+    }
+  },
+  "layout": {
+    "docx": {
+      "preset": "official-doc",
+      "margins": { "top": 2098, "bottom": 1984, "left": 1588, "right": 1474 },
+      "lineSpacing": { "line": 580, "rule": "exact" },
+      "firstLineTwips": 640,
+      "fonts": {
+        "coverTitle": { "eastAsia": "方正小标宋简体", "ascii": "Times New Roman", "pt": 22, "bold": false, "align": "center" },
+        "h1": { "eastAsia": "黑体", "ascii": "Times New Roman", "pt": 16, "bold": false },
+        "h2": { "eastAsia": "楷体_GB2312", "ascii": "Times New Roman", "pt": 16, "bold": true, "firstLine": 640 },
+        "h3": { "eastAsia": "仿宋_GB2312", "ascii": "Times New Roman", "pt": 16, "bold": false, "firstLine": 640 },
+        "body": { "eastAsia": "仿宋_GB2312", "ascii": "Times New Roman", "pt": 16, "bold": false }
+      },
+      "referenceDocx": null
+    }
+  },
+  "review": {
+    "styleLint": {
+      "enabledRules": ["pair_quotes", "year_range_hyphen"],
+      "disabledRules": ["date_cn"],
+      "overrides": { "para_length": { "maxChars": 360 } }
+    },
+    "qaRules": { "fontFloorPt": 10.5, "requireCjkIndent": true, "checkCoverOverflow": true, "maxLineSpacingVariants": 4 },
+    "essentials": [
+      { "id": "case_study", "label": "国内外案例借鉴", "detect": "regex_present", "pattern": "案例|借鉴" },
+      { "id": "evaluation", "label": "现状评估分析", "detect": "regex_present", "pattern": "现状评估|评估分析" }
+    ],
+    "evaluatorRubric": ["核查案例借鉴是否有出处", "核查现状评估是否有数据支撑", "核查三级标题是否用「1、」"]
+  }
+}

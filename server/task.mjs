@@ -4,6 +4,7 @@ import { estimateTaskComplexity, resolveSkillsRouting, resolveSkillDraftRouting 
 import { shouldSuggestTeam } from "./团队建议.mjs";
 import { listDispatchAgents } from "./智能体管理.mjs";
 import { matchTemplate } from "./office规范/模板匹配.mjs";
+import { resolveTemplateProfile } from "./office规范/模板契约.mjs";
 import { selectScene, sceneLabels, defaultScene } from "./office规范/场景选择.mjs";
 
 const OFFICE_EXTENSIONS = /\.(?:docx|xlsx|pptx|xls|doc)$/i;
@@ -528,6 +529,26 @@ export function planTaskCapabilities({ text = "", task = {}, references = [], at
   const intent = routeTaskIntent({ text, task, references, attachments, previousRoute });
   const clarification = assessClarification({ text, route: intent.route, template: intent.template, scene: intent.scene });
   const { mode, source, refList, document, output } = ctx;
+  // Phase 1：统一解析模板契约（与 agent.mjs / 编辑流水线同源，唯一事实源）。
+  // 路由阶段不传 workspace（内置 profiles 足够出摘要）；工作区自定义 Profile 由 agent.mjs 在会话内解析。
+  let templateProfile = null;
+  try {
+    const resolved = resolveTemplateProfile({
+      template: intent.template?.relPath || intent.template?.file || "",
+      text,
+      references,
+      scene: intent.scene?.scene || "",
+      format: "",
+    });
+    templateProfile = {
+      profileId: resolved.profileId,
+      title: resolved.title,
+      isFallback: Boolean(resolved.isFallback),
+      matchedBy: resolved.matchedBy,
+      sourceDoc: resolved.sourceDoc?.relPath || null,
+      candidateProfiles: (resolved.candidateProfiles || []).map((item) => ({ profileId: item.profileId, title: item.title })),
+    };
+  } catch { /* 模板契约加载失败不影响路由主链，agent.mjs 会再次解析并显式报错。 */ }
   // Chat 模式下识别到写作意图时，前端提示切换到 Work（不改变只读边界）。
   const hint = mode === "chat" && ctx.output && ctx.office
     ? { code: "MODE_SWITCH_REQUIRED", message: "当前是 Chat 只读模式；生成文档请切换到 Work。" }
@@ -729,6 +750,7 @@ export function planTaskCapabilities({ text = "", task = {}, references = [], at
     route: intent.route,
     routeReason: intent.reason,
     template: intent.template ? { relPath: intent.template.relPath, title: intent.template.title, source: intent.template.source } : null,
+    templateProfile,
     scene: intent.scene ? { id: intent.scene.scene, label: intent.scene.label, confidence: intent.scene.confidence } : null,
     clarification,
     hint,

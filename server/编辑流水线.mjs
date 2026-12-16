@@ -24,6 +24,7 @@ import { buildDocxFromBlocks, buildPptxFromSlides, runNativeOfficeCommand, markd
 import { assessClarification } from "./task.mjs";
 import { selectScene, getScene } from "./office规范/场景选择.mjs";
 import { matchTemplate } from "./office规范/模板匹配.mjs";
+import { resolveTemplateProfile, renderTemplateContract } from "./office规范/模板契约.mjs";
 import { parseTemplateStructure, assertCoverage } from "./office规范/模板结构.mjs";
 import { loadStyleCard, renderStyleCardPrompt } from "./office规范/风格卡.mjs";
 import { runStyleLint, runStyleLintOnFile } from "./office规范/风格检查.mjs";
@@ -183,11 +184,13 @@ export function assembleContentBlocks(content) {
       } else if (blockType === "heading" || /^h[1-4]$/.test(blockType)) {
         const text = String(block?.text || "").trim();
         if (!text) continue;
+        // Phase 1（NB-4）：block.level 兼容字符串 "h2"/"H3"/"4" 等形式（不再 NaN→level 1）。
+        const levelMatch = String(block?.level ?? "").match(/^h?([1-4])$/i);
         const level = blockType === "h1" ? 1
           : blockType === "h2" ? 2
             : blockType === "h3" ? 3
               : blockType === "h4" ? 4
-                : (Number(block?.level) || 1);
+                : levelMatch ? Number(levelMatch[1]) : (Number(block?.level) || 1);
         blocks.push({ type: "heading", text, level });
       } else if (String(block?.text || "").trim()) {
         blocks.push({ type: "paragraph", text: String(block.text) });
@@ -274,6 +277,7 @@ export async function evaluateGeneratedFile(file, { format, outline }) {
  * @param {string[]} [input.clarificationAnswers] 已获得的澄清答案（有值则跳过闸门）
  * @param {string} [input.scene] 场景 ID（缺省自动选择）
  * @param {object} [input.template] 模板信息（matchTemplate 的返回值）
+ * @param {object} [input.profile] 已解析的 ResolvedTemplateProfile（缺省按 template/text 自行 resolveTemplateProfile）
  * @param {object} [input.style] 版式覆盖（bodyPt/line/firstLine/font）
  * @param {object} [input.cover] 封面配置（title/subtitle/metaLines/docType）
  * @param {boolean} [input.toc] 是否插入目录
@@ -298,6 +302,7 @@ export async function runEditorialPipeline({
   clarificationAnswers = [],
   scene = "",
   template = null,
+  profile = null,
   style = null,
   cover = null,
   toc = false,
@@ -335,11 +340,19 @@ export async function runEditorialPipeline({
   const sceneId = selectedScene?.id || selectedScene?.scene || scene || "report";
   const sceneInfo = selectedScene?.id ? selectedScene : (getScene(sceneId) || selectedScene);
   const templateInfo = template || matchTemplate({ text: `${goal} ${requirements}` });
+  // Phase 1：统一解析模板契约（唯一事实源）。profile 入参优先，否则按 template/text 自行解析。
+  const resolvedProfile = profile || resolveTemplateProfile({
+    template: templateInfo?.relPath || templateInfo?.file || "",
+    text: `${goal} ${requirements}`,
+    scene: sceneId,
+    format: normalizedFormat,
+    workspace,
+  });
   const templateStructure = templateInfo?.absPath && fs.existsSync(templateInfo.absPath)
     ? parseTemplateStructure(fs.readFileSync(templateInfo.absPath, "utf8"))
     : null;
-  // 写作风格卡（方案 2026-12-14-002 P0）：与模板结构同源于 templateInfo，写前注入 Writer、写后供风格 lint 对照。
-  const styleCard = loadStyleCard({ template: templateInfo, sceneId, workspace });
+  // 写作风格卡（方案 2026-12-14-002 P0）：优先装配 ResolvedTemplateProfile.writing.styleCard，仍保留 voice sample 更高优先级。
+  const styleCard = loadStyleCard({ template: templateInfo, sceneId, workspace, profile: resolvedProfile });
   const styleCardPrompt = renderStyleCardPrompt(styleCard);
 
   // ---- 澄清闸门（O-23 / O-25）：缺 ≥2 项时不产成品，交回父会话提问 ----
@@ -433,7 +446,7 @@ export async function runEditorialPipeline({
   }
 
   const stageResults = [];
-  emit("pipeline_started", { pipelineId, format: normalizedFormat, goal: String(goal).slice(0, 400), deliverable: deliverableRelative, scene: sceneId, template: templateInfo?.relPath || null });
+  emit("pipeline_started", { pipelineId, format: normalizedFormat, goal: String(goal).slice(0, 400), deliverable: deliverableRelative, scene: sceneId, template: templateInfo?.relPath || null, profileId: resolvedProfile?.profileId || null });
 
   const runStage = async (stage, fn) => {
     emit("pipeline_stage_started", { pipelineId, stage, label: STAGE_LABELS[stage] || stage, format: normalizedFormat });
@@ -495,17 +508,25 @@ export async function runEditorialPipeline({
     // ---- Stage 1 Planner：目标 → 结构大纲（outline.json）----
     outline = await runStage("planner", async () => {
       if (signal?.aborted) throw new Error("流水线已取消");
+      // Phase 1：Planner 从 profile.structure 读章节范围/编号范式/文首形态/逐章要点，替换硬编码「3-9章」/「5-12页」。
+      const st = resolvedProfile?.structure || {};
+      const range = Array.isArray(st.chapterRange) && st.chapterRange.length ? st.chapterRange : null;
+      const chapterOutline = (Array.isArray(st.chapters) && st.chapters.length)
+        ? st.chapters.map((ch) => `${ch?.title || ""}${ch?.guidance ? `（${ch.guidance}）` : ""}`).join("；")
+        : (Array.isArray(templateStructure?.chapters) && templateStructure.chapters.length ? templateStructure.chapters.join("、") : "");
       const prompt = [
         `请为以下目标规划${normalizedFormat === "pptx" ? "一份 PPT 演示文稿" : "一份 Word 文档"}的结构大纲：`,
         `【目标】${goal}`,
         requirements ? `【要求】${requirements}` : "",
         answersText,
-        templateStructure ? `【模板】${templateStructure.title}；建议章节：${templateStructure.chapters.join("、") || "（模板未标注）"}（按目标取舍，不必逐项照搬）` : "",
+        resolvedProfile?.writing?.persona ? `【文体定位】${resolvedProfile.writing.persona}` : "",
+        resolvedProfile ? `【模板契约】${resolvedProfile.title}；${range ? `范围 ${range[0]}–${range[1]} ${normalizedFormat === "pptx" ? "页" : "章"}` : "（按通用）"}；编号：${st.headingScheme?.levels?.join(" → ") || "（按通用）"}` : "",
+        chapterOutline ? `【建议章节】${chapterOutline}（按目标取舍，不必逐项照搬）` : "",
         templateStructure?.requiredSections?.length ? `【模板建议小节】${templateStructure.requiredSections.slice(0, 30).join("、")}（可合并或改名）` : "",
         sceneInfo?.structure?.length ? `【场景建议骨架】${sceneInfo.structure.join("、")}（可按目标调整）` : "",
         normalizedFormat === "pptx"
-          ? '只输出 JSON：{"title":"文档标题","slides":[{"title":"页标题","points":["要点1","要点2"]}]}；页数按【已确认信息】执行，未指定时 5–12 页；不要输出其它内容。'
-          : '只输出 JSON：{"title":"文档标题","sections":[{"title":"章节标题","summary":"本章要点"}]}；章节 3–9 个，按【已确认信息】执行；不要输出其它内容。',
+          ? `只输出 JSON：{"title":"文档标题","slides":[{"title":"页标题","points":["要点1","要点2"]}]}；页数按【已确认信息】执行，未指定时 ${range ? `${range[0]}–${range[1]} 页` : "5–12 页"}；不要输出其它内容。`
+          : `只输出 JSON：{"title":"文档标题","sections":[{"title":"章节标题","summary":"本章要点"}]}；${range ? `章节 ${range[0]}–${range[1]} 个` : "章节 3–9 个"}，按【已确认信息】执行；不要输出其它内容。`,
       ].filter(Boolean).join("\n");
       const raw = runModelTask ? await runModelTask(prompt, { stage: "planner" }) : "";
       let parsed = parseLooseJson(raw);
@@ -544,17 +565,27 @@ export async function runEditorialPipeline({
       const writeChaptered = async () => {
         const collected = [];
         const issues = [];
+        // Phase 1：分章写入的轻量 runningState——前序章节结论摘要 + 图表编号游标 + 核心指标口径，
+        // 保证跨章连贯与图表连续编号（第二/后续章提示词携带）。
+        const profileChapters = Array.isArray(resolvedProfile?.structure?.chapters) ? resolvedProfile.structure.chapters : [];
+        const runningState = { summaries: [], figureCursor: 0, tableCursor: 0 };
         for (let index = 0; index < outlineSections.length; index += 1) {
           if (signal?.aborted) throw new Error("流水线已取消");
           const section = outlineSections[index];
+          const chapterContract = profileChapters[index] || null;
           const prompt = [
             `请只撰写第 ${index + 1}/${outlineSections.length} 章（直接可用的正文，不要元话语，不要写其它章节）：`,
             `【目标】${goal}`,
             requirements ? `【要求】${requirements}` : "",
             answersText,
+            resolvedProfile?.writing?.persona ? `【文体定位】${resolvedProfile.writing.persona}` : "",
             `【本章标题】${String(section?.title || "")}`,
-            section?.summary ? `【本章要点】${String(section.summary)}` : "",
+            (chapterContract?.guidance || section?.summary) ? `【本章要点】${chapterContract?.guidance || String(section.summary)}` : "",
+            chapterContract?.requiredTables?.length ? `【必备表型】${chapterContract.requiredTables.join("、")}` : "",
+            chapterContract?.requiredFigures?.length ? `【必备图件】${chapterContract.requiredFigures.join("、")}` : "",
             `【全文章节顺序】${outlineSections.map((item) => String(item?.title || "")).join("、")}`,
+            runningState.summaries.length ? `【前序章节结论】${runningState.summaries.join("；")}` : "",
+            `【图表编号】全篇已用图 ${runningState.figureCursor} 张、表 ${runningState.tableCursor} 张；本章从 图${index + 1}-1 / 表${index + 1}-1 起连续编号`,
             styleCardPrompt,
             '只输出 JSON：{"blocks":[{"type":"heading|paragraph|table","text":"…","rows":[[...]]}]}，不要输出其它内容。',
           ].filter(Boolean).join("\n");
@@ -578,6 +609,11 @@ export async function runEditorialPipeline({
           const chapterPath = path.join(intermediateDir, `${fileBase}.writer.ch-${index + 1}.json`);
           fs.writeFileSync(chapterPath, JSON.stringify({ title: String(section?.title || ""), blocks }, null, 2), "utf8");
           collected.push({ title: String(section?.title || ""), blocks });
+          // runningState 更新：前序结论摘要 + 图表编号游标递增（按本章产出的图/表引用计数）。
+          runningState.summaries.push(`${String(section?.title || "")}：${String(section?.summary || "").slice(0, 80) || "已完成"}`);
+          const blockText = JSON.stringify(blocks);
+          runningState.figureCursor += (blockText.match(/图\s*\d+/g) || []).length;
+          runningState.tableCursor += (blockText.match(/表\s*\d+/g) || []).length;
         }
         const assembled = { sections: collected };
         const contentPath = path.join(intermediateDir, `${fileBase}.content.json`);
@@ -599,6 +635,7 @@ export async function runEditorialPipeline({
             `【目标】${goal}`,
             requirements ? `【要求】${requirements}` : "",
             answersText,
+            resolvedProfile?.writing?.persona ? `【文体定位】${resolvedProfile.writing.persona}` : "",
             `【大纲】${outlineText}`,
             styleCardPrompt,
             '只输出 JSON：{"slides":[{"title":"页标题","bullets":["要点…"],"table":{"headers":[...],"rows":[[...]]}}]}（table 可省略），不要输出其它内容。',
@@ -608,6 +645,7 @@ export async function runEditorialPipeline({
             `【目标】${goal}`,
             requirements ? `【要求】${requirements}` : "",
             answersText,
+            resolvedProfile?.writing?.persona ? `【文体定位】${resolvedProfile.writing.persona}` : "",
             `【大纲】${outlineText}`,
             styleCardPrompt,
             '只输出 JSON：{"sections":[{"title":"章节标题","blocks":[{"type":"heading|paragraph|table","text":"…","rows":[[...]]}]}]}，不要输出其它内容。',
@@ -658,11 +696,15 @@ export async function runEditorialPipeline({
         if (!blocks.length) throw new Error("没有可排版的内容块");
         const useStyle = Boolean(sceneId || templateInfo || style || effectiveCover || toc || pageNumbers);
         const built = await buildDocxFromBlocks(deliverablePath, blocks, useStyle ? { scene: sceneId, style, cover: effectiveCover, toc, pageNumbers } : {});
-        // 2026-11-29：模板用没用上必须写在阶段检查里——此前 template=null 但卡片上看不出来，
-        // 用户只能从成稿反推"是不是按模板生成的"。
-        const templateCheck = templateInfo
-          ? `模板：${templateInfo.title || templateInfo.file}（${templateInfo.relPath}）`
-          : "模板：未匹配（使用通用 report 版式）";
+        // 2026-11-29：模板用没用上必须写在阶段检查里；Phase 1 接 Q2：未命中专项模板时显式标明并给候选提示。
+        const candidateHint = Array.isArray(resolvedProfile?.candidateProfiles) && resolvedProfile.candidateProfiles.length
+          ? `；候选模板：${resolvedProfile.candidateProfiles.slice(0, 3).map((c) => c.title).join(" / ")}`
+          : "";
+        const templateCheck = resolvedProfile?.isFallback
+          ? `模板：未命中专项模板（使用通用报告版式）${candidateHint}`
+          : (templateInfo
+            ? `模板：${resolvedProfile?.title || templateInfo.title || templateInfo.file}（${templateInfo.relPath || resolvedProfile?.profileId || ""}）`
+            : "模板：未匹配（使用通用 report 版式）");
         return { artifact: deliverableRelative, checks: [`原生生成 ${built.blocks} 个内容块`, ...(built.styled ? [`版式：${sceneId}`] : []), templateCheck, ...(built.postProcess || [])], built };
       });
 
@@ -851,6 +893,7 @@ export async function runEditorialPipeline({
       outline: outline.outline,
       scene: { id: sceneId, label: sceneInfo?.label || sceneId },
       template: templateInfo ? { relPath: templateInfo.relPath, title: templateInfo.title } : null,
+      profile: resolvedProfile ? { profileId: resolvedProfile.profileId, title: resolvedProfile.title, isFallback: Boolean(resolvedProfile.isFallback), matchedBy: resolvedProfile.matchedBy, candidateProfiles: resolvedProfile.candidateProfiles || [] } : null,
       clarification: null,
       source: sourceBlocks ? "markdown" : "model",
       styleLint: styleLintSummary,

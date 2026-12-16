@@ -1,0 +1,79 @@
+{
+  "schemaVersion": 1,
+  "id": "traffic-impact-assessment",
+  "extends": "base-official-doc",
+  "identity": {
+    "title": "交通影响评价",
+    "category": "sucaiku",
+    "targetFormats": ["docx"],
+    "defaultFormat": "docx",
+    "sourceDoc": "templates/traffic-material/07_交通影响评价模板.md",
+    "keywords": ["交通影响评价", "交评", "交通影响分析", "交通影响评估"],
+    "sceneCompat": "official-doc"
+  },
+  "structure": {
+    "chapterRange": [7, 8],
+    "headingScheme": { "levels": ["一、", "（一）", "1.", "（1）"], "maxDepth": 4 },
+    "frontMatter": {
+      "mode": "cover-page",
+      "coverRecipe": "R2",
+      "coverFields": ["title", "subtitle", "org", "date"],
+      "toc": { "enabled": true, "depth": "1-3" },
+      "expertOpinionPage": true,
+      "salutation": false,
+      "signatureBlock": false
+    },
+    "chapters": [
+      { "title": "前置结论", "required": true, "guidance": "结论强前置：一、技术指标评价 + 二、相关建议，先给结论", "requiredTables": ["交评五列结论对照表"], "requiredFigures": [] },
+      { "title": "第一章 项目概况", "required": true, "guidance": "项目基本情况、用地与建设规模", "requiredTables": [], "requiredFigures": ["项目位置图"] },
+      { "title": "第二章 现状及规划分析", "required": true, "guidance": "周边路网现状 + 规划 + 交通调查", "requiredTables": ["现状交通量调查表"], "requiredFigures": ["现状路网图"] },
+      { "title": "第三章 内部设施评价", "required": true, "guidance": "报告主体：出入口/停车/内部道路逐项「规范—方案—结论」", "requiredTables": [], "requiredFigures": ["内部交通组织图"] },
+      { "title": "第四章 交通组织改善建议", "required": true, "guidance": "基于评价结论提出改善措施", "requiredTables": [], "requiredFigures": [] },
+      { "title": "第五章 交通影响分析", "required": true, "guidance": "项目交通生成、分布、分配与影响程度", "requiredTables": ["交通影响程度表"], "requiredFigures": [] }
+    ],
+    "specialTables": [
+      { "name": "交评五列结论对照表", "columns": ["评价类别", "指标", "规范值", "设计值", "结论"] }
+    ]
+  },
+  "writing": {
+    "persona": "工程评审报告人，结论强前置，交评五列结论对照表逐项「规范—设计—结论」对照",
+    "targetWords": [30000, 80000],
+    "preferredMode": "chaptered",
+    "styleCard": {
+      "tone": ["工程评审报告体：结论强前置（第一章即技术指标评价与相关建议）", "封面 20pt、专家意见页 24pt、章 18pt、正文 16pt、表格 12pt、目录 14pt"],
+      "syntax": ["交评五列结论对照表：评价类别|指标|规范值|设计值|结论，逐项对照", "内部设施评价逐项「规范—方案—结论」三段式"],
+      "paragraph": ["固定 29 磅行距；每段 100–300 字；3–8 万字"],
+      "punctuation": ["全角中文标点；指标单位规范（pcu/h、m、辆）"],
+      "numbering": ["层级：一、→（一）→1.→（1）"],
+      "forbidden": ["禁止结论不前置", "禁止五列对照表缺列", "禁止指标无规范依据"],
+      "examples": ["前置结论\n一、技术指标评价\n本项目出入口距交叉口距离、停车配建、内部道路宽度等指标均满足《××规范》要求，交通影响程度为可接受。\n二、相关建议\n建议优化××出入口右进右出组织，高峰时段增配交通协管。"]
+    }
+  },
+  "layout": {
+    "docx": {
+      "preset": "official-doc",
+      "margins": { "top": 2098, "bottom": 1984, "left": 1588, "right": 1474 },
+      "lineSpacing": { "line": 580, "rule": "exact" },
+      "firstLineTwips": 640,
+      "fonts": {
+        "coverTitle": { "eastAsia": "方正小标宋简体", "ascii": "Times New Roman", "pt": 20, "bold": false, "align": "center" },
+        "h1": { "eastAsia": "黑体", "ascii": "Times New Roman", "pt": 18, "bold": false },
+        "body": { "eastAsia": "仿宋_GB2312", "ascii": "Times New Roman", "pt": 16, "bold": false }
+      },
+      "referenceDocx": null
+    }
+  },
+  "review": {
+    "styleLint": {
+      "enabledRules": ["pair_quotes", "year_range_hyphen"],
+      "disabledRules": ["date_cn"],
+      "overrides": { "para_length": { "maxChars": 360 } }
+    },
+    "qaRules": { "fontFloorPt": 10.5, "requireCjkIndent": true, "checkCoverOverflow": true, "maxLineSpacingVariants": 4 },
+    "essentials": [
+      { "id": "conclusion_first", "label": "结论强前置", "detect": "regex_present", "pattern": "技术指标评价|相关建议" },
+      { "id": "five_column_table", "label": "交评五列结论对照表", "detect": "regex_present", "pattern": "评价类别|规范值|设计值" }
+    ],
+    "evaluatorRubric": ["核查结论是否强前置", "核查五列结论对照表是否齐全", "核查内部设施评价是否逐项「规范—方案—结论」"]
+  }
+}

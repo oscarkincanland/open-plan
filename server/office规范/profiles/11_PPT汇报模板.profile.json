@@ -1,0 +1,76 @@
+{
+  "schemaVersion": 1,
+  "id": "traffic-ppt-briefing",
+  "extends": "base-presentation",
+  "identity": {
+    "title": "PPT 汇报模板",
+    "category": "sucaiku",
+    "targetFormats": ["pptx"],
+    "defaultFormat": "pptx",
+    "sourceDoc": "templates/traffic-material/11_PPT汇报模板.md",
+    "keywords": ["PPT汇报", "演示文稿", "PPT", "汇报PPT", "幻灯片", "汇报演示"],
+    "sceneCompat": "report"
+  },
+  "structure": {
+    "chapterRange": [22, 80],
+    "headingScheme": { "levels": ["01", "1.1", "（1）"], "maxDepth": 3 },
+    "frontMatter": {
+      "mode": "cover-page",
+      "coverFields": ["title", "subtitle", "speaker", "date"],
+      "toc": { "enabled": true },
+      "salutation": false,
+      "signatureBlock": false
+    },
+    "chapters": [
+      { "title": "P1 封面（四要素）", "required": true, "guidance": "主标题大字 ≥36pt + 副标题（可选）+ 汇报单位/发言人 + 汉字日期", "requiredTables": [], "requiredFigures": [] },
+      { "title": "P2 目录", "required": true, "guidance": "3–4 部分，每项一句话 ≤25 字，汇报类用 1 2 3 4、演讲类用 01 02 03", "requiredTables": [], "requiredFigures": [] },
+      { "title": "章节过渡页", "required": true, "guidance": "大字章节号（120–160pt）+ 章节名（36–40pt）+ 小节导航（18–22pt）", "requiredTables": [], "requiredFigures": [] },
+      { "title": "形势页", "required": false, "guidance": "「从X看」三段式：从历史看/从发展看/从中央要求看", "requiredTables": [], "requiredFigures": [] },
+      { "title": "目标页（指标表）", "required": false, "guidance": "数字可视化（3/4/5 大字）+ 指标表 + 原则", "requiredTables": ["指标对照表"], "requiredFigures": [] },
+      { "title": "任务总览 + 每任务一页", "required": false, "guidance": "任务总览（8大任务/14大专项）+ 每任务一页（政策引用 + 要点 + 大数字）", "requiredTables": [], "requiredFigures": [] },
+      { "title": "重大工程 5 要素页", "required": false, "guidance": "每重大工程一页：名称/规模/投资/时序/效益五要素统一模板", "requiredTables": [], "requiredFigures": ["工程示意图"] },
+      { "title": "重点问题页", "required": false, "guidance": "三个看 + 资金来源，问题不回避", "requiredTables": [], "requiredFigures": [] },
+      { "title": "下步计划页", "required": false, "guidance": "一是…二是…三是…，落到行动", "requiredTables": [], "requiredFigures": [] },
+      { "title": "结尾页", "required": true, "guidance": "汇报类「汇报完毕」/解读类「敬请指正」/演讲类「谢谢」/培训类「答疑环节」", "requiredTables": [], "requiredFigures": [] }
+    ],
+    "specialTables": [
+      { "name": "指标对照表", "columns": ["指标", "现状", "目标", "增幅"] }
+    ]
+  },
+  "writing": {
+    "persona": "高密度演示汇报人，观点句标题、大数字可视化、每页一论点，从四类 PPT 实测蒸馏的黄金法则",
+    "targetWords": [22, 80],
+    "preferredMode": "auto",
+    "styleCard": {
+      "tone": ["汇报口吻：观点句标题，每页一个核心论点，先结论后论据", "「从X看」三段式：从历史看/从发展看/从中央要求看"],
+      "syntax": ["大数字可视化块：核心数字放大单独呈现", "重大工程用「五要素」统一模板：名称/规模/投资/时序/效益", "政策引用固定句式：依据《××》+ 观点句 + 要点"],
+      "paragraph": ["每页要点 ≤6 条，每条 ≤20 字；正文要点 ≥18pt（黄金法则）", "封面 ≥36pt、页标题 ≥24pt、过渡页大字 120–160pt、表格 ≥14pt"],
+      "punctuation": ["标题不加句号；数字用阿拉伯数字，大数字用「3」「4」「5」可视化"],
+      "numbering": ["章节用 01/02/03 双零编号；每页一论点，段落用「一是/二是」"],
+      "forbidden": ["禁止整段长文堆在一页", "禁止正文要点小于 18pt", "禁止一页塞多个主题", "禁止封面缺四要素"],
+      "examples": ["P1 封面\n××市综合交通「十五五」规划汇报\n——汇报单位：××市交通运输局\n二〇二六年一月\nP9 形势页（三个看）\n从历史看：过去五年投资翻番；从发展看：出行需求持续增长；从中央要求看：交通强国战略明确。\nP31 重大工程页\n××高铁：全长120公里｜投资180亿元｜2026-2029年｜带动沿线三县通高铁。"]
+    }
+  },
+  "layout": {
+    "pptx": {
+      "preset": "presentation",
+      "aspect": "16:9",
+      "fontFloorPt": 18,
+      "titleFloorPt": 24,
+      "coverFloorPt": 36,
+      "tableFloorPt": 14,
+      "palettes": ["deep-blue", "china-red", "ink-green", "blue-gray"],
+      "slideLayouts": ["cover", "toc", "divider", "content", "ending"],
+      "referencePptx": null
+    }
+  },
+  "review": {
+    "styleLint": { "enabledRules": [], "disabledRules": [], "overrides": {} },
+    "qaRules": { "fontFloorPt": 18, "requireCjkIndent": false, "checkCoverOverflow": false, "maxLineSpacingVariants": 3 },
+    "essentials": [
+      { "id": "cover_4_elements", "label": "封面四要素", "detect": "regex_present", "pattern": "汇报单位|发言人" },
+      { "id": "divider", "label": "章节过渡页", "detect": "heading_match", "pattern": "章节|过渡" }
+    ],
+    "evaluatorRubric": ["核查封面四要素齐全", "核查章节过渡页存在", "核查正文要点字号 ≥18pt", "核查重大工程是否用五要素统一模板"]
+  }
+}

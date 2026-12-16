@@ -1,0 +1,91 @@
+{
+  "schemaVersion": 1,
+  "id": "traffic-feasibility-study",
+  "extends": "base-engineering-report",
+  "identity": {
+    "title": "工程可行性研究报告",
+    "category": "sucaiku",
+    "targetFormats": ["docx"],
+    "defaultFormat": "docx",
+    "sourceDoc": "templates/traffic-material/04_工程可行性研究报告模板.md",
+    "keywords": ["工程可行性研究报告", "工程可行性研究", "可行性研究报告", "工可", "可研", "工程可行性"],
+    "sceneCompat": "report"
+  },
+  "structure": {
+    "chapterRange": [10, 10],
+    "headingScheme": { "levels": ["第一章", "1.1", "1.1.1", "1）"], "maxDepth": 4, "chapterSpace": true, "sectionSpace": false },
+    "frontMatter": {
+      "mode": "cover-page",
+      "coverRecipe": "R2",
+      "coverFields": ["title", "subtitle", "org", "date"],
+      "toc": { "enabled": true, "depth": "1-3", "romanPageNumbers": false },
+      "salutation": false,
+      "signatureBlock": false
+    },
+    "chapters": [
+      { "title": "第一章 概述", "required": true, "guidance": "1.4 主要结论前置：先给主要技术经济指标表与结论，再展开项目概况", "requiredTables": ["主要技术经济指标表"], "requiredFigures": ["项目区位图"] },
+      { "title": "第二章 项目建设背景与必要性", "required": true, "guidance": "战略/发展/问题/安全四维展开必要性论证", "requiredTables": [], "requiredFigures": [] },
+      { "title": "第三章 需求分析", "required": true, "guidance": "交通量预测注明基年、特征年与口径；服务水平分析", "requiredTables": ["交通量预测表"], "requiredFigures": ["交通量增长图"] },
+      { "title": "第四章 选址与建设条件", "required": true, "guidance": "选址比选 + 地形地貌、地质、水文等建设条件", "requiredTables": ["选址比选表"], "requiredFigures": ["建设条件分布图"] },
+      { "title": "第五章 工程方案", "required": true, "guidance": "总体方案 + 多方案比选（技术、经济、环境影响），核心章节", "requiredTables": ["方案比选表"], "requiredFigures": ["工程总体布置图"] },
+      { "title": "第六章 运营方案", "required": true, "guidance": "运营组织、人员配置、运营养护", "requiredTables": [], "requiredFigures": [] },
+      { "title": "第七章 投融资与财务评价", "required": true, "guidance": "投资估算（注明编制依据）+ 资金筹措 + 财务评价", "requiredTables": ["投资估算表", "财务评价指标表"], "requiredFigures": [] },
+      { "title": "第八章 环境影响与综合效益", "required": true, "guidance": "环境影响 + 经济社会综合效益", "requiredTables": [], "requiredFigures": [] },
+      { "title": "第九章 结论与建议", "required": true, "guidance": "结论呼应 1.4 主要结论，建议明确可执行", "requiredTables": [], "requiredFigures": [] },
+      { "title": "第十章 附表、附图与附件", "required": true, "guidance": "附表附图附件清单与编号", "requiredTables": [], "requiredFigures": [] }
+    ],
+    "specialTables": [
+      { "name": "主要技术经济指标表", "columns": ["序号", "指标名称", "单位", "数值", "备注"] },
+      { "name": "方案比选表", "columns": ["比选项", "方案一", "方案二", "推荐"] },
+      { "name": "投资估算表", "columns": ["工程或费用名称", "估算金额", "占比", "编制依据"] }
+    ]
+  },
+  "writing": {
+    "persona": "资深交通工程咨询工程师，数据口径一致、方案比选充分、经济财务可核查、主要结论前置",
+    "targetWords": [80000, 150000],
+    "preferredMode": "chaptered",
+    "styleCard": {
+      "tone": ["工程技术论证体：客观严谨，不抒情、不使用政务号召式口号", "结论前置：1.4 主要结论先于详述，先给结论再给论证"],
+      "syntax": ["背景按国际→国家→省→市收窄；必要性按战略/发展/问题/安全四维展开", "论证段含观点 + 数据 + 出处；预测结果必注明基年与特征年"],
+      "paragraph": ["每段 100–300 字，一段一意；每章至少 1 图 1 表（全篇 10 图 8 表）", "全宋体层级：章 16pt、节/条 14pt、正文 14pt，封面小标宋 28pt + 日期黑体 22pt"],
+      "punctuation": ["全角中文标点，年份范围用半角连字符（2025-2035年）", "正文数字用阿拉伯数字，计量单位按国标"],
+      "numbering": ["层级：第一章 → 1.1 → 1.1.1 → 1），章名用「第一章」、节号用「1.1」"],
+      "forbidden": ["禁止无依据拍脑袋结论", "禁止投资估算缺编制依据", "禁止前后交通量口径矛盾", "禁止方案比选只给单一结论"],
+      "examples": ["1.4 主要结论\n本项目线路全长32.5公里，估算总投资85.6亿元，财务内部收益率6.8%，项目技术上可行、经济上合理，建议尽快开展初步设计。\n1.1 项目概况\n项目起于××，终于××，设计速度100公里/小时，双向六车道，路基宽度33.5米。\n第三章 需求分析\n特征年预测：2035年断面日交通量45800pcu/d，高峰小时系数0.09；服务水平维持三级以上。"]
+    }
+  },
+  "layout": {
+    "docx": {
+      "preset": "report-doc",
+      "margins": { "top": 1417, "bottom": 1417, "left": 1814, "right": 1814 },
+      "lineSpacing": { "line": 360, "rule": "auto" },
+      "firstLineTwips": 560,
+      "fonts": {
+        "coverTitle": { "eastAsia": "方正小标宋简体", "ascii": "Times New Roman", "pt": 28, "bold": false, "align": "center" },
+        "h1": { "eastAsia": "宋体", "ascii": "Times New Roman", "pt": 16, "bold": true, "firstLine": 640 },
+        "h2": { "eastAsia": "宋体", "ascii": "Times New Roman", "pt": 14, "bold": true, "firstLine": 560 },
+        "h3": { "eastAsia": "宋体", "ascii": "Times New Roman", "pt": 14, "bold": true, "firstLine": 560 },
+        "body": { "eastAsia": "宋体", "ascii": "Times New Roman", "pt": 14, "bold": false },
+        "tableHeader": { "eastAsia": "黑体", "ascii": "Times New Roman", "pt": 10.5, "bold": true, "shading": "E8EEF5" }
+      },
+      "tableStyle": "three-line",
+      "header": { "enabled": true, "pattern": "{{title}}", "pt": 9, "font": "宋体" },
+      "footer": { "enabled": true, "pageNumber": true, "startAtBody": true, "pt": 10.5 },
+      "referenceDocx": null
+    }
+  },
+  "review": {
+    "styleLint": {
+      "enabledRules": ["pair_quotes", "year_range_hyphen", "heading_numbering", "para_length"],
+      "disabledRules": ["date_cn"],
+      "overrides": { "para_length": { "maxChars": 420 } }
+    },
+    "qaRules": { "fontFloorPt": 9, "requireCjkIndent": true, "checkCoverOverflow": true, "maxLineSpacingVariants": 4 },
+    "essentials": [
+      { "id": "main_conclusion", "label": "主要结论前置（1.4）", "detect": "heading_match", "pattern": "主要结论|技术经济指标" },
+      { "id": "investment", "label": "投资估算表", "detect": "regex_present", "pattern": "投资估算|总投资" },
+      { "id": "comparison", "label": "方案比选", "detect": "regex_present", "pattern": "比选|方案比较" }
+    ],
+    "evaluatorRubric": ["核查是否包含主要结论与关键技术经济指标表", "核查交通量预测是否注明基年、特征年及统计口径", "核查工程方案是否有比选过程而非单一结论", "核查每章是否至少 1 图 1 表"]
+  }
+}

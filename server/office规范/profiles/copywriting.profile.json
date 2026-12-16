@@ -1,0 +1,56 @@
+{
+  "schemaVersion": 1,
+  "id": "copywriting",
+  "extends": "base-official-doc",
+  "identity": {
+    "title": "文案",
+    "category": "generic",
+    "targetFormats": ["docx"],
+    "defaultFormat": "docx",
+    "keywords": ["文案", "宣传", "广告", "推文", "海报文案", "口号", "软文"],
+    "sceneCompat": "copywriting"
+  },
+  "structure": {
+    "chapterRange": [1, 3],
+    "headingScheme": { "levels": ["1.", "1.1"], "maxDepth": 2 },
+    "frontMatter": {
+      "mode": "none",
+      "coverRecipe": null,
+      "coverFields": ["title", "slogan", "body"],
+      "toc": { "enabled": false },
+      "salutation": false,
+      "signatureBlock": false
+    },
+    "chapters": [],
+    "specialTables": []
+  },
+  "writing": {
+    "persona": "文案策划，洞察受众、卖点突出、句式有力",
+    "targetWords": [50, 2000],
+    "preferredMode": "auto",
+    "styleCard": {
+      "tone": ["简洁有力，直击受众痛点，卖点突出"],
+      "syntax": ["标题 + 副标题 + 正文 + 行动号召（CTA）"],
+      "paragraph": ["短句短段，无缩进，节奏感强"],
+      "punctuation": ["全角中文标点；可适度用感叹号与破折号"],
+      "numbering": ["层级：1. → 1.1"],
+      "forbidden": ["禁止空泛口号堆砌", "禁止无行动号召的软文"],
+      "examples": []
+    }
+  },
+  "layout": {
+    "docx": {
+      "preset": "official-doc",
+      "margins": { "top": 1440, "bottom": 1440, "left": 1800, "right": 1800 },
+      "lineSpacing": { "line": 312, "rule": "auto" },
+      "firstLineTwips": 0,
+      "referenceDocx": null
+    }
+  },
+  "review": {
+    "styleLint": { "enabledRules": [], "disabledRules": ["para_length"], "overrides": {} },
+    "qaRules": { "fontFloorPt": 10.5, "requireCjkIndent": false, "checkCoverOverflow": false, "maxLineSpacingVariants": 3 },
+    "essentials": [],
+    "evaluatorRubric": ["核查卖点是否突出", "核查是否有行动号召"]
+  }
+}

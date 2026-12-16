@@ -44,7 +44,8 @@ export function buildTemplateGeneratePrompt(template, topic) {
   const trimmedTopic = String(topic || "").trim();
   if (!ref || !trimmedTopic) return "";
   const isMarkdownTemplate = String(template?.type || "") === "markdown"
-    || String(template?.ext || "").toLowerCase() === "md";
+    || String(template?.ext || "").toLowerCase() === "md"
+    || /\.md$/i.test(ref); // Phase 1（NB-3）：缺省 type/ext 时按 .md 路径后缀兜底判为 Word 报告。
   const outputHint = isMarkdownTemplate
     ? `生成一份主题为「${trimmedTopic}」的 Word 报告（.docx）`
     : `生成一份主题为「${trimmedTopic}」的 HTML PPT 或网页`;

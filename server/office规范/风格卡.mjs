@@ -17,6 +17,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { TEMPLATE_DIR, resolveTemplateTarget } from "./模板匹配.mjs";
+import { resolveTemplateProfile } from "./模板契约.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const SCENE_CARD_FILE = path.join(__dirname, "文体风格卡.json");
@@ -79,8 +80,8 @@ export const FORBIDDEN_BASE_LINES = Object.freeze([
   "结尾不写“已完成/建议后续”",
 ]);
 
-/** 模板与人工卡都没有语气规则时的兜底（写作规范 §2.4）。 */
-const TONE_FALLBACK = "使用通用专业书面语；不模仿网络流行语，不堆叠感叹与口语";
+/** 模板与人工卡都没有语气规则时的兜底（写作规范 §2.4）。Phase 1 起导出供测试断言 11 份核心模板不再回退到它。 */
+export const TONE_FALLBACK = "使用通用专业书面语；不模仿网络流行语，不堆叠感叹与口语";
 
 const HEADING_RE = /^(#{1,6})\s+(.+?)\s*$/;
 const LIST_RE = /^(?:[-*+]\s+|\d+[.、．)]\s+|[（(]\d+[)）]\s*|[①②③④⑤⑥⑦⑧⑨⑩⑪⑫]\s*)/;
@@ -124,7 +125,7 @@ const FIELD_PRIORITY = Object.freeze({
   forbidden: [],
 });
 /** 事实源优先级（方案 §4.1）：voice sample 高于模板风格卡（含模板覆盖块与场景人工卡），模板覆盖块高于场景人工卡。 */
-const SOURCE_RANK = Object.freeze({ voice: 5, override: 4, scene: 3, auto: 2, base: 1, fallback: 0 });
+const SOURCE_RANK = Object.freeze({ voice: 6, profile: 5, override: 4, scene: 3, auto: 2, base: 1, fallback: 0 });
 const VOICE_CONNECTIVES = Object.freeze([
   "一是", "二是", "三是", "同时", "此外", "因此", "但是", "总体来看", "从历史发展看", "从发展需要看",
   "从中央要求看", "坚持", "推动", "围绕", "按照", "根据", "综上", "下一步", "在此基础上",
@@ -594,7 +595,7 @@ function trimField(entries, capBytes) {
  * @param {object|null} [input.sceneCard] 场景人工卡（文体风格卡.json 的一项）
  * @param {string} [input.voiceSample] 工作区 voice sample 正文
  */
-export function buildStyleCard({ templateText = "", templateFile = "", baseText = "", sceneCard = null, voiceSample = "" } = {}) {
+export function buildStyleCard({ templateText = "", templateFile = "", baseText = "", sceneCard = null, voiceSample = "", profileCard = null } = {}) {
   const declared = TEMPLATE_STYLE_AVAILABILITY[templateFile] || null;
   const override = parseOverrideBlock(templateText);
   const auto = extractStyleFields(templateText);
@@ -603,6 +604,9 @@ export function buildStyleCard({ templateText = "", templateFile = "", baseText 
   const fields = {};
   for (const field of STYLE_FIELDS) {
     const entries = [];
+    // Phase 1：ResolvedTemplateProfile.writing.styleCard 是精编人工卡，优先级高于旧场景人工卡/模板覆盖块，
+    // 但仍低于工作区 voice sample（写作规范 §2.4）。
+    for (const line of profileCard?.[field] || []) entries.push({ text: line, source: "profile", origin: -1 });
     for (const line of override.fields[field] || []) entries.push({ text: line, source: "override", origin: -1 });
     for (const line of sceneCard?.style?.[field] || []) entries.push({ text: line, source: "scene", origin: -1 });
     if (voice) for (const line of voiceLines(field, voice)) entries.push({ text: line, source: "voice", origin: -1 });
@@ -624,7 +628,7 @@ export function buildStyleCard({ templateText = "", templateFile = "", baseText 
     });
     if (field === "examples") unique = unique.filter((entry) => entry.text.length >= STYLE_CARD_BUDGET.minExampleChars);
     const ordered = field === "examples" ? diversify(unique) : prioritize(field, unique);
-    const manual = ordered.some((entry) => entry.source === "override" || entry.source === "scene");
+    const manual = ordered.some((entry) => entry.source === "override" || entry.source === "scene" || entry.source === "profile");
     const cap = field === "examples"
       ? Number.MAX_SAFE_INTEGER
       : Math.round(FIELD_BYTES[field] * (manual ? MANUAL_SOURCE_SCALE : 1));
@@ -635,7 +639,7 @@ export function buildStyleCard({ templateText = "", templateFile = "", baseText 
       autoCount: kept.filter((entry) => entry.source === "auto").length,
       dropped,
       truncated: dropped > 0,
-      needsOverride: declared?.[field] === "manual" && !kept.some((entry) => entry.source === "override" || entry.source === "scene" || entry.source === "voice"),
+      needsOverride: declared?.[field] === "manual" && !kept.some((entry) => entry.source === "override" || entry.source === "scene" || entry.source === "voice" || entry.source === "profile"),
     };
   }
 
@@ -776,23 +780,40 @@ const CACHE = new Map();
 const MAX_CACHE_ENTRIES = 32;
 
 /**
- * 读取并缓存风格卡。缓存键 = 模板路径 + mtime + size + 场景 + 底座签名 + 人工卡签名 + voice sample 签名。
+ * 仅对「真实位于 traffic-material 目录内」的模板自动解析 Profile 风格卡；
+ * 临时目录/合成模板（测试用）不回退成 Profile，仍走自动抽取，避免误判。
+ */
+function resolveProfileForStyleCard(resolved, workspace) {
+  if (!resolved?.absPath) return null;
+  const abs = path.resolve(resolved.absPath);
+  const tplDir = path.resolve(TEMPLATE_DIR);
+  if (!(abs.startsWith(tplDir + path.sep) || abs === tplDir)) return null;
+  const relPath = `templates/traffic-material/${path.basename(abs)}`;
+  const profile = resolveTemplateProfile({ template: relPath, format: "", workspace });
+  return profile && profile.matchedBy === "explicit" && profile.sourceDoc?.relPath ? profile : null;
+}
+
+/**
+ * 读取并缓存风格卡。缓存键 = 模板路径 + mtime + size + 场景 + 底座签名 + 人工卡签名 + Profile id + voice sample 签名。
  * @param {object} input
  * @param {object|null} [input.template] matchTemplate / resolveTemplateTarget 的返回值，或 capabilityPlan.template（含 relPath）
  * @param {string} [input.sceneId]
  * @param {string} [input.workspace]
+ * @param {object|null} [input.profile] 已解析的 ResolvedTemplateProfile（可省略，自动按 traffic-material 模板解析）
  */
-export function loadStyleCard({ template = null, sceneId = "", workspace = "" } = {}) {
+export function loadStyleCard({ template = null, sceneId = "", workspace = "", profile = null } = {}) {
   const resolved = template?.absPath ? template : (template?.relPath ? resolveTemplateTarget(template.relPath) : null);
   const templateFile = resolved?.absPath ? path.basename(resolved.absPath) : "";
   const baseFile = path.join(TEMPLATE_DIR, BASE_TEMPLATE_FILE);
   const voice = findVoiceSample(workspace);
+  const resolvedProfile = profile || resolveProfileForStyleCard(resolved, workspace);
   const key = [
     resolved?.absPath || "",
     resolved?.absPath ? fileSignature(resolved.absPath) : "",
     String(sceneId || ""),
     fileSignature(baseFile),
     fileSignature(SCENE_CARD_FILE),
+    resolvedProfile ? `${resolvedProfile.profileId}|${resolvedProfile.source}` : "",
     voice ? `${voice.file}|${fileSignature(voice.file)}` : "",
   ].join("\u0000");
   const cached = CACHE.get(key);
@@ -809,10 +830,12 @@ export function loadStyleCard({ template = null, sceneId = "", workspace = "" } 
     templateText,
     templateFile,
     baseText,
+    profileCard: resolvedProfile?.writing?.styleCard || null,
     sceneCard: loadSceneStyleCard(sceneId),
     voiceSample: voice?.text || "",
   });
   card.sceneId = String(sceneId || "");
+  card.profileId = resolvedProfile?.profileId || "";
   card.voiceSampleFile = voice ? path.basename(voice.file) : "";
   CACHE.set(key, card);
   while (CACHE.size > MAX_CACHE_ENTRIES) CACHE.delete(CACHE.keys().next().value);

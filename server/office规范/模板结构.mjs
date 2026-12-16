@@ -129,7 +129,8 @@ function parseTableFirstColumn(sectionText) {
     if (/^\s*\|?\s*:?-{2,}/.test(line)) continue;
     const cells = line.split("|").map((cell) => cell.trim()).filter(Boolean);
     if (!cells.length) continue;
-    if (/^(错误|序号|章节|图件|表格|项目)$/.test(cells[0])) continue;
+    if (/^(错误|序号|章节|图件|表格|项目|雷区)$/.test(cells[0])) continue;
+    if (/^[-—\s]+$/.test(cells[0])) continue;
     rows.push(cells[0]);
   }
   return unique(rows);
@@ -153,11 +154,13 @@ function parseTableNumbers(sectionText) {
 
 /** 从「常见错误」章节提取：表格首列（04–10 表格式）+ 无序列表（01/02/03 列表式）。 */
 function parsePitfallItems(sectionText) {
+  // Phase 1（NB-2）：列表匹配扩展为支持有序列表 `1. 2. 3.`（10_规划研究报告模板 用有序列表），
+  // 与无序列表 `- *` 并存，补齐 10 的常见错误提取。
   const bullets = splitLines(sectionText)
-    .map((line) => line.match(/^\s*[-*]\s*(.+)$/))
+    .map((line) => line.match(/^\s*(?:[-*]|\d+\.)\s*(.+)$/))
     .filter(Boolean)
     .map((match) => cleanTitle(match[1]))
-    .filter(Boolean);
+    .filter((text) => Boolean(text) && !/^[-—\s]+$/.test(text)); // NB-1：过滤 `---` 水平线等纯符号项
   return unique([...parseTableFirstColumn(sectionText), ...bullets]);
 }
 
