@@ -1234,7 +1234,7 @@ export async function buildDocxFromBlocks(target, blocks = [], options = {}) {
   const orderedListNumbering = {
     reference: ORDERED_LIST_REFERENCE,
     levels: [
-      { level: 0, format: LevelFormat.DECIMAL, text: "%1.", alignment: AlignmentType.START, suffix: LevelSuffix.SPACE },
+      { level: 0, format: LevelFormat.DECIMAL, text: "%1.", alignment: AlignmentType.LEFT, suffix: LevelSuffix.SPACE },
     ],
   };
 

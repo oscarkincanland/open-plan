@@ -347,6 +347,7 @@ console.log("\n▶ P1 返修回归（6 项阻断 + 安全边界）");
 const wsDir = path.join(tmpBase, "ws");
 fs.mkdirSync(path.join(wsDir, "assets"), { recursive: true });
 fs.writeFileSync(path.join(wsDir, "assets", "valid.png"), makePng(800, 600));
+fs.writeFileSync(path.join(wsDir, "assets", "second.png"), makePng(640, 480));
 
 // ---------------------------------------------------------------------------
 // P1-1 图片安全边界：不传 workspace 拒绝；越界拒绝；工作区内合法图片嵌入
@@ -395,6 +396,23 @@ await test("P1-5 合法大尺寸 PNG 写入 .png 且按版心等比缩放", asyn
   const cy = Number(extent[2]);
   assert.ok(cx <= 500 * 9525, `extent 宽度应 ≤ 500px（实际 ${cx} EMU）`);
   assert.equal(cy * 800, cx * 600, "应保持原始 800:600 宽高比");
+  assert.equal(validateOk(file), true, "P1-5 缩放产物 validate 应通过");
+});
+
+// ---------------------------------------------------------------------------
+// NB-D 同文档多图：wp:docPr id 互不重复 + validate 0 error
+// ---------------------------------------------------------------------------
+await test("NB-D 同文档双图：wp:docPr id 互不重复 + validate 0 error", async () => {
+  const blocks = markdownToBlocks("![一](assets/valid.png)\n\n![二](assets/second.png)", {});
+  const file = path.join(tmpBase, "NB-D-双图.docx");
+  await buildDocxFromBlocks(file, blocks, { workspace: wsDir });
+  const { doc, names } = await readDocx(file);
+  assert.ok(names.filter((n) => /^word\/media\/.+\.png$/.test(n)).length >= 2, "应嵌入 ≥2 张 PNG");
+  const ids = [...doc.matchAll(/<wp:docPr\b[^>]*?id="(\d+)"/g)].map((m) => Number(m[1]));
+  assert.ok(ids.length >= 2, `应含 ≥2 个 wp:docPr（实际 ${ids.length}）`);
+  assert.equal(new Set(ids).size, ids.length, `wp:docPr id 应互不重复（实际 ${ids.join(",")}）`);
+  assert.equal(validateOk(file), true, "NB-D 双图 validate 应通过");
+  assert.equal(errorIssueCount(file), 0, "NB-D 双图应 0 error");
 });
 
 // ---------------------------------------------------------------------------
@@ -426,6 +444,7 @@ await test("P1-6 有序列表：1. / 2、 均识别为 decimal 编号而非 bull
   const formats = [...new Set(numIds.map((id) => fmtOf(abstractOf(id))))];
   assert.ok(formats.includes("decimal"), `有序列表应使用 decimal 编号（实际 ${formats.join(",")}）`);
   assert.equal(formats.includes("bullet"), false, "有序列表不得套用无序 bullet");
+  assert.equal(validateOk(file), true, "P1-6 有序列表产物 validate 应通过");
 });
 
 // ---------------------------------------------------------------------------
@@ -447,6 +466,7 @@ await test("P1-4 显式 false 覆盖 Profile 默认 true（04 无封面/目录/�
   assert.equal((doc.match(/<w:tbl>/g) || []).length, 0, "cover:false 应无封面表");
   assert.equal(doc.includes("<w:sdt>"), false, "toc:false 应无目录");
   assert.equal(doc.includes("<w:pgNumType"), false, "pageNumbers:false 应无页码类型");
+  assert.equal(validateOk(file), true, "P1-4 覆盖产物 validate 应通过");
 });
 
 // ---------------------------------------------------------------------------

@@ -91,6 +91,24 @@ export function stripEmptyPageNumberType(documentXml) {
 }
 
 /**
+ * NB-D：对 word/document.xml 内 <wp:docPr .../> 按出现顺序递增重编号为 1, 2, 3...。
+ *
+ * docx 9.x 在单文档嵌入 ≥2 张图片时可能写出重复的 `id`（`Attribute 'id' should have
+ * unique value`，officecli validate Semantic 错误）。这里只重排 `wp:docPr`（DrawingML
+ * 非可视属性），不碰 `wp14:docPr` / `pic:cNvPr` / `wps:cNvPr` 等其他命名空间的 docPr，
+ * 并保留 `name` / `descr` 等其余属性。幂等：id 已为 1,2,3... 时不变更。
+ */
+export function renumberDocPrIds(documentXml) {
+  const xml = String(documentXml || "");
+  let counter = 0;
+  const next = xml.replace(/<wp:docPr\b[^>]*>/g, (tag) => {
+    counter += 1;
+    return tag.replace(/\bid="[^"]*"/, `id="${counter}"`);
+  });
+  return { xml: next, changed: next !== xml };
+}
+
+/**
  * 对 docx 执行后处理。
  * @param {string} file docx 绝对路径
  * @param {{toc?:boolean,pageNumbers?:boolean,start?:number}} [options]
@@ -145,6 +163,19 @@ export async function postProcessDocx(file, { toc = false, pageNumbers = false, 
       if (result.changed) {
         zip.file(DOCUMENT, result.xml);
         changes.push("已移除空 pgNumType（页码禁用）");
+      }
+    }
+  }
+
+  // NB-D：多图文档的 wp:docPr id 唯一化（无条件执行，覆盖所有 docx 生成路径）。
+  {
+    const entry = zip.file(DOCUMENT);
+    if (entry) {
+      const current = await entry.async("string");
+      const result = renumberDocPrIds(current);
+      if (result.changed) {
+        zip.file(DOCUMENT, result.xml);
+        changes.push("已重编号 wp:docPr（多图唯一 id）");
       }
     }
   }
