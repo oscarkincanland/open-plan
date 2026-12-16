@@ -377,5 +377,19 @@ test("buildComposerItems：分组、统一搜索、去重、空目标过滤", ()
   assert.equal(buildComposerItems({ ...sources, group: "reference", query: "公文助手" }).length, 1);
 });
 
+test("buildComposerItems：报告模板（sucaiku）在大量文件/知识库下仍首屏可见且关键字可命中", () => {
+  const files = Array.from({ length: 30 }, (_, i) => `工作区文件${i + 1}.docx`);
+  const knowledge = Array.from({ length: 10 }, (_, i) => ({ kind: "knowledge", target: `知识库${i + 1}.md`, label: `知识库${i + 1}` }));
+  const sucaiku = Array.from({ length: 14 }, (_, i) => ({ kind: "template", target: `templates/traffic-material/规划模板${i + 1}.md`, label: `规划模板${i + 1}（报告模板）`, category: "sucaiku" }));
+  const htmlppt = [{ kind: "template", target: "templates/opendesign/demo/example.html", label: "演示模板（HTML 模板）", category: "htmlppt" }];
+  const items = buildComposerItems({ group: "reference", query: "", files, knowledge, templates: [...htmlppt, ...sucaiku] });
+  const templateItems = items.filter((item) => item.kind === "template");
+  const reportHits = templateItems.filter((item) => sucaiku.some((t) => t.target === item.target));
+  assert.equal(reportHits.length, 14, `14 份报告模板都应保留在候选中（含 slice(0,24)），实际 ${reportHits.length}`);
+  assert.ok(items.slice(0, 14).every((item) => item.kind === "template" && sucaiku.some((t) => t.target === item.target)), "报告模板应占据前 14 位（首屏可见）");
+  const byTitle = buildComposerItems({ group: "reference", query: "规划模板7", files, knowledge, templates: [...htmlppt, ...sucaiku] });
+  assert.ok(byTitle.some((item) => item.kind === "template" && item.label.includes("规划模板7")), "按标题关键字应能命中报告模板");
+});
+
 console.log(failed ? "\n输入区引用契约测试：存在失败项" : "\n输入区引用契约测试：全部通过");
 process.exit(failed ? 1 : 0);

@@ -2,6 +2,7 @@ import React, { useState, useEffect, useCallback, useMemo, useRef } from "react"
 import Icon from "./Icon.jsx";
 import MarkdownBody from "./MarkdownBody.jsx";
 import { tplList, tplContent } from "../api.js";
+import { buildTemplateGeneratePrompt } from "../模板入口.js";
 
 /**
  * 模版库全屏模式（交通规划产出文件模板）
@@ -265,12 +266,8 @@ export default function TemplateLibrary({ onExit, onOpenFile, onAtMention }) {
   // .html 模板生成 HTML PPT/网页，不再对所有模板写死“HTML PPT”。
   const confirmGenerate = () => {
     if (!genTopic.trim() || !preview) return;
-    const ref = preview.relPath || preview.name;
-    const isMarkdownTemplate = preview.type === "markdown" || String(preview.ext || "").toLowerCase() === "md";
-    const outputHint = isMarkdownTemplate
-      ? `生成一份主题为「${genTopic.trim()}」的 Word 报告（.docx）`
-      : `生成一份主题为「${genTopic.trim()}」的 HTML PPT 或网页`;
-    const prompt = `@模板[${ref}] 请参考该模板的风格与结构，${outputHint}，保存到工作区后告诉我文件名`;
+    const prompt = buildTemplateGeneratePrompt(preview, genTopic.trim());
+    if (!prompt) return;
     if (onAtMention) {
       onAtMention(prompt);
       onExit?.();

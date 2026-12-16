@@ -35,6 +35,11 @@ const test = (name, fn) => Promise.resolve().then(fn).then(
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pipeline-test-"));
 
+// Phase 0 前端入口纯函数（可被 Node 直接 import，无 React/JSX 依赖）。
+const { mapTemplatesToReferenceItems, buildTemplateGeneratePrompt } = await import(`file://${path.join(ROOT, "client", "src", "模板入口.js").replace(/\\/g, "/")}`);
+const { buildComposerItems } = await import(`file://${path.join(ROOT, "client", "src", "components", "输入区", "useComposerState.js").replace(/\\/g, "/")}`);
+const { getTemplates } = await import(`file://${path.join(ROOT, "server", "tpl.mjs").replace(/\\/g, "/")}`);
+
 console.log("\n▶ 基础工具");
 test("parseLooseJson 容忍围栏/前后噪声/嵌套花括号", () => {
   assert.deepEqual(parseLooseJson('```json\n{"a":1}\n```'), { a: 1 });
@@ -193,20 +198,45 @@ await test("office_format_applied.recipe 非空且为真实配方 ID", () => {
   assert.match(source, /import \{ selectCoverRecipe \} from "\.\/office规范\/封面配方\.mjs";/);
 });
 
-console.log("\n▶ Phase 0 前端入口修复（@ 面板 + 模板库生成）");
-await test("@ 面板不再 slice(0,40) 且报告模板置顶、带分类标识", () => {
-  const source = fs.readFileSync(path.join(ROOT, "client", "src", "components", "ChatPanel.jsx"), "utf8");
-  assert.ok(!source.includes("setTemplateReferenceItems(templates.slice(0, 40))"), "不应再对模板做 slice(0,40) 截断");
-  assert.ok(source.includes("setTemplateReferenceItems(templates)"), "模板列表应全量写入（14 份报告模板可达）");
-  assert.ok(source.includes('sucaiku: "报告模板"'), "报告模板应有分类标识");
-  assert.ok(source.includes('a.category === "sucaiku" ? 0 : 1'), "报告模板（sucaiku）应排在前面");
+console.log("\n▶ Phase 0 前端入口修复（真实模板数据 + buildComposerItems 行为）");
+await test("mapTemplatesToReferenceItems：14 份报告模板全部可读且置顶带分类标识", () => {
+  const real = getTemplates();
+  const refItems = mapTemplatesToReferenceItems(real);
+  const sucaiku = refItems.filter((item) => item.category === "sucaiku");
+  assert.equal(sucaiku.length, 14, `应映射出 14 份报告模板，实际 ${sucaiku.length}`);
+  assert.ok(sucaiku.every((item) => item.label.includes("报告模板")), "报告模板 label 应带分类标识「报告模板」");
+  assert.ok(sucaiku.every((item) => !item.label.includes("example.html")), "报告模板 label 不应是 example.html");
+  assert.equal(refItems[0].category, "sucaiku", "报告模板（sucaiku）应排在首位");
+  assert.ok(refItems.length >= 14, "映射后总数应 ≥14");
 });
-await test("「用此模板生成」按模板类型分流指令（.md → Word 报告，.html → HTML PPT/网页）", () => {
-  const source = fs.readFileSync(path.join(ROOT, "client", "src", "components", "TemplateLibrary.jsx"), "utf8");
-  assert.ok(source.includes("isMarkdownTemplate"), "应区分 Markdown 模板");
-  assert.ok(source.includes('生成一份主题为「${genTopic.trim()}」的 Word 报告（.docx）'), ".md 模板应生成 Word 报告");
-  assert.ok(source.includes('生成一份主题为「${genTopic.trim()}」的 HTML PPT 或网页'), ".html 模板应生成 HTML PPT/网页");
-  assert.ok(!source.includes('生成主题为「${genTopic.trim()}」的 HTML PPT，保存到工作区'), "不应再对所有模板写死 HTML PPT");
+await test("buildComposerItems：大量 files/knowledge 下 14 份报告模板仍在首屏、关键字可命中", () => {
+  const real = getTemplates();
+  const refItems = mapTemplatesToReferenceItems(real);
+  const sucaikuTemplates = refItems.filter((item) => item.category === "sucaiku");
+  const htmlpptTemplates = refItems.filter((item) => item.category === "htmlppt").slice(0, 4);
+  const files = Array.from({ length: 30 }, (_, i) => `工作区文件${i + 1}.docx`);
+  const knowledge = Array.from({ length: 10 }, (_, i) => ({ kind: "knowledge", target: `知识库${i + 1}.md`, label: `知识库${i + 1}` }));
+  // 乱序传入模板，验证 buildComposerItems 仍把 sucaiku 置顶。
+  const items = buildComposerItems({ group: "reference", query: "", files, knowledge, templates: [...htmlpptTemplates, ...sucaikuTemplates] });
+  const topTemplates = items.filter((item) => item.kind === "template");
+  const reportHits = topTemplates.filter((item) => sucaikuTemplates.some((t) => t.target === item.target));
+  assert.equal(reportHits.length, 14, `14 份报告模板都应出现在候选中（含 slice(0,24) 后），实际 ${reportHits.length}`);
+  assert.ok(items.slice(0, 14).every((item) => item.kind === "template" && sucaikuTemplates.some((t) => t.target === item.target)), "报告模板应占据前 14 位（首屏可见）");
+  const byTitle = buildComposerItems({ group: "reference", query: "年度工作报告", files, knowledge, templates: [...htmlpptTemplates, ...sucaikuTemplates] });
+  assert.ok(byTitle.some((item) => item.kind === "template" && item.label.includes("年度工作报告")), "按标题关键字应能命中报告模板");
+});
+await test("buildTemplateGeneratePrompt：.md → Word 报告，.html → HTML PPT/网页", () => {
+  const md = buildTemplateGeneratePrompt({ relPath: "templates/traffic-material/01_年度工作报告模板.md", type: "markdown", ext: "md" }, "年度总结");
+  assert.ok(md.includes("Word 报告（.docx）"), ".md 模板应生成 Word 报告");
+  assert.ok(!md.includes("HTML PPT"), ".md 模板不应生成 HTML PPT");
+  const html = buildTemplateGeneratePrompt({ relPath: "templates/opendesign/html-ppt-demo/example.html", type: "html", ext: "html" }, "季度汇报");
+  assert.ok(html.includes("HTML PPT 或网页"), ".html 模板应生成 HTML PPT/网页");
+  assert.ok(!html.includes("Word 报告"), ".html 模板不应生成 Word 报告");
+  // preview 合并后 type 变 "text"、ext 仍为 md/html，分流依据 ext 仍应正确。
+  const previewMd = buildTemplateGeneratePrompt({ relPath: "x.md", type: "text", ext: "md" }, "主题");
+  assert.ok(previewMd.includes("Word 报告（.docx）"), "preview 合并后 ext=md 仍分流 Word 报告");
+  assert.equal(buildTemplateGeneratePrompt({ relPath: "x.md", type: "markdown" }, ""), "", "空主题返回空串");
+  assert.equal(buildTemplateGeneratePrompt(null, "主题"), "", "无模板返回空串");
 });
 
 console.log("\n▶ revise 回环（≤1 轮）");
