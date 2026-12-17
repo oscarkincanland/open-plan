@@ -25,6 +25,7 @@ import {
   STYLE_CARD_BUDGET,
   TEMPLATE_STYLE_AVAILABILITY,
   FORBIDDEN_BASE_LINES,
+  TONE_FALLBACK,
   buildStyleCard,
   extractStyleFields,
   parseOverrideBlock,
@@ -35,6 +36,7 @@ import {
   findVoiceSample,
   clearStyleCardCache,
 } from "../server/office规范/风格卡.mjs";
+import { resolveTemplateProfile } from "../server/office规范/模板契约.mjs";
 import { runEditorialPipeline } from "../server/编辑流水线.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -53,6 +55,12 @@ const test = (name, fn) => {
 };
 
 const cardFor = (file, sceneId = "") => loadStyleCard({ template: { absPath: path.join(TEMPLATE_DIR, file) }, sceneId });
+/** 纯抽取卡（不装配 Profile）：锁定 P-1 语料可得性表的 auto/manual/base 语义。 */
+const pureCardFor = (file) => buildStyleCard({
+  templateText: fs.readFileSync(path.join(TEMPLATE_DIR, file), "utf8"),
+  templateFile: file,
+  baseText: BASE_TEXT,
+});
 const testAsync = async (name, fn) => {
   try {
     await fn();
@@ -66,7 +74,8 @@ const testAsync = async (name, fn) => {
 console.log("\n▶ P-1 可得性（逐模板字段断言，不是「非空卡」）");
 for (const [file, declared] of Object.entries(TEMPLATE_STYLE_AVAILABILITY)) {
   test(`${file}：auto 字段有抽取行、base/manual 字段无 auto 行`, () => {
-    const card = cardFor(file);
+    // Phase 1：P-1 可得性断言改走纯抽取（不装配 Profile），避免 Profile 人工卡干扰 auto/manual 语义。
+    const card = pureCardFor(file);
     for (const field of STYLE_FIELDS) {
       const mark = declared[field];
       const info = card.fields[field];
@@ -87,6 +96,35 @@ test("12_素材库深挖只作为句式源：只有 examples 可自动抽取", (
   assert.ok(card.fields.examples.autoCount >= 1);
   assert.equal(card.fields.tone.autoCount, 0);
   assert.equal(card.fields.syntax.autoCount, 0);
+});
+
+console.log("\n▶ Profile 风格卡（Phase 1：11 份核心模板 100% 脱离 TONE_FALLBACK）");
+const CORE_TEMPLATE_FILES = [
+  "01_年度工作报告模板.md", "02_五年发展规划模板.md", "03_规划文本条文式模板.md",
+  "04_工程可行性研究报告模板.md", "05_线位论证预可模板.md", "06_选址和用地预审论证模板.md",
+  "07_交通影响评价模板.md", "08_汇报材料模板.md", "09_物流园区规划模板.md",
+  "10_规划研究报告模板.md", "11_PPT汇报模板.md",
+];
+for (const file of CORE_TEMPLATE_FILES) {
+  test(`${file}：tone 不再回退 fallback，syntax/paragraph 不以通用底座为主源`, () => {
+    const card = cardFor(file);
+    const tone = card.fields.tone;
+    assert.equal(tone.sources.includes("fallback"), false, `${file} tone 不得含 fallback`);
+    assert.equal(tone.sources[0], "profile", `${file} tone 首源应为 profile，实际 ${tone.sources.join(",")}`);
+    assert.equal(tone.needsOverride, false, `${file} tone 不应再标 needsOverride`);
+    assert.equal(card.fields.syntax.sources[0], "profile", `${file} syntax 首源应为 profile`);
+    assert.equal(card.fields.paragraph.sources[0], "profile", `${file} paragraph 首源应为 profile`);
+  });
+}
+test("resolveTemplateProfile 命中 11 份模板，且 styleCard.tone 非空非回退", () => {
+  for (const file of CORE_TEMPLATE_FILES) {
+    const rel = `templates/traffic-material/${file}`;
+    const profile = resolveTemplateProfile({ template: rel, format: "" });
+    assert.equal(profile.matchedBy, "explicit", `${file} 应显式命中`);
+    const tone = profile.writing?.styleCard?.tone || [];
+    assert.ok(tone.length > 0, `${file} profile styleCard.tone 不应为空`);
+    assert.ok(!tone.some((line) => line === TONE_FALLBACK), `${file} 不应含 TONE_FALLBACK 原句`);
+  }
 });
 
 console.log("\n▶ 覆盖块与人工卡");
@@ -272,10 +310,13 @@ console.log("\n▶ 写前注入接线");
 const ws = fs.mkdtempSync(path.join(os.tmpdir(), "style-card-ws-"));
 await testAsync("流水线 Writer 提示词带风格卡（单次与分章两条路径）", async () => {
   const prompts = [];
-  const model = (sections) => async (prompt, { stage } = {}) => {
-    prompts.push({ stage, prompt });
+  const model = (sections) => async (prompt, { stage, chapterIndex } = {}) => {
+    prompts.push({ stage, chapterIndex, prompt });
     if (stage === "planner") return JSON.stringify({ title: "测试", sections: Array.from({ length: sections }, (_, index) => ({ title: `第${index + 1}章` })) });
-    if (stage === "writer") return JSON.stringify({ sections: [{ title: "本章", blocks: [{ type: "paragraph", text: "本章正文内容。" }] }] });
+    if (stage === "writer") {
+      if (chapterIndex) return JSON.stringify({ blocks: [{ type: "paragraph", text: `第${chapterIndex}章内容。` }] });
+      return JSON.stringify({ sections: Array.from({ length: sections }, (_, index) => ({ title: `第${index + 1}章`, blocks: [{ type: "paragraph", text: `第${index + 1}章内容。` }] })) });
+    }
     return "判定：pass";
   };
   const template = { absPath: path.join(TEMPLATE_DIR, "01_年度工作报告模板.md") };
@@ -283,8 +324,8 @@ await testAsync("流水线 Writer 提示词带风格卡（单次与分章两条�
   assert.equal(single.status, "completed");
   const chaptered = await runEditorialPipeline({ format: "docx", goal: "年度工作报告", workspace: ws, template, runModelTask: model(5), modelReview: false });
   assert.equal(chaptered.status, "completed");
-  // revise 提示词不含风格卡；这里只断言首轮写作提示词（单次 1 次 + 分章 5 次）。
-  const writerPrompts = prompts.filter((item) => item.stage === "writer" && (item.prompt.includes("【大纲】") || item.prompt.includes("【本章标题】")));
+  // 只断言首轮写作提示词（不含 revise 回环）；revise 提示词以「以下文档内容验收未通过」开头。
+  const writerPrompts = prompts.filter((item) => item.stage === "writer" && !item.prompt.includes("验收未通过") && (item.prompt.includes("【大纲】") || item.prompt.includes("【本章标题】")));
   assert.equal(writerPrompts.length, 1 + 5, "单次 1 次 + 分章 5 次");
   for (const item of writerPrompts) {
     assert.ok(item.prompt.includes("<style_card"), "Writer 提示词应带风格卡");
@@ -292,10 +333,11 @@ await testAsync("流水线 Writer 提示词带风格卡（单次与分章两条�
     assert.ok(item.prompt.includes("【范例"), "风格卡应带范例");
   }
 });
-test("agent 每轮注入：只在写作路由的 Work 会话", () => {
+test("agent 每轮注入：只在写作路由的 Work 会话，且升级为 <template_contract>", () => {
   const source = fs.readFileSync(path.join(ROOT, "server", "agent.mjs"), "utf8");
   assert.ok(source.includes("if (isWritingRoute(plan?.route, entry.mode))"), "应按写作路由判定");
-  assert.ok(source.includes("renderStyleCardPrompt(loadStyleCard("), "应注入渲染后的风格卡");
+  assert.ok(source.includes("renderStyleCardPrompt(loadStyleCard("), "应保留旧 <style_card> 回退");
+  assert.ok(source.includes("renderTemplateContract(resolved)"), "直通路径应注入 <template_contract>");
   assert.ok(source.includes("styleCard: styleCardText"), "应进入上下文段落");
 });
 try { fs.rmSync(ws, { recursive: true, force: true }); } catch {}

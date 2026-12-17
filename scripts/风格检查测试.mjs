@@ -15,6 +15,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { STYLE_LINT_RULES, runStyleLint, runStyleLintOnFile } from "../server/office规范/风格检查.mjs";
 import { checkGenreEssentials } from "../server/office规范/文体要素.mjs";
+import { resolveTemplateProfile } from "../server/office规范/模板契约.mjs";
 import { runEditorialPipeline } from "../server/编辑流水线.mjs";
 import { buildDocxFromBlocks } from "../server/文档引擎.mjs";
 
@@ -406,6 +407,59 @@ test("agent 接线：officecli 写后质检与软引导（质量层）", () => {
   assert.ok(source.includes("[软引导]"), "能力层放行时应带软引导");
 });
 try { fs.rmSync(ws, { recursive: true, force: true }); } catch {}
+
+console.log("\n▶ Phase 3：Profile 差异化风格 lint（跨模板对照）");
+const annualProfile = resolveTemplateProfile({ template: "templates/traffic-material/01_年度工作报告模板.md", format: "docx" });
+const reportProfile = resolveTemplateProfile({ scene: "report", format: "docx" });
+const articleProfile = resolveTemplateProfile({ template: "templates/traffic-material/03_规划文本条文式模板.md", format: "docx" });
+test("dash_density：01 年报豁免；无 profile / 通用 report 报错", () => {
+  const dense = Array.from({ length: 15 }, () => "——目标状态。指标口径。").join("\n\n");
+  assert.ok(rulesOf(lint(dense), "dash_density").length >= 1, "无 profile 时应报 dash_density");
+  assert.ok(rulesOf(lint(dense, { profile: reportProfile }), "dash_density").length >= 1, "通用 report Profile 应报 dash_density");
+  assert.equal(rulesOf(lint(dense, { profile: annualProfile }), "dash_density").length, 0, "01 年报 Profile 应豁免 dash_density");
+});
+test("B 类始终只 warn，不被 Profile 升格为 error", () => {
+  const bText = ["随着经济的不断发展，交通运输事业取得了显著成就。", "我们将进一步提升服务水平。"].join("\n\n");
+  const result = lint(bText, { profile: annualProfile });
+  assert.ok(result.issues.some((item) => item.category === "B"), "应命中 B 类文风提示");
+  assert.ok(result.issues.every((item) => item.category !== "B" || item.severity === "warn"), "B 类必须保持 warn");
+  assert.equal(result.passed, true, "B 类命中不影响 passed");
+});
+test("warnOverrides：01 豁免 parallel_overuse，03 豁免 data_missing", () => {
+  const parallel = ["推动线网优化，提升互联互通水平与覆盖范围。", "推动枢纽提升，增强辐射能级与集散能力水平。", "推动绿色转型，降低单位运输能耗与碳排放强度。"].join("\n\n");
+  assert.ok(rulesOf(lint(parallel), "parallel_overuse").length >= 1, "无 profile 时应命中 parallel_overuse");
+  assert.equal(rulesOf(lint(parallel, { profile: annualProfile }), "parallel_overuse").length, 0, "01 应豁免 parallel_overuse");
+  const claim = long("这是一段没有任何数字但声称显著提升的论断，", 4) + "持续优化运输结构。";
+  assert.ok(rulesOf(lint(claim), "data_missing").length >= 1, "无 profile 时应命中 data_missing");
+  assert.equal(rulesOf(lint(claim, { profile: articleProfile }), "data_missing").length, 0, "03 应豁免 data_missing");
+});
+
+console.log("\n▶ Phase 3：通用文体必备要素（按模板名动态前缀）");
+test("checkGenreEssentials：04 主要结论前置 齐全/缺失，文案用模板名动态前缀", () => {
+  const p04 = resolveTemplateProfile({ template: "templates/traffic-material/04_工程可行性研究报告模板.md", format: "docx" });
+  const full = checkGenreEssentials("第一章 概述\n1.4 主要结论\n本项目投资估算100亿元，总投资可控。\n经比选，方案A最优。", { profile: p04 });
+  assert.equal(full.passed, true, JSON.stringify(full.issues));
+  const missing = checkGenreEssentials("第一章 概述\n项目建设规模与内容。", { profile: p04 });
+  assert.equal(missing.passed, false);
+  assert.ok(missing.issues.length >= 3, `04 缺失要素应 ≥3，实际 ${missing.issues.length}`);
+  assert.ok(missing.issues.every((item) => item.message.includes("「工程可行性研究报告」必备要素缺失")), JSON.stringify(missing.issues));
+  assert.ok(missing.issues.some((item) => item.message.includes("主要结论前置")), "应点名主要结论前置");
+});
+test("checkGenreEssentials：07 交评五列对照表 table_columns_match 齐全/缺失", () => {
+  const p07 = resolveTemplateProfile({ template: "templates/traffic-material/07_交通影响评价模板.md", format: "docx" });
+  const full = checkGenreEssentials("第一章 技术指标评价\n评价类别 指标 规范值 设计值 结论\n相关建议如下。", { profile: p07 });
+  assert.equal(full.passed, true, JSON.stringify(full.issues));
+  const missing = checkGenreEssentials("第一章 概述\n项目背景与目的。", { profile: p07 });
+  assert.equal(missing.passed, false);
+  assert.ok(missing.issues.some((item) => item.message.includes("交评五列结论对照表")), JSON.stringify(missing.issues));
+  assert.ok(missing.issues.every((item) => item.message.includes("「交通影响评价」必备要素缺失")), JSON.stringify(missing.issues));
+});
+test("checkGenreEssentials：official-doc 保持既有「公文必备要素缺失」口径", () => {
+  const pDoc = resolveTemplateProfile({ scene: "official-doc", format: "docx" });
+  const missing = checkGenreEssentials("# 通知\n现就有关事项通知如下：\n特此通知。", { profile: pDoc });
+  assert.equal(missing.passed, false);
+  assert.ok(missing.issues.some((item) => item.message.startsWith("公文必备要素缺失：")), JSON.stringify(missing.issues));
+});
 
 console.log(failed ? "\n风格检查测试：存在失败" : "\n风格检查测试：全部通过");
 process.exit(failed ? 1 : 0);

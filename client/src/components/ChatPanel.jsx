@@ -14,6 +14,7 @@ import ComposerStatusBar from "./输入区/ComposerStatusBar.jsx";
 import SubagentStatusBar from "./输入区/SubagentStatusBar.jsx";
 import 语音输入按钮 from "./输入区/语音输入按钮.jsx";
 import { applyComposerPick, removeComposerTrigger, resolveComposerKey, useComposerState } from "./输入区/useComposerState.js";
+import { mapTemplatesToReferenceItems } from "../模板入口.js";
 import 欢迎卡片 from "./欢迎卡片.jsx";
 import { ATTACHMENT_SIZE_LIMIT, ATTACHMENT_ALLOWED_EXT, clipboardFiles, mediaKindFor, formatBytes } from "./媒体工具.js";
 import { imageDedupeKey, imageContentKey, imageFileName, limitImages, compressImage, compressionSummary } from "../图片处理.js";
@@ -1970,21 +1971,18 @@ export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "
         return items.filter((item) => item.target);
       })
       .catch(() => []);
+    // Phase 0（2026-12-16）：报告模板（sucaiku）置顶、HTML 模板（htmlppt）在后；
+    // 显示清晰 title + 分类标识，不再让所有条目都显示为 example.html；
+    // 不做 slice(0,40) 截断，14 份交通规划报告模板全部可被 @ 到（搜索过滤由统一面板按 label 匹配）。
     const loadTemplates = fetch("/api/templates", { cache: "no-store" })
       .then((response) => (response.ok ? response.json() : { items: [] }))
-      .then((data) => (Array.isArray(data?.items) ? data.items : [])
-        .map((item) => ({
-          kind: "template",
-          target: String(item.relPath || item.path || item.name || ""),
-          label: String(item.name || item.title || item.relPath || ""),
-        }))
-        .filter((item) => item.target))
+      .then((data) => mapTemplatesToReferenceItems(Array.isArray(data?.items) ? data.items : []))
       .catch(() => []);
     Promise.all([loadKnowledge, loadTemplates])
       .then(([knowledge, templates]) => {
         if (cancelled) return;
         setKbReferenceItems(knowledge.slice(0, 40));
-        setTemplateReferenceItems(templates.slice(0, 40));
+        setTemplateReferenceItems(templates);
       })
       .finally(() => { if (!cancelled) setReferenceSourceLoading(false); });
     return () => { cancelled = true; };
@@ -4371,10 +4369,15 @@ case "runtime_connecting":
             const blocks = [...(m.blocks || [])];
             let block = blocks.find((item) => item.type === "pipeline" && item.id === (data.pipelineId || "pipeline"));
             if (!block) {
-              block = { type: "pipeline", id: data.pipelineId || newId(), pipelineId: data.pipelineId || null, format: data.format || null, status: "running", stages: [], deliverable: "" };
+              block = { type: "pipeline", id: data.pipelineId || newId(), pipelineId: data.pipelineId || null, format: data.format || null, status: "running", stages: [], deliverable: "", templateTitle: "", presetLabel: "", isFallback: false };
               blocks.push(block);
             }
             if (type === "pipeline_started" && data.format) block.format = data.format;
+            if (type === "pipeline_started") {
+              if (data.templateTitle) block.templateTitle = String(data.templateTitle);
+              if (data.presetLabel) block.presetLabel = String(data.presetLabel);
+              block.isFallback = Boolean(data.isFallback);
+            }
             const stageId = String(data.stage || "");
             if (stageId && type !== "pipeline_finished") {
               const stages = [...(block.stages || [])];
@@ -10653,6 +10656,13 @@ function PipelineCard({ block, onOpenFile }) {
         <span className="pipeline-card-title">
           <strong>编辑流水线 · {block.format === "pptx" ? "PPT" : "Word"}</strong>
           <small>{stages.length ? stages.map((stage) => stage.label || stage.stage).join(" → ") : "规划 → 撰写 → 排版 → 验收"}</small>
+          {(block.templateTitle || block.isFallback) && (
+            <small className="pipeline-card-template">
+              {block.isFallback
+                ? "通用报告版式（未命中专项模板）"
+                : `${block.templateTitle}${block.presetLabel ? ` · ${block.presetLabel}` : ""}`}
+            </small>
+          )}
         </span>
         <span className="pipeline-card-status">{block.status === "running" && <i />} {statusText}</span>
         <span className={`pipeline-card-chevron ${expanded ? "open" : ""}`}><Icon name="chevronRight" size={12} /></span>

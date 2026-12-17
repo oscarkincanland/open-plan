@@ -4375,9 +4375,10 @@ button.msg-reference-chip:hover { background: color-mix(in srgb, var(--accent) 1
 .tpl-card.active { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
 .tpl-card-icon { color: var(--dim); }
 .tpl-card-title { font-size: 12px; font-weight: 600; line-height: 1.4; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-.tpl-card-meta { display: flex; gap: 6px; font-size: 10px; color: var(--dim); }
+.tpl-card-meta { display: flex; gap: 6px; font-size: 10px; color: var(--dim); flex-wrap: wrap; }
 .tpl-card-ext { background: var(--panel2-bg); padding: 1px 5px; border-radius: 3px; }
 .tpl-card-size { }
+.tpl-card-preset { background: var(--accent-soft, var(--panel2-bg)); color: var(--accent); padding: 1px 5px; border-radius: 3px; font-weight: 600; }
 .tpl-card-cat { font-size: 10px; color: var(--muted); margin-top: auto; }
 
 /* 列表视图 */
@@ -4401,6 +4402,7 @@ button.msg-reference-chip:hover { background: color-mix(in srgb, var(--accent) 1
 .tpl-list-item.active { background: var(--selected); color: var(--accent); }
 .tpl-list-title { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tpl-list-ext { font-size: 10px; color: var(--dim); background: var(--panel2-bg); padding: 1px 5px; border-radius: 3px; }
+.tpl-list-preset { font-size: 10px; color: var(--accent); background: var(--accent-soft, var(--panel2-bg)); padding: 1px 5px; border-radius: 3px; font-weight: 600; }
 .tpl-list-size { font-size: 10px; color: var(--dim); min-width: 50px; text-align: right; }
 .tpl-list-cat { font-size: 12px; }
 
@@ -4426,6 +4428,7 @@ button.msg-reference-chip:hover { background: color-mix(in srgb, var(--accent) 1
 .tpl-preview-title { flex: 1; font-size: 14px; font-weight: 600; }
 .tpl-preview-meta { display: flex; gap: 8px; font-size: 10px; color: var(--dim); margin-top: 4px; flex-wrap: wrap; }
 .tpl-preview-ext { background: var(--accent); color: var(--on-accent); padding: 1px 6px; border-radius: 3px; font-weight: 600; }
+.tpl-preview-preset { background: var(--accent-soft, var(--panel2-bg)); color: var(--accent); padding: 1px 6px; border-radius: 3px; font-weight: 600; }
 .tpl-preview-body {
   flex: 1;
   overflow: auto;

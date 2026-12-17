@@ -17,6 +17,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { getCategories, getTemplatesByCategory, resolveTemplatePath } from "../server/tpl.mjs";
+const { extractSkillSummary, isOpenDesignTemplate, SKILL_SUMMARY_MAX } = await import("../server/context.mjs");
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const MATERIAL = path.join(ROOT, "templates", "traffic-material");
@@ -241,13 +242,42 @@ check("opendesign 目录说明已替换为本项目口径", () => {
 // ---------- 5. tpl.mjs 无空分类 ----------
 console.log("▶ 模板库分类");
 
-check("每个分类都有真实模板（无空分类）", () => {
+check("每个分类都有真实模板（无空分类，opendesign 已拆分 htmlppt/htmlreport）", () => {
   const categories = getCategories();
-  assert.deepEqual(categories.map((item) => item.id), ["htmlppt", "sucaiku"], `分类应为 htmlppt/sucaiku，实际 ${categories.map((item) => item.id).join("/")}`);
+  assert.deepEqual(categories.map((item) => item.id), ["htmlppt", "htmlreport", "sucaiku"], `分类应为 htmlppt/htmlreport/sucaiku，实际 ${categories.map((item) => item.id).join("/")}`);
   for (const category of categories) {
     const items = getTemplatesByCategory(category.id);
     assert.ok(items.length > 0, `分类「${category.name}」没有任何模板`);
   }
+});
+
+check("htmlppt（HTML PPT 演示）47 款 / htmlreport（HTML 报告与看板）40 款", () => {
+  assert.equal(getTemplatesByCategory("htmlppt").length, 47, "htmlppt 应 47 条");
+  assert.equal(getTemplatesByCategory("htmlreport").length, 40, "htmlreport 应 40 条");
+  // 拆分后两个子分类无交集（同一 relPath 不会同时出现在两个分类）。
+  const pptPaths = new Set(getTemplatesByCategory("htmlppt").map((t) => t.relPath));
+  const reportPaths = getTemplatesByCategory("htmlreport").map((t) => t.relPath);
+  assert.ok(reportPaths.every((p) => !pptPaths.has(p)), "htmlppt 与 htmlreport 不应有交集");
+});
+
+check("模板条目携带轻量元数据（defaultFormat/presetLabel/profileId/hasSkillDoc）", () => {
+  const ppt = getTemplatesByCategory("htmlppt")[0];
+  assert.ok(ppt, "应有 htmlppt 样本");
+  assert.equal(ppt.defaultFormat, "html");
+  assert.equal(ppt.presetLabel, "HTML PPT 演示");
+  assert.equal(ppt.hasSkillDoc, true);
+  const report = getTemplatesByCategory("htmlreport")[0];
+  assert.equal(report.defaultFormat, "html");
+  assert.equal(report.presetLabel, "HTML 报告/看板");
+  const sucaiku = getTemplatesByCategory("sucaiku");
+  const annual = sucaiku.find((t) => t.relPath.includes("01_年度工作报告"));
+  assert.ok(annual, "应有年度工作报告模板");
+  assert.equal(annual.profileId, "traffic-annual-work-report");
+  assert.equal(annual.defaultFormat, "docx");
+  assert.equal(annual.presetLabel, "公文档");
+  const ppt11 = sucaiku.find((t) => t.relPath.includes("11_PPT汇报"));
+  assert.equal(ppt11.defaultFormat, "pptx");
+  assert.equal(ppt11.presetLabel, "PPT 主题");
 });
 
 check("规划素材库分类收录 14 份 markdown", () => {
@@ -272,6 +302,16 @@ check("模板路由与前端 URL 不再拼父目录、不再整串编码", () =>
   assert.match(index, /tpl\.resolveTemplatePath\(raw\)/, "file 路由走统一解析器");
   const ui = fs.readFileSync(path.join(ROOT, "client", "src", "components", "TemplateLibrary.jsx"), "utf8");
   assert.match(ui, /split\("\/"\)\.map\(encodeURIComponent\)\.join\("\/"\)/, "逐段编码保留斜杠");
+});
+
+check("context_read 读取 OpenDesign 附带 SKILL.md 摘要：长度受控、无 SKILL.md 安全降级", () => {
+  const summary = extractSkillSummary(path.join(OPENDESIGN, "finance-report", "SKILL.md"));
+  assert.ok(summary.length > 0, "有 SKILL.md 应产出摘要");
+  assert.ok(summary.length <= SKILL_SUMMARY_MAX, `摘要应 ≤${SKILL_SUMMARY_MAX}，实际 ${summary.length}`);
+  assert.ok(summary.includes("finance-report"), "摘要应含模板名");
+  assert.equal(extractSkillSummary(path.join(OPENDESIGN, "nonexistent-dir", "SKILL.md")), "", "无 SKILL.md 应安全降级为空串");
+  assert.equal(isOpenDesignTemplate("templates/opendesign/finance-report/example.html"), true, "opendesign 路径应识别");
+  assert.equal(isOpenDesignTemplate("templates/traffic-material/01_年度工作报告模板.md"), false, "规划素材路径不应误判");
 });
 
 console.log(`\n通过 ${passed.length} 项`);

@@ -11,6 +11,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { loadProfileRegistry, presetLabelOf } from "./office规范/模板契约.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 // 2026-12-10（审计 B0-9）：模板 relPath 一律相对项目根解析。
@@ -19,9 +20,14 @@ const ROOT = path.resolve(__dirname, ".."); // 项目根
 const PROJECT_DIR = path.resolve(__dirname, ".."); // 项目根（templates/ 在其下）
 
 // ── 模版分类定义（只保留源目录真实存在的分类） ──
+// Phase 3：把 templates/opendesign/ 按实际类型拆分为「HTML PPT 演示」（html-ppt-* 目录）
+// 与「HTML 报告与看板」（其余网页/报告/看板目录）两个子分类，保持规划素材库不变。
+const OPENDESIGN_DIR = path.join(PROJECT_DIR, "templates/opendesign");
+const OPEN_SKIP_DIRS = ["assets", "themes", "animations", "fonts", "scripts", "docs", "references", "examples"];
 const CATEGORIES = [
-  { id: "htmlppt",   name: "HTML PPT（OpenDesign）", icon: "ppt", dirs: [path.join(PROJECT_DIR, "templates/opendesign")], exts: [".html"], depth: 5, folderTitle: true, skipDirs: ["assets", "themes", "animations", "fonts", "scripts", "docs", "references", "examples"] },
-  { id: "sucaiku",   name: "规划素材库", icon: "folderOpen", dirs: [path.join(PROJECT_DIR, "templates/traffic-material")], exts: [".md"] },
+  { id: "htmlppt", name: "HTML PPT 演示", icon: "ppt", dirs: [OPENDESIGN_DIR], exts: [".html"], depth: 5, folderTitle: true, skipDirs: OPEN_SKIP_DIRS, defaultFormat: "html", presetLabel: "HTML PPT 演示", matchDir: (dirName) => /^html-ppt-/i.test(dirName) },
+  { id: "htmlreport", name: "HTML 报告与看板", icon: "layout", dirs: [OPENDESIGN_DIR], exts: [".html"], depth: 5, folderTitle: true, skipDirs: OPEN_SKIP_DIRS, defaultFormat: "html", presetLabel: "HTML 报告/看板", matchDir: (dirName) => !/^html-ppt-/i.test(dirName) },
+  { id: "sucaiku", name: "规划素材库", icon: "folderOpen", dirs: [path.join(PROJECT_DIR, "templates/traffic-material")], exts: [".md"], defaultFormat: "docx", presetLabel: "" },
 ];
 
 const SKIP_DIRS = new Set(["node_modules", ".git", ".venv", "__pycache__", ".obsidian", "dist", "build"]);
@@ -69,8 +75,25 @@ function parseTitle(absPath, name, folderTitle = false) {
   return name.replace(/\.[^.]+$/, "").replace(/_/g, " ");
 }
 
+// traffic-material .md → ResolvedTemplateProfile 映射（sourceDoc 为键），惰性构建并缓存。
+let _profileMap = null;
+function trafficProfileMap() {
+  if (_profileMap) return _profileMap;
+  const map = new Map();
+  try {
+    const registry = loadProfileRegistry();
+    for (const entry of registry.byId.values()) {
+      const sd = entry.resolved?.identity?.sourceDoc;
+      if (sd) map.set(String(sd).replace(/\\/g, "/"), entry.resolved);
+    }
+  } catch { /* 契约加载失败时降级为无元数据（模板列表仍可用） */ }
+  _profileMap = map;
+  return map;
+}
+
 function scanTemplates() {
   const templates = [];
+  const profileMap = trafficProfileMap();
   for (const cat of CATEGORIES) {
     for (const dir of cat.dirs) {
       const absDir = path.isAbsolute(dir) ? dir : path.join(ROOT, dir);
@@ -80,14 +103,23 @@ function scanTemplates() {
       for (const f of files) {
         const ext = path.extname(f.name).toLowerCase();
         if (!cat.exts.includes(ext)) continue;
-        // HTML PPT（OpenDesign）分类：只收录 example.html（每个模板的唯一可预览入口），
-        // 排除集合页/子页面/占位 html，避免"假模板"出现在列表
-        if (cat.id === "htmlppt" && f.name !== "example.html") continue;
+        // HTML 模板（htmlppt / htmlreport）分类：只收录 example.html（每个模板的唯一可预览入口），
+        // 排除集合页/子页面/占位 html，避免"假模板"出现在列表；并按目录名归类。
+        if ((cat.id === "htmlppt" || cat.id === "htmlreport") && f.name !== "example.html") continue;
         // 归一化 relPath：绝对路径 → 相对项目根 + 正斜杠（前端 URL 传递与文件路由解析需要）
         let rel = f.rel;
         if (path.isAbsolute(rel)) rel = path.relative(PROJECT_DIR, rel);
         rel = rel.split(path.sep).join("/");
+        // 目录级分类（opendesign）：按模板目录名匹配，不在本分类下的目录跳过。
+        if (typeof cat.matchDir === "function") {
+          const dirName = path.basename(path.dirname(f.abs));
+          if (!cat.matchDir(dirName)) continue;
+        }
         const st = fs.statSync(f.abs);
+        // Phase 3：每个模板条目附带轻量元数据（defaultFormat / presetLabel / profileId / hasSkillDoc）。
+        const isOpenDesign = cat.id === "htmlppt" || cat.id === "htmlreport";
+        const profile = cat.id === "sucaiku" ? (profileMap.get(rel) || null) : null;
+        const hasSkillDoc = isOpenDesign ? fs.existsSync(path.join(path.dirname(f.abs), "SKILL.md")) : false;
         templates.push({
           id: `${cat.id}/${rel}`,
           category: cat.id,
@@ -97,6 +129,10 @@ function scanTemplates() {
           ext: ext.slice(1),
           size: st.size,
           mtime: st.mtimeMs,
+          defaultFormat: isOpenDesign ? cat.defaultFormat : (profile?.identity?.defaultFormat || cat.defaultFormat || "docx"),
+          presetLabel: isOpenDesign ? cat.presetLabel : (profile ? presetLabelOf(profile, profile.identity?.defaultFormat) : cat.presetLabel),
+          profileId: profile?.id || null,
+          hasSkillDoc,
           type: ext === ".md" || ext === ".markdown" ? "markdown" : ext === ".html" || ext === ".htm" ? "html" : ext === ".docx" || ext === ".doc" ? "word" : ext === ".pdf" ? "pdf" : ext === ".pptx" || ext === ".ppt" ? "ppt" : ext === ".xlsx" || ext === ".xls" ? "xls" : "other",
         });
       }

@@ -2,6 +2,7 @@ import React, { useState, useEffect, useCallback, useMemo, useRef } from "react"
 import Icon from "./Icon.jsx";
 import MarkdownBody from "./MarkdownBody.jsx";
 import { tplList, tplContent } from "../api.js";
+import { buildTemplateGeneratePrompt } from "../模板入口.js";
 
 /**
  * 模版库全屏模式（交通规划产出文件模板）
@@ -260,11 +261,13 @@ export default function TemplateLibrary({ onExit, onOpenFile, onAtMention }) {
     );
   };
 
-  // 一键生成：携带主题指令返回对话（复用 @模板 标记机制）
+  // 一键生成：携带主题指令返回对话（复用 @模板 标记机制）。
+  // Phase 0（2026-12-16）：按模板类型分流——.md 报告模板生成 Word 报告（.docx），
+  // .html 模板生成 HTML PPT/网页，不再对所有模板写死“HTML PPT”。
   const confirmGenerate = () => {
     if (!genTopic.trim() || !preview) return;
-    const ref = preview.relPath || preview.name;
-    const prompt = `@模板[${ref}] 请参考该模板的风格与结构，生成主题为「${genTopic.trim()}」的 HTML PPT，保存到工作区后告诉我文件名`;
+    const prompt = buildTemplateGeneratePrompt(preview, genTopic.trim());
+    if (!prompt) return;
     if (onAtMention) {
       onAtMention(prompt);
       onExit?.();
@@ -390,6 +393,7 @@ export default function TemplateLibrary({ onExit, onOpenFile, onAtMention }) {
                   <div className="tpl-card-meta">
                     <span className="tpl-card-ext">{t.ext.toUpperCase()}</span>
                     <span className="tpl-card-size">{formatSize(t.size)}</span>
+                    {t.presetLabel && <span className="tpl-card-preset">{t.presetLabel}</span>}
                   </div>
                   <div className="tpl-card-cat">{categories.find((c) => c.id === t.category)?.name || t.category}</div>
                 </button>
@@ -402,6 +406,7 @@ export default function TemplateLibrary({ onExit, onOpenFile, onAtMention }) {
                   <Icon name={extIcon(t.ext)} size={16} />
                   <span className="tpl-list-title">{t.title}</span>
                   <span className="tpl-list-ext">{t.ext.toUpperCase()}</span>
+                  {t.presetLabel && <span className="tpl-list-preset">{t.presetLabel}</span>}
                   <span className="tpl-list-size">{formatSize(t.size)}</span>
                   <span className="tpl-list-cat"><Icon name={categories.find((c) => c.id === t.category)?.icon || "file"} size={12} /></span>
                 </button>
@@ -420,6 +425,7 @@ export default function TemplateLibrary({ onExit, onOpenFile, onAtMention }) {
                 <span className="tpl-preview-ext">{preview.ext?.toUpperCase()}</span>
                 <span>{formatSize(preview.size || 0)}</span>
                 <span>{categories.find((c) => c.id === preview.category)?.name}</span>
+                {preview.presetLabel && <span className="tpl-preview-preset">{preview.presetLabel}</span>}
               </div>
               <button
                 className="btn-sm tpl-preview-at"

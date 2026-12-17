@@ -1,0 +1,58 @@
+{
+  "schemaVersion": 1,
+  "id": "resume",
+  "extends": "base-official-doc",
+  "identity": {
+    "title": "简历",
+    "category": "generic",
+    "targetFormats": ["docx"],
+    "defaultFormat": "docx",
+    "keywords": ["简历", "求职", "个人简历", "履历"],
+    "sceneCompat": "resume"
+  },
+  "structure": {
+    "chapterRange": [1, 6],
+    "headingScheme": { "levels": ["1.", "1.1", "（1）"], "maxDepth": 3 },
+    "frontMatter": {
+      "mode": "none",
+      "coverRecipe": null,
+      "coverFields": ["name", "contact", "summary"],
+      "toc": { "enabled": false },
+      "salutation": false,
+      "signatureBlock": false
+    },
+    "chapters": [],
+    "specialTables": []
+  },
+  "writing": {
+    "persona": "求职者本人视角，简洁、量化成果、岗位匹配",
+    "targetWords": [300, 2000],
+    "preferredMode": "auto",
+    "styleCard": {
+      "tone": ["简洁直接，量化成果（数字、百分比、项目名）"],
+      "syntax": ["个人信息 → 求职意向 → 教育经历 → 工作经历 → 项目/技能"],
+      "paragraph": ["要点式，每条 ≤2 行，无缩进"],
+      "punctuation": ["全角中文标点；日期用 YYYY.MM"],
+      "numbering": ["要点用「•」或「-」，层级 ≤3"],
+      "forbidden": ["禁止长段叙述", "禁止无量化成果的流水账"],
+      "examples": []
+    }
+  },
+  "layout": {
+    "docx": {
+      "preset": "official-doc",
+      "margins": { "top": 1440, "bottom": 1440, "left": 1800, "right": 1800 },
+      "lineSpacing": { "line": 312, "rule": "auto" },
+      "firstLineTwips": 0,
+      "referenceDocx": null
+    }
+  },
+  "review": {
+    "styleLint": { "enabledRules": [], "disabledRules": [], "overrides": {} },
+    "qaRules": { "fontFloorPt": 10.5, "requireCjkIndent": false, "checkCoverOverflow": false, "maxLineSpacingVariants": 3 },
+    "essentials": [
+      { "id": "contact", "label": "联系方式", "detect": "regex_present", "pattern": "电话|邮箱|手机" }
+    ],
+    "evaluatorRubric": ["核查成果是否量化", "核查无缩进、要点式排版"]
+  }
+}

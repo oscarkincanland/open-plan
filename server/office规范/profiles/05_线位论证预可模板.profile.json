@@ -1,0 +1,76 @@
+{
+  "schemaVersion": 1,
+  "id": "traffic-alignment-feasibility",
+  "extends": "base-engineering-report",
+  "identity": {
+    "title": "线位论证（预可）",
+    "category": "sucaiku",
+    "targetFormats": ["docx"],
+    "defaultFormat": "docx",
+    "sourceDoc": "templates/traffic-material/05_线位论证预可模板.md",
+    "keywords": ["线位论证", "预可", "预可行性研究", "线位比选", "线位"],
+    "sceneCompat": "report"
+  },
+  "structure": {
+    "chapterRange": [8, 8],
+    "headingScheme": { "levels": ["第一章", "1.1", "1.1.1", "1）"], "maxDepth": 4, "chapterSpace": true },
+    "frontMatter": {
+      "mode": "cover-page",
+      "coverRecipe": "R2",
+      "coverFields": ["title", "subtitle", "org", "date"],
+      "toc": { "enabled": true, "depth": "1-3" },
+      "salutation": false,
+      "signatureBlock": false
+    },
+    "chapters": [
+      { "title": "第一章 概述", "required": true, "guidance": "项目由来、线位论证任务与结论摘要", "requiredTables": [], "requiredFigures": ["项目区位图"] },
+      { "title": "第二章 社会经济与交通现状发展", "required": true, "guidance": "社会经济现状 + 路网现状 + 交通量调查", "requiredTables": ["现状交通量调查表"], "requiredFigures": ["现状路网图"] },
+      { "title": "第三章 交通量预测", "required": true, "guidance": "核心章节：预测方法、基年/特征年、服务水平（JTG B01-2014 通行能力）", "requiredTables": ["交通量预测表", "服务水平评价表"], "requiredFigures": ["交通量增长图"] },
+      { "title": "第四章 技术标准", "required": true, "guidance": "道路等级、设计速度、车道数等标准论证", "requiredTables": ["技术标准一览表"], "requiredFigures": [] },
+      { "title": "第五章 建设条件", "required": true, "guidance": "地形、地质、水文、用地等建设条件", "requiredTables": [], "requiredFigures": ["建设条件分布图"] },
+      { "title": "第六章 建设方案", "required": true, "guidance": "核心章节：多方案比选矩阵（技术/经济/环境影响），推荐方案", "requiredTables": ["方案比选矩阵"], "requiredFigures": ["线位比选图"] },
+      { "title": "第七章 投资估算与资金筹措", "required": true, "guidance": "投资估算（编制依据）+ 资金筹措方案", "requiredTables": ["投资估算表"], "requiredFigures": [] },
+      { "title": "第八章 问题与建议", "required": true, "guidance": "遗留问题 + 下阶段建议", "requiredTables": [], "requiredFigures": [] }
+    ],
+    "specialTables": [
+      { "name": "方案比选矩阵", "columns": ["比选因素", "方案一", "方案二", "方案三"] },
+      { "name": "服务水平评价表", "columns": ["路段", "设计通行能力", "预测流量", "服务水平"] }
+    ]
+  },
+  "writing": {
+    "persona": "工程前期论证人，方案比选为核心，服务水平/通行能力计算规范，结论可核查",
+    "targetWords": [30000, 60000],
+    "preferredMode": "chaptered",
+    "styleCard": {
+      "tone": ["工程前期论证体：方案比选为核心，客观比较技术、经济、环境影响", "封面 12/15-16pt；节标题 16pt、正文 14pt、表 14pt、注 10.5pt"],
+      "syntax": ["多方案比选矩阵：按比选因素逐项打分，推荐方案给出依据", "服务水平按 JTG B01-2014 通行能力评价，注明基年与特征年"],
+      "paragraph": ["每段 100–300 字，论证段含数据与出处；60–100 页长文"],
+      "punctuation": ["全角中文标点；通行能力单位 pcu/h 规范书写"],
+      "numbering": ["层级：第一章 → 1.1 → 1.1.1 → 1）"],
+      "forbidden": ["禁止比选只给单一方案结论", "禁止交通量口径前后矛盾", "禁止服务水平评价缺规范依据"],
+      "examples": ["第六章 建设方案\n6.2 线位比选\n方案一（北线）：里程32.1公里，投资82亿，占用耕地较少；方案二（南线）：里程30.8公里，投资79亿，地质条件较好。经技术、经济、环境影响综合比选，推荐方案二。"]
+    }
+  },
+  "layout": {
+    "docx": {
+      "preset": "report-doc",
+      "margins": { "top": 1417, "bottom": 1417, "left": 1814, "right": 1814 },
+      "lineSpacing": { "line": 360, "rule": "auto" },
+      "firstLineTwips": 560,
+      "referenceDocx": null
+    }
+  },
+  "review": {
+    "styleLint": {
+      "enabledRules": ["pair_quotes", "year_range_hyphen", "heading_numbering"],
+      "disabledRules": ["date_cn"],
+      "overrides": { "para_length": { "maxChars": 420 } }
+    },
+    "qaRules": { "bodyFontFloorPt": 10.5, "headerFooterFontFloorPt": 9, "requireCjkIndent": true, "checkCoverOverflow": true, "maxLineSpacingVariants": 4 },
+    "essentials": [
+      { "id": "comparison", "label": "方案比选矩阵", "detect": "regex_present", "pattern": "比选|方案比较|比选矩阵" },
+      { "id": "service_level", "label": "服务水平/通行能力", "detect": "regex_present", "pattern": "服务水平|通行能力" }
+    ],
+    "evaluatorRubric": ["核查方案比选矩阵是否充分", "核查服务水平评价是否注明规范与基年/特征年", "核查交通量预测口径一致"]
+  }
+}

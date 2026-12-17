@@ -1,0 +1,91 @@
+{
+  "schemaVersion": 1,
+  "id": "traffic-planning-text-articles",
+  "extends": "base-engineering-report",
+  "identity": {
+    "title": "规划文本（条文式）",
+    "category": "sucaiku",
+    "targetFormats": ["docx"],
+    "defaultFormat": "docx",
+    "sourceDoc": "templates/traffic-material/03_规划文本条文式模板.md",
+    "keywords": ["条文式", "规划文本", "规划条文", "文本条文", "规划文本条文式"],
+    "sceneCompat": "report"
+  },
+  "structure": {
+    "chapterRange": [14, 14],
+    "headingScheme": { "levels": ["第X章", "第X条", "1、", "（1）"], "maxDepth": 4, "chapterSpace": true, "sectionSpace": false },
+    "frontMatter": {
+      "mode": "cover-page",
+      "coverRecipe": "R2",
+      "coverFields": ["title", "subtitle", "org", "date"],
+      "toc": { "enabled": true, "depth": "1-2", "romanPageNumbers": false },
+      "salutation": false,
+      "signatureBlock": false
+    },
+    "chapters": [
+      { "title": "第一章 总则", "required": true, "guidance": "编制目的、依据、适用范围、规划期限，法定用语「应/不得/严禁」", "requiredTables": [], "requiredFigures": [] },
+      { "title": "第二章 发展趋势与需求", "required": true, "guidance": "现状评估 + 需求预测，注明基年与特征年", "requiredTables": ["需求预测表"], "requiredFigures": ["现状布局图"] },
+      { "title": "第三章 战略目标", "required": true, "guidance": "总体定位、指标体系（约束性/预期性）", "requiredTables": ["规划指标体系表"], "requiredFigures": [] },
+      { "title": "第四章 公共交通体系模式", "required": true, "guidance": "模式选择与层级结构论证", "requiredTables": [], "requiredFigures": ["体系结构图"] },
+      { "title": "第五章 TOD 综合开发指引", "required": true, "guidance": "TOD 分级开发强度与用地控制", "requiredTables": ["TOD 开发强度表"], "requiredFigures": [] },
+      { "title": "第六章 大中运量公共交通", "required": true, "guidance": "轨道/BRT 线网与站点布局", "requiredTables": [], "requiredFigures": ["线网布局图"] },
+      { "title": "第七章 常规公共交通", "required": true, "guidance": "公交线网、车辆、首末站", "requiredTables": ["公交场站一览表"], "requiredFigures": [] },
+      { "title": "第八章 公交场站设施", "required": true, "guidance": "场站等级、规模、用地", "requiredTables": ["场站用地控制表"], "requiredFigures": [] },
+      { "title": "第九章 公交专用道与优先通行", "required": true, "guidance": "专用道布局与交叉口优先", "requiredTables": [], "requiredFigures": ["专用道布局图"] },
+      { "title": "第十章 辅助型公共交通", "required": true, "guidance": "水上巴士、定制公交等", "requiredTables": [], "requiredFigures": [] },
+      { "title": "第十一章 特色公共交通", "required": true, "guidance": "旅游/城乡特色公交", "requiredTables": [], "requiredFigures": [] },
+      { "title": "第十二章 智能化公共交通", "required": true, "guidance": "智能化平台与信息服务", "requiredTables": [], "requiredFigures": [] },
+      { "title": "第十三章 近期行动", "required": true, "guidance": "近期建设计划、投资与责任单位", "requiredTables": ["近期建设项目表"], "requiredFigures": [] },
+      { "title": "第十四章 实施保障", "required": true, "guidance": "组织、资金、用地、政策保障，条文式刚性条款", "requiredTables": [], "requiredFigures": [] }
+    ],
+    "specialTables": [
+      { "name": "规划指标体系表", "columns": ["类别", "指标", "单位", "约束性/预期性", "目标值"] },
+      { "name": "近期建设项目表", "columns": ["项目", "规模", "投资", "时序", "责任单位"] }
+    ]
+  },
+  "writing": {
+    "persona": "法定规划条文编制人，文本与说明书分离，条款刚性与弹性清晰区分，法定用语规范",
+    "targetWords": [20000, 50000],
+    "preferredMode": "chaptered",
+    "styleCard": {
+      "tone": ["法定规划条文体：强刚性用「应/不得/严禁」，弹性用「原则上/宜/可」，不议论、不号召", "条文与说明分离：正文只写条款，论证内容移入说明书"],
+      "syntax": ["每章若干「第N条」，条下「1、」「（1）」分层", "条款句式：主体 + 行为 + 标准 + 时限，避免长定语"],
+      "paragraph": ["每条一段，条短而完整；章间分页，每章独立成篇", "正文 12pt、1.5 倍行距，页眉 10.5pt 标注规划名与章名"],
+      "punctuation": ["全角中文标点；条款序号用「第N条」", "数字与计量单位按国标，不写口语缩写"],
+      "numbering": ["层级：第X章 → 第X条 → 1、→（1），全篇统一"],
+      "forbidden": ["禁止把论证文字写进正文（应入说明书）", "禁止「原则上」与「必须」混用于同一条款", "禁止出现无主体的空泛承诺"],
+      "examples": ["第一章 总则\n第一条 为科学指导××市公共交通发展，依据《××条例》，结合本市实际，制定本规划。\n第二条 本规划适用于××市域范围内公共交通的规划、建设与管理。\n第三章 战略目标\n第十二条 到2035年，公共交通出行分担率达到35%以上；公交专用道里程达到300公里。\n第十三条 本规划指标分为约束性指标与预期性指标，约束性指标不得低于本规划确定的标准。"]
+    }
+  },
+  "layout": {
+    "docx": {
+      "preset": "report-doc",
+      "margins": { "top": 1417, "bottom": 1417, "left": 1814, "right": 1814 },
+      "lineSpacing": { "line": 360, "rule": "auto" },
+      "firstLineTwips": 480,
+      "fonts": {
+        "coverTitle": { "eastAsia": "方正小标宋简体", "ascii": "Times New Roman", "pt": 24, "bold": false, "align": "center" },
+        "h1": { "eastAsia": "黑体", "ascii": "Times New Roman", "pt": 16, "bold": false, "firstLine": 0, "pageBreakBefore": true },
+        "h2": { "eastAsia": "黑体", "ascii": "Times New Roman", "pt": 14, "bold": false, "firstLine": 0 },
+        "body": { "eastAsia": "仿宋_GB2312", "ascii": "Times New Roman", "pt": 12, "bold": false }
+      },
+      "header": { "enabled": true, "pattern": "{{title}}", "pt": 10.5, "font": "仿宋_GB2312" },
+      "footer": { "enabled": true, "pageNumber": true, "startAtBody": true, "pt": 10.5 },
+      "referenceDocx": null
+    }
+  },
+  "review": {
+    "styleLint": {
+      "enabledRules": ["pair_quotes", "year_range_hyphen", "heading_numbering"],
+      "disabledRules": ["date_cn", "dash_density"],
+      "overrides": { "para_length": { "maxChars": 200 } },
+      "warnOverrides": { "data_missing": false }
+    },
+    "qaRules": { "fontFloorPt": 10.5, "requireCjkIndent": true, "checkCoverOverflow": true, "maxLineSpacingVariants": 4 },
+    "essentials": [
+      { "id": "articles_numbering", "label": "第N条 条文式编号", "detect": "regex_present", "pattern": "第[一二三四五六七八九十百\\d]+条" },
+      { "id": "chapter_14", "label": "十四章体系", "detect": "heading_match", "pattern": "第十四章" }
+    ],
+    "evaluatorRubric": ["核查条文是否刚性/弹性用语区分清晰", "核查正文与说明书是否分离", "核查约束性指标有明确目标值与年限"]
+  }
+}

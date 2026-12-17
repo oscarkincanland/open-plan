@@ -30,6 +30,7 @@ import {
   buildReviewDigest,
   diagnoseUnparsable,
   evaluateGeneratedFile,
+  assembleContentBlocks,
   runEditorialPipeline,
   sha256Hex,
   stripSecrets,
@@ -68,6 +69,11 @@ async function readDocxHeadings(file) {
   return headings;
 }
 
+// Phase 0 前端入口纯函数（可被 Node 直接 import，无 React/JSX 依赖）。
+const { mapTemplatesToReferenceItems, buildTemplateGeneratePrompt } = await import(`file://${path.join(ROOT, "client", "src", "模板入口.js").replace(/\\/g, "/")}`);
+const { buildComposerItems } = await import(`file://${path.join(ROOT, "client", "src", "components", "输入区", "useComposerState.js").replace(/\\/g, "/")}`);
+const { getTemplates } = await import(`file://${path.join(ROOT, "server", "tpl.mjs").replace(/\\/g, "/")}`);
+
 console.log("\n▶ 基础工具");
 test("parseLooseJson 容忍围栏/前后噪声/嵌套花括号", () => {
   assert.deepEqual(parseLooseJson('```json\n{"a":1}\n```'), { a: 1 });
@@ -94,6 +100,28 @@ test("buildReviewDigest 覆盖全部章节且不截断到前 6000 字", () => {
   const digest = buildReviewDigest({ sections }, "docx");
   assert.ok(digest.includes("第1章"));
   assert.ok(digest.includes("第12章"));
+});
+test("assembleContentBlocks 保留 H2/H3 子标题层级（不扁平化为段落）", () => {
+  const blocks = assembleContentBlocks({
+    sections: [
+      {
+        title: "第一章 概述",
+        blocks: [
+          { type: "heading", text: "1.1 项目概况", level: 2 },
+          { type: "heading", text: "1.1.1 区位分析", level: 3 },
+          { type: "h2", text: "1.2 研究范围" },
+          { type: "h4", text: "1.2.1 边界说明" },
+          { type: "paragraph", text: "正文内容。" },
+          { type: "table", rows: [["指标", "值"], ["人口", "120万"]] },
+        ],
+      },
+    ],
+  });
+  const headings = blocks.filter((b) => b.type === "heading");
+  assert.equal(headings.length, 5, "章题 + 4 个子标题共 5 个 heading");
+  assert.deepEqual(headings.map((h) => h.level), [1, 2, 3, 2, 4], "子标题级别应按 level / h1–h4 保留");
+  assert.ok(blocks.some((b) => b.type === "paragraph" && b.text === "正文内容。"), "正文保持 paragraph");
+  assert.ok(blocks.some((b) => b.type === "table" && Array.isArray(b.rows)), "表格保持 table");
 });
 test("safePipelineName 清洗非法字符", () => {
   assert.equal(safePipelineName("生成: 2026年*规划<报告>.docx"), "生成_ 2026年_规划_报告_");
@@ -256,6 +284,94 @@ await test("editorial_pipeline 工具不再限制 requirements 1000 字", () => 
   assert.match(source, /goal: Type\.String\(\{ minLength: 4, maxLength: 6000/);
 });
 
+console.log("\n▶ Phase 0 透传修复（agent.mjs 接线）");
+await test("writingIntent 重算透传 entry.references", () => {
+  const source = fs.readFileSync(path.join(ROOT, "server", "agent.mjs"), "utf8");
+  assert.match(source, /routeTaskIntent\(\{ text: writingText, task: \{ mode: "agent" \}, references: entry\.references \}\)/);
+});
+await test("cover.docType 优先取显式 params.scene，其次 profile.coverRecipe（Phase 2）", () => {
+  const source = fs.readFileSync(path.join(ROOT, "server", "agent.mjs"), "utf8");
+  assert.match(source, /docType: params\.scene \? String\(params\.scene\) : \(resolvedProfile\?\.structure\?\.frontMatter\?\.coverRecipe \|\| writingIntent\?\.scene\?\.scene \|\| "report"\)/);
+});
+await test("cover/toc/pageNumbers 由 profile 驱动而非一刀切写死（Phase 2）", () => {
+  const source = fs.readFileSync(path.join(ROOT, "server", "agent.mjs"), "utf8");
+  assert.match(source, /toc: RUNTIME_FLAGS\.officeFormat && format === "docx" \? Boolean\(resolvedProfile\?\.structure\?\.frontMatter\?\.toc\?\.enabled\) : false/);
+  assert.match(source, /pageNumbers: RUNTIME_FLAGS\.officeFormat && format === "docx" \? Boolean\(resolvedProfile\?\.layout\?\.docx\?\.footer\?\.pageNumber\) : false/);
+});
+await test("office_format_applied.recipe 非空且为真实配方 ID", () => {
+  const source = fs.readFileSync(path.join(ROOT, "server", "agent.mjs"), "utf8");
+  assert.match(source, /recipe: format === "docx" \? selectCoverRecipe\(coverDocType\)\.id : ""/);
+  assert.match(source, /import \{ selectCoverRecipe \} from "\.\/office规范\/封面配方\.mjs";/);
+});
+
+console.log("\n▶ Phase 0 前端入口修复（真实模板数据 + buildComposerItems 行为）");
+await test("mapTemplatesToReferenceItems：14 份报告模板全部可读且置顶带分类标识", () => {
+  const real = getTemplates();
+  const refItems = mapTemplatesToReferenceItems(real);
+  const sucaiku = refItems.filter((item) => item.category === "sucaiku");
+  assert.equal(sucaiku.length, 14, `应映射出 14 份报告模板，实际 ${sucaiku.length}`);
+  assert.ok(sucaiku.every((item) => item.label.includes("报告模板")), "报告模板 label 应带分类标识「报告模板」");
+  assert.ok(sucaiku.every((item) => !item.label.includes("example.html")), "报告模板 label 不应是 example.html");
+  assert.equal(refItems[0].category, "sucaiku", "报告模板（sucaiku）应排在首位");
+  assert.ok(refItems.length >= 14, "映射后总数应 ≥14");
+});
+await test("buildComposerItems：大量 files/knowledge 下 14 份报告模板仍在首屏、关键字可命中", () => {
+  const real = getTemplates();
+  const refItems = mapTemplatesToReferenceItems(real);
+  const sucaikuTemplates = refItems.filter((item) => item.category === "sucaiku");
+  const htmlpptTemplates = refItems.filter((item) => item.category === "htmlppt").slice(0, 4);
+  const files = Array.from({ length: 30 }, (_, i) => `工作区文件${i + 1}.docx`);
+  const knowledge = Array.from({ length: 10 }, (_, i) => ({ kind: "knowledge", target: `知识库${i + 1}.md`, label: `知识库${i + 1}` }));
+  // 乱序传入模板，验证 buildComposerItems 仍把 sucaiku 置顶。
+  const items = buildComposerItems({ group: "reference", query: "", files, knowledge, templates: [...htmlpptTemplates, ...sucaikuTemplates] });
+  const topTemplates = items.filter((item) => item.kind === "template");
+  const reportHits = topTemplates.filter((item) => sucaikuTemplates.some((t) => t.target === item.target));
+  assert.equal(reportHits.length, 14, `14 份报告模板都应出现在候选中（含 slice(0,24) 后），实际 ${reportHits.length}`);
+  assert.ok(items.slice(0, 14).every((item) => item.kind === "template" && sucaikuTemplates.some((t) => t.target === item.target)), "报告模板应占据前 14 位（首屏可见）");
+  const byTitle = buildComposerItems({ group: "reference", query: "年度工作报告", files, knowledge, templates: [...htmlpptTemplates, ...sucaikuTemplates] });
+  assert.ok(byTitle.some((item) => item.kind === "template" && item.label.includes("年度工作报告")), "按标题关键字应能命中报告模板");
+});
+await test("buildTemplateGeneratePrompt：.md → Word 报告，.html → HTML PPT/网页", () => {
+  const md = buildTemplateGeneratePrompt({ relPath: "templates/traffic-material/01_年度工作报告模板.md", type: "markdown", ext: "md" }, "年度总结");
+  assert.ok(md.includes("Word 报告（.docx）"), ".md 模板应生成 Word 报告");
+  assert.ok(!md.includes("HTML PPT"), ".md 模板不应生成 HTML PPT");
+  const html = buildTemplateGeneratePrompt({ relPath: "templates/opendesign/html-ppt-demo/example.html", type: "html", ext: "html" }, "季度汇报");
+  assert.ok(html.includes("HTML PPT 或网页"), ".html 模板应生成 HTML PPT/网页");
+  assert.ok(!html.includes("Word 报告"), ".html 模板不应生成 Word 报告");
+  // preview 合并后 type 变 "text"、ext 仍为 md/html，分流依据 ext 仍应正确。
+  const previewMd = buildTemplateGeneratePrompt({ relPath: "x.md", type: "text", ext: "md" }, "主题");
+  assert.ok(previewMd.includes("Word 报告（.docx）"), "preview 合并后 ext=md 仍分流 Word 报告");
+  assert.equal(buildTemplateGeneratePrompt({ relPath: "x.md", type: "markdown" }, ""), "", "空主题返回空串");
+  assert.equal(buildTemplateGeneratePrompt(null, "主题"), "", "无模板返回空串");
+});
+
+console.log("\n▶ Phase 3 前端阶段条与模板库拆分（源码断言）");
+await test("PipelineCard 展示模板名/版式档/Q2 兑底提示", () => {
+  const panel = fs.readFileSync(path.join(ROOT, "client", "src", "components", "ChatPanel.jsx"), "utf8");
+  assert.ok(panel.includes("templateTitle"), "ChatPanel 应透传 templateTitle");
+  assert.ok(panel.includes("presetLabel"), "ChatPanel 应透传 presetLabel");
+  assert.ok(panel.includes("isFallback"), "ChatPanel 应透传 isFallback");
+  assert.ok(panel.includes("通用报告版式（未命中专项模板）"), "PipelineCard 应展示 Q2 兑底提示");
+});
+await test("运行轨迹归约 pipeline_started 透传模板名/版式档/兑底", () => {
+  const trace = fs.readFileSync(path.join(ROOT, "client", "src", "运行轨迹.js"), "utf8");
+  assert.ok(trace.includes("templateTitle"), "运行轨迹应透传 templateTitle");
+  assert.ok(trace.includes("presetLabel"), "运行轨迹应透传 presetLabel");
+  assert.ok(trace.includes("isFallback"), "运行轨迹应透传 isFallback");
+});
+await test("TemplateLibrary/@ 面板在 htmlppt/htmlreport 拆分分类下行为一致", () => {
+  const entry = fs.readFileSync(path.join(ROOT, "client", "src", "模板入口.js"), "utf8");
+  assert.ok(entry.includes("htmlreport"), "模板入口应登记 htmlreport 分类标识");
+  const lib = fs.readFileSync(path.join(ROOT, "client", "src", "components", "TemplateLibrary.jsx"), "utf8");
+  assert.ok(lib.includes("presetLabel"), "TemplateLibrary 应展示版式档标签");
+});
+await test("事件注册表 pipeline_started / office_format_applied 已登记 additive 字段", () => {
+  const registry = fs.readFileSync(path.join(ROOT, "server", "事件注册表.mjs"), "utf8");
+  assert.ok(registry.includes("templateTitle"), "事件注册表应登记 templateTitle");
+  assert.ok(registry.includes("presetLabel"), "事件注册表应登记 presetLabel");
+  assert.ok(registry.includes("isFallback"), "事件注册表应登记 isFallback");
+});
+
 console.log("\n▶ revise 回环（按章定点，≤1 轮）");
 await test("内容缺漏触发 revise→定点补写→复渲染→通过；Formatter 跑两遍", async () => {
   events.length = 0;
@@ -280,6 +396,51 @@ await test("内容缺漏触发 revise→定点补写→复渲染→通过；Form
   assert.equal(formatterRounds, 2, "revise 后 Formatter 应复渲染一次");
   const evaluatorStatuses = events.filter((e) => e.type === "pipeline_stage_finished" && e.stage === "evaluator").map((e) => e.status);
   assert.deepEqual(evaluatorStatuses, ["revise", "done"], "验收结论应为 revise→done");
+});
+await test("Revise 提示词携带 goal/requirements/outline/styleCard 且不截断 >6000 字长文", async () => {
+  // 构造 >6000 字符的内容（多段短段落，避免触发单段 >300 字 lint），末尾放哨兵证明未被截断。
+  const chapterBlocks = [];
+  for (let i = 0; i < 130; i += 1) {
+    chapterBlocks.push({ type: "paragraph", text: `第${i}段：这是验证长文修订不截断的正文内容，保持简洁以便通过风格 lint 校验。` });
+  }
+  chapterBlocks.push({ type: "paragraph", text: "【末尾哨兵】证明长文未被 6000 字符截断" });
+  const roundOneJson = JSON.stringify({ sections: [{ title: "第一章 长文", blocks: chapterBlocks }] });
+  assert.ok(roundOneJson.length > 6000, `首稿 JSON 应 >6000 字符，实际 ${roundOneJson.length}`);
+
+  let writerCalls = 0;
+  let capturedRevisePrompt = "";
+  const reviseModel = async (prompt, { stage } = {}) => {
+    if (stage === "planner") return '{"title":"长文报告","sections":[{"title":"第一章 长文"},{"title":"第二章 附录"}]}';
+    if (stage === "writer") {
+      writerCalls += 1;
+      if (writerCalls === 1) {
+        return JSON.stringify({ sections: [{ title: "第一章 长文", blocks: chapterBlocks }] });
+      }
+      capturedRevisePrompt = prompt;
+      return JSON.stringify({
+        sections: [
+          { title: "第一章 长文", blocks: chapterBlocks },
+          { title: "第二章 附录", blocks: [{ type: "paragraph", text: "附录内容。" }] },
+        ],
+      });
+    }
+    return "判定：pass";
+  };
+  const result = await runEditorialPipeline({
+    format: "docx",
+    goal: "长文修订回归报告",
+    requirements: "这是一段明确的要求文字，用于验证 revise 提示词完整携带",
+    workspace: tmp,
+    emit,
+    runModelTask: reviseModel,
+  });
+  assert.equal(result.status, "completed");
+  assert.ok(writerCalls >= 2, `应触发 revise（Writer 至少调用 2 次），实际 ${writerCalls}`);
+  assert.ok(capturedRevisePrompt.includes("【目标】"), "revise 提示词应携带 goal");
+  assert.ok(capturedRevisePrompt.includes("【要求】"), "revise 提示词应携带 requirements");
+  assert.ok(capturedRevisePrompt.includes("【大纲】"), "revise 提示词应携带 outline");
+  assert.ok(capturedRevisePrompt.includes("<style_card"), "revise 提示词应携带 styleCard");
+  assert.ok(capturedRevisePrompt.includes("【末尾哨兵】证明长文未被 6000 字符截断"), "revise 提示词不得截断长文（末尾哨兵应在）");
 });
 await test("结构性损坏直接 fail，不做无效回环", async () => {
   events.length = 0;
