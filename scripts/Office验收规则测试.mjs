@@ -231,5 +231,30 @@ await test("产物快照：复制成功可读、源文件不可读时报 ARTIFAC
   );
 });
 
+console.log("\n▶ P0-2 验收规则修复");
+await test("空白页：图片段与空表格单元格不误报", async () => {
+  const xml = [
+    '<w:p><w:r><w:drawing><wp:extent cx="1" cy="1"/><a:ext cx="1" cy="1"/></w:drawing></w:r></w:p>',
+    '<w:tbl><w:tr><w:tc><w:p/></w:tc><w:tc><w:p/></w:tc></w:tr></w:tbl>',
+  ].join("");
+  assert.equal(checkBlankPages(xml).length, 0, "图片段与空单元格不应计为空白页");
+});
+await test("空白页：真实相邻分页符仍报错", () => {
+  const xml = '<w:p><w:r><w:br w:type="page"/></w:r></w:p><w:p><w:r><w:br w:type="page"/></w:r></w:p>';
+  assert.ok(checkBlankPages(xml).some((i) => i.rule === "blank_page"), "相邻分页符必须报错");
+});
+await test("标题层级：同段兼具 pStyle 与 outlineLvl 去重不误报；真实 H1→H3 跳级必报", () => {
+  const mixed = '<w:p><w:pPr><w:pStyle w:val="Heading2"/><w:outlineLvl w:val="0"/></w:pPr><w:r><w:t>二</w:t></w:r></w:p>' + heading(3, "三");
+  assert.equal(checkHeadingHierarchy(mixed).length, 0, "同段双属性应去重且优先 pStyle（H2→H3 不跳级）");
+  assert.ok(checkHeadingHierarchy(heading(1, "一") + heading(3, "三")).some((i) => i.rule === "heading_hierarchy"), "H1→H3 跳级必须报错");
+});
+await test("中文缩进：列表挂缩进/引文块/右对齐落款不误报", () => {
+  const body = [1, 2, 3].map((i) => `<w:p><w:pPr><w:ind w:firstLine="480"/></w:pPr><w:r><w:t>这是第${i}段正文内容足够长</w:t></w:r></w:p>`).join("");
+  const list = '<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr><w:ind w:left="840" w:hanging="240"/></w:pPr><w:r><w:t>这是列表项内容足够长</w:t></w:r></w:p>';
+  const quote = '<w:p><w:pPr><w:pBdr><w:left w:val="single"/></w:pBdr><w:ind w:left="480"/></w:pPr><w:r><w:t>这是引文块内容足够长</w:t></w:r></w:p>';
+  const sig = '<w:p><w:pPr><w:jc w:val="right"/></w:pPr><w:r><w:t>滨海新区交通运输局</w:t></w:r></w:p>';
+  assert.equal(checkCjkIndent(body + list + quote + sig).length, 0, "列表/引文/右对齐落款不得计为缺缩进正文");
+});
+
 try { fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch {}
 process.exitCode = failed ? 1 : 0;

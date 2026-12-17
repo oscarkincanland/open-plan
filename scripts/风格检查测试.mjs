@@ -49,8 +49,9 @@ test("pair_quotes：未闭合的左引号 / 多余的右括号 / 嵌套错序", 
   assert.equal(rulesOf(lint("他说：“这是一段没有收尾的话。"), "pair_quotes").length, 1);
   assert.equal(rulesOf(lint("（一）工作要求）"), "pair_quotes").length, 1);
   const nested = rulesOf(lint("《甲（乙》"), "pair_quotes");
+  assert.equal(nested.length, 1, "错序恢复后《被回收，仅报 1 条嵌套错序");
   assert.ok(nested.some((item) => item.message.includes("嵌套顺序错误")), "应报嵌套错序");
-  assert.ok(nested.some((item) => item.message.includes("未闭合")), "应报未闭合的左书名号");
+  assert.ok(!nested.some((item) => item.message.includes("未闭合")), "错序恢复后不应报未闭合的左书名号");
   const hit = rulesOf(lint("他说：“这是一段没有收尾的话。"), "pair_quotes")[0];
   assert.ok(hit.context.includes("这是一段没有收尾的话"), "error 应能定位原文片段");
   assert.equal(hit.severity, "error");
@@ -61,8 +62,14 @@ test("pair_quotes：成对且嵌套正确不报；英文撇号不误报；代码
   assert.equal(rulesOf(lint("```\n“未闭合的引号\n```\n正文。"), "pair_quotes").length, 0);
 });
 test("book_title_nested：《》内再套《》报错，〈〉不报", () => {
-  assert.equal(rulesOf(lint("依据《外层《内层》办法》"), "book_title_nested").length, 1);
+  const nested = rulesOf(lint("依据《外层《内层》办法》"), "book_title_nested");
+  assert.equal(nested.length, 1);
+  assert.ok(nested[0].context.includes("《内层"), "应定位到内层《");
   assert.equal(rulesOf(lint("依据《外层〈内层〉办法》"), "book_title_nested").length, 0);
+  assert.equal(rulesOf(lint("《甲》《乙》《丙》《丁》"), "book_title_nested").length, 0, "4 处独立书名号不误报");
+  const recovered = lint("《甲（乙》后续引用《丙》与《丁》。");
+  assert.ok(rulesOf(recovered, "pair_quotes").length >= 1, "错序应报 pair_quotes");
+  assert.equal(rulesOf(recovered, "book_title_nested").length, 0, "错序恢复后不污染后续书名号");
 });
 test("six_angle_bracket：发文字号用六角括号", () => {
   for (const bad of ["国发[2021]27号", "国发（2021）27号", "国发【2021】27号", "国发(2021)27号"]) {
@@ -76,9 +83,27 @@ test("attachment_no_punct：附件名称后不加标点", () => {
   assert.equal(rulesOf(lint("正文最后一句。"), "attachment_no_punct").length, 0);
 });
 test("semicolon_after_period：同一组列举不混用句号与分号", () => {
-  assert.equal(rulesOf(lint("一是甲。二是乙；三是丙。"), "semicolon_after_period").length, 1);
-  assert.equal(rulesOf(lint("一是甲；二是乙；三是丙。"), "semicolon_after_period").length, 0);
-  assert.equal(rulesOf(lint("一是甲。二是乙。三是丙。"), "semicolon_after_period").length, 0);
+  const inlineMixed = rulesOf(lint("一是甲。二是乙；三是丙。"), "semicolon_after_period");
+  assert.equal(inlineMixed.length, 1);
+  assert.ok(inlineMixed[0].context.includes("二是乙；"), "应定位到混用分号的项");
+  const multiMixed = rulesOf(lint("1. 甲。\n2. 乙；\n3. 丙。"), "semicolon_after_period");
+  assert.equal(multiMixed.length, 1);
+  assert.ok(multiMixed[0].context.includes("2. 乙；"), "应定位到 2. 乙；");
+  const fullDotMixed = rulesOf(lint("1．甲。\n2．乙；\n3．丙。"), "semicolon_after_period");
+  assert.equal(fullDotMixed.length, 1, "全角点列举混用句号分号应报 1 次");
+  assert.ok(fullDotMixed[0].context.includes("2．乙；"), "应定位到 2．乙；");
+  const commaMixed = rulesOf(lint("1、甲。\n2、乙；\n3、丙。"), "semicolon_after_period");
+  assert.equal(commaMixed.length, 1, "顿号列举混用句号分号应报 1 次");
+  assert.ok(commaMixed[0].context.includes("2、乙；"), "应定位到 2、乙；");
+  assert.equal(rulesOf(lint("1、甲。\n2、乙。\n3、丙。"), "semicolon_after_period").length, 0, "顿号列举全句号不报");
+  assert.equal(rulesOf(lint("1.1 现状评估结论明确。\n2.1 规划目标暂定；"), "semicolon_after_period").length, 0, "子章节号不误报");
+  assert.equal(rulesOf(lint("2025.5亿元已完成。\n2026.8亿元待落实；"), "semicolon_after_period").length, 0, "行首小数/年月不误报");
+  assert.equal(rulesOf(lint("一是甲；二是乙；三是丙。"), "semicolon_after_period").length, 0, "正常分号分隔+末项句号");
+  assert.equal(rulesOf(lint("一是甲。二是乙。三是丙。"), "semicolon_after_period").length, 0, "全句号");
+  assert.equal(rulesOf(lint("- 人口48.6万；机动车16.2万辆。\n- 密度2.85；车速24.6。"), "semicolon_after_period").length, 0, "项内分号+项尾句号");
+  assert.equal(rulesOf(lint("1. 甲。\n2. 乙。\n\n1. 丙；\n2. 丁。"), "semicolon_after_period").length, 0, "空行跨组断开");
+  assert.equal(rulesOf(lint("1. 甲。\n2. 乙。\n\n## 二、新章\n1. 丙；\n2. 丁。"), "semicolon_after_period").length, 0, "标题跨组断开");
+  assert.equal(rulesOf(lint("1. 甲。\n2. 乙。\n1. 丙；\n2. 丁。"), "semicolon_after_period").length, 0, "无空行无标题同前缀重启");
 });
 test("dash_density：超过 12 处且密于每 300 字 1 处才报", () => {
   const dense = Array.from({ length: 13 }, () => "——目标状态。指标口径。").join("\n\n") + long("字", 300);
@@ -92,6 +117,8 @@ test("year_range_hyphen：年份范围用半角连字符；风格卡允许破折
   assert.equal(rulesOf(lint("规划期 2021～2035年。"), "year_range_hyphen").length, 1);
   assert.equal(rulesOf(lint("规划期 2021—2035年。"), "year_range_hyphen").length, 1);
   assert.equal(rulesOf(lint("规划期 2021-2035年。"), "year_range_hyphen").length, 0);
+  assert.equal(rulesOf(lint("规划期 2026—2030年"), "year_range_hyphen").length, 1, "无豁免破折号年份范围");
+  assert.equal(rulesOf(lint("2026-2030年"), "year_range_hyphen").length, 0, "半角连字符不报");
   const card = { fields: { punctuation: { lines: [{ text: "规划期采用“2026—2030年”" }] } } };
   assert.equal(rulesOf(lint("规划期 2026—2030年。", { styleCard: card }), "year_range_hyphen").length, 0);
 });
@@ -110,6 +137,12 @@ test("para_length：单段超过 300 字报错；列表项各算一段", () => {
   const wrapped = `${long("字", 120)}\n${long("字", 120)}\n${long("字", 100)}`;
   assert.equal(rulesOf(lint(wrapped), "para_length").length, 1, "Markdown 软换行仍算同一段");
 });
+test("para_length：300/301 字边界与长列表项不报", () => {
+  assert.equal(rulesOf(lint(long("字", 301)), "para_length").length, 1, "恰好 301 字应报");
+  assert.equal(rulesOf(lint(long("字", 300)), "para_length").length, 0, "恰好 300 字不报");
+  const list4 = Array.from({ length: 4 }, () => `- ${long("字", 110)}`).join("\n");
+  assert.equal(rulesOf(lint(list4), "para_length").length, 0, "4 条各 110 字列表项不报");
+});
 test("heading_numbering：四层封顶、同级统一", () => {
   assert.equal(rulesOf(lint("# 标题\n###### 五级标题"), "heading_numbering").length, 1);
   assert.equal(rulesOf(lint("# 标题\n##### 1.1.1.1.1 过深"), "heading_numbering").length, 1);
@@ -119,6 +152,14 @@ test("heading_numbering：四层封顶、同级统一", () => {
   assert.equal(rulesOf(lint("# 标题\n## 一、甲\n## 二、乙\n### （一）丙\n### （二）丁"), "heading_numbering").length, 0);
   assert.equal(rulesOf(lint("# 标题\n## 一、甲\n## 附录\n## 二、乙"), "heading_numbering").length, 0, "无编号标题不参与同级一致性");
   assert.equal(rulesOf(lint("# 标题\n## 概述\n\n**1.1.1 编号行**\n\n**1.1.2 另一条**"), "heading_numbering").length, 0, "复用文档引擎的编号行判定");
+});
+test("边界：空文本、仅围栏、未闭合书名号截断、CRLF/LF 混用", () => {
+  assert.equal(lint("").passed, true, "空文本通过");
+  assert.equal(lint("").issues.length, 0);
+  assert.equal(rulesOf(lint("```\n《未闭合\n```"), "pair_quotes").length, 0, "围栏内不查");
+  assert.equal(rulesOf(lint(long("《", 10)), "pair_quotes").length, 5, "未闭合书名号受 MAX_PER_RULE=5 截断");
+  assert.equal(rulesOf(lint(long("《", 10)), "book_title_nested").length, 5, "嵌套书名号也受截断");
+  assert.equal(rulesOf(lint("1. 甲。\r\n2. 乙；\n3. 丙。"), "semicolon_after_period").length, 1, "CRLF/LF 混用不影响判定");
 });
 
 console.log("\n▶ B 类：文风（warn，不阻塞）");
@@ -154,6 +195,26 @@ test("cliche / empty_promise / data_missing：有数字或无命中时不报", (
 test("parallel_overuse：模板认可的排比（一是/二是、——）不报", () => {
   assert.equal(rulesOf(lint("一是甲。二是乙。三是丙。"), "parallel_overuse").length, 0);
   assert.equal(rulesOf(lint("——甲。\n\n——乙。\n\n——丙。"), "parallel_overuse").length, 0);
+});
+test("parallel_overuse：同首词长段报；加粗列表与短段不报", () => {
+  const positive = lint([
+    "我们需要系统评估当前干线道路网密度与高峰运行效率。",
+    "我们需要统筹推进轨道交通三号线东延与公交接驳建设。",
+    "我们需要建立健全跨部门协同推进与年度监测评估机制。",
+  ].join("\n\n"));
+  const hits = rulesOf(positive, "parallel_overuse");
+  assert.equal(hits.length, 1);
+  assert.ok(hits[0].context.includes("我们需要"), "应定位到同构首词");
+  const bold = lint([
+    "**轨道优先**：加快建设轨道交通，形成网络化运营格局。",
+    "**公交提质**：推进公交专用道建设，提升运营服务水平。",
+    "**慢行友好**：完善慢行交通系统，营造安全出行环境。",
+    "**停车优化**：优化停车供给结构，缓解重点区域拥堵。",
+    "**智慧赋能**：深化交通数字化转型，提升管理效能。",
+  ].join("\n\n"));
+  assert.equal(rulesOf(bold, "parallel_overuse").length, 0, "不同实词加粗列表不误报");
+  const short = lint("我们需要加强管理。\n\n我们需要完善制度。\n\n我们需要落实责任。");
+  assert.equal(rulesOf(short, "parallel_overuse").length, 0, "不足 20 字短段不报");
 });
 test("sentence_length：平均句长与长句占比", () => {
   const hit = lint(`${long("字", 70)}。${long("字", 70)}。${long("字", 70)}。`);

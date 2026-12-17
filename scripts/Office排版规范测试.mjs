@@ -133,4 +133,31 @@ test("配方背景/标题色合法", () => {
   }
 });
 
+console.log("\n▶ P0-2 版式规范（封面分页符 + 表格 tblCellMar）");
+{
+  try {
+    const fs2 = await import("node:fs");
+    const os2 = await import("node:os");
+    const path2 = await import("node:path");
+    const JSZip2 = (await import("jszip")).default;
+    const { buildDocxFromBlocks } = await import("../server/文档引擎.mjs");
+    const tmp = fs2.mkdtempSync(path2.join(os2.tmpdir(), "oaw-layout-"));
+    const file = path2.join(tmp, "cover.docx");
+    await buildDocxFromBlocks(file, [
+      { type: "heading", text: "第一章 概述", level: 1 },
+      { type: "paragraph", text: "这是正文段落，用于验证中文首行缩进与行距设置是否生效。" },
+      { type: "table", rows: [["项目", "数值"], ["投资", "100"]] },
+    ], { scene: "report", cover: { title: "测试文档标题" } });
+    const zip = await JSZip2.loadAsync(fs2.readFileSync(file));
+    const xml = await zip.file("word/document.xml").async("string");
+    if (!/<w:br\b[^>]*w:type="page"/.test(xml)) throw new Error("封面后缺少分页符");
+    if (!/<w:tblCellMar\b/.test(xml)) throw new Error("表格缺少 tblCellMar");
+    try { fs2.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch {}
+    console.log("  ✓ 封面分页符与表格 tblCellMar 正确");
+  } catch (error) {
+    failed = 1;
+    console.error(`  ✗ 封面分页符与表格 tblCellMar: ${error.message}`);
+  }
+}
+
 process.exitCode = failed ? 1 : 0;

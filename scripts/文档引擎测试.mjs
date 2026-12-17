@@ -12,6 +12,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import JSZip from "jszip";
 import {
   isNativeOfficeEnabled,
   canCreateNatively,
@@ -21,8 +22,13 @@ import {
   officeCapabilityMatrix,
   buildDocxFromBlocks,
   buildPptxFromSlides,
+  markdownToBlocks,
+  parseInlineRuns,
+  stripInlineMarkdown,
 } from "../server/文档引擎.mjs";
 import { runOfficecli } from "../server/office.mjs";
+import { checkGenreEssentials } from "../server/office规范/文体要素.mjs";
+import { runEditorialPipeline } from "../server/编辑流水线.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, "..");
@@ -202,6 +208,332 @@ await test("buildPptxFromSlides / buildDocxFromBlocks 产物可被原生引擎�
 await test("损坏的 docx 读取交回 CLI（返回 null 不抛错）", async () => {
   fs.writeFileSync(path.join(tmp, "坏.docx"), Buffer.from("not a zip"));
   assert.equal(await runNativeOfficeCommand(["view", "坏.docx", "text"], { cwd: tmp }), null);
+});
+
+console.log("\n▶ P0-2 Markdown 直通 / 公文尾部 / 页码页脚");
+
+const p02md = [
+  "# 交通规划研究",
+  "## 研究背景",
+  "### 研究目标",
+  "- 第一条要点包含**加粗**关键词",
+  "- 第二条要点",
+  "- 第三条要点",
+  "- 第四条要点",
+  "1. 有序第一项",
+  "2. 有序第二项",
+  "> 这是一段引用块",
+  "```",
+  "# 注释行",
+  "**literal** 保持字面",
+  "<div>不解析</div>",
+  "```",
+  "| 指标 | 数值 |",
+  "| --- | --- |",
+  "| 人口 | 120万 |",
+  "正文短句：本次研究依托交通研究中心。",
+].join("\n");
+
+const inOrder = (haystack, needles) => {
+  let pos = -1;
+  for (const n of needles) {
+    const idx = String(haystack).indexOf(n);
+    if (idx < 0 || idx < pos) return false;
+    pos = idx;
+  }
+  return true;
+};
+
+await test("markdownToBlocks：标题/列表/引用/代码块/表格结构与干净 text", () => {
+  const blocks = markdownToBlocks(p02md);
+  const headings = blocks.filter((b) => b.type === "heading");
+  assert.equal(headings.length, 3);
+  assert.deepEqual(headings.map((b) => b.level), [1, 2, 3]);
+  const ul = blocks.filter((b) => b.type === "list_item" && !b.ordered);
+  const ol = blocks.filter((b) => b.type === "list_item" && b.ordered);
+  assert.equal(ul.length, 4);
+  assert.equal(ol.length, 2);
+  assert.equal(ul[0].marker, "-");
+  assert.equal(ul[0].text, "第一条要点包含加粗关键词");
+  assert.ok(ul[0].runs.some((r) => r.bold && r.text === "加粗"), "列表内行内加粗应解析为 runs");
+  assert.equal(ol[0].marker, "1.");
+  const quote = blocks.find((b) => b.type === "blockquote");
+  assert.equal(quote.text, "这是一段引用块");
+  const code = blocks.find((b) => b.type === "code_block");
+  assert.deepEqual(code.lines, ["# 注释行", "**literal** 保持字面", "<div>不解析</div>"]);
+  assert.equal(code.text, code.lines.join("\n"), "代码块 text 与 lines 保持行序");
+  const table = blocks.find((b) => b.type === "table");
+  assert.deepEqual(table.rows, [["指标", "数值"], ["人口", "120万"]]);
+  assert.ok(blocks.some((b) => b.type === "paragraph" && b.text.includes("交通研究中心")));
+});
+
+await test("parseInlineRuns / stripInlineMarkdown：确定性单趟，孤立符号保留", () => {
+  const runs = parseInlineRuns("a **b** *c* `d` [e](http://x) f *");
+  assert.equal(runs.map((r) => r.text).join(""), "a b c d e f *");
+  assert.ok(runs.some((r) => r.bold && r.text === "b"));
+  assert.ok(runs.some((r) => r.italics && r.text === "c"));
+  assert.ok(runs.some((r) => r.code && r.text === "d"));
+  assert.ok(runs.some((r) => r.link === "http://x" && r.text === "e"));
+  assert.equal(stripInlineMarkdown("a **b** `c` [d](u)"), "a b c d");
+});
+
+// 阻断 1 复现：普通正文段落必须解析行内 Markdown，产出干净 text 与 runs。
+const p02InlineMd = "正文段落包含**重点指标**、*斜体*、`V/C=0.94` 以及[标准链接](https://example.com)和孤立*符号，依托交通研究中心开展评估。";
+
+await test("普通正文段落解析行内 Markdown：干净 text + runs，代码/孤立符号保留", () => {
+  const blocks = markdownToBlocks(p02InlineMd);
+  const para = blocks.find((b) => b.type === "paragraph");
+  assert.ok(para, "应产出普通正文段落");
+  assert.ok(!para.text.includes("**"), "正文 text 不得残留裸 **");
+  assert.ok(!para.text.includes("[标准链接](https://example.com)"), "正文 text 不得残留裸链接语法");
+  assert.ok(para.text.includes("重点指标"), "加粗文字内容保留");
+  assert.ok(para.text.includes("斜体"), "斜体文字内容保留");
+  assert.ok(para.text.includes("标准链接"), "链接显示文字保留");
+  assert.ok(para.text.includes("V/C=0.94"), "行内代码字面保留");
+  assert.ok(para.text.includes("孤立*符号"), "孤立 * 保留");
+  assert.ok(para.runs.some((r) => r.bold && r.text === "重点指标"), "应解析加粗 run");
+  assert.ok(para.runs.some((r) => r.italics && r.text === "斜体"), "应解析斜体 run");
+  assert.ok(para.runs.some((r) => r.code && r.text === "V/C=0.94"), "应解析代码 run");
+  assert.ok(para.runs.some((r) => r.link === "https://example.com" && r.text === "标准链接"), "应解析链接 run");
+});
+
+await test("普通正文行内格式回读：docx/pptx 无裸 Markdown，docx XML 含格式且链接仅显示 label", async () => {
+  const blocks = markdownToBlocks(p02InlineMd);
+  const docxFile = path.join(tmp, "p02-inline.docx");
+  await buildDocxFromBlocks(docxFile, blocks, { scene: "report" });
+  const docxText = String((await runNativeOfficeCommand(["view", docxFile, "text"], { cwd: tmp })).text);
+  assert.ok(docxText.includes("重点指标"));
+  assert.ok(docxText.includes("V/C=0.94"));
+  assert.ok(docxText.includes("标准链接"));
+  assert.ok(!docxText.includes("**"), "docx 回读无裸 **");
+  assert.ok(!docxText.includes("[标准链接](https://example.com)"), "docx 回读无裸链接语法");
+
+  const zip = await JSZip.loadAsync(fs.readFileSync(docxFile));
+  const xml = await zip.file("word/document.xml").async("string");
+  assert.ok(/<w:b\/>/.test(xml), "docx 普通段落应含加粗 run");
+  assert.ok(/<w:i\/>/.test(xml), "docx 普通段落应含斜体 run");
+  assert.ok(/Consolas/.test(xml), "行内代码应使用等宽字体");
+  assert.ok(xml.includes("标准链接") && !xml.includes("https://example.com"), "链接仅显示 label 且无裸 URL 文本");
+  assert.ok(xml.includes("V/C=0.94"), "代码字面保留");
+  assert.ok(xml.includes("孤立*符号"), "孤立 * 保留");
+
+  const ws = fs.mkdtempSync(path.join(tmp, "p02-inline-ppt-"));
+  const pptx = await runEditorialPipeline({
+    format: "pptx", goal: "行内格式验证", workspace: ws, sourceMarkdown: p02InlineMd,
+    modelReview: false, runModelTask: async () => { throw new Error("不应调用模型"); },
+  });
+  assert.equal(pptx.status, "completed");
+  const pptxText = String((await runNativeOfficeCommand(["view", pptx.deliverable, "text"], { cwd: ws })).text);
+  assert.ok(!pptxText.includes("**"), "pptx 回读无裸 **");
+  assert.ok(!pptxText.includes("[标准链接]"), "pptx 回读无裸链接语法");
+  assert.ok(pptxText.includes("重点指标"), "pptx 保留加粗文字");
+  assert.ok(pptxText.includes("V/C=0.94"), "pptx 保留代码字面");
+});
+
+await test("同源 Markdown：docx/pptx 文本与顺序一致，代码块字面保留且不进 outline", async () => {
+  const blocks = markdownToBlocks(p02md);
+  const docxFile = path.join(tmp, "p02-same.docx");
+  await buildDocxFromBlocks(docxFile, blocks, { scene: "report" });
+  const docxText = String((await runNativeOfficeCommand(["view", docxFile, "text"], { cwd: tmp })).text);
+  const outline = String((await runNativeOfficeCommand(["view", docxFile, "outline"], { cwd: tmp })).text);
+  assert.ok(docxText.includes("# 注释行"));
+  assert.ok(docxText.includes("**literal** 保持字面"));
+  assert.ok(docxText.includes("<div>不解析</div>"));
+  assert.ok(!outline.includes("# 注释行"), "代码块内容不得进入大纲");
+  assert.ok(!outline.includes("**literal**"));
+
+  const ws = fs.mkdtempSync(path.join(tmp, "p02-ppt-"));
+  const pptx = await runEditorialPipeline({
+    format: "pptx", goal: "交通规划研究汇报", workspace: ws, sourceMarkdown: p02md,
+    modelReview: false, runModelTask: async () => { throw new Error("不应调用模型"); },
+  });
+  assert.equal(pptx.status, "completed");
+  const pptxText = String((await runNativeOfficeCommand(["view", pptx.deliverable, "text"], { cwd: ws })).text);
+
+  const fragments = [
+    "交通规划研究", "研究背景", "研究目标",
+    "第一条要点包含加粗关键词", "第二条要点", "第三条要点", "第四条要点",
+    "有序第一项", "有序第二项", "这是一段引用块",
+    "# 注释行", "**literal** 保持字面", "交通研究中心",
+  ];
+  assert.ok(inOrder(docxText, fragments), "docx 文本与顺序不一致");
+  assert.ok(inOrder(pptxText, fragments), "pptx 文本与顺序不一致或丢块");
+  for (const cell of ["指标", "数值", "人口", "120万"]) {
+    assert.ok(docxText.includes(cell), `docx 表格丢失 ${cell}`);
+    assert.ok(pptxText.includes(cell), `pptx 表格丢失 ${cell}`);
+  }
+});
+
+await test("公文 official-doc：落款署名与日期独立右对齐，正文机构词不右对齐，必备要素 3/3", async () => {
+  const md = ["关于进一步做好交通运输工作的通知", "各有关单位：", "", "正文含研究中心，请结合实际抓好落实。", "", "滨海新区交通运输局", "二〇二六年十二月十六日"].join("\n");
+  const blocks = markdownToBlocks(md, { sceneId: "official-doc" });
+  const tail = blocks.filter((b) => b.align === "right");
+  assert.equal(tail.length, 2, "应有 2 个右对齐落款段落");
+  assert.equal(tail[0].text, "滨海新区交通运输局");
+  assert.equal(tail[1].text, "二〇二六年十二月十六日");
+  assert.ok(blocks.every((b) => !(b.text.includes("研究中心") && b.align === "right")), "正文机构词不得右对齐");
+
+  const file = path.join(tmp, "p02-official.docx");
+  await buildDocxFromBlocks(file, blocks, { scene: "official-doc" });
+  const zip = await JSZip.loadAsync(fs.readFileSync(file));
+  const xml = await zip.file("word/document.xml").async("string");
+  const rightTexts = [];
+  for (const p of xml.split(/<w:p(?:\s[^>]*)?>/).slice(1)) {
+    if (!/w:jc w:val="right"/.test(p)) continue;
+    rightTexts.push([...p.matchAll(/<w:t(?:\s[^>]*)?>([\s\S]*?)<\/w:t>/g)].map((m) => m[1]).join(""));
+  }
+  assert.deepEqual(rightTexts, ["滨海新区交通运输局", "二〇二六年十二月十六日"]);
+  const genre = checkGenreEssentials(md, { sceneId: "official-doc" });
+  assert.equal(genre.checked, 3);
+  assert.equal(genre.passed, true, JSON.stringify(genre.issues));
+});
+
+const extractRightAligned = (xml) => {
+  const texts = [];
+  for (const p of xml.split(/<w:p(?:\s[^>]*)?>/).slice(1)) {
+    if (!/w:jc w:val="right"/.test(p)) continue;
+    texts.push([...p.matchAll(/<w:t(?:\s[^>]*)?>([\s\S]*?)<\/w:t>/g)].map((m) => m[1]).join(""));
+  }
+  return texts;
+};
+
+// 阻断 2 复现：短公文窗口内正文「研究中心」不得被误右对齐（复审条款 ②）。
+const p02OfficialCases = [
+  {
+    name: "O2",
+    lines: ["关于开展监测的通知", "各有关单位：", "牵头单位：交通规划研究中心", "请于月底前报送材料。", "滨海新区交通运输局", "二〇二六年十二月十六日"],
+  },
+  {
+    name: "O3",
+    lines: ["关于开展监测的通知", "各有关单位：", "技术支撑单位为交通规划研究中心", "滨海新区交通运输局", "二〇二六年十二月十六日"],
+  },
+  {
+    name: "O4",
+    lines: ["关于开展监测的通知", "各有关单位：", "技术支撑单位为交通规划研究中心", "一、工作目标如下。", "二、监测范围如下。", "三、时间安排如下。", "四、成果报送如下。", "五、保障措施如下。", "滨海新区交通运输局", "二〇二六年十二月十六日"],
+  },
+];
+
+for (const c of p02OfficialCases) {
+  await test(`公文 ${c.name}：正文机构短行不右对齐，署名与日期独立右对齐且必备要素 3/3`, async () => {
+    const md = c.lines.join("\n");
+    const blocks = markdownToBlocks(md, { sceneId: "official-doc" });
+    const right = blocks.filter((b) => b.align === "right");
+    assert.equal(right.length, 2, `${c.name} 应有 2 个右对齐落款段落`);
+    assert.equal(right[0].text, "滨海新区交通运输局", `${c.name} 署名`);
+    assert.equal(right[1].text, "二〇二六年十二月十六日", `${c.name} 日期`);
+    assert.ok(blocks.every((b) => !(b.text.includes("研究中心") && b.align === "right")), `${c.name} 正文机构词不得右对齐`);
+
+    const file = path.join(tmp, `p02-${c.name}.docx`);
+    await buildDocxFromBlocks(file, blocks, { scene: "official-doc" });
+    const zip = await JSZip.loadAsync(fs.readFileSync(file));
+    const xml = await zip.file("word/document.xml").async("string");
+    assert.deepEqual(extractRightAligned(xml), ["滨海新区交通运输局", "二〇二六年十二月十六日"], `${c.name} XML 右对齐段落`);
+    assert.ok(!xml.includes("**"), `${c.name} XML 无裸 Markdown`);
+
+    const genre = checkGenreEssentials(md, { sceneId: "official-doc" });
+    assert.equal(genre.checked, 3, `${c.name} checked`);
+    assert.equal(genre.passed, true, `${c.name} ${JSON.stringify(genre.issues)}`);
+  });
+}
+
+await test("公文 O1（带句号）保持通过：正文机构词不右对齐，署名与日期独立右对齐", async () => {
+  const md = ["关于开展监测的通知", "各有关单位：", "本工作委托交通规划研究中心。", "滨海新区交通运输局", "二〇二六年十二月十六日"].join("\n");
+  const blocks = markdownToBlocks(md, { sceneId: "official-doc" });
+  const right = blocks.filter((b) => b.align === "right");
+  assert.equal(right.length, 2);
+  assert.equal(right[0].text, "滨海新区交通运输局");
+  assert.equal(right[1].text, "二〇二六年十二月十六日");
+  assert.ok(blocks.every((b) => !(b.text.includes("研究中心") && b.align === "right")));
+  const genre = checkGenreEssentials(md, { sceneId: "official-doc" });
+  assert.equal(genre.checked, 3);
+  assert.equal(genre.passed, true, JSON.stringify(genre.issues));
+});
+
+// r2 返修：含「为」字合法署名（无为市/犍为县/华为）与联合发文逐段独立右对齐；
+// 语义化谓语短正文（委托/单位为/单位是）不得被误右对齐。
+const p02SignerCases = [
+  { name: "W1", lines: ["关于开展监测的通知", "各有关单位：", "无为市交通运输局", "二〇二六年十二月十六日"], right: ["无为市交通运输局", "二〇二六年十二月十六日"], bodyNotRight: [] },
+  { name: "W2", lines: ["关于开展监测的通知", "各有关单位：", "犍为县交通运输局", "二〇二六年十二月十六日"], right: ["犍为县交通运输局", "二〇二六年十二月十六日"], bodyNotRight: [] },
+  { name: "W3", lines: ["关于开展监测的通知", "各有关单位：", "华为技术有限公司", "二〇二六年十二月十六日"], right: ["华为技术有限公司", "二〇二六年十二月十六日"], bodyNotRight: [] },
+  { name: "W4", lines: ["关于开展监测的通知", "各有关单位：", "芜湖市财政局", "无为市交通运输局", "二〇二六年十二月十六日"], right: ["芜湖市财政局", "无为市交通运输局", "二〇二六年十二月十六日"], bodyNotRight: [] },
+  { name: "W5", lines: ["关于开展监测的通知", "各有关单位：", "本工作委托交通规划研究中心", "滨海新区交通运输局", "二〇二六年十二月十六日"], right: ["滨海新区交通运输局", "二〇二六年十二月十六日"], bodyNotRight: ["本工作委托交通规划研究中心"] },
+  { name: "W6", lines: ["关于开展监测的通知", "各有关单位：", "技术支撑单位是交通规划研究中心", "滨海新区交通运输局", "二〇二六年十二月十六日"], right: ["滨海新区交通运输局", "二〇二六年十二月十六日"], bodyNotRight: ["技术支撑单位是交通规划研究中心"] },
+];
+
+for (const c of p02SignerCases) {
+  await test(`公文 ${c.name}：署名与日期逐段独立右对齐，正文短行不右对齐且必备要素 3/3`, async () => {
+    const md = c.lines.join("\n");
+    const blocks = markdownToBlocks(md, { sceneId: "official-doc" });
+    const right = blocks.filter((b) => b.align === "right");
+    assert.deepEqual(right.map((b) => b.text), c.right, `${c.name} 右对齐段落序列`);
+    for (const body of c.bodyNotRight) {
+      assert.ok(blocks.every((b) => !(b.text === body && b.align === "right")), `${c.name} 正文「${body}」不得右对齐`);
+    }
+
+    const file = path.join(tmp, `p02-${c.name}.docx`);
+    await buildDocxFromBlocks(file, blocks, { scene: "official-doc" });
+    const zip = await JSZip.loadAsync(fs.readFileSync(file));
+    const xml = await zip.file("word/document.xml").async("string");
+    assert.deepEqual(extractRightAligned(xml), c.right, `${c.name} XML 右对齐段落`);
+
+    const genre = checkGenreEssentials(md, { sceneId: "official-doc" });
+    assert.equal(genre.checked, 3, `${c.name} checked`);
+    assert.equal(genre.passed, true, `${c.name} ${JSON.stringify(genre.issues)}`);
+  });
+}
+
+await test("页码页脚开关：pageNumbers:true 恰 1 个 PAGE 域，false 无 footer 引用/PAGE 域", async () => {
+  const blocks = [{ type: "heading", text: "章", level: 1 }, { type: "paragraph", text: "正文段落，长度足够用于中文首行缩进检查。" }];
+  const on = path.join(tmp, "p02-pn-on.docx");
+  await buildDocxFromBlocks(on, blocks, { scene: "report", pageNumbers: true });
+  const off = path.join(tmp, "p02-pn-off.docx");
+  await buildDocxFromBlocks(off, blocks, { scene: "report" });
+  const inspect = async (file) => {
+    const zip = await JSZip.loadAsync(fs.readFileSync(file));
+    const rels = zip.file("word/_rels/document.xml.rels");
+    const relsXml = rels ? await rels.async("string") : "";
+    const footerRefs = (relsXml.match(/Target="footer\d*\.xml"/g) || []).length;
+    let pageFields = 0;
+    for (const name of Object.keys(zip.files)) {
+      if (!/^word\/footer\d*\.xml$/.test(name)) continue;
+      const fxml = await zip.file(name).async("string");
+      pageFields += (fxml.match(/PAGE/g) || []).length;
+    }
+    return { footerRefs, pageFields };
+  };
+  const onResult = await inspect(on);
+  assert.equal(onResult.footerRefs, 1);
+  assert.equal(onResult.pageFields, 1);
+  const offResult = await inspect(off);
+  assert.equal(offResult.footerRefs, 0);
+  assert.equal(offResult.pageFields, 0);
+});
+
+await test("非代码正文无裸 Markdown 标记；表格含字体/字号/表头底纹/tblCellMar", async () => {
+  const md = [
+    "# 标题",
+    "",
+    "- **加粗** 列表项",
+    "1. 有序项",
+    "> 引用块内容",
+    "",
+    "| 指标 | 数值 |",
+    "| --- | --- |",
+    "| 人口 | 120万 |",
+  ].join("\n");
+  const file = path.join(tmp, "p02-clean.docx");
+  await buildDocxFromBlocks(file, markdownToBlocks(md), { scene: "report" });
+  const zip = await JSZip.loadAsync(fs.readFileSync(file));
+  const xml = await zip.file("word/document.xml").async("string");
+  const text = [...xml.matchAll(/<w:t(?:\s[^>]*)?>([\s\S]*?)<\/w:t>/g)].map((m) => m[1]).join("");
+  assert.ok(!text.includes("**"), "正文不得残留裸 **");
+  assert.ok(!text.includes("- "), "正文不得残留裸列表标记");
+  assert.ok(!text.includes(">"), "正文不得残留裸引用标记");
+  assert.ok(xml.includes("<w:tblCellMar"), "表格缺 tblCellMar");
+  assert.ok(xml.includes('w:fill="F2F4F7"'), "表头缺浅灰底纹");
+  assert.ok(xml.includes('w:ascii="SimSun"'), "表格单元格缺字体");
+  assert.ok(/<w:sz w:val="26"\/>/.test(xml), "表格单元格字号应为 26 半磅");
+  assert.ok(/<w:b\/>/.test(xml), "表头应加粗");
 });
 
 try { fs.rmSync(tmp, { recursive: true, force: true }); } catch {} // Windows 上偶发句柄延迟释放，清理失败不影响结论

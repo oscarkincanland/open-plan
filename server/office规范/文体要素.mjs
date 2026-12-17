@@ -7,16 +7,67 @@
  */
 import { loadSceneStyleCard } from "./风格卡.mjs";
 
-const ORG_SUFFIX_RE = /(?:人民政府|办公室|委员会|领导小组|指挥部|办公厅|部|厅|局|处|科|院|中心|公司|集团|协会|署|办)$/;
-const CN_DATE_RE = /^[〇零一二三四五六七八九十]{2,4}年[一二三四五六七八九十]{1,3}月[一二三四五六七八九十]{1,3}日$/;
-const ARABIC_DATE_RE = /^\d{4}\s*年\s*\d{1,2}\s*月\s*\d{1,2}\s*日$/;
-const ATTACHMENT_LINE_RE = /^附件\s*(?:[：:]|\d)/;
+export const ORG_SUFFIX_RE = /(?:人民政府|办公室|委员会|领导小组|指挥部|办公厅|部|厅|局|处|科|院|中心|公司|集团|协会|署|办)$/;
+export const CN_DATE_RE = /^[〇零一二三四五六七八九十]{2,4}年[一二三四五六七八九十]{1,3}月[一二三四五六七八九十]{1,3}日$/;
+export const ARABIC_DATE_RE = /^\d{4}\s*年\s*\d{1,2}\s*月\s*\d{1,2}\s*日$/;
+export const ATTACHMENT_LINE_RE = /^附件\s*(?:[：:]|\d)/;
 
-function isPlainLine(line) {
+export function isPlainLine(line) {
   return !/^#{1,6}\s/.test(line) && !/^\|/.test(line) && !/^[-*+]\s/.test(line);
 }
 
-const SALUTATION_EXCLUDE_RE = /如下|现将|根据|依据|按照|为了|为做好|特此|附件|印发给你们|收悉/;
+export const SALUTATION_EXCLUDE_RE = /如下|现将|根据|依据|按照|为了|为做好|特此|附件|印发给你们|收悉/;
+
+/**
+ * 署名行语义化谓语/句式排除：短正文以谓语引出机构（如「牵头单位为…」「本工作委托…」「技术支撑单位是…」）
+ * 时不得判为发文机关署名。仅剔除明确引导句式，不硬编码具体机构名，避免误伤
+ * 「无为市交通运输局」「犍为县交通运输局」「华为技术有限公司」等合法署名。
+ */
+const SIGNER_BODY_EXCLUDE_RE = /(?:单位|机构|部门|方)(?:为|是)|(?:委托|依托|负责|承担|报送|印发|提交|抄送|主送|联系人|联系电话)/;
+
+/**
+ * 判断某一行是否为公文落款行（成文日期 / 发文机关署名）。
+ * 与 DETECTORS 的 date/signer 同一窗口口径：日期命中末 10 个非空行、署名命中末 6 个非空行。
+ * 供 `server/文档引擎.mjs` 的 markdownToBlocks 公文尾部拆段复用，避免第二份正则/窗口判定。
+ * @param {string} line 当前行（原样，含前导空白）
+ * @param {string[]} lines 全文行数组（含空行）
+ * @param {number} index 当前行在 lines 中的下标
+ * @returns {"date"|"signer"|null}
+ */
+export function isOfficialTailLine(line, lines, index) {
+  const value = String(line ?? "").trim();
+  if (!value) return null;
+  // 从当前行（含）往后数非空行数量：越靠文末，tailCount 越小。
+  let tailCount = 0;
+  for (let i = index; i < lines.length; i += 1) {
+    if (String(lines[i] ?? "").trim()) tailCount += 1;
+  }
+  if (tailCount <= 10 && (CN_DATE_RE.test(value) || ARABIC_DATE_RE.test(value))) return "date";
+
+  // 署名短行判定：机构名整行（无冒号、无语义化谓语/句式引导），且必须处于文末落款区——
+  // 候选行之后到文末只允许空行/署名/日期，不允许再出现普通正文。
+  // 移除单字「为」黑名单（会误伤无为市/犍为县/华为等合法署名），改用 SIGNER_BODY_EXCLUDE_RE 语义排除。
+  const isSignerLine = (raw) => {
+    const v = String(raw ?? "").trim();
+    return Boolean(v)
+      && isPlainLine(v)
+      && v.length <= 40
+      && !/[。；，、：:]$/.test(v)
+      && !v.includes("：") && !v.includes(":")
+      && !SIGNER_BODY_EXCLUDE_RE.test(v)
+      && ORG_SUFFIX_RE.test(v);
+  };
+  if (tailCount <= 6 && isSignerLine(value)) {
+    for (let j = index + 1; j < lines.length; j += 1) {
+      const rest = String(lines[j] ?? "").trim();
+      if (!rest) continue;
+      const isDate = CN_DATE_RE.test(rest) || ARABIC_DATE_RE.test(rest);
+      if (!isDate && !isSignerLine(rest)) return null;
+    }
+    return "signer";
+  }
+  return null;
+}
 
 const DETECTORS = Object.freeze({
   /** 主送机关：开头 5 行内以全角冒号结尾的顶格称谓行（排除"现将……通知如下："这类正文引导句）。 */

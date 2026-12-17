@@ -45,6 +45,8 @@ const HEADING_LINE_RE = /^#{1,6}\s+/;
 const TABLE_LINE_RE = /^\|/;
 /** 模板认可的行文排比：不算"同构排比滥用"。 */
 const ENDORSED_PARALLEL_RE = /^(?:[一二三四五六七八九十]+是|——|从.{1,4}看|第[一二三四五六七八九十]+[章节条]|[一二三四五六七八九十]+、|（[一二三四五六七八九十]+）|\([一二三四五六七八九十]+\)|\d+[.、．]|（\d+）|\(\d+\)|\d+）|[①②③④⑤⑥⑦⑧⑨⑩])/;
+/** 段首行内强调/引用标记：提取段首同构特征前剥离，避免加粗列表误报。 */
+const LEAD_EMPHASIS_RE = /^\s*(?:>\s*)?(?:\*\*|__|[*_~`])+/;
 const CLICHE_PATTERNS = Object.freeze([
   /随着[^，。；\n]{0,20}的不断发展/,
   /在当今[^，。；\n]{0,20}背景下/,
@@ -218,7 +220,6 @@ function checkPairs(body) {
         }
         bookDepth += 1;
       }
-      if (char === "》") bookDepth = Math.max(0, bookDepth - 1);
       stack.push({ char, index });
       continue;
     }
@@ -228,6 +229,7 @@ function checkPairs(body) {
     if (char === "’" && /[A-Za-z]/.test(prev) && !(top && top.char === "‘")) continue;
     if (top && PAIRS[top.char] === char) {
       stack.pop();
+      if (char === "》") bookDepth = Math.max(0, bookDepth - 1);
       continue;
     }
     if (issues.filter((item) => item.rule === "pair_quotes").length < MAX_PER_RULE) {
@@ -237,7 +239,21 @@ function checkPairs(body) {
         contextAt(body, index),
       ));
     }
-    if (top) stack.pop();
+    // 错序恢复：从栈顶向下找与 char 匹配的开符；找到则弹出该处至栈顶的全部元素，
+    // 并按弹出的“《”回收书名号深度；未找到则视为多余右标点，不弹出栈顶有效开符。
+    let matchIdx = -1;
+    for (let i = stack.length - 1; i >= 0; i -= 1) {
+      if (PAIRS[stack[i].char] === char) {
+        matchIdx = i;
+        break;
+      }
+    }
+    if (matchIdx >= 0) {
+      for (let i = stack.length - 1; i >= matchIdx; i -= 1) {
+        const item = stack.pop();
+        if (item.char === "《") bookDepth = Math.max(0, bookDepth - 1);
+      }
+    }
   }
   for (const open of stack.slice(0, MAX_PER_RULE)) {
     issues.push(issue("pair_quotes", `未闭合的左标点“${open.char}”`, contextAt(body, open.index)));
@@ -268,21 +284,112 @@ function checkAttachmentPunctuation(body) {
   return issues;
 }
 
+/** 中文序号 → 整数（覆盖 一~十、十一~十九、二十~九十九 常见写法；无法识别返回 0）。 */
+function cnNumber(text) {
+  const digits = { 一: 1, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9 };
+  if (text === "十") return 10;
+  if (digits[text]) return digits[text];
+  if (text.length === 2) {
+    if (text[0] === "十" && digits[text[1]]) return 10 + digits[text[1]];
+    if (text[1] === "十" && digits[text[0]]) return digits[text[0]] * 10;
+  }
+  if (text.length === 3 && text[1] === "十" && digits[text[0]] && digits[text[2]]) {
+    return digits[text[0]] * 10 + digits[text[2]];
+  }
+  return 0;
+}
+
 function checkSemicolonAfterPeriod(body) {
   const issues = [];
-  const hits = [];
-  const pattern = /(?:[一二三四五六七八九十]+是|\d+[．.、])[^。；\n]{0,400}([。；])/g;
-  for (const match of body.matchAll(pattern)) hits.push({ index: match.index, mark: match[1] });
-  // 列举允许"分号分隔、末项句号收尾"；只有句号收尾之后又出现分号才算混用。
-  for (let start = 0; start + 1 < hits.length && issues.length < MAX_PER_RULE; start += 1) {
-    const window = hits.slice(start, start + 6);
-    const periodAt = window.findIndex((hit) => hit.mark === "。");
-    if (periodAt < 0) continue;
-    const semicolon = window.slice(periodAt + 1).find((hit) => hit.mark === "；");
-    if (!semicolon) continue;
-    issues.push(issue("semicolon_after_period", "同一组列举内混用句号与分号（模板要求各成一句、句号收尾）", contextAt(body, semicolon.index, 60)));
-    start += 5;
+  const report = (context) => {
+    if (issues.length < MAX_PER_RULE) {
+      issues.push(issue("semicolon_after_period", "同一组列举内混用句号与分号（模板要求各成一句、句号收尾）", context));
+    }
+  };
+  const tailMark = (text) => {
+    const trimmed = String(text || "").trim();
+    return trimmed ? trimmed[trimmed.length - 1] : "";
+  };
+  // 同一列举组内：前项句号收尾、后续项分号收尾才报，且只报第一条。
+  const checkItems = (items) => {
+    let sawPeriod = false;
+    for (const item of items) {
+      if (item.tail === "。") {
+        sawPeriod = true;
+        continue;
+      }
+      if (item.tail === "；" && sawPeriod) {
+        report(item.context);
+        return;
+      }
+    }
+  };
+  // 行首列举前缀：cn-enum / arabic-enum / cn-paren / bullet。
+  const linePrefix = (line) => {
+    const cnEnum = line.match(/^([一二三四五六七八九十]+)是/);
+    if (cnEnum) return { style: "cn-enum", number: cnNumber(cnEnum[1]) };
+    const arabicEnum = line.match(/^(\d+)(?:[.．](?!\d)|、)/);
+    if (arabicEnum) return { style: "arabic-enum", number: parseInt(arabicEnum[1], 10) };
+    const cnParen = line.match(/^（([一二三四五六七八九十]+)）/);
+    if (cnParen) return { style: "cn-paren", number: cnNumber(cnParen[1]) };
+    if (/^[-*+]\s+/.test(line)) return { style: "bullet", number: null };
+    return null;
+  };
+  // 单段内联列举：一是/二是… 或 （1）/（2）…，按项切分。
+  const inlineCnEnumRe = /([一二三四五六七八九十]+)是/g;
+  const inlineArabicParenRe = /（(\d+)）/g;
+  const detectInline = (line) => {
+    for (const re of [inlineCnEnumRe, inlineArabicParenRe]) {
+      const matches = [...line.matchAll(re)];
+      if (matches.length < 2) continue;
+      const items = [];
+      for (let i = 0; i < matches.length; i += 1) {
+        const start = matches[i].index;
+        const end = i + 1 < matches.length ? matches[i + 1].index : line.length;
+        const text = line.slice(start, end);
+        items.push({ tail: tailMark(text), context: text.trim() });
+      }
+      return items;
+    }
+    return null;
+  };
+
+  const lines = body.split(/\r?\n/);
+  let group = [];
+  let groupStyle = null;
+  let lastNumber = 0;
+  const flushGroup = () => {
+    checkItems(group);
+    group = [];
+    groupStyle = null;
+    lastNumber = 0;
+  };
+  for (const raw of lines) {
+    const line = raw.trim();
+    if (!line || /^#{1,6}\s+/.test(line)) {
+      flushGroup();
+      continue;
+    }
+    const inline = detectInline(line);
+    if (inline) {
+      flushGroup();
+      checkItems(inline);
+      continue;
+    }
+    const prefix = linePrefix(line);
+    if (!prefix) {
+      flushGroup();
+      continue;
+    }
+    const continues = group.length > 0
+      && groupStyle === prefix.style
+      && (prefix.style === "bullet" || (prefix.number !== null && prefix.number === lastNumber + 1));
+    if (!continues) flushGroup();
+    groupStyle = prefix.style;
+    lastNumber = prefix.number;
+    group.push({ tail: tailMark(line), context: line });
   }
+  flushGroup();
   return issues;
 }
 
@@ -416,9 +523,10 @@ function checkModifierDensity(body) {
 function checkParallelOveruse(paragraphs) {
   const issues = [];
   let run = [];
+  const feature = (paragraph) => paragraph.replace(LEAD_EMPHASIS_RE, "").slice(0, 2);
   const flush = () => {
     if (run.length >= 3 && issues.length < MAX_PER_RULE) {
-      issues.push(issue("parallel_overuse", `连续 ${run.length} 段以“${run[0].slice(0, 2)}”同构开头，排比过密`, run[0].slice(0, 80)));
+      issues.push(issue("parallel_overuse", `连续 ${run.length} 段以“${feature(run[0])}”同构开头，排比过密`, run[0].slice(0, 80)));
     }
     run = [];
   };
@@ -427,7 +535,7 @@ function checkParallelOveruse(paragraphs) {
       flush();
       continue;
     }
-    if (run.length && paragraph.slice(0, 2) !== run[0].slice(0, 2)) flush();
+    if (run.length && feature(paragraph) !== feature(run[0])) flush();
     run.push(paragraph);
   }
   flush();

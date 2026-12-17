@@ -58,10 +58,21 @@ function hasNumbering(p) {
   return /<w:numPr\b/.test(p);
 }
 
-/** 1. 空白页：连续 3 个以上空段，或连续两个分页符。 */
+/** 图片/对象占位段：不含可读文本，但绝不构成空白页。 */
+function isImageParagraph(p) {
+  return /<w:drawing|<w:pict|<w:object|<v:imagedata/.test(p);
+}
+
+/** 取正文段（移除表格块后再抽取），避免空单元格被误判为空段。 */
+function bodyParagraphs(xml) {
+  const withoutTables = String(xml || "").replace(/<w:tbl\b[\s\S]*?<\/w:tbl>/g, "");
+  return paragraphs(withoutTables);
+}
+
+/** 1. 空白页：连续 3 个以上空段，或连续两个分页符（排除图片段与表格单元格）。 */
 export function checkBlankPages(xml) {
   const issues = [];
-  const list = paragraphs(xml);
+  const list = bodyParagraphs(xml).filter((p) => !isImageParagraph(p));
   let emptyRun = 0;
   let maxEmptyRun = 0;
   for (const p of list) {
@@ -153,7 +164,7 @@ export function checkImageRatio(xml) {
   return issues;
 }
 
-/** 6. 中文首行缩进：正文段落（非标题、非列表）应设置 firstLine >= 420 twips。 */
+/** 6. 中文首行缩进：正文段落（非标题、非列表、非引文块、非右对齐落款）应设置 firstLine >= 420 twips。 */
 export function checkCjkIndent(xml) {
   const list = paragraphs(xml);
   let body = 0;
@@ -163,6 +174,9 @@ export function checkCjkIndent(xml) {
     if (text.replace(/\s/g, "").length < 10) continue;
     if (isHeading(p) || hasNumbering(p)) continue;
     if (/<w:tc\b/.test(p)) continue;
+    if (/<w:pBdr\b/.test(p)) continue; // 引文块左边框
+    if (/<w:ind\b[^>]*w:hanging=/.test(p)) continue; // 列表挂缩进
+    if (/<w:jc\b[^>]*w:val="right"/.test(p)) continue; // 公文右对齐落款
     body += 1;
     const indent = p.match(/<w:ind\b[^>]*w:firstLine="(\d+)"/);
     const chars = p.match(/<w:ind\b[^>]*w:firstLineChars="(\d+)"/);
@@ -175,11 +189,15 @@ export function checkCjkIndent(xml) {
   return [];
 }
 
-/** 7. 标题层级：不允许跳级（H1 → H3）。 */
+/** 7. 标题层级：按 `<w:p>` 物理顺序单趟扫描，不允许跳级（H1 → H3）。同一段落兼具 pStyle 与 outlineLvl 时只计一次（优先 pStyle）。 */
 export function checkHeadingHierarchy(xml) {
   const levels = [];
-  for (const match of String(xml).matchAll(/<w:pStyle\b[^>]*w:val="Heading(\d)"/g)) levels.push(Number(match[1]));
-  for (const match of String(xml).matchAll(/<w:outlineLvl\b[^>]*w:val="(\d)"/g)) levels.push(Number(match[1]) + 1);
+  for (const p of paragraphs(xml)) {
+    const pStyle = p.match(/<w:pStyle\b[^>]*w:val="Heading(\d)"/);
+    if (pStyle) { levels.push(Number(pStyle[1])); continue; }
+    const outline = p.match(/<w:outlineLvl\b[^>]*w:val="(\d)"/);
+    if (outline) levels.push(Number(outline[1]) + 1);
+  }
   let previous = 0;
   for (const level of levels) {
     if (previous && level > previous + 1) {

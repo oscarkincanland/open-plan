@@ -25,6 +25,7 @@ import { calcTitleLayout, calcCoverSpacing } from "./office规范/封面布局.m
 import { selectCoverRecipe } from "./office规范/封面配方.mjs";
 import { getScene } from "./office规范/场景选择.mjs";
 import { postProcessDocx } from "./office规范/后处理.mjs";
+import { isOfficialTailLine, isPlainLine, SALUTATION_EXCLUDE_RE, ATTACHMENT_LINE_RE } from "./office规范/文体要素.mjs";
 
 const DOCX_EXT = /\.docx$/i;
 const XLSX_EXT = /\.(?:xlsx|xls)$/i;
@@ -735,14 +736,73 @@ export function isNumberedHeading(text) {
   return /^\d{1,2}(?:\.\d{1,3}){2,3}[　\s]+[\u4e00-\u9fa5]/.test(String(text || ""));
 }
 
-export function markdownToBlocks(markdown) {
+/**
+ * 行内样式确定性单趟解析：`` `code` ``、`**bold**`、`__bold__`、`*italic*`、`[label](url)`。
+ * 孤立 `*` / `_` 原样保留为普通文本 run；解析结果保证顺序与原文一致。
+ */
+export function parseInlineRuns(text) {
+  const source = String(text ?? "");
+  const runs = [];
+  let buf = "";
+  const flush = () => { if (buf) { runs.push({ text: buf }); buf = ""; } };
+  let i = 0;
+  while (i < source.length) {
+    const ch = source[i];
+    if (ch === "`") {
+      const end = source.indexOf("`", i + 1);
+      if (end > i) { flush(); runs.push({ text: source.slice(i + 1, end), code: true }); i = end + 1; continue; }
+    }
+    if (source.startsWith("**", i)) {
+      const end = source.indexOf("**", i + 2);
+      if (end > i) { flush(); runs.push({ text: source.slice(i + 2, end), bold: true }); i = end + 2; continue; }
+    }
+    if (source.startsWith("__", i)) {
+      const end = source.indexOf("__", i + 2);
+      if (end > i) { flush(); runs.push({ text: source.slice(i + 2, end), bold: true }); i = end + 2; continue; }
+    }
+    if (ch === "*") {
+      const end = source.indexOf("*", i + 1);
+      if (end > i) { flush(); runs.push({ text: source.slice(i + 1, end), italics: true }); i = end + 1; continue; }
+    }
+    if (ch === "_") {
+      const end = source.indexOf("_", i + 1);
+      if (end > i) { flush(); runs.push({ text: source.slice(i + 1, end), italics: true }); i = end + 1; continue; }
+    }
+    if (ch === "[") {
+      const close = source.indexOf("](", i + 1);
+      if (close > i) {
+        const paren = source.indexOf(")", close + 2);
+        if (paren > close) { flush(); runs.push({ text: source.slice(i + 1, close), link: source.slice(close + 2, paren) }); i = paren + 1; continue; }
+      }
+    }
+    buf += ch;
+    i += 1;
+  }
+  flush();
+  return runs.length ? runs : [{ text: source }];
+}
+
+/** 剥离行内 Markdown，返回纯文本（供 block.text / PPT 要点消费）。 */
+export function stripInlineMarkdown(text) {
+  return parseInlineRuns(String(text ?? "")).map((run) => String(run.text ?? "")).join("");
+}
+
+export function markdownToBlocks(markdown, options = {}) {
+  const sceneId = typeof options === "string" ? "" : String(options?.sceneId ?? "");
   const lines = String(markdown || "").split(/\r?\n/);
   const blocks = [];
   let paragraph = [];
   let table = [];
+  let codeLines = [];
+  let codeLang = "";
+  let inCodeFence = false;
+  let nonEmptySeen = 0;
   const flushParagraph = () => {
     if (!paragraph.length) return;
-    blocks.push({ type: "paragraph", text: paragraph.join(" ").trim() });
+    const text = paragraph.join(" ").trim();
+    // 普通正文段落同样解析行内 Markdown：产出干净 text（无裸 **、[label](url) 等）
+    // 与 runs（加粗/斜体/代码/链接），供 docx 渲染与 pptx 消费；代码字面与孤立 * / _ 保留。
+    if (text) blocks.push({ type: "paragraph", text: stripInlineMarkdown(text), runs: parseInlineRuns(text) });
     paragraph = [];
   };
   const flushTable = () => {
@@ -753,20 +813,77 @@ export function markdownToBlocks(markdown) {
     }
     table = [];
   };
+  const flushCode = () => {
+    if (!codeLines.length) { codeLang = ""; return; }
+    blocks.push({ type: "code_block", lang: codeLang, lines: codeLines.slice(), text: codeLines.join("\n") });
+    codeLines = [];
+    codeLang = "";
+  };
   const boldOnly = (line) => {
     const match = String(line || "").match(/^\*\*(.+?)\*\*$|^__(.+?)__$/);
     return match ? String(match[1] ?? match[2] ?? "").trim() : "";
   };
-  for (const line of lines) {
+  // 公文开头短行判定：主送机关（顶格称谓，全角冒号结尾）或发文字号。
+  const isSalutation = (value) => isPlainLine(value) && /[：:]$/.test(value) && value.length <= 40 && !SALUTATION_EXCLUDE_RE.test(value) && !ATTACHMENT_LINE_RE.test(value);
+  const isDocNumber = (value) => /〔\d{4}〕\d+\s*号$/.test(value);
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
     const trimmed = line.trim();
+    // 围栏开关：``` 切换 inCodeFence。
+    if (/^```/.test(trimmed)) {
+      if (inCodeFence) { flushCode(); inCodeFence = false; }
+      else {
+        flushParagraph();
+        flushTable();
+        inCodeFence = true;
+        codeLang = trimmed.replace(/^```/, "").trim();
+        codeLines = [];
+      }
+      continue;
+    }
+    if (inCodeFence) {
+      // 围栏内逐行收集，保留字面符号（#、**、< >）与行序，仅跳过语法解析。
+      codeLines.push(line);
+      continue;
+    }
     if (!trimmed) { flushParagraph(); flushTable(); continue; }
-    if (/^```/.test(trimmed)) { flushParagraph(); flushTable(); continue; }
+    nonEmptySeen += 1;
     const heading = trimmed.match(/^(#{1,6})\s+(.+)$/);
     if (heading) {
       flushParagraph();
       flushTable();
       // 文档标题占 H1，编号第 1/2/3 级分别落 H2/H3/H4；`#####` 及更深统一并到 H4。
       blocks.push({ type: "heading", text: heading[2].trim(), level: Math.min(4, heading[1].length) });
+      continue;
+    }
+    // 引用块：剥除 `>` 前缀。
+    const quote = line.match(/^>\s?(.*)$/);
+    if (quote && /^>/.test(trimmed)) {
+      flushParagraph();
+      flushTable();
+      const content = String(quote[1] ?? "").trim();
+      if (content) blocks.push({ type: "blockquote", text: stripInlineMarkdown(content), runs: parseInlineRuns(content) });
+      continue;
+    }
+    // 列表：无序 / 有序逐条产出独立 list_item（不输出裸 `- `）。
+    const ul = line.match(/^(\s*)([-*+])\s+(.+)$/);
+    const ol = line.match(/^(\s*)(\d+[.、．)])\s+(.+)$/);
+    if (ul || ol) {
+      flushParagraph();
+      flushTable();
+      const m = ul || ol;
+      const content = String(m[3] ?? "").trim();
+      if (!content) continue;
+      const indentLevel = Math.min(8, Math.floor(String(m[1] ?? "").replace(/\t/g, "  ").length / 2));
+      blocks.push({
+        type: "list_item",
+        ordered: Boolean(ol),
+        marker: m[2],
+        indentLevel,
+        text: stripInlineMarkdown(content),
+        runs: parseInlineRuns(content),
+      });
       continue;
     }
     const boldText = boldOnly(trimmed);
@@ -789,9 +906,29 @@ export function markdownToBlocks(markdown) {
       table.push(trimmed);
       continue;
     }
+    // 公文结构短行保护：仅在 official-doc 场景启用，复用文体要素窗口规则。
+    if (sceneId === "official-doc") {
+      const tailKind = isOfficialTailLine(line, lines, i);
+      if (tailKind) {
+        flushParagraph();
+        flushTable();
+        blocks.push({ type: "paragraph", text: trimmed, noIndent: true, align: "right" });
+        continue;
+      }
+      if (nonEmptySeen <= 5 && (isSalutation(trimmed) || isDocNumber(trimmed))) {
+        flushParagraph();
+        flushTable();
+        blocks.push({ type: "paragraph", text: trimmed, noIndent: true });
+        continue;
+      }
+    }
     flushTable();
-    paragraph.push(trimmed);
+    // 普通 Markdown 硬换行（行尾两空格或 \）跨所有场景保留分段。
+    const hardBreak = /(?: {2}|\\)$/.test(line);
+    paragraph.push(hardBreak ? trimmed.replace(/(?: {2}|\\)$/, "") : trimmed);
+    if (hardBreak) flushParagraph();
   }
+  if (inCodeFence) flushCode();
   flushParagraph();
   flushTable();
   return blocks;
@@ -808,6 +945,7 @@ export async function buildDocxFromBlocks(target, blocks = [], options = {}) {
   const {
     Document, Packer, Paragraph, TextRun, HeadingLevel, Table, TableRow, TableCell, WidthType,
     AlignmentType, Header, Footer, PageNumber, TableOfContents, PageBreak,
+    BorderStyle, ShadingType, LevelFormat,
   } = await import("docx");
 
   const styled = Boolean(options.style || options.scene || options.cover || options.toc || options.header || options.footer || options.pageNumbers || options.margins);
@@ -848,7 +986,24 @@ export async function buildDocxFromBlocks(target, blocks = [], options = {}) {
     spacing: { line: line.line, lineRule: line.rule, before: 240, after: 120 },
   });
 
+  // 行内 runs → TextRun 序列（`code` 用等宽字体，链接标蓝下划线）。
+  const inlineRuns = (runs, fallbackText) => {
+    if (!Array.isArray(runs) || !runs.length) {
+      return [new TextRun({ text: String(fallbackText ?? ""), font: bodyFont, size: bodyPt.halfPoints })];
+    }
+    return runs.map((run) => {
+      const value = String(run?.text ?? "");
+      const opts = { text: value, font: run?.code ? "Consolas" : bodyFont, size: bodyPt.halfPoints };
+      if (run?.bold) opts.bold = true;
+      if (run?.italics) opts.italics = true;
+      if (run?.code) opts.font = "Consolas";
+      if (run?.link) { opts.color = "0563C1"; opts.underline = {}; }
+      return new TextRun(opts);
+    });
+  };
+
   const children = [];
+  let hasOrderedList = false;
 
   // ---- 封面（O-07/O-08）：只走配方，不自由布局 ----
   if (options.cover) {
@@ -902,25 +1057,72 @@ export async function buildDocxFromBlocks(target, blocks = [], options = {}) {
   for (const block of blocks) {
     const kind = String(block?.type || "paragraph").toLowerCase();
     const text = String(block?.text ?? "").trim();
-    if (!text && kind !== "image" && kind !== "table" && kind !== "pagebreak" && kind !== "toc") continue;
+    if (!text && !["image", "table", "pagebreak", "toc", "list_item", "blockquote", "code_block"].includes(kind)) continue;
     if (kind === "heading" || /^h[1-4]$/.test(kind)) {
       const requested = kind === "h1" ? 1 : kind === "h2" ? 2 : kind === "h3" ? 3 : kind === "h4" ? 4 : Number(block?.level) || 1;
       const level = requested <= 1 ? HeadingLevel.HEADING_1
         : requested === 2 ? HeadingLevel.HEADING_2
           : requested === 3 ? HeadingLevel.HEADING_3 : HeadingLevel.HEADING_4;
       children.push(styled ? headingParagraph(text, level) : new Paragraph({ text, heading: level }));
+    } else if (kind === "list_item") {
+      const indentLevel = Math.min(8, Number(block?.indentLevel) || 0);
+      const opts = {
+        children: inlineRuns(block?.runs, text),
+        spacing: { line: line.line, lineRule: line.rule },
+        indent: { left: 420 * (indentLevel + 1), hanging: 240 },
+      };
+      if (block?.ordered) {
+        hasOrderedList = true;
+        opts.numbering = { reference: "oaw-ordered-list", level: indentLevel };
+      } else {
+        opts.bullet = { level: indentLevel };
+      }
+      children.push(new Paragraph(opts));
+    } else if (kind === "blockquote") {
+      children.push(new Paragraph({
+        children: inlineRuns(block?.runs, text),
+        spacing: { line: line.line, lineRule: line.rule },
+        indent: { left: 480 },
+        border: { left: { style: BorderStyle.SINGLE, size: 12, color: "999999", space: 8 } },
+      }));
+    } else if (kind === "code_block") {
+      const codeLines = Array.isArray(block?.lines) && block.lines.length ? block.lines : String(block?.text ?? "").split("\n");
+      for (const codeLine of codeLines) {
+        children.push(new Paragraph({
+          children: [new TextRun({ text: String(codeLine ?? ""), font: "Consolas", size: 21 })],
+          spacing: { line: 264, lineRule: "auto", after: 0 },
+          indent: {},
+          shading: { type: ShadingType.CLEAR, color: "auto", fill: "F2F2F2" },
+        }));
+      }
     } else if (kind === "table" && Array.isArray(block?.rows)) {
-      const rows = block.rows.map((row) => new TableRow({
-        children: (Array.isArray(row) ? row : [row]).map((cell) => new TableCell({
-          children: [new Paragraph(String(cell ?? ""))],
+      if (styled) {
+        const cellSize = Math.max(21, bodyPt.halfPoints - 2);
+        const rows = block.rows.map((row, rowIndex) => new TableRow({
+          children: (Array.isArray(row) ? row : [row]).map((cell) => new TableCell({
+            children: [new Paragraph({ children: [new TextRun({ text: String(cell ?? ""), font: bodyFont, size: cellSize, ...(rowIndex === 0 ? { bold: true } : {}) })] })],
+            margins: { top: 80, bottom: 80, left: 120, right: 120 },
+            ...(rowIndex === 0 ? { shading: { type: ShadingType.CLEAR, color: "auto", fill: "F2F4F7" } } : {}),
+          })),
+        }));
+        children.push(new Table({
+          rows,
+          width: { size: 100, type: WidthType.PERCENTAGE },
           margins: { top: 80, bottom: 80, left: 120, right: 120 },
-        })),
-      }));
-      children.push(new Table({
-        rows,
-        width: { size: 100, type: WidthType.PERCENTAGE },
-        margins: { top: 80, bottom: 80, left: 120, right: 120 },
-      }));
+        }));
+      } else {
+        const rows = block.rows.map((row) => new TableRow({
+          children: (Array.isArray(row) ? row : [row]).map((cell) => new TableCell({
+            children: [new Paragraph(String(cell ?? ""))],
+            margins: { top: 80, bottom: 80, left: 120, right: 120 },
+          })),
+        }));
+        children.push(new Table({
+          rows,
+          width: { size: 100, type: WidthType.PERCENTAGE },
+          margins: { top: 80, bottom: 80, left: 120, right: 120 },
+        }));
+      }
     } else if (kind === "image" && block?.path) {
       // G8：图集嵌入——读取本地图片（相对/绝对路径均可，调用方负责路径安全），
       // 尺寸由调用方以 transformation 传入（等比缩放由 probeImageSize 提供）。
@@ -935,6 +1137,22 @@ export async function buildDocxFromBlocks(target, blocks = [], options = {}) {
       }));
     } else if (kind === "pagebreak") {
       children.push(new Paragraph({ children: [new PageBreak()] }));
+    } else if (block?.noIndent || block?.align) {
+      // 公文结构短行：主送机关/发文字号（noIndent）、落款署名/日期（右对齐 + noIndent）。
+      children.push(new Paragraph({
+        children: [new TextRun({ text, font: bodyFont, size: bodyPt.halfPoints, ...(block?.bold ? { bold: true } : {}) })],
+        spacing: { line: line.line, lineRule: line.rule },
+        indent: block?.noIndent ? {} : (firstLine ? { firstLine } : undefined),
+        alignment: block?.align === "right" ? AlignmentType.RIGHT : AlignmentType.JUSTIFIED,
+      }));
+    } else if (styled && Array.isArray(block?.runs) && block.runs.length) {
+      // 普通正文段落：消费行内 runs 渲染加粗/斜体/代码/链接显示文字，text 已是干净文本。
+      children.push(new Paragraph({
+        children: inlineRuns(block.runs, text),
+        spacing: { line: line.line, lineRule: line.rule },
+        indent: firstLine ? { firstLine } : undefined,
+        alignment: AlignmentType.JUSTIFIED,
+      }));
     } else {
       children.push(styled ? bodyParagraph(text, block?.bold ? { bold: true } : {}) : new Paragraph(text));
     }
@@ -949,13 +1167,15 @@ export async function buildDocxFromBlocks(target, blocks = [], options = {}) {
     },
   };
   const headers = options.header ? { default: new Header({ children: [new Paragraph(String(options.header))] }) } : undefined;
-  const footers = options.footer
+  // 页脚：仅当显式 footer 或页码开关为真时构造单个 Footer（含唯一 PageNumber.CURRENT）。
+  // 两者都缺省时 footers = undefined，绝不生成 footer*.xml 或 PAGE 域。
+  const footers = (options.footer || options.pageNumbers)
     ? {
         default: new Footer({
           children: [new Paragraph({
             children: [
-              new TextRun({ text: `${String(options.footer)} `, size: 18 }),
-              new TextRun({ children: [PageNumber.CURRENT], size: 18 }),
+              ...(options.footer ? [new TextRun({ text: `${String(options.footer)} `, size: 21 })] : []),
+              new TextRun({ children: [PageNumber.CURRENT], size: 21 }),
             ],
             alignment: AlignmentType.CENTER,
           })],
@@ -976,8 +1196,12 @@ export async function buildDocxFromBlocks(target, blocks = [], options = {}) {
     bodyFont: options.style?.font,
     headingFont: scene?.font?.heading,
   });
+  const numbering = hasOrderedList
+    ? { config: [{ reference: "oaw-ordered-list", levels: [{ level: 0, format: LevelFormat.DECIMAL, text: "%1.", alignment: AlignmentType.LEFT }] }] }
+    : undefined;
   const doc = new Document({
     ...(docStyles ? { styles: docStyles } : {}),
+    ...(numbering ? { numbering } : {}),
     sections: [{ properties: sectionProperties, headers, footers, children }],
   });
   await fs.promises.mkdir(path.dirname(target), { recursive: true });
