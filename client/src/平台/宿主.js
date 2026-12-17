@@ -34,10 +34,14 @@ function createPromaBridge(api) {
       }
       return { canceled: true, paths: [] };
     },
-    async openPath(target) {
+    async openPath(target, options = {}) {
       if (typeof api.systemOpenFile === "function") {
         try {
-          await api.systemOpenFile(String(target));
+          const cwd = String(options?.cwd || "").trim();
+          // candidateBasePaths 只用于相对路径解析；绝对路径仍按壳的授权范围校验。
+          // open-plan 工作区不在 Proma 的工作区集合里，所以业务层优先走服务端接口，
+          // 这里只作为旧版壳/接口缺失时的兜底。
+          await api.systemOpenFile(String(target), undefined, cwd ? { candidateBasePaths: [cwd] } : undefined);
           return { ok: true, error: "" };
         } catch (error) {
           return { ok: false, error: String(error?.message || error) };
@@ -45,11 +49,12 @@ function createPromaBridge(api) {
       }
       return { ok: false, error: "宿主未提供 systemOpenFile" };
     },
-    async showItemInFolder(target) {
+    async showItemInFolder(target, options = {}) {
       if (typeof api.showItemInFolder === "function") {
         try {
-          const ok = await api.showItemInFolder(String(target));
-          return { ok: Boolean(ok), error: "" };
+          const cwd = String(options?.cwd || "").trim();
+          const ok = await api.showItemInFolder(String(target), cwd ? [cwd] : undefined);
+          return { ok: Boolean(ok), error: ok ? "" : "宿主未能定位该文件" };
         } catch (error) {
           return { ok: false, error: String(error?.message || error) };
         }

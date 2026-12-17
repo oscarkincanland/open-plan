@@ -33,6 +33,7 @@ process.env.OAW_RUN_RECOVER_MAX_AGE_MS = String(30 * 60_000);
 
 const read = (rel) => fs.readFileSync(path.join(ROOT, rel), "utf8").replace(/\r\n/g, "\n");
 const indexSource = read("server/index.mjs");
+const cancelWatchdogSource = read("server/取消看门狗.mjs");
 const runsSource = read("server/runs.mjs");
 const agentSource = read("server/agent.mjs");
 
@@ -88,12 +89,15 @@ const collectEvents = (entry, type) => {
 console.log("\n▶ B1 看门狗按 activeRunId 隔离副作用（结构守卫）");
 
 await test("B1 cancelWatchdog 仅对仍是活跃 Run 的 entry 结算提问/清状态/广播", () => {
-  const block = indexSource.slice(indexSource.indexOf("const cancelWatchdogTimer = setInterval"), indexSource.indexOf('httpServer.on("error"'));
+  const block = cancelWatchdogSource;
+  assert.match(indexSource, /import \{ 创建取消看门狗, CANCEL_STALL_MS \} from "\.\/取消看门狗\.mjs"/, "index 必须复用可测试的取消看门狗模块");
+  assert.match(indexSource, /const cancelWatchdogTimer = setInterval\(\(\) => \{\s*\n\s*cancelWatchdogTick\(\);\s*\n\s*\}, 5000\);/, "index 必须每 5 秒调用取消看门狗");
   assert.match(block, /const entry = agentManager\.resolveLiveEntry\(pendingKey, \{ runId: run\.id \}\);\s*\n\s*const isActiveOnEntry = Boolean\(entry && entry\.activeRunId === run\.id\);/, "必须先判定 isActiveOnEntry");
   const settleIdx = block.indexOf("agentManager.settlePendingAsk?.");
   const guardIdx = block.indexOf("if (isActiveOnEntry) {");
   assert.ok(guardIdx >= 0 && settleIdx > guardIdx, "settlePendingAsk 必须位于 isActiveOnEntry 守卫内");
   assert.match(block, /if \(isActiveOnEntry\) \{\s*\n\s*\/\/ 让活跃会话也回到空闲[\s\S]{0,220}?entry\.activeRunId = null;[\s\S]{0,120}?emitChannel\(entry, "run_finished"/, "run_finished 与 activeRunId 清理必须受 isActiveOnEntry 守卫");
+  assert.match(block, /agentManager\.resetStuckEntry\?\.\(pendingKey, entry, currentNow, 0, \{ silent: true, stuckRunId: run\.id \}\)/, "取消看门狗收尾必须复位旧链与代际");
 });
 
 await test("B1 reapStalledRunsOnce 同样受 isActiveOnEntry 守卫，不再无条件清 busy/广播", () => {

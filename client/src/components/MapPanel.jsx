@@ -402,6 +402,8 @@ export default function MapPanel({
   const draftFocusProjectRef = useRef("");
   // 草稿列表请求令牌：项目切换/连续事件时丢弃迟到响应，避免 A 项目草稿覆盖 B 项目。
   const draftLoadSeqRef = useRef(0);
+  // F-III-2：项目详情请求令牌；项目或工作区快速切换时只允许最新请求回填 cfg/style/files。
+  const projectLoadSeqRef = useRef(0);
   const projectRef = useRef(project);
   projectRef.current = project;
   // 临时分析就绪队列（方案 2026-11-18-002 C4）：事件先于地图就绪时记账，onReady 消费。
@@ -457,19 +459,27 @@ export default function MapPanel({
   }, [project]);
 
   const loadProject = useCallback(async (name) => {
+    const requestId = ++projectLoadSeqRef.current;
+    const isCurrent = () => requestId === projectLoadSeqRef.current;
     try {
       // 归属视图随工作区变化：共享数据集 + 本工作区自有图层（阶段 1）。
       const p = await mapProject(name, workspace);
+      if (!isCurrent()) return;
+      // 工程注册表随后拉取并统一校验令牌，避免慢响应覆盖新工作区/新项目。
+      let registry = null;
+      try { registry = await mapLayerRegistry(name); } catch { registry = null; }
+      if (!isCurrent()) return;
       setCfg(p.config);
       setStyle(p.style);
       setFiles(p.files || []);
       setLayerViews(Array.isArray(p.layerViews) ? p.layerViews : []);
       setBasemapMeta(Array.isArray(p.basemapMeta) && p.basemapMeta.length ? p.basemapMeta : BASEMAP_FALLBACK);
       // 工程注册表（要素数/锁定/基线归属）用于属性对话框与重置影响清单。
-      try { setRegistry(await mapLayerRegistry(name)); } catch { setRegistry(null); }
+      setRegistry(registry);
       // 草稿层随项目恢复（刷新/重启后可继续确认固化）。
       void loadDrafts(name);
     } catch (e) {
+      if (!isCurrent()) return;
       flash("加载项目失败: " + e.message);
     }
   }, [flash, workspace]);

@@ -1,6 +1,6 @@
 import React, { useState, useCallback, useEffect, useRef, useMemo } from "react";
 import { openInSystem, revealInSystem } from "../api.js";
-import { notifyError } from "./Feedback.jsx";
+import { notifyError, notifySuccess } from "./Feedback.jsx";
 import { buildDocUrls, makeFileIdentity, identityMatches, PREVIEW_STATE, PREVIEW_STATE_LABEL } from "../文件地址.js";
 import MarkdownBody from "./MarkdownBody.jsx";
 import MarkdownToc from "./MarkdownToc.jsx";
@@ -1285,8 +1285,15 @@ export default function DocViewer({ tabs = [], activeTab, onSwitchTab, onCloseTa
   const handleNative = async (action) => {
     if (!doc?.name) return;
     try {
-      if (action === "reveal") await revealInSystem(doc.name);
-      else await openInSystem(doc.name);
+      // 历史文件的 cwd 可能与当前工作区不同，必须带上传给服务端解析。
+      const cwd = doc.identity?.cwd || "";
+      if (action === "reveal") {
+        await revealInSystem(doc.name, cwd);
+        notifySuccess("已在文件管理器中定位该文件");
+      } else {
+        await openInSystem(doc.name, cwd);
+        notifySuccess("已用系统应用打开该文件");
+      }
     } catch (error) {
       notifyError(`${action === "reveal" ? "在文件管理器中显示" : "用系统应用打开"}失败：${error.message}`);
     }

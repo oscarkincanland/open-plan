@@ -22,35 +22,72 @@ export default function LiveActivityStack({ items = [], renderRow, reducedMotion
   const [leaving, setLeaving] = useState(null); // { item, armed }
   // undefined = 首次挂载；null = 已经处于空闲（无运行项）
   const prevItemRef = useRef(undefined);
+  const latestCurrentRef = useRef(current);
+  latestCurrentRef.current = current;
   const timerRef = useRef(null);
+  const rafRef = useRef(null);
 
+  const clearAnimationHandles = () => {
+    if (timerRef.current) {
+      window.clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+    if (rafRef.current != null) {
+      try { cancelAnimationFrame(rafRef.current); } catch {}
+      rafRef.current = null;
+    }
+  };
+
+  // 仅在换行（currentId 变化）、降级（reducedMotion）或卸载时清理动画句柄。
+  // 同 id 的 current 对象流式更新不触发本 effect，避免 cleanup 取消正在进行的
+  // 280ms 离场定时器 / rAF，导致旧离场行永久滞留在 DOM 中。
   useEffect(() => {
     const previous = prevItemRef.current;
+    const latest = latestCurrentRef.current;
     if (previous === undefined) {
       // 首次挂载直接落定，不播动画（R5）。
-      prevItemRef.current = current;
+      prevItemRef.current = latest;
       return undefined;
     }
     const previousId = previous?.id || "";
     if (currentId === previousId) {
-      // 同一条目流式更新：只更新引用，不触发动画。
-      prevItemRef.current = current;
+      prevItemRef.current = latest;
+      if (reducedMotion) {
+        clearAnimationHandles();
+        setLeaving(null);
+      }
       return undefined;
     }
-    prevItemRef.current = current;
+    prevItemRef.current = latest;
+    // 真正换行：先清掉上一个离场定时器/帧回调，再为新离场行重新计时。
+    clearAnimationHandles();
     if (!previous || reducedMotion || typeof requestAnimationFrame !== "function") {
       setLeaving(null);
       return undefined;
     }
     setLeaving({ item: previous, armed: false });
     // 先以正常态挂载离场行，下一帧再武装 is-leaving——否则没有起始态、过渡不播。
-    requestAnimationFrame(() => setLeaving((state) => (state ? { ...state, armed: true } : state)));
+    rafRef.current = requestAnimationFrame(() => {
+      rafRef.current = null;
+      setLeaving((state) => (state ? { ...state, armed: true } : state));
+    });
     // CSS 过渡 200ms；留 280ms 兜底，避免离场行在新行已稳定后还压在槽位里。
-    timerRef.current = window.setTimeout(() => setLeaving(null), 280);
+    timerRef.current = window.setTimeout(() => {
+      timerRef.current = null;
+      setLeaving(null);
+    }, 280);
     return undefined;
-  }, [currentId, current, reducedMotion]);
+  }, [currentId, reducedMotion]);
 
-  useEffect(() => () => { if (timerRef.current) clearTimeout(timerRef.current); }, []);
+  // 同 id 流式更新：只刷新 prevItemRef 引用（供下次换行时展示最新离场内容），
+  // 不触碰正在运行的离场动画句柄与定时器。
+  useEffect(() => {
+    if ((prevItemRef.current?.id || "") === currentId) {
+      prevItemRef.current = current;
+    }
+  }, [currentId, current]);
+
+  useEffect(() => () => clearAnimationHandles(), []);
 
   const leavingItem = leaving?.item && String(leaving.item.id || "") !== currentId ? leaving.item : null;
   if (!current && !leavingItem) return null;

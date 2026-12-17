@@ -37,7 +37,7 @@ import * as map from "./map.mjs";
 import { createDemoAnalysis } from "./地图演示.mjs";
 import * as mapAnalysis from "./map-analysis.mjs";
 import { parseReferences, resolveReferences, readReference, contextSummary } from "./context.mjs";
-import { beginRun, recordRunEvent, updateRunStep, finishRun, getRun, listRuns, listRunStallCandidates, listRunSummaries, runSummaryView, materializeSkippedOf, rollbackRun, recoverActiveRuns, requestRunCancellation, filterRunChanges, listRunArtifacts, validatableRunArtifacts, listPendingCancellations, clearPendingCancellation, awaitBeforeBlobs, flushPendingRunSaves, startOwnerHeartbeat, stopOwnerHeartbeat, setRunLifecycleInvalidator, prewarmSnapshotHashCache } from "./runs.mjs";
+import { beginRun, recordRunEvent, updateRunStep, finishRun, getRun, listRuns, listRunStallCandidates, listRunSummaries, runSummaryView, materializeSkippedOf, rollbackRun, recoverActiveRuns, requestRunCancellation, filterRunChanges, listRunArtifacts, validatableRunArtifacts, listPendingCancellations, clearPendingCancellation, awaitBeforeBlobs, flushPendingRunSaves, startOwnerHeartbeat, stopOwnerHeartbeat, setRunLifecycleInvalidator, mergePublishedArtifacts, prewarmSnapshotHashCache } from "./runs.mjs";
 import { markInterruptedJobsAsync } from "./后台任务.mjs";
 import { attachRunTimingMeta, finishRunTiming, mergeClientTiming, latencySummary, recentLatencySamples, STAGE_KEYS } from "./首字延迟.mjs";
 import { appendEvent, eventStoreInfo, getReadCursor, listEvents, markReadCursor, subscribeEvents } from "./事件存储.mjs";
@@ -64,7 +64,7 @@ import { PREVIEW_PREVIEW_MAX_BYTES, codeLanguageFor, isCodeExt, isTextExt, readT
 import { PROTOCOL_VERSION, isHistoryTruncated, resolveReplayCursor, pushChannelEvent, CHANNEL_HISTORY_LIMIT } from "./事件协议.mjs";
 import * as searchModule from "./联网搜索.mjs";
 import { clientBuildId } from "./客户端构建.mjs";
-import { nativeCapabilities, openWithDefaultApp, pickFiles, pickFolder, revealInFileManager, cancelActivePicker, activePickerInfo, detectOpeners, openWithApp, saveFileAs } from "./原生文件.mjs";
+import { nativeCapabilities, openWithDefaultApp, pickFiles, pickFolder, revealInFileManager, cancelActivePicker, activePickerInfo, detectOpeners, openWithApp, saveFileAs, resolveAgainstRoots } from "./原生文件.mjs";
 import { DIFF_LIMITS, diffFileContents } from "./文件差异.mjs";
 import * as browserModule from "./内置浏览器.mjs";
 import { BROWSER_HOME_HTML } from "./浏览器导航页.mjs";
@@ -85,6 +85,7 @@ import {
   resolveRunCompletion,
   getRunFinalText,
 } from "./执行句柄.mjs";
+import { 创建取消看门狗, CANCEL_STALL_MS } from "./取消看门狗.mjs";
 import {
   getConfigStatus,
   importLocalPiConfig,
@@ -106,7 +107,7 @@ import { normalizeModelId } from "./模型标识.mjs";
 import { mergeModelParamsList, publicModelParams } from "./模型参数.mjs";
 import { requestUiAction, settleUiAction, takePendingUiAction } from "./界面操作.mjs";
 import { diagnoseModelProvider } from "./模型诊断.mjs";
-import { builtinProviderDetail, builtinProviderList, buildBuiltinImport, findBuiltinModel, findBuiltinProvider, invalidateMergedCatalog } from "./供应商目录.mjs";
+import { builtinProviderDetail, builtinProviderList, buildBuiltinImport, findBuiltinModel, findBuiltinProvider, findBuiltinSdkProvider, invalidateMergedCatalog } from "./供应商目录.mjs";
 import { fetchModelsDevCatalog, readModelsDevCache, writeModelsDevCache } from "./模型目录dev.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -1906,11 +1907,19 @@ function hasCredential(credential) {
   return Boolean(credential?.key || credential?.token || credential?.secret || credential?.access || credential?.refresh);
 }
 
-/** 模型行投影：配置里有 models 用配置；内置商没有 models 时用 SDK 目录，并叠加 modelOverrides。 */
+/**
+ * 模型行投影：内置商用 SDK 目录为基底，配置里的 models[] 是同 id 覆盖 / 新 id 追加
+ * （内置商追加的新模型只能写在 models[]，modelOverrides 对未知 id 会被 Pi 忽略），
+ * 最后叠加 modelOverrides。
+ */
 function publicModelsFor(value, builtin) {
-  const source = Array.isArray(value?.models) && value.models.length
-    ? value.models
-    : (builtin?.models || []);
+  const source = [...(builtin?.models || [])];
+  for (const model of (Array.isArray(value?.models) ? value.models : [])) {
+    if (!model || !model.id) continue;
+    const index = source.findIndex((item) => item.id === model.id);
+    if (index >= 0) source[index] = { ...source[index], ...model };
+    else source.push(model);
+  }
   const overrides = value?.modelOverrides && typeof value.modelOverrides === "object" ? value.modelOverrides : {};
   return source.map((model) => {
     const merged = { ...model, ...(overrides[model.id] || {}) };
@@ -1945,7 +1954,9 @@ function publicModelConfigs() {
       builtin: isBuiltin,
       keyConfigured: hasCredential(auth[provider]),
       authError: credentialErrors[provider]?.message || null,
-      models: publicModelsFor(value, isBuiltin ? builtin : null),
+      // 内置商按 Pi SDK 清单投影：设置页看到的模型 = 运行时真正有的模型。
+      // 合并目录（models.dev）里的新模型要在保存后以 models[] 追加才会进入运行时。
+      models: publicModelsFor(value, isBuiltin ? findBuiltinSdkProvider(provider) : null),
     };
   });
   // 2026-12-10（审计 SUB-P1-4）：内置商只写凭据时没有配置条目，
@@ -1963,7 +1974,7 @@ function publicModelConfigs() {
       builtin: true,
       keyConfigured: true,
       authError: credentialErrors[provider]?.message || null,
-      models: publicModelsFor({}, builtin),
+      models: publicModelsFor({}, findBuiltinSdkProvider(provider)),
     });
   }
   return rows;
@@ -2021,27 +2032,57 @@ app.post("/api/agent/model-configs", async (req, res) => {
     const previous = providers[input.provider] && typeof providers[input.provider] === "object" ? providers[input.provider] : {};
     const builtin = findBuiltinProvider(input.provider);
     if (builtin?.source === "builtin") {
-      // 2026-12-10（审计 SUB-P0-1）：内置商编辑只写 modelOverrides（+ 非默认 baseUrl），
-      // 绝不写 models[]/api——Pi 会整条替换内置定义，多协议与 compat 会被销毁。
+      // 2026-12-15（修复设置页加不了新模型）：
+      // 内置模型改属性走 modelOverrides（不碰内置定义，保留多协议与 compat）；
+      // 内置清单之外的新模型必须写 models[] 追加——modelOverrides 的未知 id 被 Pi 忽略，
+      // 之前一律删掉 models[] 导致设置页添加的模型保存后消失。api 仍只归内置定义，不写。
+      // 内置判定必须用 Pi SDK 内置清单：合并目录里的 models.dev 新模型（如 DeepSeek-Flash）
+      // 在 SDK 里并不存在，写进 modelOverrides 会被 Pi 整条忽略，只能走 models[] 追加。
+      const sdkBuiltin = findBuiltinSdkProvider(input.provider) || builtin;
+      const builtinIds = new Set((sdkBuiltin.models || []).map((model) => model.id));
       const overrides = {};
+      const extraModels = [];
+      const MODEL_DEF_KEYS = ["name", "reasoning", "thinkingLevelMap", "input", "inputLimits", "contextWindow", "maxTokens", "samplingParams", "samplingParamsByThinkingLevel", "cost", "promptCache", "headers", "compat"];
+      // 2026-12-15：保存以旧条目为基底合并，前端没回传的字段（thinkingLevelMap /
+      // cost / inputLimits 等）不能丢——例如 MiniMax-M4 缺 thinkingLevelMap 会被 Pi
+      // 当成"允许关闭思考"，直接收到上游 400。
+      const previousOverrides = previous.modelOverrides && typeof previous.modelOverrides === "object" ? previous.modelOverrides : {};
+      const previousModels = new Map((Array.isArray(previous.models) ? previous.models : []).map((item) => [String(item.id), item]));
       for (const model of input.models) {
         if (!model?.id) continue;
+        const id = String(model.id);
         const entry = {};
-        for (const key of ["name", "reasoning", "thinkingLevelMap", "input", "contextWindow", "maxTokens", "samplingParams", "cost", "headers", "compat"]) {
+        for (const key of MODEL_DEF_KEYS) {
           if (model[key] !== undefined) entry[key] = model[key];
         }
-        if (Object.keys(entry).length) overrides[String(model.id)] = entry;
+        if (builtinIds.has(id)) {
+          const base = previousOverrides[id] && typeof previousOverrides[id] === "object" ? previousOverrides[id] : {};
+          const merged = { ...base, ...entry };
+          if (Object.keys(merged).length) overrides[id] = merged;
+        } else {
+          const base = previousModels.get(id) && typeof previousModels.get(id) === "object" ? previousModels.get(id) : {};
+          const merged = { ...base, ...entry };
+          delete merged.enabled;
+          extraModels.push({
+            id,
+            api: model.api || merged.api || sdkBuiltin.api || builtin.api,
+            baseUrl: model.baseUrl || merged.baseUrl || sdkBuiltin.baseUrl || builtin.baseUrl,
+            ...merged,
+            id,
+          });
+        }
       }
       const next = { ...previous };
-      delete next.models;
       delete next.api;
       if (Object.keys(overrides).length) next.modelOverrides = overrides;
       else delete next.modelOverrides;
-      if (input.baseUrl && input.baseUrl !== builtin.baseUrl) next.baseUrl = input.baseUrl;
+      if (extraModels.length) next.models = extraModels.slice(0, 200);
+      else delete next.models;
+      if (input.baseUrl && input.baseUrl !== (sdkBuiltin.baseUrl || builtin.baseUrl)) next.baseUrl = input.baseUrl;
       else delete next.baseUrl;
       const providersNext = { ...providers };
       // 没有任何需要落盘的覆盖时删掉空条目；凭据在 auth 存储，不受影响。
-      if (next.modelOverrides || next.baseUrl) providersNext[input.provider] = next;
+      if (next.modelOverrides || next.models || next.baseUrl) providersNext[input.provider] = next;
       else delete providersNext[input.provider];
       writeModelsConfig({ ...config, providers: providersNext });
     } else {
@@ -3245,9 +3286,16 @@ function preflightSkills({ workflowId = null, requestedSkills = [], skills = sca
   };
 }
 
-// GET /api/skills - 列出所有 skills
-app.get("/api/skills", (_req, res) => {
-  res.json({ skills: scanSkills() });
+// GET /api/skills - 列出所有 skills（支持 ?workspace= 按当前工作区作用域扫描）
+app.get("/api/skills", (req, res) => {
+  const requested = String(req.query?.workspace || "").trim();
+  let workspace = getWorkspace();
+  if (requested) {
+    const normalized = normalizeWorkspace(requested);
+    if (!normalized) return res.status(409).json({ error: "unknown workspace", workspace: requested });
+    workspace = normalized;
+  }
+  return res.json({ skills: scanSkills(workspace), workspace });
 });
 
 // ---- 技能依赖（D1，计划 2026-11-08-001 §9）----
@@ -4144,7 +4192,9 @@ app.get("/api/runs/:id", (req, res) => {
   const run = getRun(req.params.id);
   if (!run) return res.status(404).json({ error: "run not found" });
   // 计划 007 块 B：详情也带“未落盘文件”，历史回放时才提示得到（原始事件仍保留在 run.events）。
-  res.json({ run: { ...run, materializeSkipped: materializeSkippedOf(run) } });
+  // 2026-12-15：详情与服务端列表视图同口径回填已发布产物（浅拷贝，不写回内存 Run）。
+  const artifacts = mergePublishedArtifacts((run.artifacts || []).map((item) => ({ ...item })), run.staging?.files);
+  res.json({ run: { ...run, artifacts, materializeSkipped: materializeSkippedOf(run) } });
 });
 
 app.get("/api/runs/:id/workflow-journal", (req, res) => {
@@ -8311,8 +8361,15 @@ function resolveNativeTarget(input, workspace = "") {
   if (path.isAbsolute(raw)) {
     try { return fs.realpathSync(raw); } catch { return null; }
   }
-  // 相对路径按调用方给的工作区解析（历史会话的产物属于当时的工作区）；缺省才回退当前工作区。
-  return resolvePath(raw, workspace || undefined);
+  // 相对路径按调用方给的工作区解析（历史会话的产物属于当时的工作区）；
+  // 2026-12-17：调用方漏传 cwd 时，继续尝试当前工作区 / 文件根 / 项目根，
+  // 避免历史会话的产物因为“当前工作区不同”而 404。
+  const roots = [];
+  if (workspace) roots.push(workspace);
+  try { roots.push(getWorkspace()); } catch {}
+  try { for (const root of listFileRoots()) roots.push(root.path); } catch {}
+  try { for (const project of projectManager.listProjects({})) roots.push(project.rootPath); } catch {}
+  return resolveAgainstRoots(raw, roots);
 }
 
 /** 校验并返回可操作的真实路径；不在白名单时抛 PATH_OUTSIDE_WORKSPACE。 */
@@ -8333,6 +8390,7 @@ function assertNativeTargetAllowed(input, workspace = "") {
 function nativeHttpStatus(code) {
   if (code === "FILE_NOT_FOUND") return 404;
   if (code === "PATH_OUTSIDE_WORKSPACE") return 403;
+  if (code === "OPEN_NO_ASSOCIATION") return 422;
   if (code === "PICKER_UNSUPPORTED" || code === "PICKER_UNAVAILABLE" || code === "DIALOG_UNAVAILABLE" || code === "OPEN_WITH_UNSUPPORTED") return 501;
   return 500;
 }
@@ -8735,65 +8793,21 @@ streamSweepTimer.unref?.();
 // 中断看门狗：用户点了中断、Run 也进了 cancel_requested，但如果底层工具卡住
 // （浏览器/网页抓取这类不响应 abort 的调用），SDK 可能永远不回来。此时界面会一直
 // 停在「中断中」、任务中心一直把这条 Run 算作未完成。静默超过阈值就按用户意图强制收尾。
-const CANCEL_STALL_MS = Math.max(8000, Number.parseInt(process.env.OAW_CANCEL_STALL_MS || "15000", 10) || 15000);
+// 2026-12-16 F-IV-3 返工：具体收尾逻辑抽到 ./取消看门狗.mjs（可隔离实跑 15 秒看门狗），
+// 收尾时同步 resetStuckEntry 复位旧链与代际，避免旧 promptChain 永挂卡死下一条消息。
+const cancelWatchdogTick = 创建取消看门狗({
+  agentManager,
+  listPendingCancellations,
+  clearPendingCancellation,
+  getRun,
+  finishRun,
+  resolveRunCompletion,
+  agentKey,
+  emitChannel,
+  getRunFinalText,
+});
 const cancelWatchdogTimer = setInterval(() => {
-  for (const pending of listPendingCancellations()) {
-    try {
-      const run = getRun(pending.id);
-      if (!run || run.status !== "cancel_requested") { clearPendingCancellation(pending.id); continue; }
-      const cancelAt = Date.parse(run.cancelRequestedAt || pending.cancelRequestedAt || "") || 0;
-      const lastEventAt = Date.parse(run.events?.[run.events.length - 1]?.at || pending.lastEventAt || "") || 0;
-      const now = Date.now();
-      if (!cancelAt || now - cancelAt < CANCEL_STALL_MS) continue;
-      if (lastEventAt && now - lastEventAt < CANCEL_STALL_MS) continue;
-      const pendingKey = agentKey(run.clientId, run.threadId);
-      // 2026-12-15-004 B1：先解析 entry 并判定旧 Run 是否仍是当前活跃 Run。
-      // 只有 isActiveOnEntry 为真时才允许结算 ask_user、改 busy/activeRunId 与广播 run_finished，
-      // 绝不误伤同会话正在运行的新 Run。
-      const entry = agentManager.resolveLiveEntry(pendingKey, { runId: run.id });
-      const isActiveOnEntry = Boolean(entry && entry.activeRunId === run.id);
-      if (isActiveOnEntry) {
-        // 兜底结算：正常 abort 路径已经结算过；若中断来自其他入口（例如任务中心取消），
-        // 这里再结算一次，避免 ask_user 继续挂到 5 分钟超时后 promptChain 才排空。
-        agentManager.settlePendingAsk?.(pendingKey, {
-          status: "cancelled",
-          answer: "[系统提醒] 本轮任务已被用户取消，请立即停止执行，不要再调用工具，直接在正文里说明本轮已取消。",
-        });
-      }
-      // 审查 P2-2：旧 Run 不再是活跃 Run 时不得借用同会话新 Run 的 entry。
-      const completion = resolveRunCompletion(isActiveOnEntry ? entry : null, "cancelled", { artifacts: 0, runId: run.id });
-      const finished = finishRun(run.id, {
-        status: "cancelled",
-        sessionId: run.sessionId || (isActiveOnEntry ? entry?.session?.sessionId : null) || null,
-        error: "用户请求中断（等待模型收尾超时，已按中断收尾）",
-        summary: "任务已中断",
-        completion,
-      });
-      clearPendingCancellation(pending.id);
-      if (isActiveOnEntry) {
-        // 让活跃会话也回到空闲：否则下一条消息会被判定为 steer 插进这个已收尾的回合。
-        entry.cancelRequested = false;
-        entry.busy = false;
-        entry.activeRunId = null;
-        emitChannel(entry, "run_finished", {
-          runId: run.id,
-          task: run.task || null,
-          artifacts: finished?.artifacts || [],
-          references: run.references || [],
-          reviewSources: entry.reviewSources || [],
-          status: finished?.status || "cancelled",
-          verificationStatus: finished?.verificationStatus || "not_checked",
-          completion: finished?.completion || completion,
-          finalText: getRunFinalText(getRun(run.id)),
-          model: getRun(run.id)?.model || null,
-          finalMessageId: getRun(run.id)?.finalMessageId || null,
-        });
-      }
-      console.log(`[runs] 中断后静默超时，已按中断收尾：${run.id}`);
-    } catch (error) {
-      console.warn(`[runs] 中断看门狗处理失败：${String(error?.message || error).slice(0, 200)}`);
-    }
-  }
+  cancelWatchdogTick();
 }, 5000);
 cancelWatchdogTimer.unref?.();
 httpServer.on("error", (error) => {
@@ -8874,6 +8888,7 @@ async function reapStalledRunsOnce() {
           model: getRun(run.id)?.model || null,
           finalMessageId: getRun(run.id)?.finalMessageId || null,
         });
+        agentManager.resetStuckEntry?.(agentKey(run.clientId, run.threadId), entry, Date.now(), 0, { silent: true, stuckRunId: run.id });
       }
       console.log(`[runs] 静默 ${idleMinutes} 分钟的 Run 已按中断收尾：${run.id}`);
     } catch (error) {

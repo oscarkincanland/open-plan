@@ -250,6 +250,19 @@ function modelIndex() {
   return index;
 }
 
+/**
+ * 按 ID 查"纯 Pi SDK 内置清单"里的供应商（不含 models.dev 合并项）。
+ *
+ * 用途：判断某个模型能不能走 modelOverrides。
+ * modelOverrides 只能改 Pi SDK 认识的内置模型；SDK 之外的模型必须写 models[]，
+ * 否则 Pi 会整条忽略这条覆盖。用合并目录判断会把 models.dev 的新模型误判成内置。
+ */
+export function findBuiltinSdkProvider(id) {
+  const key = String(id || "").trim();
+  if (!key) return null;
+  return loadBuiltinCatalog().providers.find((item) => item.id === key) || null;
+}
+
 /** 按 ID 查合并目录中的供应商（含 source: builtin / models-dev）。 */
 export function findBuiltinProvider(id) {
   const key = String(id || "").trim();

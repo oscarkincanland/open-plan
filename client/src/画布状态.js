@@ -312,7 +312,6 @@ export function loadCanvasState(workspace = "") {
   return {
     tabs,
     activeId,
-    collapsed: false,
     maximized: Boolean(entry?.maximized),
     side: sanitizeSide(entry?.side),
     width,

@@ -14,6 +14,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { resolveMarkdownImageSrc } from "../client/src/文件地址.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const md = fs.readFileSync(path.join(ROOT, "client/src/components/MarkdownBody.jsx"), "utf8");
@@ -114,6 +115,29 @@ test("改动卡样式不引入硬编码色值", () => {
   const block = css.slice(css.indexOf(".rc-card"), css.indexOf(".rc-more") + 120);
   assert.ok(block.length > 200, "未找到改动卡样式块");
   assert.doesNotMatch(block, /#[0-9a-fA-F]{3,8}\b/);
+});
+
+console.log("▶ 结论内嵌本地截图（2026-12-15 双重编码修复）");
+
+test("中文相对路径只编码一次（不再出现 %25）", () => {
+  const cwd = "D:\\青田公交数据 26.08";
+  const raw = "回报/截图/界面截图测试_OD展板.png";
+  const url = resolveMarkdownImageSrc(raw, cwd);
+  assert.ok(url.startsWith("/api/doc/"), url);
+  assert.ok(url.includes("%E5%9B%9E"), "中文应被编码一次");
+  assert.ok(!url.includes("%25"), `不得双重编码：${url}`);
+  assert.ok(url.includes("cwd=D%3A%5C%E9%9D%92%E7%94%B0%E5%85%AC%E4%BA%A4%E6%95%B0%E6%8D%AE+26.08"));
+  // 模拟 mdast-util-to-hast 先 normalizeUri 过的中文（图片组件实际收到的 src）
+  const preEncoded = "%E5%9B%9E%E6%8A%A5/%E6%88%AA%E5%9B%BE/%E7%95%8C%E9%9D%A2%E6%88%AA%E5%9B%BE%E6%B5%8B%E8%AF%95_OD%E5%B1%95%E6%9D%BF.png";
+  assert.equal(resolveMarkdownImageSrc(preEncoded, cwd), url, "预编码输入应解一次后得到同一地址");
+  const absolute = `${cwd}\\回报\\截图\\界面截图测试_OD展板.png`;
+  assert.equal(resolveMarkdownImageSrc(absolute, cwd), url, "工作区绝对路径应归一为同一地址");
+});
+
+test("外链 / data URL 不变，缺 cwd 不改写", () => {
+  assert.equal(resolveMarkdownImageSrc("https://example.com/a.png", "/ws"), "https://example.com/a.png");
+  assert.equal(resolveMarkdownImageSrc("data:image/png;base64,AAAA", "/ws"), "data:image/png;base64,AAAA");
+  assert.equal(resolveMarkdownImageSrc("回报/截图/x.png", ""), "回报/截图/x.png");
 });
 
 if (failed) {

@@ -172,7 +172,7 @@ assert.match(智能体运行时, /async applyModelSpec\(entry, spec\)/, "模型�
 assert.match(智能体运行时, /emitChannelSafe\(entry, "model_switched", \{[\s\S]{0,120}?reason: "queued"/, "排队切换应广播 model_switched(queued)");
 // 2026-12-15-003：排队模型消费收敛到 _drainPendingModel（带循环上限与 try/finally）。
 assert.match(智能体运行时, /async _drainPendingModel\(entry\) \{\n    for \(let i = 0; i < 8 && entry\.pendingModelSpec; i \+= 1\) \{[\s\S]{0,260}?applyModelSpec\(entry, pendingSpec\)/, "排队的模型应在 _drainPendingModel 中真正应用（最多 8 轮）");
-assert.match(智能体运行时, /try \{\n        if \(entry\.pendingModelSpec\) await this\._drainPendingModel\(entry\);\n      \} finally \{\n        entry\.busy = false;/, "本轮结束应先消费排队模型再释放 busy");
+assert.match(智能体运行时, /try \{\n        if \(entry\.pendingModelSpec\) await this\._drainPendingModel\(entry\);\n      \} finally \{\n        if \(isOwner\(\)\) entry\.busy = false;/, "本轮结束应先消费排队模型再释放 busy");
 assert.match(智能体运行时, /if \(entry\.pendingModelSpec\) await this\._drainPendingModel\(entry\);\n      \} finally \{\n        entry\.compacting = false;/, "压缩结束应消费压缩期间排队的模型切换");
 assert.match(智能体运行时, /function currentModelSpec\(entry\)/, "应能读出当前会话实际在用的模型标识");
 assert.match(事件注册表, /\{ type: "model_switched", lifecycle: true, persist: true/, "model_switched 必须登记进事件注册表");

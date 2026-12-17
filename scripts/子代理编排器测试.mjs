@@ -21,9 +21,19 @@ import {
   parseVerdict,
   buildVerifierTask,
   summarizeResults,
+  buildSubagentResultIndex,
+  findSubagentResult,
+  paginateSubagentResult,
+  SUBAGENT_SUMMARY_BUDGET,
+  SUBAGENT_RESULT_PAGE_MAX_BYTES,
   buildSubagentToolContent,
   orchestrateSubagents,
   createDelegationIdempotencyCache,
+  resolveRoleTimeoutMs,
+  resolveSubagentStallMs,
+  resolveSubagentRunPolicy,
+  createActivityWatchdog,
+  SUBAGENT_STALL_TIMEOUT_MS,
 } from "../server/子代理编排器.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -44,10 +54,74 @@ test("五个角色且只读/可写分级正确", () => {
   assert.equal(SUBAGENT_ROLES.worker.readOnly, false);
   assert.ok(SUBAGENT_ROLES.worker.tools.includes("officecli"));
 });
-test("超时分级：worker 最长、scout/planner 最短", () => {
-  assert.ok(SUBAGENT_ROLES.worker.timeoutMs > SUBAGENT_ROLES.scout.timeoutMs);
-  assert.equal(SUBAGENT_ROLES.scout.timeoutMs, 60000);
-  assert.equal(SUBAGENT_ROLES.reviewer.timeoutMs, 120000);
+test("超时：角色默认不设硬上限（0），由停滞看门狗兜底", () => {
+  for (const role of Object.keys(SUBAGENT_ROLES)) {
+    assert.equal(SUBAGENT_ROLES[role].timeoutMs, 0, `${role} 默认应为 0（不限）`);
+  }
+  assert.equal(resolveRoleTimeoutMs("scout", {}), 0);
+  assert.equal(resolveRoleTimeoutMs("reviewer", {}), 0);
+});
+test("超时：环境变量仍可显式覆盖，0 = 不限，非法值回退默认", () => {
+  assert.equal(resolveRoleTimeoutMs("scout", { OAW_SUBAGENT_TIMEOUT_MS: "0" }), 0);
+  assert.equal(resolveRoleTimeoutMs("scout", { OAW_SUBAGENT_TIMEOUT_MS: "300000" }), 300000);
+  assert.equal(resolveRoleTimeoutMs("scout", { OAW_SUBAGENT_TIMEOUT_MS_SCOUT: "120000", OAW_SUBAGENT_TIMEOUT_MS: "300000" }), 120000);
+  assert.equal(resolveRoleTimeoutMs("scout", { OAW_SUBAGENT_TIMEOUT_MS: "abc" }), 0);
+  assert.equal(resolveRoleTimeoutMs("scout", { OAW_SUBAGENT_TIMEOUT_MS: "1" }), 60 * 1000, "过小值应夹到 60s");
+});
+test("停滞阈值：默认 10 分钟、env 覆盖与夹取", () => {
+  assert.equal(resolveSubagentStallMs({}), SUBAGENT_STALL_TIMEOUT_MS);
+  assert.equal(resolveSubagentStallMs({ OAW_SUBAGENT_STALL_MS: "300000" }), 300000);
+  assert.equal(resolveSubagentStallMs({ OAW_SUBAGENT_STALL_MS: "abc" }), SUBAGENT_STALL_TIMEOUT_MS);
+  assert.equal(resolveSubagentStallMs({ OAW_SUBAGENT_STALL_MS: "1" }), 60 * 1000);
+  assert.equal(resolveSubagentStallMs({ OAW_SUBAGENT_STALL_MS: String(99 * 60 * 1000) }), 60 * 60 * 1000);
+});
+test("run policy：显式超时优先，否则 0 + 停滞阈值", () => {
+  const unlimited = resolveSubagentRunPolicy({ role: "scout", env: {} });
+  assert.equal(unlimited.hardTimeoutMs, 0);
+  assert.equal(unlimited.stallMs, SUBAGENT_STALL_TIMEOUT_MS);
+  const explicit = resolveSubagentRunPolicy({ explicitTimeoutMs: 240000, role: "pipeline_writer", env: {} });
+  assert.equal(explicit.hardTimeoutMs, 240000);
+  const envOverride = resolveSubagentRunPolicy({ role: "scout", env: { OAW_SUBAGENT_TIMEOUT_MS: "600000" } });
+  assert.equal(envOverride.hardTimeoutMs, 600000);
+});
+test("活动看门狗：touch 重置、到点只触发一次、stop 后不再触发", () => {
+  let clock = 0;
+  let fired = 0;
+  const watchdog = createActivityWatchdog({
+    stallMs: 1000,
+    now: () => clock,
+    setTimer: () => 1,
+    clearTimer: () => {},
+    onStall: () => { fired += 1; },
+  });
+  watchdog.touch();
+  clock = 900;
+  watchdog.check();
+  assert.equal(fired, 0);
+  watchdog.touch();
+  clock = 1800;
+  watchdog.check();
+  assert.equal(fired, 0, "touch 后应重新计时");
+  clock = 2900;
+  watchdog.check();
+  assert.equal(fired, 1);
+  watchdog.check();
+  assert.equal(fired, 1, "只触发一次");
+  const stopped = createActivityWatchdog({
+    stallMs: 1000, now: () => clock, setTimer: () => 1, clearTimer: () => {}, onStall: () => { fired += 1; },
+  });
+  stopped.stop();
+  clock += 5000;
+  stopped.check();
+  assert.equal(fired, 1, "stop 后不再触发");
+});
+test("agent.mjs 接线：runner 走 run policy + 停滞看门狗，专家不再写死 240s", () => {
+  const src = fs.readFileSync(path.join(ROOT, "server", "agent.mjs"), "utf8");
+  assert.match(src, /resolveSubagentRunPolicy\(\{ explicitTimeoutMs: timeoutMs, role: effRole \}\)/, "runner 未走 run policy");
+  assert.match(src, /createActivityWatchdog\(\{/, "runner 未接看门狗");
+  assert.match(src, /if \(effTimeoutMs > 0\)/, "硬超时必须只在显式正数时创建");
+  assert.match(src, /SUBAGENT_STALLED/, "看门狗中止应使用可读错误码");
+  assert.doesNotMatch(src, /Math\.max\(Number\(roleSpec\.timeoutMs\) \|\| 0, 240000\)/, "专家仍写死 240s");
 });
 test("resolveRole：未知角色回 scout，worker 无写权限降级", () => {
   assert.equal(resolveRole("worker", { canWrite: false }), "scout");
@@ -217,6 +291,135 @@ await test("summarizeResults 多任务带标题、附核验结论", () => {
   assert.match(text, /### 子任务 1/);
   assert.match(text, /结果一/);
   assert.match(text, /需修订/);
+});
+
+test("批次四 v2 F-V-3：4×6000 汉字预算内输出紧凑索引，resultOf 分页逐字取回", () => {
+  const results = Array.from({ length: 4 }, (_, index) => {
+    const tail = `<<TAIL-${index + 1}>>`;
+    const text = `子任务${index + 1}正文`.padEnd(6000 - tail.length, "甲") + tail;
+    return { childId: `subagent_full_${index + 1}`, task: `任务${index + 1}`, text, isError: false, status: "completed", verify: { verdict: "pass" } };
+  });
+  const text = summarizeResults(results);
+  assert.ok(Buffer.byteLength(text, "utf8") <= SUBAGENT_SUMMARY_BUDGET, "汇总不得超过 12KB 预算，避免被 16KB 工具外置截断");
+  assert.match(text, /成功 4\/4，失败 0\/4/);
+  for (let index = 1; index <= 4; index += 1) {
+    assert.ok(text.includes(`childId=subagent_full_${index}`), `第 ${index} 个 childId 必须保留在紧凑索引`);
+    assert.ok(text.includes("状态=completed"), "子任务状态必须保留在紧凑索引");
+  }
+  assert.match(text, /resultOf/);
+  assert.match(text, /offset: 0, limit: 4000/);
+  const indexStore = buildSubagentResultIndex(results);
+  assert.equal(findSubagentResult(indexStore, "SUBAGENT_FULL_2").text.length, 6000, "childId 取回大小写不敏感");
+  for (const item of results) {
+    let offset = 0;
+    let rebuilt = "";
+    let pages = 0;
+    while (offset !== null) {
+      const page = paginateSubagentResult(item, { offset });
+      assert.ok(Buffer.byteLength(page.text, "utf8") <= SUBAGENT_RESULT_PAGE_MAX_BYTES, "单页必须低于 16KB 外置阈值");
+      rebuilt += page.body;
+      offset = page.nextOffset;
+      pages += 1;
+      assert.ok(pages < 10);
+    }
+    assert.equal(rebuilt, item.text, "分页拼接结果必须与原文逐字一致");
+    assert.ok(rebuilt.endsWith(item.text.slice(-20)), "尾标必须完整保留");
+  }
+});
+
+test("批次四 v2 F-V-3：UTF-8 分页不拆多字节字符/代理对；超界 offset 明确收敛", () => {
+  const text = "开头😀🚀" + "汉".repeat(3000) + "结尾🎯";
+  const page1 = paginateSubagentResult({ childId: "uni", text }, { maxBytes: 1024, limit: 100000 });
+  assert.ok(Buffer.byteLength(page1.text, "utf8") <= 1024);
+  assert.equal(page1.hasMore, true);
+  assert.ok(page1.nextOffset > 0);
+  let offset = page1.nextOffset;
+  let acc = page1.body;
+  while (offset !== null) {
+    const page = paginateSubagentResult({ childId: "uni", text }, { offset, limit: 100000, maxBytes: 1024 });
+    assert.ok(Buffer.byteLength(page.text, "utf8") <= 1024);
+    assert.ok(!page.body.includes("\uFFFD"), "分页不得产生替换字符");
+    acc += page.body;
+    offset = page.nextOffset;
+  }
+  assert.equal(acc, text, "含 emoji 的 UTF-8 分页也必须逐字重组");
+  const beyond = paginateSubagentResult({ childId: "uni", text }, { offset: 999999 });
+  assert.equal(beyond.hasMore, false);
+  assert.equal(beyond.returnedCharacters, 0);
+});
+
+test("批次四 v2 F-V-3：超预算保留全部 childId/状态与失败统计，正文按需取回", () => {
+  const text = summarizeResults([
+    { childId: "a", text: "甲".repeat(900), isError: false, status: "completed", verify: { verdict: "pass" } },
+    { childId: "b", text: "乙".repeat(900), isError: false, status: "completed", verify: { verdict: "unverified" } },
+    { childId: "c", text: "丙".repeat(900), isError: true, status: "failed" },
+    { childId: "d", text: "丁".repeat(900), isError: true, status: "failed" },
+  ], { maxBytes: 1200 });
+  assert.match(text, /成功 2\/4，失败 2\/4/);
+  assert.match(text, /childId=a/);
+  assert.match(text, /childId=b/);
+  assert.match(text, /childId=c/);
+  assert.match(text, /childId=d/);
+  assert.match(text, /核验=未核验/);
+  assert.match(text, /resultOf/);
+  assert.match(text, /offset: 0, limit: 4000/);
+});
+
+
+test("批次四 F-V-3：核验子代理异常标记 unverified，worker 结果保留且关账 completed", async () => {
+  const events = [];
+  const result = await orchestrateSubagents({
+    tasks: ["产出结论"],
+    role: "worker",
+    roleSpec: SUBAGENT_ROLES.worker,
+    toolKey: "call_verify_error",
+    verify: true,
+    emit: (type, data) => events.push({ type, ...data }),
+    runTask: async (task, ctx) => {
+      if (ctx.roleOverride === "verifier") throw new Error("verifier 网络中断");
+      return { text: "worker 结果已交付", isError: false, childId: ctx.childId };
+    },
+  });
+  assert.equal(result.isError, false, "worker 成功时不能因核验异常整单失败");
+  assert.equal(result.results[0].verify.verdict, "unverified");
+  assert.match(result.text, /worker 结果已交付/);
+  assert.match(result.text, /未核验/);
+  const verified = events.find((event) => event.type === "subagent_verified");
+  assert.equal(verified?.verdict, "unverified");
+  const closed = events.find((event) => event.type === "subagent_closed");
+  assert.equal(closed?.finalStatus, "completed");
+});
+
+test("批次四 F-V-3：乱序完成仍按派发顺序汇总；部分失败给出计数", async () => {
+  const events = [];
+  const result = await orchestrateSubagents({
+    tasks: ["任务甲", "任务乙", "任务丙"],
+    role: "scout",
+    roleSpec: SUBAGENT_ROLES.scout,
+    toolKey: "call_out_of_order",
+    emit: (type, data) => events.push({ type, childId: data.childId }),
+    runTask: async (task, ctx) => {
+      const delay = task === "任务甲" ? 30 : task === "任务乙" ? 15 : 0;
+      await new Promise((resolve) => setTimeout(resolve, delay));
+      return { text: `${task}完成`, isError: task === "任务乙", childId: ctx.childId };
+    },
+  });
+  assert.deepEqual(result.results.map((item) => item.task), ["任务甲", "任务乙", "任务丙"]);
+  assert.match(result.text, /成功 2\/3，失败 1\/3/);
+  assert.equal(result.partialFailure, true);
+  assert.equal(result.isError, true, "部分失败不能再被 every(isError) 吞成全成功");
+  assert.equal(events.filter((event) => event.type === "subagent_result").length, 3, "每个子任务只产生一条结果事件");
+});
+
+test("agent.mjs 接线：完整结果按 childId 存索引 + resultOf 取回", () => {
+  const src = fs.readFileSync(path.join(ROOT, "server", "agent.mjs"), "utf8");
+  assert.match(src, /MAX_RESULT_|storeSubagentResults/, "应保存完整子代理结果");
+  assert.match(src, /buildSubagentResultIndex\(/, "应使用统一结果索引");
+  assert.match(src, /findSubagentResult\(entry\?\.subagentResults, resultOf\)/, "应支持按 resultOf 取回完整结果");
+  assert.match(src, /resultOf: Type\.Optional/, "run_subagent 应暴露 resultOf 参数");
+  assert.match(src, /offset: Type\.Optional\(Type\.Number/, "run_subagent 应暴露 offset 分页参数");
+  assert.match(src, /limit: Type\.Optional\(Type\.Number/, "run_subagent 应暴露 limit 分页参数");
+  assert.match(src, /paginateSubagentResult\(stored, \{ offset: rawOffset, limit: rawLimit \}\)/, "resultOf 应走 UTF-8 安全分页 helper");
 });
 
 test("buildSubagentToolContent 永远返回 content 数组（Pi 只看 content，缺了就是空返回）", () => {

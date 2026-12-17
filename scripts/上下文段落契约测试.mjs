@@ -44,4 +44,22 @@ test("预算截断与校验", () => {
   assert.equal(validateContextSections(sections).ok, true);
 });
 
+test("task-references 3000 字节内优先保留 missing 技能反馈（不放宽预算）", () => {
+  const taskSummary = `## 当前任务\n${"任".repeat(980)}`;
+  const referencesSummary = [
+    "## 本轮结构化引用",
+    "- ref_explicit_1: skill special-calc → resolved",
+    "- ref_missing_2: skill ws-only-a-不存在 → missing：未找到技能「ws-only-a-不存在」；相近技能：ws-only-a",
+    "请使用 context_read(refId) 按需读取引用内容；若状态为 missing/deferred，应明确告诉用户。",
+  ].join("\n");
+  const sections = buildContextSections({ taskSummary, referencesSummary, userText: "USER" });
+  const section = sections.find((item) => item.id === "task-references");
+  assert.ok(section, "存在 task-references 段");
+  assert.ok(Buffer.byteLength(section.content, "utf8") <= 3000, "task-references 预算仍为 3000 字节");
+  assert.match(section.content, /missing/);
+  assert.match(section.content, /未找到技能/);
+  assert.match(section.content, /相近技能/);
+  assert.ok(section.content.includes("## 当前任务"), "任务摘要前缀素材也保留");
+});
+
 process.exitCode = failed ? 1 : 0;

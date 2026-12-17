@@ -27,7 +27,7 @@ const CATEGORY_RULES = Object.freeze([
   ["webSearch", (name) => name === "web_search"],
   ["webFetch", (name) => name === "web_fetch"],
   ["subagents", (name) => name === "subagent" || name.startsWith("subagent_")],
-  ["plan", (name) => ["todo_write", "create_goal", "update_goal", "get_goal"].includes(name)],
+  ["plan", (name) => ["todo", "todo_write", "create_goal", "update_goal", "get_goal"].includes(name)],
   ["questions", (name) => ["ask_user_question", "request_user_input"].includes(name)],
 ]);
 
@@ -449,7 +449,7 @@ const BUCKET_BY_CATEGORY = Object.freeze({
   webFetch: "read",
   commands: "exec",
   code: "exec",
-  plan: "exec",
+  plan: "other",
   questions: "exec",
   subagents: "exec",
   write: "write",
@@ -469,7 +469,7 @@ const BUCKET_NAME_RULES = Object.freeze({
     "officecli", "editorial_pipeline",
     "browser_open", "browser_click", "browser_type", "browser_press", "browser_scroll",
     "browser_act", "browser_select_option", "browser_back", "browser_close", "browser_wait_for",
-    "run_subagent", "todo", "ask_user", "job_cancel",
+    "run_subagent", "ask_user", "job_cancel",
     "team_spawn", "team_send", "team_wait", "team_task", "ui_action",
     "memory_update", "map_analyze", "map_clear_analysis", "map_save_analysis", "map_template",
     "review_source_apply",

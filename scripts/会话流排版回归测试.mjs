@@ -318,7 +318,10 @@ await test("一次性系统提示到点淡出后移除，错误/需行动类常�
       `「${key}」必须 sticky（错误/需行动/用户主动索取）`,
     );
   }
-  assert.match(chatPanel, /地图分析已生成[^\n]{0,160}sticky: true/, "地图分析结果入口提示应常驻");
+  // 2026-11-24：地图分析结果属于信息性提示，按设计改为 6s 淡出并移除，不再 sticky 常驻
+  // （需常驻的只有错误/需用户行动的消息）；结果本身在地图面板/产物里可查。
+  assert.match(chatPanel, /pushSystem\(`地图分析已生成：/, "地图分析结果应作为信息性系统提示展示");
+  assert.doesNotMatch(chatPanel, /地图分析已生成[^\n]{0,160}sticky: true/, "地图分析结果入口提示不应常驻（信息性提示 6s 淡出）");
   // 样式：淡出过渡 + 减少动效下禁用
   assert.match(styles, /\.msg\.system\.transient \{ transition: opacity/, "缺少淡出过渡");
   assert.match(styles, /\.msg\.system\.transient\.is-leaving \{ opacity: 0;/, "缺少淡出终态");
@@ -366,8 +369,8 @@ await test("收起时把焦点交回折叠头，收起态移出 Tab 序列", () 
 });
 
 await test("运行中直铺时间流，终态才折叠", () => {
-  assert.match(chatPanel, /\{isTaskLive \? \(/);
-  assert.match(chatPanel, /<RunFoldBar state=\{runFold\.state\} label=\{runFold\.label\} steps=\{runTimeline\.length\}/);
+  assert.match(chatPanel, /\bisTaskLive \? \(/, "运行中应直铺时间流");
+  assert.match(chatPanel, /<RunFoldBar state=\{runFold\.state\} label=\{runFold\.label\} steps=\{runTimelineStepCount\}/);
   assert.match(chatPanel, /const runFold = describeRunFold\(\{/);
   // 规范 §2 / ADR 0014 §4.2：失败与取消也默认折叠，可执行动作靠折叠体外「需行动提示」承载。
   assert.match(chatPanel, /defaultOpen=\{Boolean\(executionFlow\?\.defaultExpanded\)\}/, "折叠默认开合由用户「活动显示」设置决定，不随终态变化");
@@ -380,7 +383,7 @@ await test("已决 ask / 已决审批折叠为时间流一行，可展开回看"
   assert.match(chatPanel, /verb=\{b\.answer \? "已回答" : "已过期"\}/);
   assert.match(chatPanel, /case "approval": \{/);
   assert.match(chatPanel, /if \(!b\.decision\) return null;/, "未决审批仍由折叠体外常驻渲染");
-  assert.match(chatPanel, /verb=\{b\.decision === "deny" \? "已拒绝" : "已允许"\}/);
+  assert.match(chatPanel, /b\.decision === "deny" \? "已拒绝" : b\.decision === "expired" \? "已失效" : "已允许"/);
   assert.ok(
     chatPanel.indexOf('case "ask":') > chatPanel.indexOf("const renderTimelineItem"),
     "已决交互行应渲染在时间流内部（折叠体里）",
@@ -429,7 +432,7 @@ await test("多轮 Run 的过程按 turn 分组（只留间距、不显示轮次
   const rule = styles.match(/\.tl-turn-sep \{[^}]*\}/)?.[0] || "";
   assert.match(rule, /margin: 2px 0 1px/, "轮次之间只留极小间距（2026-11-07 二次压缩）");
   // 步数仍按未分组条目计算，分隔行不计入
-  assert.match(chatPanel, /steps=\{runTimeline\.length\}/);
+  assert.match(chatPanel, /steps=\{runTimelineStepCount\}/);
 });
 
 await test("折叠头 failed 判定有 runStatus 兜底（缺 runCardView 的历史失败轮）", () => {
@@ -442,8 +445,8 @@ await test("未决 ask / 审批渲染在折叠体之外", () => {
   assert.ok(foldStart > 0 && foldEnd > foldStart, "未找到 RunFoldBar 使用点");
   assert.doesNotMatch(chatPanel.slice(foldStart, foldEnd), /renderTimelineInteraction/, "ask/审批不得进折叠体");
   // 2026-11-17-001：v3 折叠体之后合法存在 lifted 小节与终稿渲染段（约 2.2k 字符），
-  // "紧跟折叠体"的实质是「折叠体外常显」，窗口按融合后结构放宽到 2400。
-  assert.match(chatPanel.slice(foldEnd, foldEnd + 2400), /renderTimelineInteraction/, "未决交互应紧跟折叠体之后常显");
+  // "紧跟折叠体"的实质是「折叠体外常显」，窗口按融合后结构放宽到 5000。
+  assert.match(chatPanel.slice(foldEnd, foldEnd + 5000), /renderTimelineInteraction/, "未决交互应紧跟折叠体之后常显");
 });
 
 await test("会话流 v3 渲染契约（2026-11-17-001 B/C/D 项）", () => {
@@ -537,11 +540,13 @@ await test("工具行完成态不显示对勾（2026-11-18 用户口径）", () 
 
 await test("结论区本地图片走文件服务地址（2026-11-17-002）", () => {
   const md = read("client/src/components/MarkdownBody.jsx");
-  // img 渲染必须经 resolveImgSrc 改写：本地文件 → /api/doc/<rel>/raw?cwd=...
-  assert.match(md, /function resolveImgSrc\(src, cwd\)/, "应有图片地址改写函数");
-  assert.match(md, /normalizeLocalFileHref\(value\)/, "本地文件判定走产物类型白名单");
-  assert.match(md, /buildDocUrls\(\{ cwd, relativePath: rel \}\)\.raw/, "改写目标为文件服务 raw 路由");
-  assert.match(md, /resolveImgSrc\(src, handlersRef\.current\.cwd\)/, "img 组件经 handlersRef 取 cwd");
+  const fileAddr = read("client/src/文件地址.js");
+  // 2026-12-15：地址解析抽到 文件地址.js（先 decodeURIComponent 再统一编码，修双重编码）。
+  assert.match(fileAddr, /export function resolveMarkdownImageSrc\(src, cwd\)/, "应有图片地址改写函数");
+  assert.match(fileAddr, /decodeURIComponent\(value\)/, "应还原 mdast 的 normalizeUri 编码再编码");
+  assert.match(fileAddr, /normalizeLocalFileHref\(value\)/, "本地文件判定走产物类型白名单");
+  assert.match(fileAddr, /buildDocUrls\(\{ cwd, relativePath: rel \}\)\.raw/, "改写目标为文件服务 raw 路由");
+  assert.match(md, /resolveMarkdownImageSrc\(src, handlersRef\.current\.cwd\)/, "img 组件经 handlersRef 取 cwd");
   // 会话流链路：ChatPanel → Message → SafeMarkdown → MarkdownBody 逐层传 cwd
   assert.match(chatPanel, /function SafeMarkdown\(\{ text, onOpenFile, artifacts, numberSections = false, docToc = false, cwd = "" \}\)/, "SafeMarkdown 应支持 cwd");
   assert.match(chatPanel, /<MarkdownBody onOpenFile=\{onOpenFile\} artifacts=\{artifacts\} numberSections=\{numberSections\} docToc=\{docToc\} copyable=\{docToc\} cwd=\{cwd\}>/, "SafeMarkdown 应把 cwd 透传给 MarkdownBody");

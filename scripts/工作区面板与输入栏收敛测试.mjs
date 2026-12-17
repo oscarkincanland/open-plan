@@ -126,11 +126,11 @@ test("模型弹层：供应商条 + 渐变滑轨 + 星标保留", () => {
   assert.match(styles, /linear-gradient\(90deg, var\(--success\), var\(--accent\)\)/, "思考深度滑轨应为渐变轨道");
   assert.match(styles, /\.model-thinking-control input\[type="range"\]::-webkit-slider-thumb \{/, "滑杆应有白色圆钮");
   assert.match(chatPanel, /onToggleFavorite=\{toggleFavoriteModel\}/, "收藏星标必须保留");
-  // 2026-12-15-003：第二行恒定显示供应商与思考档位并单行省略；modelMsg 收敛到工具栏 .model-msg 单处展示。
+  // 2026-12-15-003：第二行恒定显示供应商与思考档位并单行省略；modelMsg 收敛到输入卡顶部 .chat-input-notices 单处展示。
   assert.match(chatPanel, /<small>\{`\$\{selectedProviderMeta\.label\} · \$\{selectedEffort\.shortLabel\}`\}<\/small>/, "触发器第二行应显示供应商与思考档位");
   assert.match(styles, /\.model-control-current small \{[^}]*white-space: nowrap;/, "触发器第二行应强制单行省略");
-  assert.match(styles, /\.chat-toolbar \.model-msg \{[^}]*white-space: nowrap;/, "工具栏模型提示应单行省略");
-  assert.match(chatPanel, /className=\{`model-msg\$\{pendingModel \? " pending" : ""\}`\}[\s\S]{0,160}?\{modelMsg\}</, "modelMsg 应只在工具栏 .model-msg 展示");
+  assert.match(styles, /\.chat-input-notices \.model-msg \{[^}]*white-space: nowrap;/, "输入卡顶部模型提示应单行省略");
+  assert.match(chatPanel, /className=\{`model-msg\$\{pendingModel \? " pending" : ""\}`\}[\s\S]{0,160}?\{modelMsg\}</, "modelMsg 应只在输入卡顶部 .chat-input-notices 展示");
 });
 
 console.log("\n▶ 顶栏工作区入口");

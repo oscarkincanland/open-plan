@@ -108,7 +108,10 @@ test("@ 智能体并入引用组，不再有独立状态机", () => {
 console.log("\n▶ `#` 技能来源与加载态");
 
 test("`#` 组读 /api/skills（全量技能）且首次打开带加载态", () => {
-  assert.match(chat, /fetch\("\/api\/skills", \{ cache: "no-store" \}\)/, "缺少 /api/skills 拉取");
+  assert.match(chat, /\/api\/skills\$\{requestWorkspace \?/, "缺少按工作区拉取 /api/skills");
+  assert.match(chat, /skillCatalogRequestSeqRef\.current \+= 1/, "切工作区应作废在途请求");
+  assert.match(chat, /\[composerUnified, unifiedComposer\.menu\?\.group, workspace\]/, "effect 依赖 workspace");
+  assert.match(chat, /setSkillCatalog\(\[\]\)/, "切工作区应清空旧技能候选");
   assert.match(chat, /const \[skillCatalog, setSkillCatalog\] = useState\(\[\]\)/, "缺少技能目录状态");
   assert.match(chat, /setSkillCatalogLoading\(true\)/, "缺少加载态开始");
   assert.match(chat, /skillCatalogLoadedRef/, "缺少“只加载一次”标记");

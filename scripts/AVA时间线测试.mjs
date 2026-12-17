@@ -7,7 +7,7 @@
  *   2) 未读计数：离开底部期间新助手回复累计，回底 chip 显示"N 条未读"，回底/滚到底/切会话清零；
  *   3) 会话行运行态旋转图标（icon-loading），prefers-reduced-motion 由统一闸门关闭；
  *   4) 顶栏搜索按钮聚焦既有命令面板（不新建搜索后端）。
- *   5) 导轨在对话区右侧、弹层向左展开（2026-11-11-007）。
+ *   5) 导轨在对话区左侧、弹层向右展开（2026-12-15 用户拍板，替代 2026-11-11-007 的右侧方案）。
  *
  * 用法：node scripts/AVA时间线测试.mjs
  */
@@ -41,11 +41,13 @@ test("TurnRail 门槛：右侧栏展开显式隐藏；用户轮次 ≥2 且容�
   assert.match(timeline, /entries\.filter\(\(entry\) => entry\.role === "user"\)\.length/, "用户轮次数按 user 消息计");
 });
 
-test("TurnRail 右侧竖排等距（不按消息比例散开），弹层向左展开", () => {
-  assert.match(timeline, /top: \(\(index \+ 0\.5\) \/ total\) \* 100/, "短杠应按序号均分");
+test("TurnRail 左侧固定间距挤在一起，弹层向右展开", () => {
+  // 2026-12-15：不再按百分比铺满整列，改为固定间距（24px）竖直居中。
+  assert.match(timeline, /const gap = count > 1 \? Math\.max\(6, Math\.min\(24/, "刻度应按固定间距挤在一起");
+  assert.match(timeline, /top: start \+ index \* gap/, "刻度位置 = 居中起点 + 序号 × 间距");
   assert.doesNotMatch(timeline, /top: \(\(entry\.idx/, "不应再按消息下标比例定位");
-  assert.match(styles, /\.chat-timeline\.beads \{[\s\S]{0,80}?right: 2px;/, "导轨应在右侧");
-  assert.match(styles, /\.timeline-popup \{[\s\S]{0,80}?right: 28px;/, "右侧导轨的弹层应向左展开");
+  assert.match(styles, /\.chat-timeline\.beads \{[\s\S]{0,80}?left: 2px;/, "导轨应在左侧");
+  assert.match(styles, /\.timeline-popup \{[\s\S]{0,80}?left: 28px;/, "左侧导轨的弹层应向右展开");
 });
 
 test("未读计数：新助手回复累计、回底 chip 显示、多路清零", () => {

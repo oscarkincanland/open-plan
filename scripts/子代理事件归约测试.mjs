@@ -43,6 +43,30 @@ test("planned→started→progress→result→closed 合成一条子代理记录
   assert.equal(sub.summary, "约 120 万");
   assert.deepEqual(sub.artifacts, ["结果.md"]);
 });
+test("专家身份与预算进入 trace；旧事件缺字段时不报错", () => {
+  const trace = createRunTrace("run2");
+  applyRunTraceEvent(trace, ev("subagent_planned", {
+    childId: "s9",
+    role: "reviewer",
+    task: "审阅",
+    agentId: "agent-review",
+    agentName: "文本审查助手",
+    agentIcon: "search",
+    agentColor: "#5c7a1f",
+    budget: { timeoutMs: 0, stallTimeoutMs: 600000 },
+  }));
+  applyRunTraceEvent(trace, ev("subagent_start", { childId: "s9", role: "reviewer" }));
+  const sub = trace.subagents[0];
+  assert.equal(sub.agentId, "agent-review");
+  assert.equal(sub.agentName, "文本审查助手");
+  assert.equal(sub.agentIcon, "search");
+  assert.equal(sub.agentColor, "#5c7a1f");
+  assert.deepEqual(sub.budget, { timeoutMs: 0, stallTimeoutMs: 600000 });
+  const legacy = createRunTrace("run3");
+  applyRunTraceEvent(legacy, ev("subagent_start", { childId: "old", role: "scout", task: "旧事件" }));
+  assert.equal(legacy.subagents[0].agentIcon, "");
+  assert.equal(legacy.subagents[0].budget, null);
+});
 test("verified 附带判定与检查清单；revise 不改写终态", () => {
   const trace = createRunTrace();
   applyRunTraceEvent(trace, ev("subagent_planned", { childId: "s2", role: "worker", task: "t" }));

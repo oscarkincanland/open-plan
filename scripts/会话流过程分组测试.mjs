@@ -58,7 +58,7 @@ test("类别表逐项命中", () => {
     ["bash", "commands"], ["pwsh", "commands"], ["exec_command", "commands"], ["terminal_close", "commands"],
     ["run_code", "code"], ["web_search", "webSearch"], ["web_fetch", "webFetch"],
     ["subagent", "subagents"], ["subagent_codex", "subagents"],
-    ["todo_write", "plan"], ["create_goal", "plan"], ["ask_user_question", "questions"],
+    ["todo", "plan"], ["todo_write", "plan"], ["create_goal", "plan"], ["ask_user_question", "questions"],
     ["list_mcp_resources", "tools"], ["functions.read", "tools"], ["Read", "tools"], ["", "tools"],
   ];
   for (const [name, expected] of cases) {
@@ -478,7 +478,8 @@ test("turnCallCountText / summaryBucketOf：计数行文案与三档归属（010
   assert.equal(summaryBucketOf("grep"), "read");
   assert.equal(summaryBucketOf("web_search"), "read");
   assert.equal(summaryBucketOf("bash"), "exec");
-  assert.equal(summaryBucketOf("todo_write"), "exec");
+  assert.equal(summaryBucketOf("todo"), "other");
+  assert.equal(summaryBucketOf("todo_write"), "other");
   assert.equal(summaryBucketOf("subagent_codex"), "exec");
   assert.equal(summaryBucketOf("write"), "write");
   assert.equal(summaryBucketOf("apply_patch"), "write");

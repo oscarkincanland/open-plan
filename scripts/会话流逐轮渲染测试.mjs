@@ -111,6 +111,9 @@ try {
       narrationWeight: nStyle?.fontWeight || "",
       narrationSize: nStyle?.fontSize || "",
       narrationColor: nStyle?.color || "",
+      narrationPaddingBottom: nStyle ? getComputedStyle(narrationBody.parentElement || narrationBody).paddingBottom : "",
+      marginTop: getComputedStyle(block).marginTop,
+      hasNarration: block.classList.contains("has-narration"),
       summaryWeight: sStyle?.fontWeight || "",
       summarySize: sStyle?.fontSize || "",
       summaryColor: sStyle?.color || "",
@@ -299,6 +302,8 @@ try {
     const settled = await readBlocks();
     check("结束后：逐轮分块仍是 2 块", settled.length === 2, `blocks=${settled.length}`);
     check("结束后：第 2 轮旁白仍在计数行上方", settled[1]?.narrationBeforeSummary === true);
+    check("结束后：含旁白的轮块之间 12px（不再挤成一片）", settled.slice(1).every((block) => block.hasNarration && block.marginTop === "12px"), settled.map((block) => `${block.hasNarration}/${block.marginTop}`).join(" "));
+    check("结束后：旁白块底部留 6px", settled.every((block) => block.narrationPaddingBottom === "6px"), settled.map((block) => block.narrationPaddingBottom).join("/"));
     check("结束后：旁白保持 400", settled.every((block) => block.narrationWeight === "400"), settled.map((block) => block.narrationWeight).join("/"));
     check("结束后：计数行保持 400", settled.every((block) => block.summaryWeight === "400"), settled.map((block) => block.summaryWeight).join("/"));
     const finalCount = await page.evaluate((marker) => (document.body.innerText || "").split(marker).length - 1, FINAL_TEXT.split(" ")[0]);

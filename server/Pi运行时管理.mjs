@@ -184,6 +184,14 @@ export const runtimeCapabilities = Object.freeze({
 export function contextTokensFromUsage(usage) {
   try {
     if (!usage || typeof usage !== "object") return null;
+    // 2026-12-16 F-II-2：Pi SDK getContextUsage() 的真实形状是 { tokens, contextWindow, percent }，
+    // 没有 input/cacheRead，旧的 calculateContextTokens(usage) 恒算出 NaN。
+    // tokens 为 null 表示“压缩后尚无下一轮实测”，必须透传 null 而不是 0。
+    if (Object.prototype.hasOwnProperty.call(usage, "tokens") && !Array.isArray(usage.tokens)) {
+      if (usage.tokens === null || usage.tokens === undefined) return null;
+      const direct = Number(usage.tokens);
+      return Number.isFinite(direct) && direct >= 0 ? direct : null;
+    }
     const tokens = calculateContextTokens(usage);
     return Number.isFinite(tokens) && tokens >= 0 ? tokens : null;
   } catch {
@@ -223,6 +231,7 @@ export class PiRuntimeManager {
     this.modelRuntimePromise = null;
     this.modelRuntimeError = "";
     this.persistTimer = null;
+    this.persistDirty = false;
     this.records = loadRuntimeRecordsFrom(recordFile);
     this.agentLimiter = new AsyncLimiter(positiveInteger(agentConcurrency, DEFAULT_AGENT_CONCURRENCY), "agent");
     this.officeLimiter = new AsyncLimiter(positiveInteger(officeConcurrency, DEFAULT_OFFICE_CONCURRENCY), "officecli");
@@ -779,6 +788,7 @@ export class PiRuntimeManager {
 
   trimAndPersist() {
     this.records = this.records.slice(-RUNTIME_RECORD_LIMIT);
+    this.persistDirty = true;
     // 2026-12-15-005 H7：300ms debounce 合并写盘，避免每次状态更新都同步序列化整份记录。
     if (this.persistTimer) return;
     this.persistTimer = setTimeout(() => {
@@ -793,9 +803,17 @@ export class PiRuntimeManager {
       clearTimeout(this.persistTimer);
       this.persistTimer = null;
     }
+    // 审查 P2-4：无脏不写（只读脚本退出不覆写记录），写后清脏（beforeExit+exit 不双写）。
+    if (!this.persistDirty) return false;
     this.records = (this.records || []).slice(-RUNTIME_RECORD_LIMIT);
-    ensureDirectory(path.dirname(this.recordFile));
-    try { atomicWriteJson(this.recordFile, this.records.map((record) => safeRuntimeRecord(record))); } catch {}
+    try {
+      ensureDirectory(path.dirname(this.recordFile));
+      atomicWriteJson(this.recordFile, this.records.map((record) => safeRuntimeRecord(record)));
+      this.persistDirty = false;
+      return true;
+    } catch {
+      return false;
+    }
   }
 }
 

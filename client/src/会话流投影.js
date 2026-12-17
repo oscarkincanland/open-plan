@@ -294,7 +294,8 @@ export function buildRunTimeline({ blocks = [], trace = null } = {}) {
         break;
       }
       case "subagent":
-        items.push({ kind: "subagent", id: uniqueId(id), icon: "flow", block });
+        // 专家派发的子 Agent 优先显示专家图标（2026-12-15-005）；普通派发仍是 flow。
+        items.push({ kind: "subagent", id: uniqueId(id), icon: block.agentIcon || "flow", block });
         break;
       case "pipeline":
         items.push({ kind: "pipeline", id: uniqueId(id), icon: "flow", block });

@@ -568,5 +568,10 @@ export async function readReference(input, query = "", range = null, workspace =
 }
 
 export function contextSummary(resolved = []) {
-  return resolved.map((r) => `- ${r.id}: ${r.kind} ${r.target} → ${r.status}${r.metadata?.relativePath ? ` (${r.metadata.relativePath})` : ""}`).join("\n");
+  return resolved.map((r) => {
+    const path = r.metadata?.relativePath ? ` (${r.metadata.relativePath})` : "";
+    // 缺失/未知引用把可读原因与建议直接带进摘要（例如 #技能[不存在] 的相近技能）。
+    const detail = r.message ? `：${r.message}` : "";
+    return `- ${r.id}: ${r.kind} ${r.target} → ${r.status}${path}${detail}`;
+  }).join("\n");
 }

@@ -34,6 +34,8 @@ const 样式 = read("client/src/styles.css");
 const 组件 = read("client/src/components/子代理头像.jsx");
 const 卡片 = read("client/src/components/ChatPanel.jsx");
 const 详情 = read("client/src/components/子代理详情面板.jsx");
+const 身份图标 = read("client/src/components/子代理身份图标.jsx");
+const 概览 = read("client/src/会话流/子代理概览.js");
 const 动效测试 = read("scripts/动效治理测试.mjs");
 
 /* 角色键 ↔ 令牌名：data-role 用下划线，令牌名用连字符。 */
@@ -102,12 +104,14 @@ test("组件输出 data-role 且带 scout 兜底，组件内无 hex 色值、无
   assert.doesNotMatch(组件, /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}]/u, "组件内不应出现 emoji");
 });
 
-test("两处接入点均传入 role", () => {
-  assert.match(卡片, /subagent-card-icon[^]*?<子代理头像\s+role=\{block\.role\}/, "会话流子代理卡片未传入 role");
-  assert.match(详情, /subagent-detail-icon[^]*?<子代理头像\s+role=\{block\.role\}/, "子代理详情面板未传入 role");
+test("两处接入点均传入 role（经 子代理身份图标，专家图标优先）", () => {
+  assert.match(卡片, /subagent-card-icon[^]*?<子代理身份图标\s+role=\{block\.role\}/, "会话流子代理卡片未传入 role");
+  assert.match(详情, /subagent-detail-icon[^]*?<子代理身份图标\s+role=\{block\.role\}/, "子代理详情面板未传入 role");
+  assert.match(身份图标, /agentIcon/, "身份图标应接收专家图标");
+  assert.match(身份图标, /子代理头像/, "无专家图标时应回落角色头像");
 });
 
-test("详情面板 ROLE_TEXT 含 7 键（含两个流水线内部角色）", () => {
+test("角色字典只有一份且含 7 键（会话流/详情/状态条共用）", () => {
   for (const [role, label] of [
     ["scout", "资料探索"],
     ["planner", "方案拆解"],
@@ -117,8 +121,10 @@ test("详情面板 ROLE_TEXT 含 7 键（含两个流水线内部角色）", () 
     ["pipeline_planner", "规划结构"],
     ["pipeline_writer", "撰写正文"],
   ]) {
-    assert.match(详情, new RegExp(`${role}:\\s*"${label}"`), `详情面板 ROLE_TEXT 缺少 ${role}: "${label}"`);
+    assert.match(概览, new RegExp(`${role}:\\s*"${label}"`), `共享角色字典缺少 ${role}: "${label}"`);
   }
+  assert.match(详情, /SUBAGENT_ROLE_LABELS/, "详情面板应引用共享角色字典");
+  assert.doesNotMatch(详情, /const ROLE_TEXT\s*=/, "详情面板不应再维护第二份角色字典");
 });
 
 test("图标容器保留布局、底色交给角色头像", () => {
@@ -128,29 +134,18 @@ test("图标容器保留布局、底色交给角色头像", () => {
   assert.doesNotMatch(样式, /\.subagent-detail-icon\s*\{[^}]*background:/, ".subagent-detail-icon 不应再有背景色");
 });
 
-test("头像动效：5 个通用关键帧已登记闸门与动效治理清单", () => {
-  // 审计 B4（8b7cf894）把持续动画收敛为有限次数：呼吸/天线/腮红只在动作期间播放有限次；
-  // 眨眼与视线跟随仍为持续动画（仅子代理执行中开启）。已收敛的动画不得回退为 infinite。
+test("头像动效：5 个通用关键帧均为持续动画并已登记闸门与动效治理清单", () => {
+  // 2026-12-10 审计 B4（8b7cf894）曾把呼吸/天线/腮红收敛为有限次数（播 2 次）；
+  // 2026-12-15 用户拍板改回持续循环（角色签名动作与配件动效依赖它们），预算 21 → 24。
   for (const 动画 of ["sa-face-breathe", "sa-antenna-sway", "sa-gaze-shift", "sa-eye-blink", "sa-blush-flush"]) {
     assert.match(样式, new RegExp(`@keyframes\\s+${动画}\\b`), `styles.css 缺少 @keyframes ${动画}`);
-  }
-  for (const 动画 of ["sa-face-breathe", "sa-antenna-sway", "sa-blush-flush"]) {
-    assert.doesNotMatch(样式, new RegExp(`${动画}[^;{}]*infinite`), `${动画} 已被审计 B4 收敛为有限次数，不得回退为 infinite`);
-  }
-  for (const 动画 of ["sa-gaze-shift", "sa-eye-blink"]) {
     assert.match(样式, new RegExp(`${动画}[^;{}]*infinite`), `${动画} 应为持续动画（infinite）`);
+    assert.ok(动效测试.includes(动画), `动效治理测试期望清单缺少 ${动画}`);
   }
   // 闸门（data-reduce-motion / data-motion-level="off"）必须能关掉全部 5 个宿主。
   const 闸门 = 样式.slice(样式.indexOf('[data-reduce-motion="1"], [data-motion-level="off"]'));
   for (const 宿主 of [".sa-head", ".sa-antenna", ".sa-gaze", ".sa-eye", ".sa-blush"]) {
     assert.ok(闸门.includes(宿主), `统一动效闸门缺少宿主：${宿主}`);
-  }
-  // 动效治理测试的持续动画清单只登记仍为 infinite 的头像动画（审计 B4）。
-  for (const 动画 of ["sa-gaze-shift", "sa-eye-blink"]) {
-    assert.ok(动效测试.includes(动画), `动效治理测试期望清单缺少 ${动画}`);
-  }
-  for (const 动画 of ["sa-face-breathe", "sa-antenna-sway", "sa-blush-flush"]) {
-    assert.ok(!动效测试.includes(动画), `动效治理测试不应把有限动画 ${动画} 计入持续动画清单`);
   }
 });
 
@@ -210,8 +205,8 @@ test("五态映射到表情 class，未知状态回落待命", () => {
 });
 
 test("两处接入点直传 block.status（否则状态表情不生效）", () => {
-  assert.match(卡片, /<子代理头像[^>]*state=\{block\.status\}/, "会话流子代理卡片未直传 block.status");
-  assert.match(详情, /<子代理头像[^>]*state=\{block\.status\}/, "子代理详情面板未直传 block.status");
+  assert.match(卡片, /<子代理身份图标[^>]*state=\{block\.status\}/, "会话流子代理卡片未直传 block.status");
+  assert.match(详情, /<子代理身份图标[^>]*state=\{block\.status\}/, "子代理详情面板未直传 block.status");
 });
 
 test("7 个角色各有 1 项招牌动作（覆盖通用动画参数，不新增节点）", () => {

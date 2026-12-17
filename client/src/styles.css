@@ -920,6 +920,13 @@ select::placeholder, input::placeholder, textarea::placeholder { color: var(--mu
 .context-ring-progress { stroke: var(--success); stroke-linecap: round; transition: stroke-dashoffset .25s ease, stroke .2s ease; }
 .context-ring-button.warning .context-ring-progress, .context-ring-percent.warning { stroke: var(--warning); color: var(--warning); }
 .context-ring-button.danger .context-ring-progress, .context-ring-percent.danger { stroke: var(--danger); color: var(--danger); }
+/* 2026-12-16 F-II-3：未知态虚线空环不冒充 0%，旧值态用告警色虚线进度区分。 */
+.context-ring-button.unknown .context-ring-track { stroke-dasharray: 3 2.5; }
+.context-ring-button.unknown .context-ring-label b { color: var(--dim); }
+.context-ring-button.stale .context-ring-progress { stroke: var(--warning); opacity: .75; }
+.context-ring-button.stale .context-ring-label small { color: var(--warning); }
+.context-ring-percent.unknown, .context-ring-percent.stale { color: var(--muted); }
+.context-ring-state-hint { margin-top: 8px; padding: 6px 8px; border-radius: 6px; background: color-mix(in srgb, var(--warning) 10%, transparent); color: var(--muted); font-size: 10px; line-height: 1.45; text-wrap: pretty; }
 .context-ring-svg strong { position: absolute; color: var(--text); font-size: 8px; font-variant-numeric: tabular-nums; }
 .context-ring-label { display: flex; flex-direction: column; min-width: 42px; line-height: 1.15; }
 .context-ring-label b { color: var(--text); font-size: 10px; font-weight: 600; }
@@ -2358,7 +2365,24 @@ html[data-marquee-style="static"] .message-process-fold.run-activity-fold.is-liv
 /* 运行中切换模型：提示保持可见（排队到本轮结束），用警示色区别于普通状态提示 */
 .model-msg.pending { color: var(--warning); }
 /* 工具条内模型提示（2026-12-15-003）：单行省略，不挤压左侧模型按钮或撑出输入框 */
-.chat-toolbar .model-msg { flex: 0 1 auto; min-width: 0; max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* F-I-1：模型排队/失败提示与回退提示移出单行工具条，在输入卡顶部独立成行。 */
+.chat-input-notices {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px 6px;
+  min-width: 0;
+  margin-bottom: 6px;
+}
+.chat-input-notices .model-msg {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  line-height: 1.5;
+}
 /* 计划 007 块 C：通道回退持久提示（不自动消失），带“切回原模型/知道了”两个动作。 */
 .model-fallback-chip {
   display: inline-flex;
@@ -2376,8 +2400,35 @@ html[data-marquee-style="static"] .message-process-fold.run-activity-fold.is-liv
   color: var(--warning);
   line-height: 1.5;
 }
-.model-fallback-chip > span { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-input-notices .model-fallback-chip {
+  flex-wrap: wrap;
+  max-width: 100%;
+  row-gap: 3px;
+  border-radius: 10px;
+}
+.model-fallback-chip > span { flex: 0 1 auto; min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .model-fallback-chip > button { flex: 0 0 auto; white-space: nowrap; }
+/* F-I-1：.btn-link 全站补令牌样式，禁止回退成白底原生按钮。 */
+.btn-link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  padding: 1px 4px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--accent);
+  font: inherit;
+  font-size: 11px;
+  line-height: 1.5;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.btn-link:hover { color: var(--text); background: var(--selected); }
+.btn-link:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .execution-flow-dot { width: 6px; height: 6px; flex: 0 0 auto; border-radius: 50%; background: var(--warning); }
 .execution-flow-item.success .execution-flow-dot { background: var(--success); }
 /* 部分完成/受阻/取消：客观降级态用 warning，不用 success 色 */
@@ -3324,6 +3375,23 @@ button.msg-reference-chip:hover { background: color-mix(in srgb, var(--accent) 1
 .agent-icon.tone-warning { background: var(--warning); }
 .agent-icon.tone-success { background: var(--success); }
 .agent-icon.tone-neutral { background: var(--muted); }
+/* 智能体广场编辑器的图标选择（2026-12-15-005）：只从 Icon.jsx 既有字形里选。 */
+.agent-icon-picker { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; }
+.agent-icon-picker-label { margin-right: 2px; color: var(--muted); font-size: 11px; }
+.agent-icon-choice {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+.agent-icon-choice:hover { color: var(--text); border-color: var(--accent); }
+.agent-icon-choice.active { color: var(--pure-white); background: var(--accent); border-color: var(--accent); }
+.agent-icon-choice:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .kb-ima-warn { margin-left: 3px; color: var(--warning); }
 
 /* 统一名称提示（DESIGN §5.8）：portal + fixed，避免被滚动容器裁切 */
@@ -5123,6 +5191,23 @@ button.msg-reference-chip:hover { background: color-mix(in srgb, var(--accent) 1
   gap: 10px;
   color: var(--danger);
 }
+.map-gl-lost {
+  position: absolute;
+  top: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 12;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 6px 10px;
+  background: var(--panel-bg);
+  border: 1px solid var(--danger);
+  border-radius: 6px;
+  color: var(--danger);
+  font-size: 13px;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.16);
+}
 .map-toolbar {
   position: absolute;
   top: 10px;
@@ -6702,6 +6787,10 @@ button.msg-reference-chip:hover { background: color-mix(in srgb, var(--accent) 1
 .chat-toolbar > * { flex: 0 0 auto; }
 /* Agent 组（模型触发器）允许收缩：窄宽度下靠模型名截断让出空间，而不是裁切 */
 .chat-toolbar > .toolbar-agent-group { flex: 0 1 auto; min-width: 0; }
+.chat-toolbar > .toolbar-agent-group .model-control-wrap,
+.chat-toolbar > .toolbar-agent-group .model-control-trigger { max-width: 100%; min-width: 0; }
+.chat-toolbar > .toolbar-agent-group .model-control-current { min-width: 0; }
+.chat-toolbar > .toolbar-agent-group .model-control-current strong { max-width: 100%; }
 /* 2026-11-03：工具条内所有可点控件的点击区严格等高于 28px（图标 14px），避免 27/29px 抖动。 */
 .chat-toolbar .ct-btn,
 .chat-toolbar .approval-mode-control,
@@ -6751,9 +6840,11 @@ button.msg-reference-chip:hover { background: color-mix(in srgb, var(--accent) 1
   .composer-mode-switch .conversation-mode-option { padding: 0 7px; }
 }
 @container (max-width: 520px) {
-  /* 上下文环标签在窄栏收起（只留迷你环）；状态栏先收次要指标。 */
-  .context-ring-label { display: none; }
-  .context-ring-button { padding-right: 4px; }
+  /* 2026-12-16 F-II-3：窄栏保留紧凑百分比，只收起 token/状态小字；旧实现整块隐藏导致占用圈“消失”。 */
+  .context-ring-label { display: flex; min-width: 0; }
+  .context-ring-label small { display: none; }
+  .context-ring-label b { font-size: 10px; white-space: nowrap; }
+  .context-ring-button { padding-right: 6px; }
   .composer-status-bar .csb-cache,
   .composer-status-bar .csb-turn { display: none; }
   .model-control-current strong { max-width: 110px; }
@@ -6765,6 +6856,28 @@ button.msg-reference-chip:hover { background: color-mix(in srgb, var(--accent) 1
   .chat-toolbar .pending-send-btn { min-width: 28px; padding: 0 6px; }
   .chat-toolbar .busy-delivery-trigger span { display: none; }
   .model-control-current strong { max-width: 88px; }
+}
+@container (max-width: 480px) {
+  /* F-I-1：窄容器内模型组限宽并裁切，保证永远不与右侧发送按钮重叠。 */
+  .chat-toolbar > .toolbar-agent-group { max-width: 120px; overflow: hidden; }
+  .chat-toolbar > .toolbar-agent-group .model-control-wrap,
+  .chat-toolbar > .toolbar-agent-group .model-control-trigger { max-width: 100%; min-width: 0; }
+  .chat-toolbar > .toolbar-agent-group .model-control-current strong { max-width: 100%; }
+}
+/* F-I-1 M1：≤480px 顶栏收口——模式切换只留图标、收紧间距，保证右侧「工作区」
+   与「运行记录」按钮在 390/360 等极窄宽度完整可见、可点击、可键盘触发。 */
+@media (max-width: 480px) {
+  .chat-toolbar > .toolbar-agent-group { max-width: 120px; overflow: hidden; }
+  .center-content > .topbar { gap: 6px; padding-left: 10px; padding-right: 10px; }
+  .topbar .topbar-mode-switch { margin-left: 0; padding: 1px; }
+  .topbar .topbar-mode-switch .conversation-mode-option { padding: 0 6px; gap: 0; }
+  .topbar .topbar-mode-switch .conversation-mode-option > span { display: none; }
+  .topbar .topbar-title { min-width: 0; flex: 1 1 0; }
+  .topbar .conversation-status { min-width: 0; flex: 0 1 auto; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+}
+@media (max-width: 420px) {
+  .center-content > .topbar { gap: 4px; padding-left: 8px; padding-right: 8px; }
+  .topbar .topbar-mode-switch .conversation-mode-option { padding: 0 5px; }
 }
 @container (max-width: 360px) {
   /* 2026-12-07-008：工具条里的投递菜单再缩窄，避免横向裁切。 */
@@ -7431,10 +7544,11 @@ button.msg-reference-chip:hover { background: color-mix(in srgb, var(--accent) 1
 /* 珠子时间线（pi web 风格） */
 /* 会话定位刻度条：ZCode 风格——没有轨道线、没有圆珠，只有一列短横杠；
    当前位置的横杠加长变亮，悬停时再亮一档（点击仍可定位到该条消息）。 */
+/* 2026-12-15（用户拍板 1:1）：刻度条移到对话区**左侧**留白里，弹层向右展开。 */
 .chat-timeline.beads {
   position: absolute;
-  left: auto;
-  right: 2px;
+  left: 2px;
+  right: auto;
   top: 0;
   bottom: 0;
   width: 26px;
@@ -7443,37 +7557,37 @@ button.msg-reference-chip:hover { background: color-mix(in srgb, var(--accent) 1
 }
 .timeline-bead {
   position: absolute;
-  left: auto;
-  right: 0;
+  left: 0;
+  right: auto;
   transform: translateY(-50%);
   width: 26px;
   height: 16px;
   display: flex;
   align-items: center;
-  justify-content: flex-end;
-  padding-right: 4px;
+  justify-content: flex-start;
+  padding-left: 4px;
   pointer-events: auto;
   cursor: pointer;
 }
 .bead-dot {
   display: block;
-  width: 12px;
+  width: 10px;
   height: 2px;
   border-radius: 2px;
-  background: color-mix(in srgb, var(--text) 34%, transparent);
+  background: color-mix(in srgb, var(--text) 30%, transparent);
   transition: width 120ms ease, background 120ms ease;
 }
-.timeline-bead:hover .bead-dot { width: 18px; background: var(--accent); }
-/* 当前阅读位置：加长 + 主题色，滚动时不加动效，避免"一直在闪" */
-.timeline-bead.active .bead-dot { width: 20px; background: var(--accent); }
+/* 参考图的形态：静止是短灰杠，当前阅读项略长并提亮；其余保持等距左对齐。 */
+.timeline-bead:hover .bead-dot { background: var(--accent); }
+.timeline-bead.active .bead-dot { width: 16px; background: var(--accent); }
 .timeline-bead.error .bead-dot { background: var(--error); }
 
 /* ---- 会话导航弹层（悬停/点击刻度打开）---- */
-.timeline-bead.anchored .bead-dot { width: 20px; background: var(--accent); }
+.timeline-bead.anchored .bead-dot { width: 16px; background: var(--accent); }
 .timeline-popup {
   position: absolute;
-  left: auto;
-  right: 28px;
+  left: 28px;
+  right: auto;
   width: 292px;
   transform: translateY(-50%);
   display: flex;
@@ -7491,26 +7605,46 @@ button.msg-reference-chip:hover { background: color-mix(in srgb, var(--accent) 1
 .timeline-popup-count { flex: 1; text-align: right; color: var(--dim); font-variant-numeric: tabular-nums; }
 .timeline-popup-close { display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; border: 1px solid var(--border); border-radius: var(--radius-sm); color: var(--dim); background: transparent; cursor: pointer; }
 .timeline-popup-close:hover { color: var(--text); border-color: color-mix(in srgb, var(--accent) 50%, var(--border)); }
-.timeline-popup-list { display: flex; flex-direction: column; gap: 2px; padding: 5px; overflow-y: auto; }
-.timeline-popup-item { display: flex; align-items: flex-start; gap: 7px; width: 100%; padding: 6px 7px; border: 1px solid transparent; border-radius: var(--radius-md); color: var(--text); background: transparent; text-align: left; cursor: pointer; }
+/* 2026-12-15：会话导航弹层改为本会话全量目录 + 搜索（刻度条仍按用户轮次定位） */
+.timeline-popup-search { display: flex; align-items: center; gap: 6px; padding: 6px 8px; border-bottom: 1px solid var(--border); color: var(--dim); }
+.timeline-popup-search input {
+  flex: 1; min-width: 0; padding: 4px 6px; border: 1px solid var(--border); border-radius: var(--radius-sm);
+  background: var(--body-bg); color: var(--text); font: inherit; font-size: 10.5px;
+}
+.timeline-popup-search input:focus { outline: none; border-color: color-mix(in srgb, var(--accent) 55%, var(--border)); }
+.timeline-popup-search > button { display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 16px; border: 0; background: transparent; color: var(--dim); cursor: pointer; }
+.timeline-popup-search > button:hover { color: var(--text); }
+.timeline-popup-empty { padding: 14px 8px; color: var(--dim); font-size: 10.5px; text-align: center; }
+.timeline-popup-list { padding: 5px; overflow-y: auto; }
+/* cmdk 会在列表里再包一层 sizer，间距要写在 sizer 上才生效 */
+.timeline-popup-list [cmdk-list-sizer] { display: flex; flex-direction: column; gap: 2px; }
+.timeline-popup-item { display: flex; flex-direction: column; gap: 3px; width: 100%; padding: 6px 7px; border: 1px solid transparent; border-radius: var(--radius-md); color: var(--text); background: transparent; text-align: left; cursor: pointer; }
 .timeline-popup-item:hover { background: color-mix(in srgb, var(--accent) 8%, transparent); }
-.timeline-popup-item.cursor { border-color: color-mix(in srgb, var(--accent) 55%, var(--border)); background: color-mix(in srgb, var(--accent) 13%, transparent); }
-.timeline-popup-item.current .timeline-popup-meta { color: var(--accent); }
-.timeline-popup-item.error .timeline-popup-meta { color: var(--error); }
-.timeline-popup-role { flex-shrink: 0; min-width: 26px; margin-top: 1px; padding: 1px 4px; border-radius: var(--radius-sm); font-size: 8.5px; text-align: center; }
-.timeline-popup-role.user { color: var(--on-accent); background: var(--accent); }
-.timeline-popup-role.assistant { color: var(--muted); background: color-mix(in srgb, var(--text) 12%, transparent); }
-.timeline-popup-body { flex: 1; min-width: 0; }
-.timeline-popup-text {
+.timeline-popup-item.cursor,
+.timeline-popup-item[data-selected="true"] { border-color: color-mix(in srgb, var(--accent) 55%, var(--border)); background: color-mix(in srgb, var(--accent) 13%, transparent); }
+/* 2026-12-15（用户反馈）：每条 = 我的问题 + 部分回答，行高统一、只做单行/两行截断，
+   不再显示角色徽标、时间与合并数。 */
+.timeline-popup-q {
   display: -webkit-box;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
-  font-size: 10.5px;
-  line-height: 1.5;
+  min-height: calc(1.45em * 2);
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--text);
   overflow-wrap: anywhere;
 }
-.timeline-popup-meta { display: block; margin-top: 2px; color: var(--dim); font-size: 8.5px; font-variant-numeric: tabular-nums; }
+.timeline-popup-a {
+  display: block;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 10px;
+  line-height: 1.4;
+  color: var(--muted);
+}
+.timeline-popup-item.current .timeline-popup-q { color: var(--accent); }
 .timeline-popup-foot { display: flex; align-items: center; gap: 6px; padding: 6px 8px; border-top: 1px solid var(--border); }
 .timeline-popup-foot button { padding: 3px 8px; border: 1px solid var(--border); border-radius: 6px; color: var(--muted); background: var(--panel2-bg); font-size: 10px; cursor: pointer; }
 .timeline-popup-foot button:hover { color: var(--text); border-color: color-mix(in srgb, var(--accent) 45%, var(--border)); }
@@ -8735,6 +8869,7 @@ button.msg-reference-chip:hover { background: color-mix(in srgb, var(--accent) 1
 .subagent-verdict.pass span { color: var(--success); }
 .subagent-verdict.revise span { color: var(--warning); }
 .subagent-verdict.fail span { color: var(--error); }
+.subagent-verdict.unverified span { color: var(--muted); }
 /* 批次 4（方案 2026-12-12-003）：单次派发内的尝试时间线（>1 次才显示） */
 .subagent-card-rounds { flex: 0 0 auto; padding: 1px 6px; border-radius: 999px; border: 1px solid var(--border); color: var(--warning); font-size: 10px; }
 .subagent-attempts { display: grid; gap: 4px; line-height: 1.5; }
@@ -8783,6 +8918,79 @@ button.msg-reference-chip:hover { background: color-mix(in srgb, var(--accent) 1
 .subagent-card-actions { display: flex; justify-content: flex-end; }
 .subagent-open-detail { display: inline-flex; align-items: center; gap: 4px; padding: 3px 8px; border: 1px solid var(--border); border-radius: 6px; color: var(--muted); background: transparent; font-size: 10px; cursor: pointer; }
 .subagent-open-detail:hover { color: var(--text); border-color: var(--accent); }
+/* 专家派发的子 Agent 身份图标（2026-12-15-005）：实色方底 + 白色字形，
+   与智能体广场 .agent-icon 同族；未提供专家图标时回落 子代理头像.jsx。 */
+.subagent-identity {
+  display: grid;
+  place-items: center;
+  flex: 0 0 auto;
+  overflow: hidden;
+  border-radius: var(--radius-md);
+  color: var(--pure-white);
+}
+/* 输入框上方的子 Agent 状态条（2026-12-15-005）：运行中展开看每个 Agent 在干什么，
+   点击 chip 打开右侧完整过程；全部结束后自动收起为一行。 */
+.subagent-strip {
+  margin: 0 0 6px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: color-mix(in srgb, var(--panel2-bg) 82%, transparent);
+}
+.subagent-strip-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-height: 28px;
+  padding: 4px 10px;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 11px;
+  text-align: left;
+  cursor: pointer;
+}
+.subagent-strip-head:hover { color: var(--text); }
+.subagent-strip-head:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.subagent-strip-title { min-width: 0; overflow: hidden; color: var(--text); font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.subagent-strip-chevron { display: inline-flex; margin-left: auto; flex: 0 0 auto; transition: transform 120ms ease; }
+.subagent-strip-chevron.open { transform: rotate(90deg); }
+.subagent-strip-list {
+  display: flex;
+  gap: 6px;
+  padding: 0 10px 8px;
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+.subagent-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+  max-width: 320px;
+  min-height: 26px;
+  padding: 3px 9px 3px 3px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill);
+  background: color-mix(in srgb, var(--surface) 70%, transparent);
+  color: var(--text);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+.subagent-chip:hover { border-color: var(--accent); }
+.subagent-chip:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.subagent-chip.is-terminal { opacity: 0.82; }
+.subagent-chip-name { flex: 0 0 auto; font-weight: 600; white-space: nowrap; }
+.subagent-chip-act { max-width: 220px; overflow: hidden; color: var(--muted); font-size: 10.5px; text-overflow: ellipsis; white-space: nowrap; }
+.subagent-chip-dot { width: 6px; height: 6px; flex: 0 0 auto; border-radius: 50%; background: var(--accent); animation: pulse var(--pulse-fast) ease-in-out infinite; }
+.subagent-chip.planned .subagent-chip-dot { background: var(--muted); animation: none; }
+@container (max-width: 520px) {
+  .subagent-chip-act { display: none; }
+  .subagent-chip { max-width: 220px; }
+}
 .preview-subagent-panel { flex: 1; overflow-y: auto; display: grid; align-content: start; gap: 10px; padding: 12px; }
 .subagent-detail-head { display: grid; gap: 6px; padding-bottom: 10px; border-bottom: 1px solid var(--border); }
 .subagent-detail-title { display: flex; align-items: center; gap: 6px; font-size: 12px; }
@@ -10070,7 +10278,7 @@ body.desktop-host .module-view.settings-module { inset: 34px 0 0 0; }
   line-height: 1.55;
   max-width: 100%;
 }
-.chat-empty .hint { max-width: 620px; margin: 0 auto; line-height: 1.7; }
+.chat-empty .hint { max-width: 620px; margin: 0 auto; line-height: 1.7; text-wrap: pretty; }
 .chat-empty-project-note { margin-top: 10px; color: var(--dim); font-size: 11px; }
 
 /* 目标范围标签：发送前可检查工作区 / 当前文件 / 是否可写 */
@@ -10884,6 +11092,48 @@ button.run-result-chip:hover { border-color: var(--accent); color: var(--accent)
   font-size: 12px;
 }
 .tl-next-step .icon { flex: none; }
+/* 主对话流分步清单（运行中/终态直接展示真实计划，不依赖圆环/浮层） */
+.tl-todo-steps {
+  margin: 4px 0 2px 5px;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: transparent;
+}
+.tl-todo-steps-head {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.tl-todo-steps-head .icon { flex: none; color: var(--accent); }
+.tl-todo-steps-list {
+  list-style: none;
+  margin: 4px 0 0;
+  padding: 0;
+  display: grid;
+  gap: 2px;
+}
+.tl-todo-step {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+.tl-todo-step-status { flex: none; display: inline-flex; width: 14px; justify-content: center; color: var(--success); }
+.tl-todo-step-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--dim); }
+.tl-todo-step-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tl-todo-step.done { opacity: 0.6; }
+.tl-todo-step.done .tl-todo-step-text { text-decoration: line-through; }
+.tl-todo-step.current { color: var(--accent); }
+.tl-todo-step.current .tl-todo-step-dot { background: var(--accent); animation: dot-breathe-soft var(--pulse-base) ease-in-out infinite; }
+.tl-todo-step.failed { color: var(--error); }
+.tl-todo-step.failed .tl-todo-step-status { color: var(--error); }
 .tl-system-notes {
   margin: 3px 0 2px 5px;
   color: var(--dim);
@@ -11540,7 +11790,7 @@ button.run-result-chip:hover { border-color: var(--accent); color: var(--accent)
    摘要行与下一轮旁白之间空一行太多，收紧到与 ZCode 一致的紧凑节奏）；
    不画左竖线；轮明细由折叠驱动写内联 height。 */
 [data-transcript-v3="1"] .tl-list:not(.tl-list-replies) .tl-turn-narration .textblock {
-  padding: 0 8px 4px 24px;
+  padding: 0 8px 6px 24px;
   margin: 0;
 }
 /* 选择器必须带 .tl-list:not(.tl-list-replies) 前缀：既有过程旁白规则
@@ -11557,6 +11807,9 @@ button.run-result-chip:hover { border-color: var(--accent); color: var(--accent)
 }
 [data-transcript-v3="1"] .tl-turn-block { display: block; }
 [data-transcript-v3="1"] .tl-turn-block:not(:first-child) { margin-top: 6px; }
+/* 含旁白的轮块之后留 12px（2026-12-15 用户反馈：多轮结论段落挤成一片）。
+   不含旁白的收起轮仍保持 6px，避免重新制造 2026-12-11 已修掉的“空一行”问题。 */
+[data-transcript-v3="1"] .tl-turn-block.has-narration + .tl-turn-block { margin-top: 12px; }
 [data-transcript-v3="1"] .tl-turn-summary {
   display: flex;
   align-items: center;
@@ -11699,35 +11952,35 @@ button.run-result-chip:hover { border-color: var(--accent); color: var(--accent)
 
 /* ── A. 角色招牌动作（每角色 1 项；复用通用关键帧 + 变量参数化） ── */
 /* scout 资料探索：天线大幅扫视（雷达找东西） */
-.subagent-avatar[data-role="scout"].is-live .sa-antenna { --sa-sway: 8deg; animation: sa-antenna-sway var(--pulse-fast) ease-in-out  2; }
+.subagent-avatar[data-role="scout"].is-live .sa-antenna { --sa-sway: 8deg; animation: sa-antenna-sway var(--pulse-fast) ease-in-out infinite; }
 /* planner 方案拆解：天线球上下轻弹（点子冒出来） */
-.subagent-avatar[data-role="planner"].is-live .sa-antenna { --sa-breathe: -.9px; animation: sa-face-breathe var(--pulse-base) ease-in-out  2; }
+.subagent-avatar[data-role="planner"].is-live .sa-antenna { --sa-breathe: -.9px; animation: sa-face-breathe var(--pulse-base) ease-in-out infinite; }
 /* reviewer 审阅：高频短眨眼（挑刺） */
 .subagent-avatar[data-role="reviewer"].is-live .sa-eye { --sa-blink-close: .18; animation: sa-eye-blink var(--pulse-fast) ease-in-out infinite; }
 /* verifier 独立核验：视线快速来回核对 */
 .subagent-avatar[data-role="verifier"].is-live .sa-gaze { --sa-gaze: .9px; animation: sa-gaze-shift var(--pulse-fast) ease-in-out infinite; }
 /* worker 执行：天线大幅快速摆动（抡锤干活） */
-.subagent-avatar[data-role="worker"].is-live .sa-antenna { --sa-sway: 11deg; animation: sa-antenna-sway var(--pulse-fast) ease-in-out  2; }
+.subagent-avatar[data-role="worker"].is-live .sa-antenna { --sa-sway: 11deg; animation: sa-antenna-sway var(--pulse-fast) ease-in-out infinite; }
 /* pipeline_planner 规划结构：呼吸更深更慢（结构成型） */
-.subagent-avatar[data-role="pipeline_planner"].is-live .sa-head { --sa-breathe: -.7px; animation: sa-face-breathe var(--pulse-slow) ease-in-out  2; }
+.subagent-avatar[data-role="pipeline_planner"].is-live .sa-head { --sa-breathe: -.7px; animation: sa-face-breathe var(--pulse-slow) ease-in-out infinite; }
 /* pipeline_writer 撰写正文：头部微点（书写节奏） */
-.subagent-avatar[data-role="pipeline_writer"].is-live .sa-head { --sa-breathe: -.5px; animation: sa-face-breathe var(--pulse-fast) ease-in-out  2; }
+.subagent-avatar[data-role="pipeline_writer"].is-live .sa-head { --sa-breathe: -.5px; animation: sa-face-breathe var(--pulse-fast) ease-in-out infinite; }
 
 /* ── B. 角色配件（造型 / 位置 / 颜色全在 CSS，JS 零造型表） ── */
 /* scout 资料探索：左上角雷达环 + 环内扫描点（底色区用奶白，压脸上才用深色） */
 .subagent-avatar[data-role="scout"] .sa-prop-dot1 { display: inline; cx: 4.5px; cy: 4.7px; r: 2.3px; fill: none; stroke: var(--subagent-face); stroke-width: 1.1px; }
 .subagent-avatar[data-role="scout"] .sa-prop-dot2 { display: inline; cx: 4.5px; cy: 4.7px; r: .8px; fill: var(--subagent-face); }
-.subagent-avatar[data-role="scout"].is-live .sa-prop-dot2 { animation: sa-blush-flush var(--pulse-base) ease-in-out  2; }
+.subagent-avatar[data-role="scout"].is-live .sa-prop-dot2 { animation: sa-blush-flush var(--pulse-base) ease-in-out infinite; }
 /* planner 方案拆解：右上方"点子"方块（会浮） */
 .subagent-avatar[data-role="planner"] .sa-prop-r1 { display: inline; x: 15.2px; y: 2.5px; width: 3px; height: 3px; rx: 1px; fill: var(--subagent-face); }
-.subagent-avatar[data-role="planner"].is-live .sa-prop-r1 { --sa-breathe: -1.1px; animation: sa-face-breathe var(--pulse-base) ease-in-out  2; }
+.subagent-avatar[data-role="planner"].is-live .sa-prop-r1 { --sa-breathe: -1.1px; animation: sa-face-breathe var(--pulse-base) ease-in-out infinite; }
 /* reviewer 审阅：脸上眼镜（两环 + 桥，压在奶白脸上 → 必须用深色） */
 .subagent-avatar[data-role="reviewer"] .sa-prop-dot1 { display: inline; cx: 9.78px; cy: 13px; r: 2.15px; fill: none; stroke: var(--subagent-eye); stroke-width: .9px; }
 .subagent-avatar[data-role="reviewer"] .sa-prop-dot2 { display: inline; cx: 14.22px; cy: 13px; r: 2.15px; fill: none; stroke: var(--subagent-eye); stroke-width: .9px; }
 .subagent-avatar[data-role="reviewer"] .sa-prop-bar1 { display: inline; x: 10.75px; y: 12.6px; width: 2.5px; height: .9px; rx: .45px; fill: var(--subagent-eye); }
 /* verifier 独立核验：脸上竖扫描线（会上下扫） */
 .subagent-avatar[data-role="verifier"] .sa-prop-r1 { display: inline; x: 11.45px; y: 7.4px; width: 1.1px; height: 10.4px; rx: .55px; fill: var(--subagent-eye); }
-.subagent-avatar[data-role="verifier"].is-live .sa-prop-r1 { --sa-breathe: 1.6px; animation: sa-face-breathe var(--pulse-base) ease-in-out  2; }
+.subagent-avatar[data-role="verifier"].is-live .sa-prop-r1 { --sa-breathe: 1.6px; animation: sa-face-breathe var(--pulse-base) ease-in-out infinite; }
 /* worker 执行：右上角扳手（环 + 斜柄） */
 .subagent-avatar[data-role="worker"] .sa-prop-dot1 { display: inline; cx: 18.9px; cy: 4.9px; r: 2.2px; fill: none; stroke: var(--subagent-face); stroke-width: 1.2px; }
 .subagent-avatar[data-role="worker"] .sa-prop-bar1 { display: inline; x: 17.15px; y: 5.5px; width: 1.3px; height: 5.2px; rx: .65px; fill: var(--subagent-face); transform-origin: 50% 0%; transform: rotate(32deg); }
@@ -11736,13 +11989,13 @@ button.run-result-chip:hover { border-color: var(--accent); color: var(--accent)
 .subagent-avatar[data-role="pipeline_planner"] .sa-prop-r1 { display: inline; x: 7.1px; y: 2.4px; width: 2.5px; height: 2.5px; rx: .75px; fill: var(--subagent-face); }
 .subagent-avatar[data-role="pipeline_planner"] .sa-prop-r2 { display: inline; x: 10.75px; y: 2.4px; width: 2.5px; height: 2.5px; rx: .75px; fill: var(--subagent-face); }
 .subagent-avatar[data-role="pipeline_planner"] .sa-prop-r3 { display: inline; x: 14.4px; y: 2.4px; width: 2.5px; height: 2.5px; rx: .75px; fill: var(--subagent-face); }
-.subagent-avatar[data-role="pipeline_planner"].is-live .sa-prop-r1 { --sa-blush-lo: .35; --sa-blush-hi: 1; animation: sa-blush-flush var(--pulse-base) ease-in-out  2; }
-.subagent-avatar[data-role="pipeline_planner"].is-live .sa-prop-r2 { --sa-blush-lo: .35; --sa-blush-hi: 1; animation: sa-blush-flush var(--pulse-base) ease-in-out  2; animation-delay: .2s; }
-.subagent-avatar[data-role="pipeline_planner"].is-live .sa-prop-r3 { --sa-blush-lo: .35; --sa-blush-hi: 1; animation: sa-blush-flush var(--pulse-base) ease-in-out  2; animation-delay: .4s; }
+.subagent-avatar[data-role="pipeline_planner"].is-live .sa-prop-r1 { --sa-blush-lo: .35; --sa-blush-hi: 1; animation: sa-blush-flush var(--pulse-base) ease-in-out infinite; }
+.subagent-avatar[data-role="pipeline_planner"].is-live .sa-prop-r2 { --sa-blush-lo: .35; --sa-blush-hi: 1; animation: sa-blush-flush var(--pulse-base) ease-in-out infinite; animation-delay: .2s; }
+.subagent-avatar[data-role="pipeline_planner"].is-live .sa-prop-r3 { --sa-blush-lo: .35; --sa-blush-hi: 1; animation: sa-blush-flush var(--pulse-base) ease-in-out infinite; animation-delay: .4s; }
 /* pipeline_writer 撰写正文：右下角笔（斜身 + 笔尖） */
 .subagent-avatar[data-role="pipeline_writer"] .sa-prop-bar1 { display: inline; x: 17.5px; y: 12.4px; width: 1.25px; height: 6.4px; rx: .62px; fill: var(--subagent-face); transform-origin: 50% 100%; transform: rotate(28deg); }
 .subagent-avatar[data-role="pipeline_writer"] .sa-prop-dot1 { display: inline; cx: 19.2px; cy: 19.4px; r: .85px; fill: var(--subagent-face); }
-.subagent-avatar[data-role="pipeline_writer"].is-live .sa-prop-bar1 { --sa-sway: 5deg; animation: sa-antenna-sway var(--pulse-base) ease-in-out  2; }
+.subagent-avatar[data-role="pipeline_writer"].is-live .sa-prop-bar1 { --sa-sway: 5deg; animation: sa-antenna-sway var(--pulse-base) ease-in-out infinite; }
 
 /* ── 小尺寸简化造型（18px 会话流实尺寸） ──
    18px 下描边环只有 ~0.8px 实际宽 → 不可辨；退化为实心块 / 点 / 粗条。
@@ -12017,8 +12270,8 @@ html[data-boot-state="timeout"] .oaw-boot-timeout { display: block; }
    - 静止态只保留极轻微呼吸，.is-live（子代理执行中）才开启眨眼与视线跟随；
    - 闸门命中（系统减少动效 / 产品"关闭动效"）时全部落定为静态，形状信息不丢。
    ========================================================================== */
-.subagent-avatar .sa-head { animation: sa-face-breathe var(--pulse-slow) ease-in-out  2; transform-box: fill-box; transform-origin: 50% 100%; }
-.subagent-avatar .sa-antenna { animation: sa-antenna-sway var(--pulse-base) ease-in-out  2; transform-box: fill-box; transform-origin: 50% 100%; }
+.subagent-avatar .sa-head { animation: sa-face-breathe var(--pulse-slow) ease-in-out infinite; transform-box: fill-box; transform-origin: 50% 100%; }
+.subagent-avatar .sa-antenna { animation: sa-antenna-sway var(--pulse-base) ease-in-out infinite; transform-box: fill-box; transform-origin: 50% 100%; }
 /* 工作态才眨眼与左右看：静止态不打扰阅读。
    基础规则先声明宿主（闸门与动效治理测试按选择器字面校验），工作态再叠加动画。 */
 .subagent-avatar .sa-gaze { animation: none; }
@@ -12027,7 +12280,7 @@ html[data-boot-state="timeout"] .oaw-boot-timeout { display: block; }
 .subagent-avatar.is-live .sa-eye { animation: sa-eye-blink var(--pulse-base) ease-in-out infinite; }
 /* 腮红是纯装饰，静止态就淡到几乎不可见，避免 14px 下糊成一团 */
 .subagent-avatar .sa-blush { opacity: .28; animation: none; }
-.subagent-avatar.is-live .sa-blush { animation: sa-blush-flush var(--pulse-base) ease-in-out  2; }
+.subagent-avatar.is-live .sa-blush { animation: sa-blush-flush var(--pulse-base) ease-in-out infinite; }
 /* 通用 5 项动效的幅度参数化（2026-12-10-002）：角色签名动作与配件动作复用这 5 个
    关键帧，靠 --sa-* 变量改幅度/节奏，避免为每个角色新增关键帧（持续动画种类有预算上限）。
    变量缺省值与改前完全一致 → 默认观感不变。 */
@@ -15365,6 +15618,7 @@ html[data-font-smoothing="on"] body { -webkit-font-smoothing: antialiased; -moz-
 .ac-card .product-card-icon { width: 26px; height: 26px; }
 .ac-card .product-card-meta strong { font-size: 11.5px; }
 .ac-card .product-card-actions { opacity: 0.72; }
+.ac-card .ac-changes-link { margin-left: auto; }
 .ac-card .product-card:hover .product-card-actions,
 .ac-card .product-card:focus-within .product-card-actions { opacity: 1; }
 .ac-card .product-card-open { padding: 3px 8px; font-size: 10.5px; }

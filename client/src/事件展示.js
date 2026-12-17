@@ -230,7 +230,7 @@ export function flowEventLabel(event) {
     case "subagent_started": return `子 Agent 会话已建立${data.model ? `（${String(data.model).slice(0, 30)}）` : ""}`;
     case "subagent_progress": return data.phase || data.activity || "子 Agent 处理中";
     case "subagent_result": return `子 Agent 交付${data.status === "completed" ? "结果" : `（${data.status || "结果"}）`}`;
-    case "subagent_verified": return `核验结论：${{ pass: "通过", revise: "需修订", fail: "不通过" }[data.verdict] || data.verdict || "待定"}`;
+    case "subagent_verified": return `核验结论：${{ pass: "通过", revise: "需修订", fail: "不通过", unverified: "未核验" }[data.verdict] || data.verdict || "待定"}`;
     case "subagent_closed": return `子任务关账：${data.finalStatus || "完成"}`;
     case "pipeline_started": return "启动编辑流水线（规划 → 撰写 → 排版 → 验收）";
     case "pipeline_stage_started": return `流水线阶段开始：${data.label || data.stage || ""}`;

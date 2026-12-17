@@ -74,15 +74,15 @@ const REGISTRY = [
   // 子代理事件一律带 parentToolCallId（即父会话 run_subagent 的 toolCallId），
   // 前端据此把子代理归到父工具调用下；此前未登记导致不落盘、跨会话回放拿不到。
   // 方案 §3.4 事件契约：planned→started→(progress|tool)*→result→(verified→result)*→closed。
-  { type: "subagent_planned", lifecycle: true, persist: true, note: "子代理编排计划（含角色/任务/工具白名单/预算；2026-12-07 起可选 agentId/agentName）" },
-  { type: "subagent_start", lifecycle: true, persist: true, note: "子代理启动（含角色/子任务；2026-12-07 起可选 agentId/agentName）" },
-  { type: "subagent_started", lifecycle: true, persist: true, note: "子代理会话已建立（含模型与播种引用）" },
-  { type: "subagent_tool", lifecycle: true, persist: true, note: "子代理工具调用（start/end，含子 toolCallId）" },
-  { type: "subagent_update", lifecycle: true, persist: false, note: "子代理进度/思考节流（高频，不落盘，对齐 tool_call_progress）" },
+  { type: "subagent_planned", lifecycle: true, persist: true, note: "子代理编排计划（含角色/任务/工具白名单/预算；2026-12-07 起可选 agentId/agentName；2026-12-15 起 budget 增加 stallTimeoutMs，可选 agentIcon/agentColor）" },
+  { type: "subagent_start", lifecycle: true, persist: true, note: "子代理启动（含角色/子任务；2026-12-07 起可选 agentId/agentName；2026-12-15 起可选 agentIcon/agentColor）" },
+  { type: "subagent_started", lifecycle: true, persist: true, note: "子代理会话已建立（含模型与播种引用；2026-12-15 起可选 agentId/agentName/agentIcon/agentColor）" },
+  { type: "subagent_tool", lifecycle: true, persist: true, note: "子代理工具调用（start/end，含子 toolCallId；2026-12-15 起可选 agentIcon/agentColor）" },
+  { type: "subagent_update", lifecycle: true, persist: false, note: "子代理进度/思考节流（高频，不落盘，对齐 tool_call_progress；2026-12-15 起可选 agentIcon/agentColor）" },
   { type: "subagent_progress", lifecycle: true, persist: false, note: "子代理阶段进度（orchestrator 契约，节流高频不落盘）" },
   { type: "subagent_end", lifecycle: true, persist: true, note: "子代理结束（含结论摘要/错误）" },
   { type: "subagent_result", lifecycle: true, persist: true, note: "子代理结构化结果（status/output/artifacts/toolStats）" },
-  { type: "subagent_verified", lifecycle: true, persist: true, note: "子代理对抗式核验结论（verdict/checklist）" },
+  { type: "subagent_verified", lifecycle: true, persist: true, note: "子代理对抗式核验结论（verdict: pass/revise/fail/unverified 核验异常；checklist）" },
   { type: "subagent_closed", lifecycle: true, persist: true, note: "子代理关账（finalStatus/parentToolCallId，roster 持久化锚点）" },
   // 阻塞事件冒泡（开关 subagentBlockedBubble，默认关）：子代理因等待用户审批而阻塞/解除时，
   // 向父会话事件流冒泡可观测的 blocked/unblocked 生命周期。

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { confirmArtifactAcceptance, getRun, getRunAcceptance, listPublishedArtifacts, listRuns, publishArtifact, rollbackPublishedArtifact, revealInSystem } from "../api.js";
 import Icon from "./Icon.jsx";
 import 文件类型图标 from "./文件类型图标.jsx";
@@ -9,6 +9,13 @@ import { artifactTypeLabel, formatFileSize } from "../产物类型.js";
 import FileChangesPanel from "./FileChangesPanel.jsx";
 import 子代理详情面板 from "./子代理详情面板.jsx";
 import { projectRunView } from "../运行展示投影.js";
+import {
+  buildArtifactRowMenuItems,
+  createArtifactSummaryState,
+  measureArtifactSummaryCanExpand,
+  observeArtifactSummaryResize,
+  reduceArtifactSummaryState,
+} from "../工作产物交互.js";
 
 const statusText = { running: "执行中", queued: "排队中", waiting_user: "等待回答", recovering: "恢复中", completed: "已完成", failed: "失败", cancelled: "已取消", aborted: "已中断" };
 
@@ -28,26 +35,25 @@ function isSuspectedArtifact(artifact) {
 const COMPLETION_LABELS = { success: "已达成", partial: "部分完成", blocked: "受阻", failed: "失败" };
 
 function ArtifactSummaryCard({ run }) {
-  const [expanded, setExpanded] = useState(false);
-  const [canExpand, setCanExpand] = useState(false);
+  const runKey = String(run?.id || run?.runId || "");
+  const [summaryState, dispatchSummary] = useReducer(reduceArtifactSummaryState, runKey, createArtifactSummaryState);
+  const { expanded, canExpand } = summaryState;
   const textRef = useRef(null);
   const completion = run && run.completion && typeof run.completion === "object" ? run.completion : {};
   const status = String(completion.status || run?.status || "");
   const summary = String(completion.summary || run?.summary || "").trim();
   const summaryText = summary || "本轮尚未记录完成结论；任务结束后会在这里显示 Agent 的最终答复。";
-  // 审查 P2-9：单行结论；超过 2 行时允许点击展开/收起。
+  const toggleExpanded = () => dispatchSummary({ type: "toggle", runKey });
+  // 审查 P2-9：单行结论；超过 2 行时允许点击展开/收起，面板缩放后重测，切 Run 复位展开态。
   useEffect(() => {
     const node = textRef.current;
-    if (!node || typeof window === "undefined") return;
-    const lineHeight = Number.parseFloat(window.getComputedStyle(node).lineHeight) || 20;
-    const clone = node.cloneNode(true);
-    clone.className = "artifact-run-summary-text";
-    clone.style.cssText = `position:absolute;visibility:hidden;pointer-events:none;display:block;-webkit-line-clamp:unset;overflow:visible;width:${node.clientWidth || 1}px`;
-    node.parentElement?.appendChild(clone);
-    const fullHeight = clone.scrollHeight;
-    clone.remove();
-    setCanExpand(fullHeight > lineHeight * 2 + 1);
-  }, [summaryText]);
+    if (!node || typeof window === "undefined") return undefined;
+    const measure = () => {
+      dispatchSummary({ type: "measure", runKey, canExpand: measureArtifactSummaryCanExpand(node, window) });
+    };
+    measure();
+    return observeArtifactSummaryResize(node, measure);
+  }, [summaryText, runKey]);
   if (!run) return null;
   const incomplete = Array.isArray(completion.incomplete) ? completion.incomplete.filter(Boolean).slice(0, 6) : [];
   const blockers = Array.isArray(completion.blockers) ? completion.blockers.filter(Boolean).slice(0, 6) : [];
@@ -65,11 +71,11 @@ function ArtifactSummaryCard({ run }) {
         role={canExpand ? "button" : undefined}
         tabIndex={canExpand ? 0 : undefined}
         aria-expanded={canExpand ? expanded : undefined}
-        onClick={canExpand ? () => setExpanded((value) => !value) : undefined}
+        onClick={canExpand ? toggleExpanded : undefined}
         onKeyDown={canExpand ? (event) => {
           if (event.key !== "Enter" && event.key !== " ") return;
           event.preventDefault();
-          setExpanded((value) => !value);
+          toggleExpanded();
         } : undefined}
       >{summaryText}</p>
       {incomplete.length > 0 && <div className="artifact-run-summary-list"><strong>未完成项</strong>{incomplete.map((item) => <span key={item}>{item}</span>)}</div>}
@@ -331,27 +337,24 @@ export function ArtifactPanel({ workspace, projectId, currentSessionId, selected
           y={rowMenu.y}
           autoFocus
           onClose={() => setRowMenu(null)}
-          items={[
-            // 审查 P1-7：staged 暂存产物尚未物化到工作区，禁用/隐藏「打开预览」避免 onOpenFile。
-            ...(rowMenu.artifact.source === "staged" ? [] : [{ icon: "externalLink", label: "打开预览", onClick: () => onOpenFile?.(rowMenu.artifact.path, undefined, rowMenu.run.cwd) }]),
-            ...(rowMenu.canPublish ? [{ icon: "check", label: "固定成果", onClick: () => runAction(`publish-${rowMenu.artifact.artifactId}`, () => publishArtifact(rowMenu.run.id, rowMenu.artifact.artifactId)) }] : []),
-            { separator: true },
-            {
-              icon: "copy",
-              label: "复制相对路径",
-              // 审查 P2-11：复制路径补成功/失败反馈。
-              onClick: () => {
-                const text = String(rowMenu.artifact.path || "");
-                try {
-                  const result = navigator.clipboard?.writeText?.(text);
-                  if (!result || typeof result.then !== "function") throw new Error("当前环境不支持剪贴板");
-                  result.then(() => notifySuccess("已复制相对路径")).catch((error) => notifyError(`复制失败：${error?.message || error}`));
-                } catch (error) {
-                  notifyError(`复制失败：${error?.message || error}`);
-                }
-              },
+          items={buildArtifactRowMenuItems({
+            artifact: rowMenu.artifact,
+            canPublish: rowMenu.canPublish,
+            // 审查 P1-7：staged 暂存产物尚未物化到工作区，隐藏「打开预览」避免 onOpenFile。
+            onOpenPreview: () => onOpenFile?.(rowMenu.artifact.path, undefined, rowMenu.run.cwd),
+            onPublish: () => runAction(`publish-${rowMenu.artifact.artifactId}`, () => publishArtifact(rowMenu.run.id, rowMenu.artifact.artifactId)),
+            // 审查 P2-11：复制路径补成功/失败反馈。
+            onCopy: () => {
+              const text = String(rowMenu.artifact.path || "");
+              try {
+                const result = navigator.clipboard?.writeText?.(text);
+                if (!result || typeof result.then !== "function") throw new Error("当前环境不支持剪贴板");
+                result.then(() => notifySuccess("已复制相对路径")).catch((error) => notifyError(`复制失败：${error?.message || error}`));
+              } catch (error) {
+                notifyError(`复制失败：${error?.message || error}`);
+              }
             },
-          ]}
+          })}
         />
       )}
     </div>

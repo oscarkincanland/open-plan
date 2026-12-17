@@ -46,7 +46,7 @@ function loadOpeners() {
  *   4. 阶段 B：新增箭头菜单与右键（同一套菜单）：推荐应用（自动检测）→ 系统默认 → 资源管理器
  *      → 另存为… → 复制绝对 / 相对路径；原有三个图标按钮保留不变。
  */
-export default function ArtifactCard({ products = [], onOpenFile = null, onOpenPanel = null, onNotice = null, workspace = "" }) {
+export default function ArtifactCard({ products = [], onOpenFile = null, onOpenPanel = null, onNotice = null, onOpenChanges = null, workspace = "" }) {
   const [expanded, setExpanded] = useState(false);
   const [menu, setMenu] = useState(null); // { x, y, item }
   const [openers, setOpeners] = useState([]);
@@ -71,10 +71,12 @@ export default function ArtifactCard({ products = [], onOpenFile = null, onOpenP
   const openExternally = async (item) => {
     const result = await 用系统打开(absoluteOf(item), workspace);
     if (!result.ok) onNotice?.(`无法用系统应用打开 ${item.name || item.path}：${result.error || "未知原因"}`);
+    else notifySuccess(`已用系统默认应用打开 ${item.name || item.path}`);
   };
   const revealItem = async (item) => {
     const result = await 在文件夹中显示(absoluteOf(item), workspace);
     if (!result.ok) onNotice?.(`无法在文件夹中显示 ${item.name || item.path}：${result.error || "未知原因"}`);
+    else notifySuccess(`已在资源管理器中定位 ${item.name || item.path}`);
   };
   const openWith = async (item, appId, label) => {
     const result = await 用指定应用打开(absoluteOf(item), appId, workspace);
@@ -130,6 +132,11 @@ export default function ArtifactCard({ products = [], onOpenFile = null, onOpenP
           {deliverableCount > 0 && <span className="ac-chip deliverable">主要交付 {deliverableCount}</span>}
           {provisionalCount > 0 && <span className="ac-chip provisional">待确认 {provisionalCount}</span>}
         </span>
+        {onOpenChanges && (
+          <button type="button" className="product-cards-link ac-changes-link" onClick={() => onOpenChanges()} title="查看本轮文件改动与逐文件 diff">
+            查看 diff
+          </button>
+        )}
         {onOpenPanel && (
           <button type="button" className="product-cards-link" onClick={() => onOpenPanel()} title="在右侧「产物」面板查看版本与固定">
             在产物面板查看

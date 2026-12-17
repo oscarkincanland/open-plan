@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { atomicWriteJson, readJsonFile } from "../server/持久化工具.mjs";
-import { beginRun, finishRun, getRun, normalizeTodoItems, recoverActiveRuns, updateRunTodo } from "../server/runs.mjs";
+import { beginRun, finishRun, getRun, normalizeTodoItems, recordRunEvent, recoverActiveRuns, updateRunTodo } from "../server/runs.mjs";
 import { listEvents } from "../server/事件存储.mjs";
 import { validateArtifactFile } from "../server/产物验证.mjs";
 import {
@@ -116,9 +116,15 @@ try {
   assert.equal(normalizedTodos[1].status, "completed", "Todo done 应归一化为 completed");
   const todoRun = beginRun({ clientId: "client_phase1", threadId: "thread_phase1", cwd: workspace, task: { goal: "结构化待办测试" } });
   createdRunIds.add(todoRun.id);
-  const todoState = updateRunTodo(todoRun.id, normalizedTodos);
-  assert.equal(todoState.todoVersion, 1);
+  const todoResult = updateRunTodo(todoRun.id, normalizedTodos);
+  const todoState = todoResult.run;
+  assert.equal(todoResult.changed, true, "首次建立计划应发生变更");
+  assert.equal(todoState.todoVersion, 1, "wire 字段 todoVersion 恒为 1（旧客户端兼容）");
+  assert.equal(todoState.todoSeq, 1, "首次建立计划 todoSeq 递增到 1");
   assert.equal(todoState.todoProgress.completed, 1);
+  // 二修后：updateRunTodo 只持久化 todo 状态并返回 changed；事件由 todo 工具在 changed 时经
+  // emitChannelSafe(persist:true)→recordRunEvent 统一进入 Run 事件流与全局事件流（避免重复广播）。
+  recordRunEvent(todoRun.id, "todo_updated", { source: "agent", todos: todoState.todos, todoVersion: todoState.todoVersion, todoSeq: todoState.todoSeq, todoProgress: todoState.todoProgress });
   assert.ok(listEvents({ runId: todoRun.id }).events.some((item) => item.type === "todo_updated"), "Todo 更新应进入持久化事件流");
 
   console.log("phase1 stability: ok");

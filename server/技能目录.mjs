@@ -134,7 +134,8 @@ export function listSkillCatalog({
   const items = [];
   const seen = new Set();
   for (const item of candidates) {
-    if (seen.has(item.name)) continue;
+    // 批次四 F-VI-2：不能按目录名提前判重——高优先级 foo/SKILL.md 声明 name: bar 时，
+    // 低优先级 bar/SKILL.md（实际 name: baz）会被误跳过。统一读取 frontmatter 后按 name 去重。
     let text = "";
     try { text = fs.readFileSync(item.file, "utf8"); } catch { continue; }
     const frontmatter = parseFrontmatter(text);

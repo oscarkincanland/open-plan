@@ -61,6 +61,44 @@ function section(id, content = "", overrides = {}) {
   };
 }
 
+function utf8ByteLength(text) {
+  return Buffer.byteLength(String(text || ""), "utf8");
+}
+
+/** 引用摘要超预算时把缺失/未找到的行优先放在 header 之后，避免缺失反馈被截断。 */
+function prioritizeReferenceLines(summary = "", budgetBytes = 0) {
+  const raw = String(summary || "").trim();
+  if (!raw) return "";
+  if (!budgetBytes || utf8ByteLength(raw) <= budgetBytes) return raw;
+  const lines = raw.split(/\r?\n/);
+  const header = lines.length && lines[0].trim().startsWith("#") ? lines.shift() : "";
+  const missing = lines.filter((line) => /missing|未找到|不存在/.test(line));
+  const missingSet = new Set(missing);
+  const others = lines.filter((line) => !missingSet.has(line));
+  return [header, ...missing, ...others].filter(Boolean).join("\n");
+}
+
+/**
+ * 组装“任务摘要 + 引用摘要”，两者共享 task-references 的 3000 字节预算：
+ * 引用摘要（尤其是 missing/未找到反馈）优先保留，任务摘要使用剩余预算，避免
+ * 长任务摘要把缺失技能反馈整段挤掉；预算总额不变（不放宽预算）。
+ */
+function composeTaskReferences(taskSummary = "", referencesSummary = "", budgetBytes = 3000) {
+  const task = String(taskSummary || "").trim();
+  const rawRefs = String(referencesSummary || "").trim();
+  if (!task && !rawRefs) return "";
+  if (!rawRefs) return previewText(task, budgetBytes, "head");
+  const refs = prioritizeReferenceLines(rawRefs, budgetBytes);
+  const refsBytes = utf8ByteLength(refs);
+  if (!task) return previewText(refs, budgetBytes, "head");
+  if (refsBytes >= budgetBytes) return previewText(refs, budgetBytes, "head");
+  const remaining = budgetBytes - refsBytes - 2;
+  if (remaining <= 0) return refs;
+  const taskBytes = utf8ByteLength(task);
+  const keptTask = taskBytes <= remaining ? task : previewText(task, remaining, "head");
+  return `${keptTask}\n\n${refs}`;
+}
+
 /**
  * 构建段落数组。kernel 段只占位，内容由 Pi 内核提供。
  */
@@ -78,7 +116,7 @@ export function buildContextSections({
   const recovered = Array.isArray(recoveredAnswers) && recoveredAnswers.length
     ? `## 恢复的用户回答\n${recoveredAnswers.map((item) => `- ${item.question}: ${item.answer}`).join("\n")}\n请把这些回答视为对上次中断提问的确认，并继续原任务。`
     : "";
-  const taskAndRefs = [String(taskSummary || "").trim(), String(referencesSummary || "").trim()].filter(Boolean).join("\n\n");
+  const taskAndRefs = composeTaskReferences(taskSummary, referencesSummary, DEFAULTS["task-references"].budgetChars);
   return [
     section("kernel", "", { budgetChars: 0 }),
     section("workspace-rules", workspaceRules),

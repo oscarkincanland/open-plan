@@ -2,8 +2,8 @@ import React, { lazy, Suspense, useMemo, useState, useCallback, useEffect, useRe
 import SessionSidebar from "./components/SessionSidebar.jsx";
 import 对话模式切换 from "./components/对话模式切换.jsx";
 import ChatPanel, { normalizeHistoryMessages } from "./components/ChatPanel.jsx";
-import { mergeRunSummaries } from "./运行展示投影.js";
-import { referenceMarker } from "./引用标记.js";
+import { mergeRunSummaries, isInternalHarnessMessage } from "./运行展示投影.js";
+import { parseReferenceMarkers, referenceMarker } from "./引用标记.js";
 import { applyToolMetadata } from "./工具展示.js";
 import Resizer from "./components/Resizer.jsx";
 const SkillsManager = lazy(() => import("./components/SkillsManager.jsx"));
@@ -59,28 +59,6 @@ import 提示气泡 from "./components/提示气泡.jsx";
 import { initRuntimeFlags, flag, flagsReady, applyRuntimeFlagsSnapshot, subscribeRuntimeFlags } from "./运行开关.js";
 import { createUiActionBus } from "./界面操作总线.js";
 import { watchBuildChange } from "./构建版本.js";
-
-function historyReferences(text = "") {
-  const refs = [];
-  const seen = new Set();
-  const add = (kind, target, source) => {
-    const value = String(target || "").trim();
-    if (!value) return;
-    const id = `history_ref_${kind}_${value}`;
-    if (seen.has(id)) return;
-    seen.add(id);
-    refs.push({ id, kind, target: value, source });
-  };
-  for (const m of String(text).matchAll(/@(知识库目录|知识库|模板目录|模板|文件)\[([^\]]+)\]/g)) {
-    add({"知识库目录":"knowledge_dir", "知识库":"knowledge", "模板目录":"template_dir", "模板":"template", "文件":"file"}[m[1]], m[2], m[0]);
-  }
-  for (const m of String(text).matchAll(/(^|[\s(])@([^\s@，。！？\]}]+)/g)) {
-    const target = m[2].replace(/[),;。！？]+$/, "");
-    if (target.includes("/") || target.includes("\\") || /\.(docx|xlsx|pptx|pdf|csv|json|md|markdown|txt|html|htm)$/i.test(target)) add("file", target, `@${target}`);
-  }
-  for (const m of String(text).matchAll(/&会话\[([^\]]+)\]/g)) add("session", m[1], m[0]);
-  return refs;
-}
 
 function cleanPersistedMessage(text = "") {
   const source = String(text || "");
@@ -271,7 +249,7 @@ function buildHistoryMessages(entries = []) {
     // 历史 assistant 条目自带当轮 provider/model；带上它，恢复后不会被当前选中的模型覆盖。
     const entryModel = role === "assistant" && m.provider && m.model ? `${m.provider}/${m.model}` : (m.model || "");
     msgs.push({
-      id: e.id, role, text: displayText, images, blocks, references: historyReferences(text),
+      id: e.id, role, text: displayText, images, blocks, references: parseReferenceMarkers(text),
       currentDoc, status: "done", createdAt: entryCreatedAt(e, m), model: entryModel,
       entryId: e.id || null, parentId: e.parentId || null,
     });
@@ -375,38 +353,54 @@ function buildOrphanRunCards(messages = [], runCards = []) {
   ));
   const lastEnd = hasLiveRun ? Infinity : (Array.isArray(runCards) ? runCards : [])
     .reduce((max, card) => Math.max(max, timeOf(card?.finishedAt || card?.startedAt)), 0);
-  const orphans = (Array.isArray(messages) ? messages : [])
-    .filter((message) => message?.role === "assistant" && (!lastEnd || timeOf(message.createdAt) > lastEnd));
-  if (!orphans.length) return [];
-  const first = orphans[0];
-  const last = orphans[orphans.length - 1];
-  const runId = `run-orphan-${String(first.id || last.id || "tail")}`;
-  return [{
-    id: `run-summary-${runId}`,
-    role: "system",
-    summary: true,
-    runId,
-    runStatus: "cancelled",
-    text: "本轮运行记录缺失（可能被中断），以下是过程与结论。",
-    status: "done",
-    runMode: "agent",
-    completion: null,
-    events: [],
-    artifacts: [],
-    references: [],
-    task: null,
-    startedAt: first.createdAt || null,
-    finishedAt: last.createdAt || null,
-    createdAt: last.createdAt || null,
-    durationMs: 0,
-    stepCount: orphans.length,
-    toolCount: 0,
-    artifactCount: 0,
-    eventCount: 0,
-    runIndex: (Array.isArray(runCards) ? runCards.length : 0) + 1,
-    runCount: (Array.isArray(runCards) ? runCards.length : 0) + 1,
-    synthetic: true,
-  }];
+  const orphanSet = new Set((Array.isArray(messages) ? messages : [])
+    .filter((message) => message?.role === "assistant" && (!lastEnd || timeOf(message.createdAt) > lastEnd)));
+  if (!orphanSet.size) return [];
+  // F-I-3：孤儿按相邻真实用户提问切段，每轮单独合成一张卡；内部 harness 的 steer/提醒
+  // 不是真实用户边界，同一轮多段工具过程仍归到同一张卡，避免跨轮助手回复被聚合到首条位置。
+  const groups = [];
+  let current = [];
+  for (const message of (Array.isArray(messages) ? messages : [])) {
+    if (message?.role === "user" && !message.internalProcess && !isInternalHarnessMessage(message)) {
+      if (current.length) { groups.push(current); current = []; }
+      continue;
+    }
+    if (orphanSet.has(message)) current.push(message);
+  }
+  if (current.length) groups.push(current);
+  const baseCount = Array.isArray(runCards) ? runCards.length : 0;
+  return groups.map((group, index) => {
+    const first = group[0];
+    const last = group[group.length - 1];
+    const suffix = groups.length > 1 ? `-${index + 1}` : "";
+    const runId = `run-orphan-${String(first.id || last.id || "tail")}${suffix}`;
+    return {
+      id: `run-summary-${runId}`,
+      role: "system",
+      summary: true,
+      runId,
+      runStatus: "cancelled",
+      text: "本轮运行记录缺失（可能被中断），以下是过程与结论。",
+      status: "done",
+      runMode: "agent",
+      completion: null,
+      events: [],
+      artifacts: [],
+      references: [],
+      task: null,
+      startedAt: first.createdAt || null,
+      finishedAt: last.createdAt || null,
+      createdAt: last.createdAt || null,
+      durationMs: 0,
+      stepCount: group.length,
+      toolCount: 0,
+      artifactCount: 0,
+      eventCount: 0,
+      runIndex: baseCount + index + 1,
+      runCount: baseCount + groups.length,
+      synthetic: true,
+    };
+  });
 }
 
 function sameWorkspacePath(a, b) {
@@ -1003,6 +997,9 @@ export default function App() {
       pendingActiveCanvasIdRef.current = saved.activeId || "";
       const allowed = (saved.tabs || [])
         .filter((tab) => tab.kind !== "doc" && tab.kind !== "subagent")
+        // 2026-12-15（用户反馈）：地图预览不再跨刷新恢复。它是"跟着会话走"的派生视图，
+        // 恢复它就会让右栏在刷新后自己带着地图出现；需要时点会话或「+ → 地图预览」再打开。
+        .filter((tab) => tab.kind !== "mapPreview")
         .filter((tab) => tab.kind !== "objects" || flag("qoderObjectBar"))
         .filter((tab) => tab.kind !== "design" || flag("creativeCanvas"))
         .filter((tab) => tab.kind !== "workflows" || flag("domainWorkflows"));
@@ -1022,6 +1019,9 @@ export default function App() {
       // 用户需要时用顶栏「工作区」按钮打开；否则「新建会话后收起」在刷新时又会被重新打开。
       setCanvasTabs(nextTabs);
       setCanvasActiveId(nextActiveId);
+      // 2026-12-15（用户反馈）：刷新后右栏一律收起，不再恢复「上次是打开状态」。
+      // 恢复标签但不展开，用户需要时点顶栏「展开右栏」；地图预览也就不会自己冒出来。
+      setCanvasCollapsed(true);
       setCanvasMaximized(Boolean(saved.maximized));
       setCanvasSideOpen(saved.side?.kind === "files");
       setCanvasWidth(saved.width || 420);
@@ -1049,6 +1049,24 @@ export default function App() {
       sideWidth: canvasSideWidth,
     });
   }, [canvasActiveId, canvasBooted, canvasMaximized, canvasPersistTick, canvasSideOpen, canvasSideWidth, canvasTabs, canvasWidth, currentWorkspace]);
+
+  // 2026-12-15（用户反复反馈「刷新后还是会显示地图」）：刷新后右栏保持收起，
+  // 直到用户真的动过手（pointerdown / keydown）。自动逻辑可以补标签，但不允许
+  // 在用户操作之前把右栏拉开——这条守卫兜住所有未知的自动展开路径。
+  const bootCanvasGuardRef = useRef(true);
+  useEffect(() => {
+    const release = () => { bootCanvasGuardRef.current = false; };
+    window.addEventListener("pointerdown", release, { once: true, capture: true });
+    window.addEventListener("keydown", release, { once: true, capture: true });
+    return () => {
+      window.removeEventListener("pointerdown", release, true);
+      window.removeEventListener("keydown", release, true);
+    };
+  }, []);
+  useEffect(() => {
+    if (!canvasBooted || !bootCanvasGuardRef.current) return;
+    if (!canvasCollapsed) setCanvasCollapsed(true);
+  }, [canvasBooted, canvasCollapsed, canvasTabs.length]);
 
   // ---- 创作画布（2026-11-09 计划 2026-11-09-003；flag creativeCanvas，默认关）----
   // 多画布多标签：一画布一标签（工作区 + slug 去重）；slug 为空表示“新建”占位标签，
@@ -1369,8 +1387,6 @@ export default function App() {
   // 成功后才提交 thread 与清空旧上下文。
   const handleNewSession = useCallback(async (workspaceArg, options = {}) => {
     setTopbarMenuOpen(false); // 2026-12-15-006：新建/切会话时关闭工作区浮层，避免残留上一会话进度
-    // 审查 P1-6：切换开始时同步复位任务进度，避免 await 期间残留上一会话运行态与计数。
-    setTaskProgress({ items: [], running: false, progress: null, changedCount: 0, artifactCount: 0 });
     const requested = typeof workspaceArg === "string" ? workspaceArg.trim() : "";
     const targetWorkspace = requested || currentWorkspaceRef.current || currentWorkspace;
     if (newSessionInFlightRef.current) return null;
@@ -1410,6 +1426,8 @@ export default function App() {
       setCreatingSession(false);
       return null;
     }
+    // 审查 P1-6：仅在新建成功且仍为最新导航后复位，早退/失败保留旧会话时不清空进度。
+    setTaskProgress({ items: [], running: false, progress: null, changedCount: 0, artifactCount: 0 });
     // 新会话已经由当前 Chat 状态立即接管；历史列表刷新延后，避免工作区切换
     // 立刻触发一次全量 JSONL 扫描，阻塞刚完成的界面切换。
     window.setTimeout(() => refreshSessions(), 600);
@@ -2276,8 +2294,6 @@ export default function App() {
   // 表现为"整个项目历史崩溃"。现在只在切换成功后清空，失败时保留原会话仅提示错误。
   const handleWorkspaceChange = useCallback(async (dir) => {
     setTopbarMenuOpen(false); // 2026-12-15-006：切工作区时关闭工作区浮层
-    // 审查 P1-6：实时复位任务进度，避免 await 期间残留上一工作区的运行态与计数。
-    setTaskProgress({ items: [], running: false, progress: null, changedCount: 0, artifactCount: 0 });
     const requestedPath = String(dir || "").trim();
     if (!requestedPath || sameWorkspacePath(requestedPath, currentWorkspace)) return;
     const switchSeq = ++workspaceSwitchSeqRef.current;
@@ -2293,6 +2309,8 @@ export default function App() {
     try {
       const r = await switchWorkspace(requestedPath);
       if (switchSeq !== workspaceSwitchSeqRef.current) return;
+      // 审查 P1-6：仅在切换成功且仍为最新请求后复位，早退/失败保留旧会话时不清空进度。
+      setTaskProgress({ items: [], running: false, progress: null, changedCount: 0, artifactCount: 0 });
       // 先同步 ref 再触发任何文件请求：refreshFiles 与 handleNewSession 都从
       // currentWorkspaceRef 取身份，晚一拍就会把新工作区的请求发到旧路径上。
       // 2026-12-15-004 B6：真实切换工作区时重置画布启动标记与恢复归属，等新工作区恢复完成后再落盘。
@@ -2637,8 +2655,6 @@ export default function App() {
   // 点击历史会话：加载该会话的消息记录，并尝试打开关联文件
   const handleSelectSession = useCallback(async (session) => {
     setTopbarMenuOpen(false); // 2026-12-15-006：切会话时关闭工作区浮层
-    // 审查 P1-6：切会话开始时同步复位任务进度，避免异步加载期间顶栏微角标残留上一会话状态。
-    setTaskProgress({ items: [], running: false, progress: null, changedCount: 0, artifactCount: 0 });
     // 切走前先保存当前会话打开了哪些预览；切回时按会话恢复（2026-12-08）。
     persistSessionDocs();
     // 会话切换：重置右栏“改动/产物”的 runId 与范围，
@@ -2753,6 +2769,8 @@ export default function App() {
         return;
       }
       const { d, runData } = historyResult;
+      // 审查 P1-6：历史加载成功后才复位；工作区不可用/加载失败/提前返回时保留旧会话进度。
+      setTaskProgress({ items: [], running: false, progress: null, changedCount: 0, artifactCount: 0 });
       // 历史已到：立即切换并显示，不再等 resume；输入/SSE 等 agentReady。
       setAgentReady(false);
       // 恢复失败时仍展示历史，但明确标注为只读并提供重试，避免用户误以为可以继续对话。
@@ -3852,6 +3870,22 @@ export default function App() {
               </button>
             </提示气泡>
             <div className="topbar-tools" ref={topbarToolsRef}>
+              {/* 2026-12-15-002：右栏收起后原入口随标签栏一起消失，用户以为右栏坏了。
+                  只要还留着标签页，就在顶栏给一个明确的「展开右栏」入口（不改 canvasOpen 判定）。 */}
+              {canvasTabs.length > 0 && canvasCollapsed && (
+                <提示气泡 label="展开右栏">
+                  <button
+                    type="button"
+                    className="btn-sm topbar-tools-toggle"
+                    data-ui-id="canvas-expand"
+                    onClick={() => setCanvasCollapsed(false)}
+                    aria-label="展开右栏"
+                    title="展开右栏（保留的标签页）"
+                  >
+                    <Icon name="chevronLeft" size={14} />
+                  </button>
+                </提示气泡>
+              )}
               {/* 2026-12-15-006：左=运行记录/任务中心（独立图标按钮），右=工作区与进度浮层 */}
               <提示气泡 label="运行记录">
                 <button

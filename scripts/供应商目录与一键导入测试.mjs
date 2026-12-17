@@ -236,20 +236,26 @@ const builtinList = {
 场景("会话导航弹层（方案 A）：列表 + 键盘 + 跳转 + 顶部底部", () => {
   const timeline = read("client/src/components/ChatTimeline.jsx");
   assert.match(timeline, /timeline-popup/);
-  assert.match(timeline, /role="listbox"/);
-  assert.match(timeline, /aria-activedescendant/);
+  // 2026-12-15：弹层改用开源组件 cmdk（列表/键盘/无障碍由它负责）。
+  assert.match(timeline, /import \{ Command \} from "cmdk"/, "会话导航弹层应使用 cmdk");
+  assert.match(timeline, /<Command\.Input/, "搜索框应由 cmdk 提供");
+  assert.match(timeline, /<Command\.Item/, "列表项应由 cmdk 提供");
+  assert.match(timeline, /<Command\.Empty/, "空态应由 cmdk 提供");
+  assert.match(timeline, /shouldFilter=\{false\}/, "过滤由按轮目录自己完成");
   assert.match(timeline, /ArrowDown/);
   assert.match(timeline, /event\.key === "Enter"/);
   assert.match(timeline, /Escape/);
   assert.match(timeline, /↑ 顶部/);
   assert.match(timeline, /↓ 底部/);
-  assert.match(timeline, /timeline-popup-role/);
-  assert.match(timeline, /scrollToMsg\(entry\.idx\)/);
+  assert.match(timeline, /timeline-popup-q/, "每条应显示我的问题");
+  assert.match(timeline, /timeline-popup-a/, "每条应显示部分回答内容");
+  assert.match(timeline, /scrollToMsg\(turn\.idx\)/);
   assert.match(timeline, /退到最近的一条已挂载消息/, "历史渐进挂载时，跳转要退到最近的已挂载消息而不是静默失败");
   assert.doesNotMatch(timeline, /bead-tip/, "旧的单行提示应已被弹层取代");
   const styles = read("client/src/styles.css");
   assert.match(styles, /\.timeline-popup \{/);
   assert.match(styles, /\.timeline-popup-item\.cursor/);
+  assert.match(styles, /\.timeline-popup-item\[data-selected="true"\]/, "cmdk 选中态要有样式");
   assert.match(styles, /-webkit-line-clamp: 2/, "摘要要两行截断");
   assert.match(styles, /@media \(max-width: 720px\)[\s\S]{0,200}\.timeline-popup \{/, "窄屏要降级成贴底抽屉");
 });

@@ -51,9 +51,9 @@ export const ANSWER_DETAIL_OPTIONS = Object.freeze([
 ]);
 
 export const PREVIEW_AUTO_OPEN_OPTIONS = Object.freeze([
-  { id: "requested", label: "按需（默认）", hint: "本轮产生文件时自动打开右侧预览" },
+  { id: "requested", label: "按需", hint: "本轮产生文件时自动打开右侧预览" },
   { id: "deliverable", label: "仅交付产物", hint: "只有通过验收的交付文件才自动打开" },
-  { id: "never", label: "从不自动打开", hint: "始终由你手动打开预览" },
+  { id: "never", label: "从不自动打开（默认）", hint: "始终由你手动打开预览，右侧栏不会自己弹出" },
 ]);
 
 /** 旧版“隐藏执行流”开关：只用于一次性迁移 */
@@ -67,7 +67,9 @@ export const APPEARANCE_DEFAULTS = Object.freeze({
   motionLevel: "full",
   activityDisplay: "compact",
   answerDetail: "auto",
-  previewAutoOpen: "requested",
+  // 2026-12-15：默认不再自动打开右侧预览。原默认 requested 会在每轮有产物时
+  // 自动弹出右栏（地图/HTML 产物尤甚），用户反馈"老是自己显示地图"。
+  previewAutoOpen: "never",
 });
 
 const STYLE_IDS = new Set(MARQUEE_STYLES.map((item) => item.id));
@@ -77,7 +79,7 @@ const MOTION_IDS = new Set(MOTION_LEVELS.map((item) => item.id));
 const ACTIVITY_IDS = new Set(ACTIVITY_DISPLAY_OPTIONS.map((item) => item.id));
 const ANSWER_DETAIL_IDS = new Set(ANSWER_DETAIL_OPTIONS.map((item) => item.id));
 const PREVIEW_AUTO_OPEN_IDS = new Set(PREVIEW_AUTO_OPEN_OPTIONS.map((item) => item.id));
-const SETTINGS_VERSION = 3;
+const SETTINGS_VERSION = 4;
 
 function readSettings() {
   try {
@@ -99,6 +101,12 @@ export function migrateLegacyAppearance() {
     if (!ACTIVITY_IDS.has(raw.activityDisplay) || RETIRED_ACTIVITY_IDS.has(raw.activityDisplay)) {
       const legacyHidden = localStorage.getItem(LEGACY_EXECUTION_FLOW_HIDDEN_KEY) === "true";
       raw.activityDisplay = legacyHidden || raw.activityDisplay === "hidden" ? "hidden" : APPEARANCE_DEFAULTS.activityDisplay;
+      changed = true;
+    }
+    // v3 → v4（2026-12-15）：老默认值 requested 会在每次产物落地时自动弹出右栏（地图/HTML 尤甚），
+    // 与"默认不打开"冲突。只迁移旧默认与非法值，用户显式选的 deliverable 保留。
+    if (!PREVIEW_AUTO_OPEN_IDS.has(raw.previewAutoOpen) || raw.previewAutoOpen === "requested") {
+      raw.previewAutoOpen = APPEARANCE_DEFAULTS.previewAutoOpen;
       changed = true;
     }
     raw.settingsVersion = SETTINGS_VERSION;

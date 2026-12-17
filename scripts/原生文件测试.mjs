@@ -267,7 +267,8 @@ await test("三条新路由与工作区解析已注册", () => {
   for (const route of ['"/api/system/openers"', '"/api/system/open-with"', '"/api/system/save-as"']) {
     assert.ok(src.includes(route), `缺少端点 ${route}`);
   }
-  assert.match(src, /resolvePath\(raw, workspace \|\| undefined\)/, "相对路径应按调用方工作区解析");
+  assert.match(src, /if \(workspace\) roots\.push\(workspace\)/, "相对路径应优先按调用方工作区解析");
+  assert.match(src, /resolveAgainstRoots\(raw, roots\)/, "调用方漏传 cwd 时回退当前工作区 / 文件根 / 项目根");
   assert.match(src, /assertNativeTargetAllowed\(req\.body\?\.path \?\? req\.body\?\.name, req\.body\?\.cwd\)/, "新路由必须走白名单并接受 cwd");
   assert.match(src, /code === "DIALOG_UNAVAILABLE"/, "桌面端应有独立错误码");
   const native = read("server/原生文件.mjs");

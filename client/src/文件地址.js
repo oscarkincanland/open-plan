@@ -25,6 +25,8 @@
  *   /api/doc/<rel>/raw-save?cwd=<ws>&wsid=<ws>            （POST）
  */
 
+import { normalizeArtifactPath, normalizeLocalFileHref } from "./产物类型.js";
+
 /** 共享预览状态：loading | ready | partial | unsupported | failed */
 export const PREVIEW_STATE = Object.freeze({
   LOADING: "loading",
@@ -155,4 +157,37 @@ export function looksUnsupported(message) {
 /** 依据错误归类预览状态。 */
 export function previewStateFromError(error) {
   return looksUnsupported(error?.message || error) ? PREVIEW_STATE.UNSUPPORTED : PREVIEW_STATE.FAILED;
+}
+
+/** cwd 前缀剥离：模型可能写工作区绝对路径（D:\ws\回报\截图\x.png），
+    剥掉 cwd（含收尾斜杠）得到相对路径；剥不掉（前缀不匹配）就按原样归一。 */
+function stripWorkspacePrefix(path, cwd) {
+  const normalized = normalizeArtifactPath(path);
+  const root = String(cwd || "").replace(/\\/g, "/").replace(/\/+$/, "");
+  if (!root) return normalized;
+  const lower = normalized.toLowerCase();
+  const rootLower = root.toLowerCase();
+  if (lower.startsWith(rootLower + "/")) return normalized.slice(root.length + 1);
+  if (lower === rootLower) return "";
+  return normalized;
+}
+
+/**
+ * Markdown 图片 src → 可访问地址。
+ *
+ * 2026-12-15：mdast-util-to-hast 的 image handler 会先对 URL 做 normalizeUri（encodeURI），
+ * 中文路径到达组件时已是 `%E5%9B%9E/...`；旧实现直接交给 buildDocUrls 再 encodeURIComponent，
+ * 变成 `%25E5...%25...` 双重编码，/api/doc/.../raw 必然 404（结论内嵌截图全部裂图）。
+ * 这里先还原一次再统一编码；外链 / data URL / 无 cwd 保持原样。
+ */
+export function resolveMarkdownImageSrc(src, cwd) {
+  let value = String(src || "").trim();
+  if (!value || /^(data:|https?:)/i.test(value)) return value;
+  try { value = decodeURIComponent(value); } catch { /* 非合法转义序列按原样处理 */ }
+  if (!cwd) return value;
+  const relative = normalizeLocalFileHref(value);
+  if (!relative) return value;
+  const rel = stripWorkspacePrefix(relative, cwd);
+  if (!rel) return value;
+  return buildDocUrls({ cwd, relativePath: rel }).raw;
 }

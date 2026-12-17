@@ -11,13 +11,15 @@ import { lintReferenceMarkers, parseAgentMentions, parseReferenceMarkers as pars
 import Composer from "./输入区/Composer.jsx";
 import ComposerTokenBar, { BusyDeliveryControl, busyDeliveryMeta } from "./输入区/ComposerTokenBar.jsx";
 import ComposerStatusBar from "./输入区/ComposerStatusBar.jsx";
+import SubagentStatusBar from "./输入区/SubagentStatusBar.jsx";
 import 语音输入按钮 from "./输入区/语音输入按钮.jsx";
 import { applyComposerPick, removeComposerTrigger, resolveComposerKey, useComposerState } from "./输入区/useComposerState.js";
 import 欢迎卡片 from "./欢迎卡片.jsx";
 import { ATTACHMENT_SIZE_LIMIT, ATTACHMENT_ALLOWED_EXT, clipboardFiles, mediaKindFor, formatBytes } from "./媒体工具.js";
 import { imageDedupeKey, imageContentKey, imageFileName, limitImages, compressImage, compressionSummary } from "../图片处理.js";
 import Icon, { ProviderIcon } from "./Icon.jsx";
-import 子代理头像 from "./子代理头像.jsx";
+import 子代理身份图标 from "./子代理身份图标.jsx";
+import { SUBAGENT_ROLE_LABELS, SUBAGENT_STATUS_LABELS, collectSubagentStripItems } from "../会话流/子代理概览.js";
 import 提示气泡 from "./提示气泡.jsx";
 import ToolIdentityIcon from "./工具语义图标.jsx";
 import Logo from "./Logo.jsx";
@@ -31,6 +33,8 @@ import { 合并思考块, 应用工具输出, 暂存流式缓冲, 查找运行�
 // 2026-12-08：结论区逐字揭示期补全半截 Markdown 结构，避免 `**重` 与表格中途跳版。
 import { closeUnterminatedMarkdown } from "../markdown规范化.js";
 import { completionLabel, formatDuration, formatTokenCount, reduceRunTrace, reduceTurnMetrics, resolveRunElapsedMs, runToolDetailText, summarizeTurnMetrics, thinkingTimeText, turnMetricsText, verificationLabel } from "../运行轨迹.js";
+// 2026-12-16 F-II：上下文用量四态（真零/未知/已知/旧值）与数值/窗口合并统一口径。
+import { USAGE_STATE, buildUsageFromSnapshot, contextUsageEventHasSignal, resolveContextUsageState, statsEventHasUsageSignal, usageDetails, usageFromCompactionEvent, usageFromContextUsageEvent, usageFromStatsEvent } from "../上下文用量.js";
 import { associateRunMessages, findAssistantEntryByText, hiddenLegacySummaryRuns, isInternalHarnessMessage, projectLegacyRunSummary, projectRunView, upsertRunSummaryMessage } from "../运行展示投影.js";
 import { FLOW_EVENT_TYPES, toolIdentity } from "../事件展示.js";
 import { buildArtifactIndex } from "../产物类型.js";
@@ -38,6 +42,7 @@ import { SessionList } from "./SessionSidebar.jsx";
 import { loadSettings } from "./SettingsPanel.jsx";
 import { MODE_META } from "../对话模式.js";
 import { isStaleChunkError, recoverFromStaleChunk } from "../分包恢复.js";
+import { resolveTodoSnapshot, snapshotSeqOf } from "../待办同步.js";
 import { isMotionReduced, motionScrollBehavior, setTransientMotionLevel, useAppearance, useAppearanceSetter } from "../界面外观.js";
 import { startLatencyProbe, markLatency, patchLatencyMeta, markFirstDomText, finalizeLatencyProbe, getActiveProbe } from "../首字延迟埋点.js";
 import { acquireStream, closeEventSourceQuietly, noteCursorGap } from "../长连接预算.js";
@@ -49,6 +54,7 @@ import { parseTestResult, testResultBadge } from "../会话流/测试结果解�
 import ProcessGroup from "./会话流/ProcessGroup.jsx";
 import ProcessTurnSummary from "./会话流/ProcessTurnSummary.jsx";
 import LiveActivityStack from "./会话流/LiveActivityStack.jsx";
+import TodoStepList from "./会话流/TodoStepList.jsx";
 import { buildProcessSegments, groupCallCount, groupTimelineByTurn, isRunningItem, itemDetail, mergeSimilarTurns, pickLiveStackItems, turnCallCountText, turnSummaryParts, turnSummaryText } from "../会话流/过程分组.js";
 import { loadRunEvents, peekRunEvents, clearRunEventsCache } from "../会话流/Run事件缓存.js";
 import TextShimmer from "../会话流/TextShimmer.jsx";
@@ -57,6 +63,7 @@ import { scrollToInstant } from "../会话流/滚动定位.js";
 import RunFoldBar from "./会话流/RunFoldBar.jsx";
 import SummaryBlock from "./会话流/SummaryBlock.jsx";
 import ArtifactCard from "./会话流/ArtifactCard.jsx";import RunChangesCard from "./会话流/RunChangesCard.jsx";
+import { splitChangesAgainstArtifacts } from "./会话流/产物去重.js";
 import { TypewriterText } from "./会话流/useTypewriter.jsx";
 import { stripStreamingMarkdown } from "../会话流/流式显示文本.js";
 import { shouldShowGenerationError, shouldEndRunWithError, resolveRunFinishedErrorState } from "../会话流/终稿错误态.js";
@@ -150,12 +157,22 @@ function readInitialThinkingEffort() {
   return DEFAULT_THINKING_EFFORT;
 }
 const APPROVAL_MODE_KEY = "oaw_approval_mode";
-const DEFAULT_CONTEXT_WINDOW = 128000;
+// 2026-12-16 F-II-3：与服务端 server/agent.mjs DEFAULT_CONTEXT_WINDOW 保持一致（旧值 128k 与服务端 1M 差 8 倍）。
+const DEFAULT_CONTEXT_WINDOW = 1_000_000;
 // 与服务端 Pi 压缩策略保持一致（server/Pi运行时管理.mjs 的 PI_COMPACTION_POLICY）：
 // 服务端快照没返回时用作展示兜底，不代表新策略。
 const PI_COMPACTION_RESERVE_TOKENS = 16384;
 const PI_COMPACTION_KEEP_RECENT_TOKENS = 20000;
 const LIVE_RUN_STATUSES = new Set(["running", "queued", "waiting_user", "recovering", "cancel_requested", "finishing"]);
+// 2026-12-16 F-IV-1：冷启动探测期间直通处理的非 Run 级事件（带 runId 也不得被探测缓冲吞掉）。
+const PROBE_PASSTHROUGH_EVENT_TYPES = new Set([
+  "model_switched", "context_compacted", "context_compacting", "context_compact_warning", "context_usage",
+  "stats", "thinking_level", "runtime_init_failed", "stream_resync", "ask_user",
+  "interaction_requested", "interaction_updated", "interaction_settled",
+  "memory_extraction_started", "memory_extraction_finished",
+]);
+// 2026-12-16 F-IV-1：允许自动建立 activeRunIdRef 锚点的事件类型（旧/迟到事件不得再劫持新 Run）。
+const RUN_ANCHOR_EVENT_TYPES = new Set(["run_admitting", "run_admitted", "turn_started"]);
 
 // 2026-12-10（审计 SSE-P0-5）：Run 分组后的消息对象按「首条消息 + 参与消息引用」缓存。
 // 每个 token / 工具进度都会触发 ChatPanel 重渲染；若每次 render 都新建 m，
@@ -526,6 +543,9 @@ function historyMessageFingerprint(message) {
     images: (message?.images || []).map((item) => typeof item === "string" ? item.slice(0, 80) : item?.name || "image"),
     blocks: blocks.map((block) => ({
       type: block?.type || "",
+      id: block?.id || "",
+      decision: block?.decision || "",
+      isError: Boolean(block?.isError),
       text: compact(block?.text),
       name: block?.name || "",
       input: compact(block?.input),
@@ -533,6 +553,7 @@ function historyMessageFingerprint(message) {
       question: compact(block?.question),
       answer: compact(block?.answer),
     })),
+    errorText: compact(message?.errorText),
     runId: message?.role === "system" ? message?.runId || "" : "",
     summary: Boolean(message?.summary),
   });
@@ -541,8 +562,9 @@ function historyMessageFingerprint(message) {
 function historyMessageScore(message) {
   const blocks = Array.isArray(message?.blocks) ? message.blocks : [];
   return String(message?.text || "").length
+    + String(message?.errorText || "").length
     + (message?.images?.length || 0) * 100
-    + blocks.reduce((sum, block) => sum + String(block?.text || block?.output || block?.result || "").length + 40, 0);
+    + blocks.reduce((sum, block) => sum + String(block?.text || block?.output || block?.result || block?.question || block?.answer || "").length + 40, 0);
 }
 
 /**
@@ -585,7 +607,13 @@ export function normalizeHistoryMessages(items) {
     const fingerprint = historyMessageFingerprint(message);
     // 一次用户提问可能因恢复/重试生成两条相同 assistant 结论，系统提示夹在
     // 中间时不再是“相邻”重复；直到下一条用户消息前，仅合并相同 assistant 结果。
-    if (message.role === "assistant" && assistantFingerprints.has(fingerprint)) continue;
+    // 审批/交互/错误提示属于必须保留的操作事实：即使文本相同也不参与去重。
+    const preserveInteractive = Boolean(
+      message.errorText
+      || message.memoryProposal
+      || blocks.some((block) => ["approval", "ask", "interaction", "error"].includes(String(block?.type || ""))),
+    );
+    if (message.role === "assistant" && assistantFingerprints.has(fingerprint) && !preserveInteractive) continue;
     // 运行总结在实时 SSE 和历史 Run 列表中各有一份；同一 run 只保留一个，
     // 避免恢复会话后“本轮结论”挤在一起或重复出现。
     if (message.role === "system" && message.summary && message.runId) {
@@ -653,15 +681,6 @@ function appendExecutionFlowEvent(previous, event) {
   return [...previous, event].slice(-300);
 }
 
-function usageDetails(usage) {
-  const input = Number(usage?.inputTokens ?? usage?.input ?? 0) || 0;
-  const output = Number(usage?.outputTokens ?? usage?.output ?? 0) || 0;
-  const cacheRead = Number(usage?.cacheReadTokens ?? usage?.cacheRead ?? usage?.cache_read ?? 0) || 0;
-  const cacheWrite = Number(usage?.cacheWriteTokens ?? usage?.cacheWrite ?? usage?.cache_write ?? 0) || 0;
-  const context = Number(usage?.contextTokens ?? usage?.context ?? 0) || input + cacheRead + cacheWrite;
-  return { input, output, cacheRead, cacheWrite, context };
-}
-
 // token 文案统一走 运行轨迹.js 的 formatTokenCount（导入），不再在组件里维护第二份。
 
 // Office 是历史任务/会话的兼容值；用户入口使用 Chat / Work / Review。
@@ -725,33 +744,8 @@ function referenceId(kind, target) {
 }
 
 function parseReferenceMarkers(text = "") {
-  const refs = [];
-  const seen = new Set();
-  const add = (kind, target, source, range) => {
-    const value = String(target || "").trim();
-    if (!value) return;
-    const id = referenceId(kind, value);
-    if (seen.has(id)) return;
-    seen.add(id);
-    refs.push({ id, kind, target: value, source, ...(range ? { range } : {}) });
-  };
-  for (const m of String(text).matchAll(/@知识库目录\[([^\]]+)\]/g)) add("knowledge_dir", m[1], m[0]);
-  for (const m of String(text).matchAll(/@知识库\[([^\]]+)\]/g)) add("knowledge", m[1], m[0]);
-  for (const m of String(text).matchAll(/@模板目录\[([^\]]+)\]/g)) add("template_dir", m[1], m[0]);
-  for (const m of String(text).matchAll(/@模板\[([^\]]+)\]/g)) add("template", m[1], m[0]);
-  for (const m of String(text).matchAll(/@文件\[([^\]]+)\]/g)) add("file", m[1], m[0]);
-  for (const m of String(text).matchAll(/&会话\[([^\]]+)\]/g)) add("session", m[1], m[0]);
-  for (const m of String(text).matchAll(/@画布\[([^\]]+)\]/g)) {
-    const raw = String(m[1] || "");
-    const element = raw.match(/^(.*?)#element=([A-Za-z0-9_-]{1,64})$/);
-    add("canvas", element ? element[1] : raw, m[0], element ? { element: element[2] } : undefined);
-  }
-  for (const m of String(text).matchAll(/(^|[\s(])@([^\s@，。！？\]}]+)/g)) {
-    const target = m[2].replace(/[),;。！？]+$/, "");
-    if (/^(?:文件|知识库|知识库目录|模板|模板目录|技能|插件|会话|智能体|画布)\[/.test(target)) continue;
-    if (target.includes("/") || target.includes("\\") || /\.(docx|xlsx|pptx|pdf|csv|json|md|markdown|txt|html|htm)$/i.test(target)) add("file", target, `@${target}`);
-  }
-  return refs;
+  // F-I-2：统一复用共享解析器（ADR-0029 单一事实源），不再维护第二份引用解析实现。
+  return parseUnifiedReferenceMarkers(text);
 }
 
 /**
@@ -892,6 +886,7 @@ export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "
   const [skillCatalog, setSkillCatalog] = useState([]);
   const [skillCatalogLoading, setSkillCatalogLoading] = useState(false);
   const skillCatalogLoadedRef = useRef(false);
+  const skillCatalogRequestSeqRef = useRef(0);
   // 引用组的 知识库 / 模板 候选：首次切到引用组时懒加载，失败降级为空列表（不影响其它组）。
   const [kbReferenceItems, setKbReferenceItems] = useState([]);
   const [templateReferenceItems, setTemplateReferenceItems] = useState([]);
@@ -1067,6 +1062,14 @@ export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "
   // runState 必须在首次被引用（下方长任务降噪 effect 的依赖数组）之前声明；
   // 2026-12-12：工作区未提交改动把引用提前到了声明之前，导致 TDZ 白屏，这里前移声明。
   const [runState, setRunState] = useState({ status: "idle", runId: null, artifacts: [], references: [], task: null, mode: "chat" });
+  const runStateRef = useRef(runState);
+  runStateRef.current = runState;
+  // 2026-12-16 F-II：服务端上下文快照重拉触发器（模型切换 / 压缩 / 分支 / stream_resync）。
+  const [usageRefreshTick, setUsageRefreshTick] = useState(0);
+  const usageRequestSeqRef = useRef(0);
+  // 2026-12-16 F-II（复验补充）：用量 SSE 事件版本。快照请求发出后若有更新的用量事件
+  // 到达，该慢快照可能早于新事件，回来时不得覆盖新值（含运行结束后才返回的延迟快照）。
+  const usageEventVersionRef = useRef(0);
   // 批次 2 / C2：长任务自动降噪。连续运行超过 60 秒或本轮回合数超过 20 时，
   // 临时把脉冲类动画压到「克制」档；任务结束/切换会话立即恢复，不写用户设置。
   // 用户显式选 calm/off 时不干预（off 已是最强降级，calm 无需再降）。
@@ -1149,6 +1152,12 @@ export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "
     if (returnFocus) requestAnimationFrame(() => modelTriggerRef.current?.focus());
   }, []);
   const [todoItems, setTodoItems] = useState([]);
+  // todo 快照基线：{ runId, seq }。按 runId + 单调序号（todoSeq）隔离，重连/追赶时丢弃旧快照，
+  // 避免旧快照覆盖新状态，也避免上一 Run 的高版本拒绝新 Run 的 v1。
+  const todoSyncRef = useRef(null);
+  // 终态 todo 已恢复的 thread：历史水合完成时若仍指向本 thread，不得清空 todoItems
+  //（探测终态恢复与历史水合是两个并发请求，竞态下后者会把前者刚写回的清单抹掉）。
+  const terminalTodoThreadRef = useRef(null);
   const [executionEvents, setExecutionEvents] = useState([]);
   const executionEventsRef = useRef([]);
   // 方案 2026-12-04-001 §4.1：输入卡下方状态栏的 TTFT（轮末会被 finalize 覆盖，
@@ -1395,6 +1404,8 @@ export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "
   const attachmentNoticeTimerRef = useRef(null);
   const busyRef = useRef(busy);
   const compactingRef = useRef(compacting);
+  // 2026-12-16 返工：压缩请求归属序号；切会话推进序号，旧响应不得覆写/清理当前线程。
+  const compactingReqIdRef = useRef(0);
   const frozenRef = useRef(frozen);
   busyRef.current = busy;
   compactingRef.current = compacting;
@@ -1445,6 +1456,29 @@ export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "
   const replayProbeRef = useRef({ pending: false, thread: null });
   const replayBufferRef = useRef([]);
   const replayProbedThreadsRef = useRef(new Set());
+  // 2026-12-16 返工（慢 POST 窗口）：按 runId 暂存未登记 Run 事件；锚点确认后只冲刷本轮事件，
+  // 未登记旧 Run 的事件在锚点确认时丢弃，合法早到事件（capability_plan/token 等）按原顺序重放。
+  const unanchoredEventsRef = useRef(new Map());
+  // 2026-12-16 返工：慢 POST 窗口（请求已发出、runId 未返回）内所有带 runId 事件先入缓冲，
+  // 防止未登记旧 Run 的 run_admitted 等锚点事件抢先劫持；POST 返回 runId 后仅冲刷本轮事件。
+  const awaitingPromptRunRef = useRef(false);
+  const flushUnanchoredRunEvents = useCallback((runId) => {
+    const id = String(runId || "");
+    if (!id) return;
+    const buffered = unanchoredEventsRef.current.get(id);
+    if (!buffered?.length) return;
+    unanchoredEventsRef.current.delete(id);
+    for (const ev of buffered) eventHandlerRef.current?.(ev);
+  }, []);
+  const bindRunAnchor = useCallback((runId) => {
+    const id = String(runId || "");
+    if (!id) return;
+    activeRunIdRef.current = id;
+    for (const key of [...unanchoredEventsRef.current.keys()]) {
+      if (key !== id) unanchoredEventsRef.current.delete(key);
+    }
+    flushUnanchoredRunEvents(id);
+  }, [flushUnanchoredRunEvents]);
   // 2026-12-08：探测到的活跃 Run 与它的恢复气泡。刷新时水合/探测并发，
   // 两者都要认这份事实，避免水合把 live 降级成 idle（终止按钮消失）。
   const probeLiveRunRef = useRef(null);
@@ -1575,15 +1609,21 @@ export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "
   }, [effort, thinkingAvailable]);
   const selectedEffort = availableThinkingOptions.find((item) => item.id === effectiveEffort) || availableThinkingOptions[0] || THINKING_OPTIONS[0];
   const selectedEffortIndex = Math.max(0, availableThinkingOptions.findIndex((item) => item.id === selectedEffort.id));
-  const selectedContextWindow = Number(selectedModelInfo?.contextWindow) || DEFAULT_CONTEXT_WINDOW;
+  // 2026-12-16 F-II-3：窗口事实源 = 模型目录 → 服务端运行时快照（runState.usage.contextWindow）→ 统一默认。
+  // 旧实现忽略服务端快照且默认 128k 与服务端 1M 分歧 8 倍。
+  const usageContextWindow = Number(runState.usage?.contextWindow);
+  const selectedContextWindow = Number(selectedModelInfo?.contextWindow)
+    || (usageContextWindow > 0 ? usageContextWindow : DEFAULT_CONTEXT_WINDOW);
   const selectedUsage = usageDetails(runState.usage);
-  const selectedContextRatio = Math.min(1, selectedUsage.context / selectedContextWindow);
+  const selectedContextRatio = selectedUsage.state === USAGE_STATE.UNKNOWN ? 0 : Math.min(1, selectedUsage.context / selectedContextWindow);
+  // 旧模型的压缩线元数据不得沿用到新窗口：窗口不匹配时忽略快照里的阈值/策略，按当前窗口重算。
+  const usageWindowMatches = !(usageContextWindow > 0) || usageContextWindow === selectedContextWindow;
   // 已知模型由 Pi 按 contextWindow 自动压缩；服务端快照存在时优先显示
   // 运行时实际策略，避免前端继续把旧的 78% 固定线展示成真实阈值。
-  const selectedCompactThreshold = Number(runState.usage?.compactThreshold) > 0
+  const selectedCompactThreshold = usageWindowMatches && Number(runState.usage?.compactThreshold) > 0
     ? Number(runState.usage.compactThreshold)
     : Math.max(0, selectedContextWindow - PI_COMPACTION_RESERVE_TOKENS);
-  const selectedCompactionMode = runState.usage?.compactionMode || "pi-native";
+  const selectedCompactionMode = usageWindowMatches ? (runState.usage?.compactionMode || "pi-native") : "pi-native";
   // 压缩预算明细：预留空间与"压缩后保留最近多少"，用于浮层里解释压缩线怎么来的
   const selectedCompactionReserve = Number(runState.usage?.compactionReserveTokens) > 0
     ? Number(runState.usage.compactionReserveTokens)
@@ -1878,18 +1918,36 @@ export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "
     return () => { cancelled = true; };
   }, [composerMenu, composerUnified, unifiedComposer.menu?.group, mcpServers.length]);
 
-  // `#` 技能候选：首次打开「技能与插件」组时读 /api/skills（不再只读 project.settings.skills）。
+  // 切工作区时清空旧技能候选并作废在途请求：防止旧工作区的迟到响应回写新工作区候选。
+  useEffect(() => {
+    skillCatalogLoadedRef.current = false;
+    skillCatalogRequestSeqRef.current += 1;
+    setSkillCatalog([]);
+    setSkillCatalogLoading(false);
+  }, [workspace]);
+
+  // `#` 技能候选：每个工作区首次打开「技能与插件」组时读 /api/skills（不再只读 project.settings.skills）。
+  // 按 workspace 重新拉取；请求序号与 workspace 共享 effect 依赖，A→B→A 场景下旧请求不得回写。
   useEffect(() => {
     if (!composerUnified || unifiedComposer.menu?.group !== "skill" || skillCatalogLoadedRef.current) return undefined;
+    const requestSeq = ++skillCatalogRequestSeqRef.current;
+    const requestWorkspace = String(workspace || "");
     let cancelled = false;
     setSkillCatalogLoading(true);
-    fetch("/api/skills", { cache: "no-store" })
+    fetch(`/api/skills${requestWorkspace ? `?workspace=${encodeURIComponent(requestWorkspace)}` : ""}`, { cache: "no-store" })
       .then((response) => (response.ok ? response.json() : { skills: [] }))
-      .then((data) => { if (!cancelled) setSkillCatalog(Array.isArray(data?.skills) ? data.skills.filter((item) => item?.name) : []); })
+      .then((data) => {
+        if (cancelled || requestSeq !== skillCatalogRequestSeqRef.current) return;
+        setSkillCatalog(Array.isArray(data?.skills) ? data.skills.filter((item) => item?.name) : []);
+        skillCatalogLoadedRef.current = true;
+      })
       .catch(() => {})
-      .finally(() => { skillCatalogLoadedRef.current = true; if (!cancelled) setSkillCatalogLoading(false); });
+      .finally(() => {
+        if (cancelled || requestSeq !== skillCatalogRequestSeqRef.current) return;
+        setSkillCatalogLoading(false);
+      });
     return () => { cancelled = true; };
-  }, [composerUnified, unifiedComposer.menu?.group]);
+  }, [composerUnified, unifiedComposer.menu?.group, workspace]);
 
   // 引用组的知识库 / 模板候选：首次切到引用组时懒加载（各请求失败各自降级为空）。
   useEffect(() => {
@@ -2496,7 +2554,17 @@ export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "
         task: latestRun?.task || state.task || null,
         mode: normalizeUiMode(latestRun?.task?.mode || state.mode),
       }));
-      setTodoItems([]);
+      // 完成/失败/取消会话的历史摘要不含 todos；线程缓存里还留着最后一次 Run 的清单，
+      // 只在确实没有可回看清单时才清空，避免切回已完成会话时进度圈/浮层瞬间消失。
+      // 服务端事实（含终态 todos）随后由对账探测按 runId+todoSeq 重建/刷新。
+      const cachedTodoItems = threadCacheRef.current.get(threadId)?.todoItems;
+      if (Array.isArray(cachedTodoItems) && cachedTodoItems.length) {
+        setTodoItems(cachedTodoItems);
+      } else if (terminalTodoThreadRef.current !== threadId) {
+        setTodoItems([]);
+      }
+      // 终态清单已由探测恢复（terminalTodoThreadRef === threadId）时保留，不重复清空。
+      todoSyncRef.current = null;
       const historyFlowEvents = (latestRun?.events || [])
         .filter((event) => FLOW_EVENT_TYPES.has(event?.type))
         .map((event, eventIndex) => ({
@@ -2653,6 +2721,13 @@ export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "
     }
     // 2026-12-15-003：运行中排队的模型提示与 modelMsg 属于上一会话，切会话一律重置，避免跨会话泄漏。
     setPendingModel("");
+    // 2026-12-16 返工：模型变化横幅/压缩中状态/版本切换/未登记事件缓冲都属于上一会话，切会话同步清理。
+    setModelFallbackNotice(null);
+    compactingReqIdRef.current += 1;
+    setCompacting(false);
+    setVersionSwitching(false);
+    awaitingPromptRunRef.current = false;
+    unanchoredEventsRef.current.clear();
     persistentModelMsgRef.current = "";
     if (modelMsgTimerRef.current) {
       window.clearTimeout(modelMsgTimerRef.current);
@@ -2729,6 +2804,15 @@ export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "
         : null;
       if (cached?.editMode) setEditMode(normalizeUiMode(cached.editMode));
       setBusy(Boolean(cached?.busy));
+    } else {
+      // 2026-12-16 F-II-2：切入已水合历史会话必须按 threadId 隔离用量（旧实现整块跳过复位，
+      // 会话 A 的 64k 泄漏到会话 B 且拒绝被 B 的快照覆写）。优先用该 thread 自己的缓存，
+      // 没有则先标 unknown，等 /api/agent/runtime 快照到位。
+      const cachedUsage = cached?.runState?.usage && typeof cached.runState.usage === "object" ? cached.runState.usage : null;
+      setRunState((state) => ({
+        ...state,
+        usage: cachedUsage || { usageState: USAGE_STATE.UNKNOWN, contextTokens: null, context: null, contextSource: "unknown" },
+      }));
     }
       setStopping(false);
       stoppingRef.current = false;
@@ -3435,18 +3519,26 @@ export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "
       nextSource.onmessage = (e) => {
         if (!isCurrentGeneration() || serial !== connectionSerial || es !== nextSource) return;
         lastSignalAt = Date.now();
-        const eventId = Number(e.lastEventId || 0);
-        // P2-1（开关 qoderSeqGapAlert，默认关）：发现游标跳变即记一条诊断。
-        // 缺号一般源于服务端增量淘汰或回放窗口截断（截断另有 truncated / stream_resync 兜底），
-        // 因此这里只做可观测记录，不改变重连与消费行为；仅首次缺号打一条 console 警告，避免刷屏。
-        if (flag("qoderSeqGapAlert") && eventId > 0 && eventCursorRef.current > 0 && eventId > eventCursorRef.current + 1) {
-          const gapCount = noteCursorGap(eventCursorRef.current, eventId);
-          if (gapCount === 1) {
-            console.warn(`[oaw] SSE 事件缺号：${eventCursorRef.current} → ${eventId}（缺 ${eventId - eventCursorRef.current - 1} 帧），已记入长连接诊断`);
-          }
-        }
         try { 
           const payload = JSON.parse(e.data);
+          // 2026-12-16 F-IV-1：游标与去重只认事件载荷自身的 id（connected/stream_resync/ask_user
+          // 等无 id 帧不会伪造 e.lastEventId —— 按 SSE 规范它会继承上一帧 id）。
+          // 已消费过的序号（回放重叠/重复帧）在进入处理器前直接丢弃，避免 token 重复追加。
+          const eventId = Number(payload?.id || 0);
+          const knownStreamId = streamIdsRef.current.get(streamKey) || "";
+          const frameStreamId = String(payload?.streamId || knownStreamId || "");
+          if (eventId > 0 && payload?.type !== "connected" && eventId <= eventCursorRef.current && (!knownStreamId || frameStreamId === knownStreamId)) {
+            return;
+          }
+          // P2-1（开关 qoderSeqGapAlert，默认关）：发现游标跳变即记一条诊断。
+          // 缺号一般源于服务端增量淘汰或回放窗口截断（截断另有 truncated / stream_resync 兜底），
+          // 因此这里只做可观测记录，不改变重连与消费行为；仅首次缺号打一条 console 警告，避免刷屏。
+          if (flag("qoderSeqGapAlert") && eventId > 0 && eventCursorRef.current > 0 && eventId > eventCursorRef.current + 1) {
+            const gapCount = noteCursorGap(eventCursorRef.current, eventId);
+            if (gapCount === 1) {
+              console.warn(`[oaw] SSE 事件缺号：${eventCursorRef.current} → ${eventId}（缺 ${eventId - eventCursorRef.current - 1} 帧），已记入长连接诊断`);
+            }
+          }
           if (payload?.type === "connected") {
             handshakeDoneRef.current = true;
             const connectedStreamId = String(payload?.data?.streamId || "");
@@ -3458,8 +3550,22 @@ export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "
               eventCursorsRef.current.delete(streamKey);
             }
             if (connectedStreamId) streamIdsRef.current.set(streamKey, connectedStreamId);
-            const connectedCursor = Number(payload?.data?.cursor || 0);
-            if (connectedCursor > eventCursorRef.current) {
+            const hasConnectedCursor = payload?.data?.cursor !== undefined && payload?.data?.cursor !== null;
+            const connectedCursor = hasConnectedCursor ? (Number(payload.data.cursor) || 0) : 0;
+            const connectedLatest = Number(payload?.data?.latest || 0);
+            // 2026-12-16 返工：服务重启/历史窗口重置后服务端游标可能回落（甚至为 0），
+            // 客户端游标必须同步回落到服务端值，否则新帧因序号 <= 旧高水位被入口去重门闩全部吞掉。
+            // v4：缺 cursor 字段的旧服务端/夹具不参与回落比较，避免把 undefined 当 0 误归零。
+            if (
+              hasConnectedCursor && (
+                connectedCursor < eventCursorRef.current
+                || (connectedLatest > 0 && connectedLatest < eventCursorRef.current)
+                || (!previousStreamId && connectedCursor === 0 && eventCursorRef.current > 0)
+              )
+            ) {
+              eventCursorRef.current = connectedCursor;
+              eventCursorsRef.current.set(streamKey, connectedCursor);
+            } else if (hasConnectedCursor && connectedCursor > eventCursorRef.current) {
               eventCursorRef.current = connectedCursor;
               eventCursorsRef.current.set(streamKey, connectedCursor);
             }
@@ -3519,34 +3625,53 @@ export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "
     };
   }, [clientId, threadId, workspace, streamAttachAllowed]);
 
-  // 恢复/切换会话后拉取服务端保存的上下文用量，避免刷新后一直显示 0
+  // 恢复/切换会话、SSE 就绪/重连/模型切换后拉取服务端保存的上下文用量：
+  // 2026-12-16 F-II-1/3：旧实现只在 (clientId, threadId) 变化时拉一次，冷启时抢跑在
+  // resume 之前拿到 usage:null 就永远放弃，且 `s.usage ? s : ...` 拒绝覆写旧会话残留。
+  // 现在依赖 agentReady/connected 补拉；非实时状态按当前 thread 强制覆写，实时运行中只补空缺。
+  // 返工补充：慢快照防覆盖（usageEventVersionRef），且被版本门闩跳过时仍补齐缺失的窗口/压缩线元数据。
   useEffect(() => {
     let cancelled = false;
     if (!clientId) return undefined;
+    const reqThread = threadId || "";
+    const reqSeq = (usageRequestSeqRef.current += 1);
+    const versionAtStart = usageEventVersionRef.current;
     (async () => {
       try {
-        const res = await fetch(`/api/agent/runtime?client=${encodeURIComponent(clientId)}&thread=${encodeURIComponent(threadId || "")}`);
+        const res = await fetch(`/api/agent/runtime?client=${encodeURIComponent(clientId)}&thread=${encodeURIComponent(reqThread)}`, { cache: "no-store" });
         const data = await res.json().catch(() => ({}));
-        if (cancelled || !data?.usage) return;
-        const snapshot = data.usage;
-        const snapshotUsage = snapshot.usage
-          ? { ...snapshot.usage }
-          : Number(snapshot.estimatedContextTokens) > 0
-            ? { context: Number(snapshot.estimatedContextTokens) }
-            : null;
-        if (snapshotUsage) {
-          snapshotUsage.contextWindow = snapshot.contextWindow;
-          snapshotUsage.compactThreshold = snapshot.compactThreshold;
-          snapshotUsage.compactionMode = snapshot.compactionMode;
-          snapshotUsage.compactThresholdSource = snapshot.compactThresholdSource;
-          snapshotUsage.compactionReserveTokens = snapshot.compactionReserveTokens;
-          snapshotUsage.compactionKeepRecentTokens = snapshot.compactionKeepRecentTokens;
-          setRunState((s) => (s.usage ? s : { ...s, usage: snapshotUsage }));
-        }
+        if (cancelled || usageRequestSeqRef.current !== reqSeq) return;
+        if (String(referencesThreadRef.current || "") !== reqThread) return;
+        const snapshotUsage = buildUsageFromSnapshot(data?.usage);
+        if (!snapshotUsage) return;
+        const localLive = Boolean(runInProgressRef.current) || Boolean(busyRef.current) || LIVE_RUN_STATUSES.has(String(runStateRef.current?.status || ""));
+        setRunState((s) => {
+          if (usageEventVersionRef.current !== versionAtStart) {
+            // 请求发出后已有新用量 SSE 事件：慢快照的数据部分可能过期，不得覆盖当前上下文用量；
+            // 但窗口/压缩线等属于服务端配置元数据，当前缺失时允许补齐（修模型切换后元数据缺口）。
+            const current = s.usage && typeof s.usage === "object" ? s.usage : null;
+            if (!current) return s;
+            const meta = {};
+            let changed = false;
+            for (const key of ["contextWindow", "compactThreshold", "compactionMode", "compactThresholdSource", "compactionReserveTokens", "compactionKeepRecentTokens"]) {
+              if ((current[key] === undefined || current[key] === null) && snapshotUsage[key] !== undefined && snapshotUsage[key] !== null) {
+                meta[key] = snapshotUsage[key];
+                changed = true;
+              }
+            }
+            return changed ? { ...s, usage: { ...current, ...meta } } : s;
+          }
+          if (localLive) {
+            const state = resolveContextUsageState(s.usage);
+            if (state === USAGE_STATE.KNOWN || state === USAGE_STATE.STALE || state === USAGE_STATE.ZERO) return s;
+            return { ...s, usage: snapshotUsage };
+          }
+          return { ...s, usage: snapshotUsage };
+        });
       } catch {}
     })();
     return () => { cancelled = true; };
-  }, [clientId, threadId]);
+  }, [clientId, threadId, agentReady, connected, model, usageRefreshTick]);
 
   // Run 的 steps 是 Todo 的唯一事实来源。对话事件只负责实时刷新，
   // 这里在拿到 runId 后立即拉取，并在执行期间短轮询，避免 Todo 只存在于任务中心。
@@ -3574,23 +3699,35 @@ export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "
   useEffect(() => {
     const runId = runState.runId;
     const activeStatuses = ["running", "queued", "waiting_user", "recovering", "cancel_requested", "finishing"];
+    // 统一校验：新 prompt 待确认（awaitingPromptRunRef）或已锚定到别的 Run 时，迟到的 HTTP 响应
+    //（listRuns/getRun 旧快照）整体丢弃——不写 todos、不更新锚点/state、不建气泡。
+    const isStaleRunResponse = (targetRunId) => {
+      if (awaitingPromptRunRef.current) return true;
+      if (activeRunIdRef.current && targetRunId && activeRunIdRef.current !== targetRunId) return true;
+      return false;
+    };
     const shouldReconcile = busy || activeStatuses.includes(runState.status);
     if (!shouldReconcile) {
       // 2026-11-06 冻结修复：本地可能既没有 busy 也没有活跃状态，但对账探测不能再依赖
       // 「本地已判定 live」（自举死锁）或默认关闭的 replayRecover 开关。每次切入会话
       //（thread 变化时已清除标记）无条件探测一次：
       //   · 命中活跃 Run → 恢复 busy/runState/activeRunId/执行轨迹，并冲刷缓冲的回放事件；
-      //   · 未命中 → 丢弃缓冲，避免把已完成历史重渲染成新气泡。
+      //   · 未命中 → 丢弃 Run 级旧回放缓冲；非 Run 级事件（model_switched/context_compacted/stats 等）
+      //     已在 handleEvent 入口直通处理，不再在探测窗口被吞。
+      // 2026-12-16 F-IV-1：探测令牌提供取消守卫，避免被新探测/切会话/发送接管后仍回写旧缓冲。
       if (!threadId) {
         setTodoItems([]);
+        todoSyncRef.current = null;
         return undefined;
       }
       if (replayProbedThreadsRef.current.has(threadId)) {
-        setTodoItems([]);
+        // 已探测过本 thread：进入终态（completed/failed/cancelled）时不得清空 todoItems，
+        // 否则完成瞬间进度圈消失、刷新后不可回看。终态清单保留到发送新一轮/切换会话。
         return undefined;
       }
       replayProbedThreadsRef.current.add(threadId);
-      replayProbeRef.current = { pending: true, thread: threadId };
+      const probeState = { pending: true, thread: threadId };
+      replayProbeRef.current = probeState;
       replayBufferRef.current = [];
       const probeThread = threadId;
       void (async () => {
@@ -3598,19 +3735,32 @@ export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "
         probeLiveRunRef.current = null;
         try {
           const result = await listRuns(probeThread, 12, { cwd: workspace, includeEvents: "all" });
+          if (replayProbeRef.current !== probeState) return; // 已切走/被新探测或发送接管：不得回写旧探测
           if (replayProbeRef.current.thread !== probeThread) return; // 已切走：新探测接管
           live = (result?.runs || [])
             .filter((item) => item?.clientId === clientId && activeStatuses.includes(item.status))
             .sort((a, b) => String(b.startedAt || "").localeCompare(String(a.startedAt || "")))[0] || null;
+          // 校验：新 prompt 待确认、或已锚定到别的 Run 时，本探测的 live 是迟到的旧响应，
+          // 视作未命中（live=null）整体丢弃，不写锚点/state/气泡/todo。
+          if (live && isStaleRunResponse(live.id)) live = null;
           if (live) {
             // 先登记 live 事实：并发的历史水合据此保留 busy/终态，不再降级成 idle。
+            // 探测前锚点：若探测期间已切轮/已锚定到别的 Run，迟到的旧 Run 快照不得覆盖新 Run。
+            const anchorBeforeProbe = activeRunIdRef.current;
             probeLiveRunRef.current = { thread: probeThread, runId: live.id, status: live.status };
             runInProgressRef.current = true;
             activeRunIdRef.current = live.id;
             setBusy(true);
             setRunState((s) => ({ ...s, status: live.status, runId: live.id, task: live.task || s.task, artifacts: live.artifacts || s.artifacts, references: live.references || s.references, mode: normalizeUiMode(live.task?.mode) }));
-            const nextTodos = live.todoVersion === 1 && Array.isArray(live.todos) ? live.todos : (Array.isArray(live.steps) ? live.steps : []);
-            if (nextTodos.length) setTodoItems(nextTodos);
+            // 无计划（todos 为空/不存在）时不回退到 steps：steps 是底层工具执行事实，不是计划，
+            // 避免把工具调用次数伪装成待办/进度。HTTP 与 SSE 共用同一套 runId+序号判定：
+            // 更高序号的空清单会清空旧计划（authoritative），迟到旧序号/无序号旧快照不覆盖。
+            const nextTodos = Array.isArray(live.todos) ? live.todos : [];
+            const resolved = resolveTodoSnapshot(todoSyncRef.current, { runId: live.id, seq: snapshotSeqOf(live), todos: live.todos }, { currentRunId: anchorBeforeProbe });
+            if (resolved.accept) {
+              todoSyncRef.current = { runId: resolved.runId, seq: resolved.seq };
+              if (nextTodos.length || resolved.authoritative) setTodoItems(nextTodos);
+            }
             // 运行动画/轨迹：列表接口只给尾部 160KB 事件（早期 turn_started/tool_start 会被裁掉），
             // 单条 Run 查询不受预算限制，恢复一律以它为准。
             let fullEvents = Array.isArray(live.events) ? live.events : [];
@@ -3620,7 +3770,7 @@ export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "
                 fullEvents = detail.run.events;
               }
             } catch {}
-            if (replayProbeRef.current.thread !== probeThread) return;
+            if (replayProbeRef.current !== probeState || replayProbeRef.current.thread !== probeThread) return;
             // F4：恢复的流式内容进新气泡，不续写历史最后一条 assistant（防跨轮拼接）。
             ensureLiveBubble(live.id, live.status);
             const flowEvents = fullEvents
@@ -3635,12 +3785,37 @@ export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "
               replaceExecutionEvents(flowEvents);
               runEventsRestoreRef.current = live.id;
             }
+          } else {
+            // 未命中活跃 Run：若本会话最近一次 Run 已进入终态（completed/failed/cancelled），
+            // 按最后一次 Run 的 todos 恢复终态清单（与任务中心一致），刷新/切回可回看。
+            const terminalRun = (result?.runs || [])
+              .filter((item) => item?.clientId === clientId && ["completed", "failed", "cancelled", "aborted"].includes(item.status))
+              .sort((a, b) => String(b.finishedAt || b.startedAt || "").localeCompare(String(a.finishedAt || a.startedAt || "")))[0] || null;
+            if (terminalRun && !isStaleRunResponse(terminalRun.id)) {
+              const nextTodos = Array.isArray(terminalRun.todos) ? terminalRun.todos : [];
+              const resolved = resolveTodoSnapshot(todoSyncRef.current, { runId: terminalRun.id, seq: snapshotSeqOf(terminalRun), todos: terminalRun.todos }, { currentRunId: activeRunIdRef.current });
+              if (resolved.accept) {
+                todoSyncRef.current = { runId: resolved.runId, seq: resolved.seq };
+                if (nextTodos.length || resolved.authoritative) setTodoItems(nextTodos);
+                // 标记本 thread 的终态清单已恢复：随后完成的历史水合不得再把 todoItems 清空（竞态）
+                terminalTodoThreadRef.current = probeThread;
+              }
+            }
           }
         } catch {}
+        if (replayProbeRef.current !== probeState) return; // 探测已被接管/取消：不得丢弃新主体的事件
         replayProbeRef.current = { pending: false, thread: null };
         const buffered = replayBufferRef.current;
         replayBufferRef.current = [];
         if (live) for (const ev of buffered) eventHandlerRef.current?.(ev);
+        // 未命中 live：带 runId 的旧回放（含 stats/context_compacted）丢弃，只兜底透传无 runId 的非 Run 级事件。
+        if (!live) {
+          for (const ev of buffered) {
+            const env = ev?.event || ev || {};
+            const data = env?.data || {};
+            if (!data?.runId) eventHandlerRef.current?.(ev);
+          }
+        }
       })();
       return undefined;
     }
@@ -3660,10 +3835,17 @@ export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "
             .sort((a, b) => String(b.startedAt || "").localeCompare(String(a.startedAt || "")))[0] || null;
         }
         if (cancelled || !run) return;
-        const nextTodos = run.todoVersion === 1 && Array.isArray(run.todos)
-          ? run.todos
-          : (Array.isArray(run.steps) ? run.steps : []);
-        setTodoItems(nextTodos);
+        // 校验：新 prompt 待确认、或已锚定到别的 Run 时，本对账的 run 是旧响应，整体丢弃。
+        if (isStaleRunResponse(run.id)) return;
+        // 无计划时不再回退到 steps（见上方 replay 探测同一口径）：空清单即空态。
+        // HTTP 与 SSE 共用同一套 runId+序号判定（resolveTodoSnapshot）；
+        // currentRunId 用当前权威锚点拦截迟到的旧 Run HTTP 回写。
+        const nextTodos = Array.isArray(run.todos) ? run.todos : [];
+        const resolved = resolveTodoSnapshot(todoSyncRef.current, { runId: run.id, seq: snapshotSeqOf(run), todos: run.todos }, { currentRunId: activeRunIdRef.current });
+        if (resolved.accept) {
+          todoSyncRef.current = { runId: resolved.runId, seq: resolved.seq };
+          if (nextTodos.length || resolved.authoritative) setTodoItems(nextTodos);
+        }
         const terminal = ["completed", "failed", "cancelled", "aborted"].includes(run.status);
         // 运行中对账要同时守住两件事（刷新/切会话后事件窗口可能已被裁剪）：
         //   1) live 事实与恢复气泡不能被后续水合/快照替换丢掉（否则终止按钮消失）；
@@ -3680,6 +3862,8 @@ export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "
             } catch {}
           }
           if (cancelled) return;
+          // 二次 await（getRun 补全事件）返回后再校验：期间可能切轮/发送/锚定别的 Run。
+          if (isStaleRunResponse(run.id)) return;
           const flowEvents = (Array.isArray(fullRun.events) ? fullRun.events : [])
             .filter((event) => FLOW_EVENT_TYPES.has(event?.type))
             .map((event, eventIndex) => ({
@@ -3707,7 +3891,10 @@ export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "
         }
         // 只有活动 Run 才能成为 SSE 过滤锚点；历史终态 Run 只用于展示，
         // 否则切回历史会话后，下一轮新 Run 的事件会被旧 ID 丢弃。
-        if (!terminal && !activeRunIdRef.current && run.id) activeRunIdRef.current = run.id;
+        if (!terminal && !activeRunIdRef.current && run.id) {
+          // 2026-12-16 返工：对账确认活跃 Run 后确立锚点并冲刷该 Run 的早到缓冲事件。
+          bindRunAnchor(run.id);
+        }
         if (terminal && activeRunIdRef.current === run.id) activeRunIdRef.current = null;
         if (run.id && run.id !== runState.runId) {
           setRunState((state) => ({ ...state, runId: run.id, status: run.status, task: run.task || state.task, artifacts: run.artifacts || state.artifacts, references: run.references || state.references }));
@@ -3747,7 +3934,7 @@ export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "
       window.removeEventListener("oaw:force-reconcile", onForceReconcile);
       if (timer) window.clearInterval(timer);
     };
-  }, [clientId, threadId, workspace, runState.runId, runState.status, busy, replayFlagsTick]);
+  }, [clientId, threadId, workspace, runState.runId, runState.status, busy, replayFlagsTick, bindRunAnchor]);
 
   const acceptSystemEvent = useCallback((key) => {
     const value = String(key || "");
@@ -3765,13 +3952,16 @@ export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "
   function handleEvent(ev) {
     const envelope = ev?.event || ev || {};
     const { type, data = {} } = envelope;
+    const eventRunId = data?.runId || null;
     // 冷启动/切回探测期间先缓冲通道回放事件，探测完成后统一冲刷：
     // 避免探测竞态窗口内的 token/tool 事件因 busy/idle 门闩被静默丢弃（2026-11-06 冻结修复）。
-    if (replayProbeRef.current.pending && replayProbeRef.current.thread === threadId && type !== "connected") {
+    // 2026-12-16 返工：探测窗口只直通不带 runId 的非 Run 级事件（如 model_switched）；
+    // 带 runId 的回放（含 stats/context_compacted）必须等探测确认 live 后再冲刷，避免旧 Run 回放污染当前用量/会话。
+    const probePassThrough = !eventRunId;
+    if (replayProbeRef.current.pending && replayProbeRef.current.thread === threadId && type !== "connected" && !probePassThrough) {
       if (replayBufferRef.current.length < 6000) replayBufferRef.current.push(ev);
       return;
     }
-    const eventRunId = data?.runId || null;
     // 终态围栏：Run 已经 run_finished 后，服务端/通道回放仍可能送来迟到增量。
     // 这些事件只允许 connected/run_finished/memory_extraction_* 通过——记忆抽取是
     // Run 成功后服务端异步补发的轻量状态行（执行句柄.mjs，不携带正文），归位到
@@ -3779,16 +3969,39 @@ export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "
     if (eventRunId && finishedRunIdsRef.current.has(String(eventRunId)) && !["connected", "run_finished"].includes(type) && !type.startsWith("memory_extraction")) return;
     // 重连会回放历史事件。已知当前 Run 时，旧 Run 的事件不能污染当前对话。
     if (eventRunId && activeRunIdRef.current && eventRunId !== activeRunIdRef.current) return;
-    // 断线重连可能从 capability_plan 之后开始回放；run_admitted 也可以作为
-    // 当前 Run 的锚点，否则后续 tool_start/token 会被误判为旧事件而丢弃。
     const runInProgress = runInProgressRef.current || busy || LIVE_RUN_STATUSES.has(runState.status);
-    if (eventRunId && !activeRunIdRef.current && runInProgress && ["capability_plan", "run_admitted", "model_request_started"].includes(type)) {
-      activeRunIdRef.current = eventRunId;
+    // 2026-12-16 返工（慢 POST 窗口）：运行中但本轮锚点尚未建立时，任何带 runId 的非锚点事件
+    // 先按 runId 暂存，待 run_admitted/turn_started/HTTP runId/探测 live 确立锚点后只冲刷本轮事件；
+    // 未登记旧 Run 的事件不会穿透写入新气泡/用量，合法早到事件（capability_plan/token 等）不丢。
+    const confirmedRunId = String(probeLiveRunRef.current?.runId || "");
+    const currentRunStateId = String(runStateRef.current?.runId || "");
+    if (
+      eventRunId
+      && runInProgress
+      && !activeRunIdRef.current
+      && (awaitingPromptRunRef.current || !RUN_ANCHOR_EVENT_TYPES.has(type))
+      && eventRunId !== confirmedRunId
+      && eventRunId !== currentRunStateId
+    ) {
+      const bufferKey = String(eventRunId);
+      const list = unanchoredEventsRef.current.get(bufferKey) || [];
+      if (list.length < 800) list.push(ev);
+      unanchoredEventsRef.current.set(bufferKey, list);
+      if (unanchoredEventsRef.current.size > 6) {
+        const firstKey = unanchoredEventsRef.current.keys().next().value;
+        if (firstKey && firstKey !== bufferKey) unanchoredEventsRef.current.delete(firstKey);
+      }
+      return;
     }
-    // 本地还没有锚点但事件带 runId（恢复/切换会话/重连回放/fetch 响应前到达）：
-    // 首个带 runId 的事件即视为当前运行锚点并接受，避免运行中的事件被误丢。
-    if (eventRunId && !activeRunIdRef.current && !["connected", "capability_plan", "run_finished"].includes(type)) {
-      activeRunIdRef.current = eventRunId;
+    // 2026-12-16 F-IV-1：只有新 Run 建档/首回合类事件能确立锚点，且必须尚未被终态围栏登记。
+    // 旧 Run 迟到的 stats/memory/工具事件不再能劫持 activeRunIdRef，导致新 Run 全部丢帧。
+    if (
+      eventRunId
+      && !activeRunIdRef.current
+      && !finishedRunIdsRef.current.has(String(eventRunId))
+      && RUN_ANCHOR_EVENT_TYPES.has(type)
+    ) {
+      bindRunAnchor(eventRunId);
     }
     // Agent Teams：team_* 事件只更新只读投影，不进入消息气泡，也不改变运行态。
     // 独立于 FLOW_EVENT_TYPES，保证团队面板在后台 Run/重连回放时也能重建。
@@ -3899,6 +4112,8 @@ case "runtime_connecting":
         // 游标与当前历史窗口已不连续（高频增量被淘汰 / 首连只回放了尾部）。
         // 不再要求"本地已知在运行"：清掉探测标记并重跑对账 effect，用服务端 Run 事实重建。
         setAgentPhase("事件流已重同步");
+        // 2026-12-16 F-II-1/IV-3：空闲淘汰/重建后的重连需要补拉运行时用量快照。
+        setUsageRefreshTick((t) => t + 1);
         replayProbedThreadsRef.current.delete(threadId);
         window.dispatchEvent(new CustomEvent("oaw:force-reconcile"));
         // P3 快照兜底（2026-11-30）：把会话定位交给 App，从持久 JSONL 重建
@@ -3993,7 +4208,7 @@ case "runtime_connecting":
           const planned = type === "subagent_planned";
           patch(aid, (m) => m.blocks?.some((block) => block.type === "subagent" && block.id === childId)
             ? m
-            : ({ ...m, blocks: [...(m.blocks || []), { type: "subagent", id: childId, parentToolCallId: data.parentToolCallId || null, role: data.role || "scout", agentName: data.agentName || data.agentId || "", task: data.task || "", status: planned ? "planned" : "running", activity: planned ? "子任务已编排，等待执行" : "正在准备隔离的只读会话", thinking: "", preview: "", summary: "", error: "", tools: [], transcript: [] }] }));
+            : ({ ...m, blocks: [...(m.blocks || []), { type: "subagent", id: childId, parentToolCallId: data.parentToolCallId || null, role: data.role || "scout", agentName: data.agentName || data.agentId || "", agentIcon: data.agentIcon || "", agentColor: data.agentColor || "", task: data.task || "", status: planned ? "planned" : "running", activity: planned ? "子任务已编排，等待执行" : "正在准备隔离的只读会话", thinking: "", preview: "", summary: "", error: "", tools: [], transcript: [] }] }));
         }
         break;
       case "subagent_update":
@@ -4005,7 +4220,7 @@ case "runtime_connecting":
             const blocks = [...(m.blocks || [])];
             let block = blocks.find((item) => item.type === "subagent" && item.id === childId);
             if (!block) {
-              block = { type: "subagent", id: childId || newId(), parentToolCallId: data.parentToolCallId || null, role: data.role || "scout", agentName: data.agentName || data.agentId || "", task: data.task || "", status: "running", thinking: "", preview: "", summary: "", error: "", tools: [], transcript: [] };
+              block = { type: "subagent", id: childId || newId(), parentToolCallId: data.parentToolCallId || null, role: data.role || "scout", agentName: data.agentName || data.agentId || "", agentIcon: data.agentIcon || "", agentColor: data.agentColor || "", task: data.task || "", status: "running", thinking: "", preview: "", summary: "", error: "", tools: [], transcript: [] };
               blocks.push(block);
             }
             Object.assign(block, {
@@ -4013,6 +4228,8 @@ case "runtime_connecting":
               activity: data.activity || data.phase || block.activity,
               thinking: data.thinking ?? block.thinking,
               preview: data.preview ?? block.preview,
+              agentIcon: data.agentIcon || block.agentIcon || "",
+              agentColor: data.agentColor || block.agentColor || "",
               transcript: data.delta ? appendSubagentTrace(block.transcript, { kind: data.delta.kind, text: data.delta.text }) : (block.transcript || []),
             });
             // 批次 4 / B3：单次派发内的修订回环记一行尝试（同一阶段重复到达只记一次）。
@@ -4035,9 +4252,11 @@ case "runtime_connecting":
             const blocks = [...(m.blocks || [])];
             let block = blocks.find((item) => item.type === "subagent" && item.id === childId);
             if (!block) {
-              block = { type: "subagent", id: childId || newId(), parentToolCallId: data.parentToolCallId || null, role: data.role || "scout", agentName: data.agentName || data.agentId || "", task: data.task || "", status: "running", thinking: "", preview: "", summary: "", error: "", tools: [], transcript: [] };
+              block = { type: "subagent", id: childId || newId(), parentToolCallId: data.parentToolCallId || null, role: data.role || "scout", agentName: data.agentName || data.agentId || "", agentIcon: data.agentIcon || "", agentColor: data.agentColor || "", task: data.task || "", status: "running", thinking: "", preview: "", summary: "", error: "", tools: [], transcript: [] };
               blocks.push(block);
             }
+            block.agentIcon = data.agentIcon || block.agentIcon || "";
+            block.agentColor = data.agentColor || block.agentColor || "";
             const tools = [...(block.tools || [])];
             const tid = data.toolCallId ? String(data.toolCallId) : null;
             let tool = tid ? tools.find((item) => item.toolCallId === tid) : null;
@@ -4072,9 +4291,11 @@ case "runtime_connecting":
             const blocks = [...(m.blocks || [])];
             let block = blocks.find((item) => item.type === "subagent" && item.id === childId);
             if (!block) {
-              block = { type: "subagent", id: childId || newId(), parentToolCallId: data.parentToolCallId || null, role: data.role || "scout", agentName: data.agentName || data.agentId || "", task: data.task || "", status: "running", thinking: "", tools: [], transcript: [] };
+              block = { type: "subagent", id: childId || newId(), parentToolCallId: data.parentToolCallId || null, role: data.role || "scout", agentName: data.agentName || data.agentId || "", agentIcon: data.agentIcon || "", agentColor: data.agentColor || "", task: data.task || "", status: "running", thinking: "", tools: [], transcript: [] };
               blocks.push(block);
             }
+            block.agentIcon = data.agentIcon || block.agentIcon || "";
+            block.agentColor = data.agentColor || block.agentColor || "";
             // subagent_end 携带后端有界会话轨迹（含思考/文本/工具），回放与实时都据此重建详情
             if (Array.isArray(data.transcript) && data.transcript.length) block.transcript = data.transcript;
             Object.assign(block, { status: data.status || "completed", activity: data.status === "completed" ? "子任务已完成" : "子任务已结束", summary: data.summary || "", error: data.error || "" });
@@ -4094,6 +4315,8 @@ case "runtime_connecting":
             if (data.output) block.summary = String(data.output).slice(0, 9000);
             if (Array.isArray(data.artifacts) && data.artifacts.length) block.artifacts = data.artifacts.map((item) => String(item?.path || item || "")).filter(Boolean);
             if (data.status) block.status = String(data.status);
+            block.agentIcon = data.agentIcon || block.agentIcon || "";
+            block.agentColor = data.agentColor || block.agentColor || "";
             // 批次 4 / B3：实际执行次数（1 = 一次通过；>1 = 对抗式核验判 revise 后重跑过）。
             if (Number(data.toolStats?.rounds) > 0) block.rounds = Number(data.toolStats.rounds);
             return { ...m, blocks };
@@ -4126,6 +4349,8 @@ case "runtime_connecting":
             const block = blocks.find((item) => item.type === "subagent" && item.id === childId);
             if (!block) return m;
             if (data.finalStatus) block.status = String(data.finalStatus);
+            block.agentIcon = data.agentIcon || block.agentIcon || "";
+            block.agentColor = data.agentColor || block.agentColor || "";
             // 批次 4 / B3：subagent_closed 也带 rounds（result 事件被裁掉时的兜底来源）。
             if (Number(data.rounds) > 0) block.rounds = Number(data.rounds);
             return { ...m, blocks };
@@ -4518,6 +4743,9 @@ case "runtime_connecting":
         if (!agentErrorRef.current) setAgentPhase("整理回复");
         break;
       case "stats": {
+        // 2026-12-16 返工：空 stats（无任何正数用量分量）不视为新用量事件，不推进版本、不改状态。
+        if (!statsEventHasUsageSignal(data)) break;
+        usageEventVersionRef.current += 1;
         // 状态栏实时累计：同一回合可能来多条 stats，以最后一条为准；回合结束在 turn_ended 合并。
         const tokens = data.tokens || {};
         const usageRunId = String(activeRunIdRef.current || "");
@@ -4533,17 +4761,22 @@ case "runtime_connecting":
         };
         setRunState((s) => ({
           ...s,
-          usage: data.tokens
-            ? {
-              ...data.tokens,
-              contextWindow: s.usage?.contextWindow,
-              compactThreshold: s.usage?.compactThreshold,
-              compactionMode: s.usage?.compactionMode,
-              compactThresholdSource: s.usage?.compactThresholdSource,
-            }
-            : null,
+          // 2026-12-16 F-II-4：优先用服务端 contextTokens；仅 output 的残缺 stats 保留旧值并标 stale，
+          // 不再把上下文圈压成 0%（旧实现直接 ...data.tokens 覆盖且丢弃 contextTokens）。
+          usage: usageFromStatsEvent(s.usage, data),
           cost: data.cost ?? null,
         }));
+        break;
+      }
+      case "context_usage": {
+        // 2026-12-16 返工：null/0/unavailable 不推进版本、不改状态，避免误伤在途合法快照。
+        if (!contextUsageEventHasSignal(data)) break;
+        usageEventVersionRef.current += 1;
+        // 2026-12-16 F-II-4：回合边界的 Pi SDK 精确上下文用量（旧实现完全未消费，整条丢弃）。
+        setRunState((s) => {
+          const nextUsage = usageFromContextUsageEvent(s.usage, data);
+          return nextUsage && nextUsage !== s.usage ? { ...s, usage: nextUsage } : s;
+        });
         break;
       }
       case "agent_retry":
@@ -4681,30 +4914,58 @@ case "runtime_connecting":
           // 不再 onModelChange：通道回退/自动切换属于本会话事实，不能改全局偏好。
         }
         setPendingModel("");
+        // 2026-12-16 F-II-3：模型已切换 —— 清掉旧模型的窗口/压缩线元数据并重拉运行时快照，
+        // 避免 200k 模型的 compactThreshold 沿用到 32k 模型（出现 183,616 > 32,000 的怪线）。
+        setRunState((s) => {
+          const usage = s.usage;
+          if (!usage || typeof usage !== "object") return s;
+          const next = { ...usage };
+          delete next.contextWindow;
+          delete next.compactThreshold;
+          delete next.compactThresholdSource;
+          delete next.compactionMode;
+          delete next.compactionReserveTokens;
+          delete next.compactionKeepRecentTokens;
+          return { ...s, usage: next };
+        });
+        setUsageRefreshTick((t) => t + 1);
         if (data.reason === "fallback") {
-          // 计划 007 块 C：回退提示不再自动消失，改为持久横幅 + 一键切回。
+          // 计划 007 块 C：回退提示不再自动消失，改为持久提示条 + 一键切回/关闭。
+          // 不再同时写同文案的 modelMsg：回退提示由 .model-fallback-chip 单处展示，
+          // 同时保留其他独立提示（排队、失败、审批模式等）照常显示。
           setModelFallbackNotice({ from: String(data.from || ""), to, kind: "fallback" });
-          showModelMsg(`通道回退为 ${to}`, { persistent: true });
           break;
         }
         // 非本窗口发起的切换（其他标签页/窗口的模型选择同步过来）也要留痕：
-        // 否则用户只会看到“模型自己变了”。
+        // 否则用户只会看到“模型自己变了”。同样只展示提示条，不追加重复的 modelMsg。
         // 2026-12-15-003：本窗口排队的切换不受 8s 窗口限制（长回合常超 8s），不会误报外部切换。
-        if (!fromSelf) setModelFallbackNotice({ from: String(data.from || ""), to, kind: "external" });
+        if (!fromSelf) {
+          setModelFallbackNotice({ from: String(data.from || ""), to, kind: "external" });
+          local.queued = false;
+          break;
+        }
         // 生效后清掉持久提示，短时展示“已切换为”。
         persistentModelMsgRef.current = "";
         local.queued = false;
         showModelMsg(`已切换为 ${to}`, { durationMs: 4000 });
         break;
       }
-      case "todo_updated":
-        setTodoItems(Array.isArray(data.todos) ? data.todos : []);
+      case "todo_updated": {
+        // runId + 单调序号门闩：旧快照不覆盖新状态；更高序号的空清单清空旧计划；
+        // 无序号旧事件仅在尚未建立基线时兼容接受（不覆盖已有版本状态）；
+        // 显式携带 todos（含空数组）可清空，缺 todos 字段的旧事件不得清空。
+        const todos = Array.isArray(data.todos) ? data.todos : [];
+        const resolved = resolveTodoSnapshot(todoSyncRef.current, { runId: data.runId || null, seq: snapshotSeqOf(data), todos: data.todos }, { currentRunId: activeRunIdRef.current });
+        if (!resolved.accept) break;
+        todoSyncRef.current = { runId: resolved.runId, seq: resolved.seq };
+        if (todos.length || resolved.authoritative) setTodoItems(todos);
         setRunState((s) => ({
           ...s,
           runId: data.runId || s.runId,
           todoProgress: data.todoProgress || s.todoProgress,
         }));
         break;
+      }
       case "thinking_level":
         setRunState((s) => ({ ...s, thinkingLevel: data.effective || null }));
         if (data.effective) setAgentPhase(`设置思考深度：${data.effective === "low" ? "低" : data.effective === "medium" ? "标准" : data.effective === "high" ? "高" : "最大"}`);
@@ -4716,7 +4977,9 @@ case "runtime_connecting":
       case "capability_plan":
         {
           const plan = data.plan || {};
-          if (data.runId) activeRunIdRef.current = data.runId;
+          // 2026-12-16 F-IV-1：capability_plan 不再自行确立 Run 锚点（锚点只认 run_admitting/
+          // run_admitted/turn_started），避免迟到的旧 Run capability_plan 劫持新 Run；
+          // 紧跟其后的 run_admitted 会完成绑定。
           // 准备阶段要如实推进状态行：从"任务已受理"到"请求模型"之间还有能力/工具边界/
           // 思考深度几步（合计 1~2 秒），旧文案在这段时间是静止的，看起来就是"卡住了"。
           setAgentPhase("准备能力与工具边界");
@@ -4771,28 +5034,44 @@ case "runtime_connecting":
         break;
       }
       case "context_compacted":
+        // 2026-12-16 返工：仅成功压缩推进用量版本；中止保留旧用量与上次成功压缩记录。
+        if (data.aborted !== true) usageEventVersionRef.current += 1;
         setRunState((s) => {
           const estimated = Number(data.estimatedTokensAfter || 0);
+          const aborted = data.aborted === true;
           return {
             ...s,
-            usage: estimated > 0
-              ? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, context: estimated }
-              : null,
-            compaction: {
-              count: Number(s.compaction?.count || 0) + 1,
-              automatic: !!data.automatic,
-              tokensBefore: Number(data.tokensBefore || 0),
-              tokensAfter: estimated,
-              messageCount: Number(data.messageCount || 0),
-              at: envelope.at || new Date().toISOString(),
-            },
+            // 2026-12-16 F-II-2/3：中止/失败不清用量；成功用 estimatedTokensAfter 且保留窗口/压缩线元数据，
+            // 缺失估算时显式标 unknown（等待运行时快照或下一轮实测），不再 usage: null。
+            usage: usageFromCompactionEvent(s.usage, data),
+            compaction: aborted
+              ? {
+                // 2026-12-16 返工：中止不覆盖上次成功压缩的 count/tokensBefore/tokensAfter/messageCount/at，
+                // 只记录失败信息，避免浮层“上次压缩”被中止事件改成错误数值。
+                ...(s.compaction || {}),
+                failed: true,
+                lastFailedAt: envelope.at || new Date().toISOString(),
+                lastErrorMessage: data.errorMessage || null,
+                automatic: !!data.automatic,
+              }
+              : {
+                count: Number(s.compaction?.count || 0) + 1,
+                automatic: !!data.automatic,
+                tokensBefore: Number(data.tokensBefore || 0),
+                tokensAfter: estimated,
+                messageCount: Number(data.messageCount || 0),
+                at: envelope.at || new Date().toISOString(),
+              },
           };
         });
         pushSystemNote({
           key: "compact",
           kind: "compact",
-          text: `${data.automatic ? "已自动压缩上下文" : "已压缩上下文"}${Number(data.messageCount) > 0 ? ` · ${Number(data.messageCount)} 条` : ""}${data.tokensBefore ? ` · ${Number(data.tokensBefore).toLocaleString()} → ${Number(data.estimatedTokensAfter || 0).toLocaleString()} tokens` : ""}`,
+          text: data.aborted === true
+            ? `上下文压缩未完成${data.errorMessage ? `：${data.errorMessage}` : "（已保留原有用量）"}`
+            : `${data.automatic ? "已自动压缩上下文" : "已压缩上下文"}${Number(data.messageCount) > 0 ? ` · ${Number(data.messageCount)} 条` : ""}${data.tokensBefore ? ` · ${Number(data.tokensBefore).toLocaleString()} → ${Number(data.estimatedTokensAfter || 0).toLocaleString()} tokens` : ""}`,
         });
+        setUsageRefreshTick((t) => t + 1);
         break;
       case "context_compacting":
         setAgentPhase("正在压缩上下文");
@@ -4946,9 +5225,9 @@ case "runtime_connecting":
       case "steer": {
         const source = String(data.source || "user");
         const message = String(data.message || data.text || "").trim();
-        if (source === "turn-progress" || source.startsWith("turn-budget")) {
-          // 轮次/预算提示是 harness 内部控制事件，不把原始提示词或轮次计数展示给用户。
-          // 模型生成的进度小结仍作为普通过程播报，进入消息级折叠。
+        if (source === "turn-progress" || source.startsWith("turn-budget") || source === "todo-plan") {
+          // 轮次/预算/todo-plan 补建提醒是 harness 对模型的内部控制事件，不把原始提示词展示给用户。
+          // todo-plan（R6 无计划多步时的补建提醒）模型仍会收到 steer 指令，这里只不渲染为用户可见气泡。
         } else if (source === "office-pipeline") {
           // 写作路由的"改用编辑流水线"提醒同样是 harness 对模型的内部引导：
           // 用户不能对它做任何行动，渲染成"⟳ 插入新指令"会被误认为用户操作；
@@ -5170,7 +5449,10 @@ case "runtime_connecting":
             enqueueTextReveal(currentId, finalText, { authoritative: true });
           }
         }
-        if (data.runId && activeRunIdRef.current === data.runId) activeRunIdRef.current = null;
+        if (data.runId && activeRunIdRef.current === data.runId) {
+          activeRunIdRef.current = null;
+          unanchoredEventsRef.current.clear();
+        }
         {
           // R04：run_finished 是终态信号，但缺失 status 时不得谎报“完成”——显示“状态待同步”，
           // 同时照常释放 busy（运行确实已结束，不能永久卡在运行态）。
@@ -5508,6 +5790,8 @@ case "runtime_connecting":
     streamBufRef.current = null;
     streamingMsgIdRef.current = null;
     activeRunIdRef.current = null;
+    awaitingPromptRunRef.current = false;
+    unanchoredEventsRef.current.clear();
     // 计划轮被中止：没有完整计划可执行，回收计划条，避免发空计划。
     if (planGeneratingRef.current) {
       planGeneratingRef.current = false;
@@ -5786,9 +6070,17 @@ case "runtime_connecting":
           return index >= 0 ? previous.slice(0, index) : previous;
         });
       }
-      setRunState({ status: "idle", runId: null, artifacts: [], references: [], task: null, mode: selectedEditMode });
+      // 2026-12-16 F-II：分支已切到目标节点 —— 旧分支用量不再成立，置 unknown 并重拉快照；
+      // 随后发送的新一轮会在本轮 stats/context_usage 到达后重新给出真实值。
+      setRunState((s) => ({
+        ...s,
+        status: "idle", runId: null, artifacts: [], references: [], task: null, mode: selectedEditMode,
+        usage: { usageState: USAGE_STATE.UNKNOWN, contextTokens: null, context: null, contextSource: "unknown" },
+      }));
+      setUsageRefreshTick((t) => t + 1);
       replaceExecutionEvents([]);
       setTodoItems([]);
+      todoSyncRef.current = null;
       activeRunIdRef.current = null;
       runInProgressRef.current = false;
     }
@@ -5855,6 +6147,9 @@ case "runtime_connecting":
     // 本轮引用已随消息发送；清掉 token 与草稿引用，避免残留到下一轮。
     // payload/队列来源的引用属于那条排队消息，不清当前输入区（也不回填）。
     if (!options.payload) clearReferences();
+    // 2026-12-16 F-II-3：发送失败回填草稿时也要恢复 injectedContext（地图视图/忙时注入上下文），
+    // 先在本轮清空前快照一份；payload 来源不属于草稿。
+    const sentInjectedContext = options.payload ? [] : (injectedContext || []);
     setInjectedContext([]);
     setElementContexts([]);
     setContextFileDismissed(false);
@@ -5863,13 +6158,35 @@ case "runtime_connecting":
       agentErrorRef.current = false;
       authoritativeFinalTextRef.current = "";
       roundStoppedRef.current = false;
+      // 2026-12-16 F-IV-1：若冷启动探测仍在等待 listRuns，发送新消息即接管事件消费：
+      // 取消探测令牌并把缓冲里的非 Run 级事件立即冲刷，避免随后被当成“无 live”整批丢掉。
+      if (replayProbeRef.current?.pending) {
+        replayProbeRef.current = { pending: false, thread: null };
+        const bufferedProbeEvents = replayBufferRef.current;
+        replayBufferRef.current = [];
+        for (const ev of bufferedProbeEvents) {
+          const env = ev?.event || ev || {};
+          const data = env?.data || {};
+          if (!data?.runId) eventHandlerRef.current?.(ev);
+        }
+      }
+      unanchoredEventsRef.current.clear();
+      awaitingPromptRunRef.current = true;
       activeRunIdRef.current = null;
+      // 新一轮发送：清空上一 Run 的待办基线/展示。新 Run 的 todo 从 v1（新 runId）开始，
+      // 不会被上一 Run 的高版本门槛拒绝（resolveTodoSnapshot 按 runId 隔离），也不会残留旧计划。
+      setTodoItems([]);
+      todoSyncRef.current = null;
     agentEventAtRef.current = 0;
     replaceExecutionEvents(runtimeConnectingEventRef.current ? [runtimeConnectingEventRef.current] : []);
     // 提交即显示"思考中"：用户按下回车后需要立刻看到模型在工作，
     // 而不是先看到一串"准备…"。后续阶段事件会把这个措辞细化（等待首个事件/正在生成）。
     setAgentPhase("思考中");
-    setRunState({ status: "running", runId: null, artifacts: [], references: sendReferences, mode: selectedEditMode });
+    // 2026-12-16 F-II-1：send() 不得整对象覆盖 runState，否则 usage/compaction/cost 被瞬间清空，
+    // 上下文圈在首次 stats 前必然跌回 0%/0（若本轮失败/中断则永久停在 0）。展开旧 state 保留用量。
+    // 同时推进用量事件版本：发送前发出的旧快照请求回来时不得覆盖本轮。
+    usageEventVersionRef.current += 1;
+    setRunState((s) => ({ ...s, status: "running", runId: null, artifacts: [], references: sendReferences, mode: selectedEditMode }));
     // 请求失败（网络/服务端拒绝）时把草稿放回输入框，用户可以直接重试，
     // 不用重新打一遍；队列来源的 payload 不属于草稿，不重复回填。
     const restoreDraft = () => {
@@ -5883,6 +6200,7 @@ case "runtime_connecting":
         writeDraftReferences(threadId, sourceReferences);
       }
       if (sentElementContexts.length) setElementContexts(sentElementContexts);
+      if (sentInjectedContext.length) setInjectedContext(sentInjectedContext);
       if (mountedRef.current) requestAnimationFrame(() => textareaRef.current?.focus());
     };
     try {
@@ -5955,6 +6273,7 @@ case "runtime_connecting":
       // 不能把本会话的 runId/sessionId 写进当前会话（串页）。
       if (referencesThreadRef.current !== threadId) return;
       const d = await res.json().catch(() => ({}));
+      awaitingPromptRunRef.current = false;
       // 2026-12-15-004 B8：解析响应期间也可能切走会话，再次校验后再更新当前会话状态。
       if (referencesThreadRef.current !== threadId) return;
       if (d.model && d.model !== model) {
@@ -5986,7 +6305,8 @@ case "runtime_connecting":
         }
       }
       if (d.runId) {
-        activeRunIdRef.current = d.runId;
+        // 2026-12-16 返工：POST 返回的 runId 确立锚点并冲刷本 Run 早到事件（丢弃未登记旧 Run 缓冲）。
+        bindRunAnchor(d.runId);
         patch(aid, (m) => ({ ...m, runId: d.runId, task: d.task || null, references: d.task?.references || sendReferences }));
         setRunState((s) => ({ ...s, runId: d.runId, references: d.task?.references || sendReferences, task: d.task || s.task }));
       }
@@ -5998,6 +6318,8 @@ case "runtime_connecting":
         lastAssistantIdRef.current = null;
         // 2026-12-15-004 B8：请求被拒绝时同样要收口运行中标记，否则后续队列/继续永远卡住。
         runInProgressRef.current = false;
+        awaitingPromptRunRef.current = false;
+        unanchoredEventsRef.current.clear();
         if (mountedRef.current) setBusy(false);
         setAgentPhase("请求失败");
         setRunState((s) => ({ ...s, status: "failed" }));
@@ -6018,8 +6340,11 @@ case "runtime_connecting":
       lastAssistantIdRef.current = null;
       // 2026-12-15-004 B8：网络异常时收口运行中标记（原实现漏清导致永久 busy）。
       runInProgressRef.current = false;
+      awaitingPromptRunRef.current = false;
+      unanchoredEventsRef.current.clear();
       if (mountedRef.current) setBusy(false);
       setAgentPhase("网络请求失败");
+      setRunState((s) => ({ ...s, status: "failed" }));
       if (planOnly && sameThread) {
         planGeneratingRef.current = false;
         setPlanPending(false);
@@ -6286,18 +6611,43 @@ case "runtime_connecting":
 
   const compactContext = async () => {
     if (busy || compacting) return;
+    const reqThread = threadId;
+    const reqId = (compactingReqIdRef.current += 1);
     setCompacting(true);
     showModelMsg("正在压缩上下文…");
+    const sameThread = () => referencesThreadRef.current === reqThread;
     try {
-      const result = await compactAgentContext(clientId, threadId);
-      setRunState((state) => ({ ...state, usage: null }));
-      const count = Number(result.messageCount) > 0 ? `，${Number(result.messageCount)} 条` : "";
-      const before = result.tokensBefore ? `，压缩前约 ${result.tokensBefore.toLocaleString()} tokens` : "";
+      const result = await compactAgentContext(clientId, reqThread);
+      // 2026-12-16 返工：跨会话迟到响应隔离。请求期间切走（或被新请求接管）时，
+      // 不得把 A 的用量/提示写到当前会话 B；仅当前离线线程且仍是本次请求才更新状态与提示。
+      if (!sameThread() || compactingReqIdRef.current !== reqId) {
+        if (sameThread()) setUsageRefreshTick((t) => t + 1);
+        return;
+      }
+      if (result?.ok === false || result?.error) {
+        showModelMsg(`压缩失败：${result?.error || "未知错误"}`, { durationMs: 2800 });
+        return;
+      }
+      // 2026-12-16 F-II-2：不得在 HTTP 返回后无条件 usage:null —— SSE context_compacted 已给出
+      // estimatedTokensAfter 时那会把它再次抹成 0%（旧 bug）；缺失时用返回值补，仍缺失则标 unknown，
+      // 并重拉运行时快照对齐窗口/压缩线。
+      const estimated = Number(result?.estimatedTokensAfter) || 0;
+      if (estimated > 0) {
+        setRunState((state) => ({
+          ...state,
+          usage: usageFromCompactionEvent(state.usage, { estimatedTokensAfter: estimated, automatic: false }),
+        }));
+      }
+      setUsageRefreshTick((t) => t + 1);
+      const count = Number(result?.messageCount) > 0 ? `，${Number(result.messageCount)} 条` : "";
+      const before = result?.tokensBefore ? `，压缩前约 ${Number(result.tokensBefore).toLocaleString()} tokens` : "";
       showModelMsg(`压缩完成${count}${before}`, { durationMs: 2800 });
     } catch (e) {
+      if (!sameThread() || compactingReqIdRef.current !== reqId) return;
       showModelMsg(`压缩失败：${e.message}`, { durationMs: 2800 });
     } finally {
-      setCompacting(false);
+      // 只清理本次请求对应的 compacting；切会话/新请求已推进 reqId 时不碰新状态。
+      if (compactingReqIdRef.current === reqId) setCompacting(false);
     }
   };
 
@@ -6534,16 +6884,26 @@ case "runtime_connecting":
   const [versionSwitching, setVersionSwitching] = useState(false);
   const handleSwitchVersion = useCallback(async (leafId) => {
     if (!leafId || busy || versionSwitching) return;
+    const reqThread = threadId;
     setVersionSwitching(true);
     try {
       await branchAgentSession(clientId, threadId, leafId, { summarize: false });
+      if (referencesThreadRef.current !== reqThread) return;
+      // 2026-12-16 F-II：切回旧版本分支后上下文已变，旧用量不得沿用；清为 unknown 并重拉快照。
+      setRunState((state) => ({
+        ...state,
+        usage: { usageState: USAGE_STATE.UNKNOWN, contextTokens: null, context: null, contextSource: "unknown" },
+      }));
+      setUsageRefreshTick((t) => t + 1);
       await onReloadHistory?.();
     } catch (error) {
+      if (referencesThreadRef.current !== reqThread) return;
       showModelMsg("切换版本失败：" + (error?.message || "未知错误"), { durationMs: 3600 });
     } finally {
-      setVersionSwitching(false);
+      if (referencesThreadRef.current === reqThread) setVersionSwitching(false);
     }
   }, [busy, clientId, threadId, onReloadHistory, versionSwitching]);
+
 
   // 滚动：用户向上滑动查看历史时暂停自动滚动；在底部才自动滚到最新
   const scrollTimerRef = useRef(null);
@@ -6902,6 +7262,9 @@ case "runtime_connecting":
     });
     return [...todoItems, ...teamTasks];
   }, [todoItems, teamSnapshot]);
+  // 输入区子 Agent 状态条（方案 2026-12-15-005）：只看最后一条助手消息里的子代理 blocks；
+  // 数据提取在纯函数里（可单测），这里只跟随消息更新。
+  const subagentStripItems = useMemo(() => collectSubagentStripItems(messages), [messages]);
   // 运行态只讲“当前关键步骤 + 下一步”，详细事件留给可展开轨迹。
   const nextStepText = useMemo(() => {
     if (pendingApproval) return `等待你批准「${pendingApproval.tool || "工具"}」，批准后继续`;
@@ -7001,13 +7364,28 @@ case "runtime_connecting":
   // 恢复链孤儿卡：summary 的 runId 与同窗 assistant 的 runId 不同（恢复前后的两个 run），
   // 气泡会被重复展示；时间窗重叠且折叠条已覆盖时不再渲染旧气泡（计划 2026-11-03-001 P0-1）。
   const overlappingLegacySummaryRunIds = hiddenLegacySummaryRuns(visibleMessages);
-  const runActivityMessagesById = new Map();
+  // F-I-3：同一 runId 只允许在相邻真实用户提问之间成组；遇到真实用户消息立即切段，
+  // 防止缺 runId 的恢复/孤儿过程卡把后续轮的助手回复聚合到首条位置。内部 harness 提醒不是边界。
+  const runActivityGroups = [];
+  const activeRunGroupByRunId = new Map();
   visibleMessages.forEach((message, index) => {
+    if (message?.role === "user" && !message.internalProcess && !isInternalHarnessMessage(message)) {
+      activeRunGroupByRunId.clear();
+      return;
+    }
     if (!message?.runId || (message.role !== "assistant" && !message.internalProcess)) return;
-    const items = runActivityMessagesById.get(message.runId) || [];
-    items.push({ message, index });
-    runActivityMessagesById.set(message.runId, items);
+    let group = activeRunGroupByRunId.get(message.runId);
+    if (!group) {
+      group = { runId: message.runId, items: [], firstIndex: index };
+      activeRunGroupByRunId.set(message.runId, group);
+      runActivityGroups.push(group);
+    }
+    group.items.push({ message, index });
   });
+  const runActivityGroupByMessageId = new Map();
+  for (const group of runActivityGroups) {
+    for (const { message } of group.items) runActivityGroupByMessageId.set(message.id, group);
+  }
   const executionAnchorId = streamingMsgIdRef.current
     || lastAssistantIdRef.current
     || [...visibleMessages].reverse().find((message) => message?.role === "assistant")?.id
@@ -7279,8 +7657,11 @@ case "runtime_connecting":
               && (assistantRunIds.has(originalMessage.runId) || overlappingLegacySummaryRunIds.has(originalMessage.runId))) return null;
             let m = originalMessage;
             let firstIndex = i;
-            if (m?.runId && (m.role === "assistant" || m.internalProcess)) {
-              const runItems = runActivityMessagesById.get(m.runId) || [];
+            const runGroup = m?.runId && (m.role === "assistant" || m.internalProcess)
+              ? runActivityGroupByMessageId.get(m.id) || null
+              : null;
+            if (runGroup) {
+              const runItems = runGroup.items;
               if (!runItems.length || runItems[0].index !== i) return null;
               firstIndex = runItems[0].index;
               const assistantMessages = runItems.filter(({ message }) => message.role === "assistant").map(({ message }) => message);
@@ -7329,7 +7710,7 @@ case "runtime_connecting":
             const showModelDivider = Boolean(roundModel) && Boolean(previousRoundModel) && roundModel !== previousRoundModel;
             previousRoundModel = roundModel || previousRoundModel;
             const summaryEvents = Array.isArray(runSummary?.events) ? runSummary.events : [];
-            const isExecutionAnchor = m.id === executionAnchorId || runActivityMessagesById.get(m.runId)?.some(({ message }) => message.id === executionAnchorId);
+            const isExecutionAnchor = m.id === executionAnchorId || Boolean(m.id && runActivityGroupByMessageId.get(executionAnchorId)?.items.some(({ message }) => message.id === m.id));
             // Run 刚结束、服务端 runSummary 还没带回 events 时，保留本轮实时事件作为回退：
             // 否则 busy 落假的瞬间轮次信息消失，已经按轮渲染的旁白/计数行会重新并成一块。
             // 只在事件 runId 与消息 runId 一致时回退（防止切会话/串轮混入别的 Run 的事件）；
@@ -7341,17 +7722,20 @@ case "runtime_connecting":
               ? summaryEvents
               : (liveEventsMatchRun ? executionEvents : summaryEvents);
             const eventsForMessage = isExecutionAnchor && showExecutionFlow ? executionEvents : fallbackEvents;
-            const attachExecutionFlow = isExecutionAnchor && showExecutionFlow || fallbackEvents.length > 0;
+            // 终态 Run（无事件）也要挂 executionFlow 以展示保留的分步清单：
+            // 否则 todoItems 已由终态恢复写入，但 executionFlow=null，TodoStepList 拿不到 todos。
+            const attachExecutionFlow = isExecutionAnchor && (showExecutionFlow || todoItems.length > 0) || fallbackEvents.length > 0;
             const executionFlow = attachExecutionFlow ? {
               events: eventsForMessage,
               running: isExecutionAnchor && showExecutionFlow ? busy : false,
               finishing: isExecutionAnchor && showExecutionFlow && runState.status === "finishing",
               onFocusTool: focusTool,
-              notes: isExecutionAnchor ? systemNotes : [],
+              notes: isExecutionAnchor ? systemNotes : EMPTY_FLOW_NOTES,
               hidden: isExecutionAnchor ? flowHidden : false,
               defaultExpanded: isExecutionAnchor && flowDefaultExpanded,
               onHiddenChange: setFlowHidden,
               nextStep: nextStepText,
+              todos: isExecutionAnchor ? todoItems : EMPTY_TODO_ITEMS,
             } : null;
             return (
               <React.Fragment key={m.id}>
@@ -7360,7 +7744,7 @@ case "runtime_connecting":
                     <span>模型切换为 <b>{modelDisplayName(roundModel)}</b></span>
                   </div>
                 )}
-                <MemoMessage m={m} index={visibleStart + firstIndex} prevRole={visibleMessages[firstIndex - 1]?.role} model={roundModel || model} clientId={clientId} threadId={threadId} sessionId={sessionId} workspace={workspace} isLastAssistant={m?.role === "assistant" && m.id === lastAssistantVisibleId} versionSwitching={versionSwitching} onOpenFile={onOpenFile} onMemoryApprove={handleMemoryApprove} onMemoryReject={handleMemoryReject} onRollbackRun={handleRollbackRun} onOpenRunChanges={onOpenRunChanges} onOpenRunArtifacts={onOpenRunArtifacts} onOpenSubagent={onOpenSubagent} onAskAnswered={handleMessageAskAnswered} onAskExpired={markAskExpired} onApprovalResolved={markApprovalResolved} onResend={handleMessageResend} onEditMessage={handleEditMessage} onForkMessage={handleForkMessage} onRegenerate={handleRegenerateMessage} onSwitchVersion={handleSwitchVersion} onToggleTool={toggleToolExpanded} expandedToolIds={expandedToolIds} runSummary={runSummary} executionFlow={executionFlow} runEvents={peekRunEvents(m.runId)} pendingToolProgress={isExecutionAnchor ? pendingToolProgress : null} onNeedRunEvents={requestRunEvents} onOpenSettings={onOpenSettings} unifiedComposer={composerUnified} />
+                <MemoMessage m={m} index={visibleStart + firstIndex} prevRole={visibleMessages[firstIndex - 1]?.role} model={roundModel || model} clientId={clientId} threadId={threadId} sessionId={sessionId} workspace={workspace} isLastAssistant={m?.role === "assistant" && m.id === lastAssistantVisibleId} versionSwitching={versionSwitching} composerStatusVisible={!embedded} onOpenFile={onOpenFile} onMemoryApprove={handleMemoryApprove} onMemoryReject={handleMemoryReject} onRollbackRun={handleRollbackRun} onOpenRunChanges={onOpenRunChanges} onOpenRunArtifacts={onOpenRunArtifacts} onOpenSubagent={onOpenSubagent} onAskAnswered={handleMessageAskAnswered} onAskExpired={markAskExpired} onApprovalResolved={markApprovalResolved} onResend={handleMessageResend} onEditMessage={handleEditMessage} onForkMessage={handleForkMessage} onRegenerate={handleRegenerateMessage} onSwitchVersion={handleSwitchVersion} onToggleTool={toggleToolExpanded} expandedToolIds={expandedToolIds} runSummary={runSummary} executionFlow={executionFlow} runEvents={peekRunEvents(m.runId)} pendingToolProgress={isExecutionAnchor ? pendingToolProgress : null} onNeedRunEvents={requestRunEvents} onOpenSettings={onOpenSettings} unifiedComposer={composerUnified} />
               </React.Fragment>
             );
            }); })()}
@@ -7474,7 +7858,39 @@ case "runtime_connecting":
             </div>
           )}
           {taskOrbItems.length > 0 && <TaskProgressCard tasks={taskOrbItems} running={busy} onOpenWorkspacePopover={onOpenWorkspacePopover} />}
+          {/* 子 Agent 状态条：运行中展示每个 Agent 的当前动作，点击打开右侧完整过程；
+              全部结束后自动收起为一行。无子 Agent 时不占位。 */}
+          {subagentStripItems.length > 0 && (
+            <SubagentStatusBar
+              items={subagentStripItems}
+              running={busy}
+              onOpen={(block) => onOpenSubagent?.(block)}
+            />
+          )}
           <div className="chat-input">
+          {/* F-I-1：模型排队/失败提示与回退提示独立成行置于输入卡顶部，脱离单行工具条；
+              窄屏下可换行，避免把发送按钮顶出或与模型选择器重叠。 */}
+          {(modelMsg || modelFallbackNotice?.to) && (
+            <div className="chat-input-notices" role="status" aria-live="polite">
+              {modelMsg && <span className={`model-msg${pendingModel ? " pending" : ""}`} title={pendingModel ? `已排队：本轮结束后切换为 ${pendingModel}` : modelMsg}>{modelMsg}</span>}
+              {modelFallbackNotice?.to && (
+                <span
+                  className="model-fallback-chip"
+                  role="status"
+                  title={modelFallbackNotice.kind === "fallback"
+                    ? "上游连接失败时服务端会自动切到备用模型；这条提示会一直保留，直到你切换模型或关闭"
+                    : "本会话的模型被本窗口以外的操作切换了（例如另一个标签页/窗口修改了模型偏好）；这条提示会一直保留，直到你切换模型或关闭"}
+                >
+                  <Icon name="warning" size={11} />
+                  <span>{modelFallbackNotice.kind === "fallback" ? "通道回退为" : "模型被切换为"} {modelFallbackNotice.to}</span>
+                  {modelFallbackNotice.from && modelFallbackNotice.from !== modelFallbackNotice.to && (
+                    <button type="button" className="btn-link" onClick={() => changeModel(modelFallbackNotice.from)}>切回 {modelFallbackNotice.from}</button>
+                  )}
+                  <button type="button" className="btn-link" aria-label="关闭模型变化提示" onClick={() => setModelFallbackNotice(null)}>知道了</button>
+                </span>
+              )}
+            </div>
+          )}
           {/* 本轮随输入发送的材料：图片 / 附件 / 引用统一为卡内只读 token。
               忙碌态投递方式已移到工具条，无 token 时不再占一整行。 */}
           <ComposerTokenBar tokens={composerTokens} />
@@ -7855,7 +8271,7 @@ case "runtime_connecting":
                   <ModelProviderMark model={selectedModelInfo} size={16} />
                   <span className="model-control-current">
                     <strong>{modelDisplayName(selectedModelInfo)}</strong>
-                    {/* 2026-12-15-003：副标题恒定只展示供应商与思考深度并单行省略；modelMsg 只在工具栏 .model-msg 单处展示 */}
+                    {/* 2026-12-15-003：副标题恒定只展示供应商与思考深度并单行省略；modelMsg 只在输入卡顶部 .chat-input-notices .model-msg 单处展示 */}
                     <small>{`${selectedProviderMeta.label} · ${selectedEffort.shortLabel}`}</small>
                   </span>
                   <Icon name="chevronDown" size={12} />
@@ -8037,23 +8453,6 @@ case "runtime_connecting":
                 ><Icon name="send" size={14} /></button>
               )}
             </div>
-            {modelMsg && <span className={`model-msg${pendingModel ? " pending" : ""}`} title={pendingModel ? `已排队：本轮结束后切换为 ${pendingModel}` : modelMsg}>{modelMsg}</span>}
-            {modelFallbackNotice?.to && (
-              <span
-                className="model-fallback-chip"
-                role="status"
-                title={modelFallbackNotice.kind === "fallback"
-                  ? "上游连接失败时服务端会自动切到备用模型；这条提示会一直保留，直到你切换模型或关闭"
-                  : "本会话的模型被本窗口以外的操作切换了（例如另一个标签页/窗口修改了模型偏好）；这条提示会一直保留，直到你切换模型或关闭"}
-              >
-                <Icon name="warning" size={11} />
-                <span>{modelFallbackNotice.kind === "fallback" ? "通道回退为" : "模型被切换为"} {modelFallbackNotice.to}</span>
-                {modelFallbackNotice.from && modelFallbackNotice.from !== modelFallbackNotice.to && (
-                  <button type="button" className="btn-link" onClick={() => changeModel(modelFallbackNotice.from)}>切回 {modelFallbackNotice.from}</button>
-                )}
-                <button type="button" className="btn-link" aria-label="关闭模型变化提示" onClick={() => { setModelFallbackNotice(null); clearModelMsg(); }}>知道了</button>
-              </span>
-            )}
           </div>
           </div>
           {/* 输入卡下方用量状态栏（方案 2026-12-04-001）：只放 TTFT / token/s / 缓存命中 / 本轮 tok；
@@ -8693,7 +9092,7 @@ function SettledAnswerSlot({ text, onOpenFile, artifacts, cwd, follow = true }) 
 }
 
 
-function Message({ m, model, onToggleTool, expandedToolIds = EMPTY_TOOL_IDS, onOpenFile, onMemoryApprove, onMemoryReject, onRollbackRun, onOpenRunChanges, onOpenRunArtifacts, onOpenSubagent, onAskAnswered, onAskExpired, onApprovalResolved, onResend, onEditMessage, onForkMessage, onRegenerate, onSwitchVersion, isLastAssistant = false, versionSwitching = false, index, prevRole, clientId, threadId, sessionId = "", workspace = "", runSummary = null, executionFlow = null, runEvents = null, pendingToolProgress = null, onNeedRunEvents = null, onOpenSettings, unifiedComposer = false }) {
+function Message({ m, model, onToggleTool, expandedToolIds = EMPTY_TOOL_IDS, onOpenFile, onMemoryApprove, onMemoryReject, onRollbackRun, onOpenRunChanges, onOpenRunArtifacts, onOpenSubagent, onAskAnswered, onAskExpired, onApprovalResolved, onResend, onEditMessage, onForkMessage, onRegenerate, onSwitchVersion, isLastAssistant = false, versionSwitching = false, composerStatusVisible = false, index, prevRole, clientId, threadId, sessionId = "", workspace = "", runSummary = null, executionFlow = null, runEvents = null, pendingToolProgress = null, onNeedRunEvents = null, onOpenSettings, unifiedComposer = false }) {
   // 会话流 v3 开关（计划 2026-11-14-001）。Message 与 ChatPanel 是两个同级组件，
   // 开关必须在各自作用域内读取；此前只在 ChatPanel 里声明，导致打开会话即
   // "transcriptV3 is not defined" 被错误边界捕获。
@@ -8782,6 +9181,12 @@ function Message({ m, model, onToggleTool, expandedToolIds = EMPTY_TOOL_IDS, onO
         status: change?.changeType || change?.status || "",
       }));
   }, [runCardView]);
+  // F-I-5：同一文件已由 ArtifactCard 展示时不再在 RunChangesCard 重复列出；
+  // 全部重合时保留 ArtifactCard 头部的「查看 diff」操作，审批/错误提示照常独立渲染。
+  const artifactChangeSplit = useMemo(
+    () => splitChangesAgainstArtifacts(runChanges, answerArtifacts || []),
+    [runChanges, answerArtifacts],
+  );
   // 最后一段文本块：无论最终答复是否已单独渲染，都不折进“执行过程”
   let lastTextBlockIndex = -1;
   blocks.forEach((block, index) => { if (block?.type === "text") lastTextBlockIndex = index; });
@@ -9189,7 +9594,7 @@ function Message({ m, model, onToggleTool, expandedToolIds = EMPTY_TOOL_IDS, onO
     const narrationItems = block.narrationItems || [];
     const bodyItems = block.bodyItems || [];
     return (
-      <div className="tl-turn-block" key={`turn-${turns[0]}`}>
+      <div className={`tl-turn-block${narrationItems.length > 0 ? " has-narration" : ""}`} key={`turn-${turns[0]}`}>
         {/* 每轮小总结：与计数行同字重，仅颜色更亮；下方紧跟本轮工具计数行。
             与 ZCode 一致：旁白在计数行上方，不再全部堆到消息末尾。 */}
         {narrationItems.length > 0 && (
@@ -9289,13 +9694,16 @@ function Message({ m, model, onToggleTool, expandedToolIds = EMPTY_TOOL_IDS, onO
     } else if (kind === "tool") {
       const done = block.done !== false;
       const isError = block.isError === true;
+      const planLike = name === "todo" || name === "todo_write";
       const writeLike = /^(write|edit|apply_patch)$/.test(name);
       const editing = name === "edit" || name === "apply_patch";
-      label = writeLike
-        ? (!done ? (editing ? "正在修改" : "正在写入") : isError ? "执行失败" : (editing ? "已修改" : "已写入"))
-        : (!done ? "正在执行" : isError ? "执行失败" : "已执行");
-      detail = String(itemDetail(item) || "").trim();
-      if (!detail) detail = toolPhrase(name, block.input, done);
+      label = planLike
+        ? (!done ? "正在更新任务清单" : isError ? "更新失败" : "已更新任务清单")
+        : writeLike
+          ? (!done ? (editing ? "正在修改" : "正在写入") : isError ? "执行失败" : (editing ? "已修改" : "已写入"))
+          : (!done ? "正在执行" : isError ? "执行失败" : "已执行");
+      detail = planLike ? "" : String(itemDetail(item) || "").trim();
+      if (!detail && !planLike) detail = toolPhrase(name, block.input, done);
       detail = detail.replace(/^(正在|已)(读取文件|读取图片|搜索代码|写入文件|修改文件|执行命令|运行代码|搜索网页|访问网页|协调子代理|更新计划|调用工具)\s*/, "");
       icon = <ToolIdentityIcon name={name || "tool"} size={13} />;
       const chars = Number(block.writeChars) || Number(block.streamChars) || 0;
@@ -9409,7 +9817,7 @@ function Message({ m, model, onToggleTool, expandedToolIds = EMPTY_TOOL_IDS, onO
         const state = ["completed", "closed"].includes(String(b.status)) ? (b.isError ? "err" : "ok")
           : ["failed", "cancelled"].includes(String(b.status)) ? "err"
             : "run";
-        const roleLabel = { scout: "资料探索", reviewer: "审阅", planner: "方案拆解", verifier: "独立核验", worker: "执行", pipeline_planner: "规划结构", pipeline_writer: "撰写正文" }[b.role] || b.role || "只读任务";
+        const roleLabel = SUBAGENT_ROLE_LABELS[b.role] || b.role || "只读任务";
         // 2026-12-07-006 §4.4：专家派发的子代理显示来源（如「文本审查助手 · 审阅」）。
         const agentLabel = String(b.agentName || "").trim();
         const subjectLabel = agentLabel ? `${agentLabel} · ${roleLabel}` : roleLabel;
@@ -9646,6 +10054,13 @@ function Message({ m, model, onToggleTool, expandedToolIds = EMPTY_TOOL_IDS, onO
   // 消息流里不再摊开 SSE 事件时间线（诊断信息留在右栏事件页签与任务中心）。
   const hasStreamingTextBlock = streaming && blocks.some((block) => block.type === "text" && String(block.text || "").trim());
   const flowNotes = Array.isArray(executionFlow?.notes) ? executionFlow.notes : [];
+  // 分步清单（item 22 / R6）独立于过程折叠区常显：运行中 / finishing / 完成 / 失败 / 取消
+  // 全程仅此一份，位于 RunFoldBar（run-fold-inner）外，默认无需点击折叠头即可看到。
+  // 不放回 renderFlowExtras——后者被放进 RunFoldBar 的 run-fold-inner 内，默认收起时会被
+  // overflow:hidden + 0 高度裁剪，肉眼看不到清单。无结构化计划时 TodoStepList 渲染 null。
+  const renderTodoSteps = () => (
+    <TodoStepList todos={executionFlow?.todos} ariaLive={hasStreamingTextBlock ? "off" : "polite"} />
+  );
   const renderFlowExtras = () => (
     <>
       {executionFlow?.nextStep ? (
@@ -9702,6 +10117,8 @@ function Message({ m, model, onToggleTool, expandedToolIds = EMPTY_TOOL_IDS, onO
             {m.images?.length > 0 && (
               <div className="msg-images assistant-images">{m.images.map((src, i) => <img key={i} src={src} alt="Agent 附图" />)}</div>
             )}
+            {/* 分步清单常显在折叠区外（RunFoldBar 之前），全程唯一一份；折叠头只折叠过程，不折叠清单。 */}
+            {renderTodoSteps()}
             {/* 会话流（规范 v2.0 §2 + ADR 0014）：运行中直铺时间流；结束后把过程收进一行折叠头。
                 折叠的只有过程——未决 ask/审批、结论正文、产物卡、需行动提示一律留在折叠体外，
                 失败/取消同样默认折叠，可执行动作靠「需行动提示」在折叠外表达。 */}
@@ -9827,7 +10244,7 @@ function Message({ m, model, onToggleTool, expandedToolIds = EMPTY_TOOL_IDS, onO
                 cwd={workspace}
               />
             )}
-            {!streaming && timelineUsageText && (
+            {!streaming && timelineUsageText && !(composerStatusVisible && isLastAssistant) && (
               <div className="tl-metrics" role="status" aria-label="本轮用时与用量">{timelineUsageText}</div>
             )}
             {/*
@@ -9849,12 +10266,16 @@ function Message({ m, model, onToggleTool, expandedToolIds = EMPTY_TOOL_IDS, onO
                 onOpenFile={onOpenFile}
                 onOpenPanel={onOpenRunArtifacts ? () => onOpenRunArtifacts(runSummary?.runId || m.runId) : undefined}
                 onNotice={notifyError}
+                onOpenChanges={artifactChangeSplit.allDuplicate && onOpenRunChanges
+                  ? () => onOpenRunChanges(runSummary?.runId || m.runId)
+                  : undefined}
                 workspace={m.workspace || workspace}
               />
             )}
-            {!isTaskLive && runChanges.length > 0 && (
+            {!isTaskLive && artifactChangeSplit.uniqueChanges.length > 0 && (
               <RunChangesCard
-                changes={runChanges}
+                changes={artifactChangeSplit.uniqueChanges}
+                duplicateCount={artifactChangeSplit.duplicateCount}
                 onOpenChanges={onOpenRunChanges ? () => onOpenRunChanges(runSummary?.runId || m.runId) : undefined}
                 onOpenFile={onOpenFile}
               />
@@ -10015,6 +10436,7 @@ const MemoMessage = React.memo(Message, (previous, next) => {
     && previous.sessionId === next.sessionId
     && previous.isLastAssistant === next.isLastAssistant
     && previous.versionSwitching === next.versionSwitching
+    && previous.composerStatusVisible === next.composerStatusVisible
     && previous.workspace === next.workspace
     && previous.onOpenFile === next.onOpenFile
     && previous.onOpenSubagent === next.onOpenSubagent
@@ -10029,7 +10451,18 @@ const MemoMessage = React.memo(Message, (previous, next) => {
     && previous.runEvents === next.runEvents
     && previous.pendingToolProgress === next.pendingToolProgress
     // 展开态是工具卡的唯一真源：集合不变才允许跳过重渲染，否则点击「展开」不会有反应。
-    && previous.expandedToolIds === next.expandedToolIds;
+    && previous.expandedToolIds === next.expandedToolIds
+    // 执行流（TodoStepList / 过程区 / 下一步提示）随 todos / events / 运行态独立变化，
+    // 不随消息引用 m 变化。漏比这里会让 2/4→3/4 推进、终态保留清单等更新被 memo 吞掉
+    // （2026-12-17 item 22 全链路 E2E 复现：todoItems 已更新但主对话清单不渲染）。
+    && previous.executionFlow?.todos === next.executionFlow?.todos
+    && previous.executionFlow?.events === next.executionFlow?.events
+    && previous.executionFlow?.running === next.executionFlow?.running
+    && previous.executionFlow?.finishing === next.executionFlow?.finishing
+    && previous.executionFlow?.notes === next.executionFlow?.notes
+    && previous.executionFlow?.hidden === next.executionFlow?.hidden
+    && previous.executionFlow?.defaultExpanded === next.executionFlow?.defaultExpanded
+    && previous.executionFlow?.nextStep === next.executionFlow?.nextStep;
 });
 
 const REFERENCE_STATUS_TEXT = { resolved: "已解析", pending: "待解析", missing: "缺失" };
@@ -10259,20 +10692,28 @@ function PipelineCard({ block, onOpenFile }) {
 
 function SubagentCard({ block, onOpenDetail }) {
   const [expanded, setExpanded] = useState(block.status === "running");
-  const statusText = block.status === "completed" ? "已完成" : block.status === "failed" ? "失败" : block.status === "cancelled" ? "已取消" : block.status === "planned" ? "已编排" : "执行中";
-  const roleText = { scout: "资料探索", reviewer: "审阅", planner: "方案拆解", verifier: "独立核验", worker: "执行", pipeline_planner: "规划结构", pipeline_writer: "撰写正文" }[block.role] || "只读任务";
+  const statusText = SUBAGENT_STATUS_LABELS[block.status] || "执行中";
+  const roleText = SUBAGENT_ROLE_LABELS[block.role] || "只读任务";
   const expertText = String(block.agentName || "").trim();
   const subjectText = expertText ? `${expertText} · ${roleText}` : roleText;
   const content = block.summary || block.preview || "";
   const tools = Array.isArray(block.tools) ? block.tools : [];
   const runningTools = tools.filter((tool) => tool.status !== "done").length;
-  const verdictText = { pass: "核验通过", revise: "核验需修订", fail: "核验不通过" }[block.verdict] || "";
+  const verdictText = { pass: "核验通过", revise: "核验需修订", fail: "核验不通过", unverified: "核验未完成" }[block.verdict] || "";
   // 批次 4 / B3：同一次派发内的尝试时间线（单次执行返回空数组，不显示冗余字样）。
   const attempts = buildSubagentAttempts(block);
   return (
     <section className={`subagent-card ${block.status || "running"}`} aria-label={`子 Agent：${subjectText}`}>
       <button type="button" className="subagent-card-head" onClick={() => setExpanded((value) => !value)} aria-expanded={expanded}>
-        <span className="subagent-card-icon"><子代理头像 role={block.role} size={18} state={block.status} /></span>
+        <span className="subagent-card-icon">
+          <子代理身份图标
+            role={block.role}
+            size={18}
+            state={block.status}
+            agentIcon={block.agentIcon}
+            agentColor={block.agentColor}
+          />
+        </span>
         <span className="subagent-card-title"><strong>子 Agent · {subjectText}</strong><small>{block.activity || "隔离上下文 · 不继承主对话"}</small></span>
         {tools.length > 0 && <span className="subagent-card-toolcount">{runningTools ? `${tools.length} 个工具 · ${runningTools} 进行中` : `${tools.length} 个工具`}</span>}
         {attempts.length > 0 && <span className="subagent-card-rounds" title="同一次派发内的重跑次数">{`共 ${attempts.length} 次尝试`}</span>}
@@ -10687,10 +11128,26 @@ function ContextUsageRing({ usage, contextWindow, contextTokens, compactThreshol
   const [open, setOpen] = useState(false);
   const wrapRef = useRef(null);
   const inline = variant === "inline";
-  const percentage = Math.min(100, Math.round((contextTokens / Math.max(1, contextWindow)) * 100));
+  // 2026-12-16 F-II-3：四态展示（真零 0%·新会话 / 未知 — / 已知 / 旧值 stale），不再把未知压成 0%。
+  const details = usageDetails(usage);
+  const state = details.state;
+  const contextKnown = state !== USAGE_STATE.UNKNOWN;
+  const effectiveTokens = contextKnown ? Math.max(0, Number(contextTokens ?? details.context ?? 0) || 0) : null;
+  const percentage = contextKnown ? Math.min(100, Math.round((effectiveTokens / Math.max(1, contextWindow)) * 100)) : 0;
   const hasThreshold = Number(compactThreshold) > 0;
   const thresholdPercentage = hasThreshold ? Math.min(100, Math.round((compactThreshold / Math.max(1, contextWindow)) * 100)) : null;
-  const tone = percentage >= 85 ? "danger" : percentage >= 60 ? "warning" : "ok";
+  const tone = state === USAGE_STATE.STALE ? "stale"
+    : state === USAGE_STATE.UNKNOWN ? "unknown"
+      : state === USAGE_STATE.ZERO ? "zero"
+        : percentage >= 85 ? "danger" : percentage >= 60 ? "warning" : "ok";
+  const percentageText = contextKnown ? `${percentage}%` : "—";
+  const tokenText = state === USAGE_STATE.UNKNOWN ? "未知"
+    : state === USAGE_STATE.ZERO ? "新会话"
+      : state === USAGE_STATE.STALE ? `${formatTokenCount(effectiveTokens)}·旧`
+        : formatTokenCount(effectiveTokens);
+  const ringTitle = state === USAGE_STATE.UNKNOWN
+    ? `上下文 未知 / ${formatTokenCount(contextWindow)} tokens${hasThreshold ? ` · 压缩线 ${formatTokenCount(compactThreshold)}` : ""}`
+    : `上下文 ${formatTokenCount(effectiveTokens)} / ${formatTokenCount(contextWindow)} tokens${hasThreshold ? ` · 压缩线 ${formatTokenCount(compactThreshold)}` : ""}${state === USAGE_STATE.STALE ? " · 旧值（等待本轮实测）" : state === USAGE_STATE.ZERO ? " · 新会话" : ""}`;
   const reserveTokens = Number(compactionReserveTokens) > 0 ? Number(compactionReserveTokens) : 0;
   const keepRecentTokens = Number(compactionKeepRecentTokens) > 0 ? Number(compactionKeepRecentTokens) : 0;
   const compactCount = Number(compaction?.count || 0);
@@ -10699,7 +11156,6 @@ function ContextUsageRing({ usage, contextWindow, contextTokens, compactThreshol
   const center = viewBox / 2;
   const circumference = 2 * Math.PI * radius;
   const offset = circumference - (circumference * percentage) / 100;
-  const details = usageDetails(usage);
 
   useEffect(() => {
     if (!open) return undefined;
@@ -10714,36 +11170,48 @@ function ContextUsageRing({ usage, contextWindow, contextTokens, compactThreshol
     <div className={`context-ring-wrap ${inline ? "inline" : ""} ${open ? "open" : ""}`} ref={wrapRef}>
       <button
         type="button"
-        className={`context-ring-button ${tone}`}
+        className={`context-ring-button ${tone} ${state}`}
         onClick={() => setOpen((value) => !value)}
         aria-expanded={open}
-        title={`上下文 ${formatTokenCount(contextTokens)} / ${formatTokenCount(contextWindow)} tokens${hasThreshold ? ` · 压缩线 ${formatTokenCount(compactThreshold)}` : ""}`}
+        data-usage-state={state}
+        title={ringTitle}
       >
         <span className="context-ring-svg" aria-hidden="true">
           <svg viewBox={`0 0 ${viewBox} ${viewBox}`}>
             <circle className="context-ring-track" cx={center} cy={center} r={radius} />
-            <circle className="context-ring-progress" cx={center} cy={center} r={radius} style={{ strokeDasharray: circumference, strokeDashoffset: offset }} />
+            {contextKnown && <circle className="context-ring-progress" cx={center} cy={center} r={radius} style={{ strokeDasharray: circumference, strokeDashoffset: offset }} />}
           </svg>
-          {!inline && <strong>{percentage}%</strong>}
+          {!inline && <strong>{percentageText}</strong>}
         </span>
         {inline ? (
-          <span className="context-ring-label inline"><b>{percentage}%</b><small>{formatTokenCount(contextTokens)}</small></span>
+          <span className="context-ring-label inline"><b>{percentageText}</b><small>{tokenText}</small></span>
         ) : (
-          <span className="context-ring-label"><b>上下文</b><small>{formatTokenCount(contextTokens)}</small></span>
+          <span className="context-ring-label"><b>上下文</b><small>{contextKnown ? tokenText : "—"}</small></span>
         )}
       </button>
       {open && (
         <div className="context-ring-pop" role="dialog" aria-label="上下文用量">
           <div className="context-ring-pop-head">
             <span><strong>上下文记录</strong><small>{modelDisplayName(model)}</small></span>
-            <span className={`context-ring-percent ${tone}`}>{percentage}%</span>
+            <span className={`context-ring-percent ${tone}`}>{percentageText}</span>
           </div>
+          {state !== USAGE_STATE.KNOWN && (
+            <div className="context-ring-state-hint">
+              {state === USAGE_STATE.ZERO
+                ? "真实零：尚未产生上下文用量（新会话）"
+                : state === USAGE_STATE.STALE
+                  ? "旧值：本轮尚未拿到实测上下文用量，暂保留上次数据"
+                  : usage?.contextSource === "unknown_after_compaction"
+                    ? "未知：压缩已完成，等待下一轮实测或运行时快照同步"
+                    : "未知：等待恢复/运行时快照同步"}
+            </div>
+          )}
           <div className="context-ring-meter">
             <i style={{ width: `${percentage}%` }} />
             {hasThreshold && thresholdPercentage < 100 && <em className="context-ring-marker" style={{ left: `${thresholdPercentage}%` }} title={`压缩线 ${thresholdPercentage}%`} />}
           </div>
           <div className="context-ring-stats">
-            <span>当前 <b>{contextTokens.toLocaleString()}</b></span>
+            <span>当前 <b>{contextKnown ? effectiveTokens.toLocaleString() : "—"}</b></span>
             <span>上限 <b>{contextWindow.toLocaleString()}</b></span>
             <span>压缩机制 <b>{compactionMode === "pi-native" ? "Pi 自动" : compactionMode === "app-fallback" ? "未知模型兜底" : "手动"}</b></span>
           </div>
@@ -11120,6 +11588,10 @@ function toolExpandKey(block, fallback = "") {
 }
 
 const EMPTY_TOOL_IDS = new Set();
+// 稳定空数组：executionFlow 的 todos/notes 在非锚点分支用同一引用，避免 MemoMessage
+// 比较器里新增的 executionFlow 字段因每次新建 [] 而失效（详见 MemoMessage 比较器）。
+const EMPTY_TODO_ITEMS = [];
+const EMPTY_FLOW_NOTES = [];
 
 /**
  * 工具展示分型（typed tool card）：把"读 / 搜 / 命令 / 编辑"四类工具的明细

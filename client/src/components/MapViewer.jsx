@@ -6,6 +6,9 @@ import Icon from "./Icon.jsx";
 import { mapImportLayer } from "../api.js";
 import { replayTemporaryLayers, clearLayerRegistry, registerLayerReplay, unregisterLayerReplay } from "../图层注册表.js";
 import { 图层默认色, 令牌色, 补充色, 色阶词汇表, 色阶插值表达式, 订阅主题变更, 当前主题 } from "../地图/色板.js";
+import { styleHash, createPopupTable, regionFieldCandidates, pickRegionField } from "../地图/地图展示工具.js";
+
+export { styleHash };
 
 // 样式文件包含 Agent/用户实时修改，使用查询参数避免浏览器沿用失效的旧样式缓存。
 const STYLE_PATH = (project) => `/api/map/data/${project}/style.json?ts=${Date.now()}`;
@@ -18,8 +21,6 @@ const normalizeBasemap = (id) => {
   const value = String(id || "").trim();
   return LEGACY_BASEMAP[value] || value || "gaode-road";
 };
-const styleHash = (text) => text.length + ":" + text.slice(0, 200);
-
 async function parseShapefile(shpjs, shpFile, selected) {
   const stem = shpFile.name.replace(/\.shp$/i, "");
   const companion = (ext) => selected.find((x) => (
@@ -74,6 +75,7 @@ const MapViewer = forwardRef(function MapViewer(
   const [loaded, setLoaded] = useState(false);
   const [loadError, setLoadError] = useState("");
   const [retryToken, setRetryToken] = useState(0);
+  const [contextLost, setContextLost] = useState(false);
   const [basemap, setBasemap] = useState(() => normalizeBasemap(config?.basemap));
   const [cursor, setCursor] = useState({ lng: null, lat: null, zoom: null });
   const [importing, setImporting] = useState(false);
@@ -244,15 +246,6 @@ const MapViewer = forwardRef(function MapViewer(
     } catch {}
   };
 
-  const regionFieldCandidates = (source) => {
-    const fixed = source === "roads-province"
-      ? ["XZQDM"]
-      : source === "roads-trunk"
-        ? ["区划编码", "区划编�", "XZQDM"]
-        : [];
-    return [...fixed, "city_code", "county_code", "adcode", "行政区划代码", "行政区划编码"];
-  };
-
   const coverageCityCode = (d) => {
     if (!d?.code) return "";
     return String(d.cityCode || (d.level === "city" ? d.code : `${String(d.code).slice(0, 4)}00`));
@@ -270,11 +263,21 @@ const MapViewer = forwardRef(function MapViewer(
     const cacheKey = `${source}:${layer["source-layer"] || ""}`;
     let field = regionFieldCacheRef.current.get(cacheKey);
     if (field === undefined) {
-      // 这两个路网源的区划字段已由数据规范固定，避免每次切换区域都扫描整片矢量瓦片。
-      if (source === "roads-province") field = "XZQDM";
-      else if (source === "roads-trunk") field = "区划编�";
-      else field = null;
-      regionFieldCacheRef.current.set(cacheKey, field);
+      // F-III-2：优先从已加载要素属性按候选顺序动态匹配，兼容 roads-trunk 真实中文字段名；
+      // 缓存只在真正探测到字段时写入，首屏瓦片尚未加载时用约定兜底。
+      const propertySets = [];
+      const collectProps = (features) => {
+        for (const feature of features || []) {
+          if (feature?.properties && Object.keys(feature.properties).length) propertySets.push(feature.properties);
+        }
+      };
+      try { collectProps(map.querySourceFeatures?.(source)); } catch {}
+      if (!propertySets.length) {
+        try { collectProps(map.queryRenderedFeatures?.({ layers: [layer.id] })); } catch {}
+      }
+      field = pickRegionField(source, propertySets);
+      if (field) regionFieldCacheRef.current.set(cacheKey, field);
+      else if (!propertySets.length) field = pickRegionField(source, [], { fallback: true });
     }
     const targetLevel = coverageMode === "city" ? "city" : d.level;
     const code = String(d.code);
@@ -637,6 +640,7 @@ const MapViewer = forwardRef(function MapViewer(
     loadedRef.current = false;
     setLoaded(false);
     setLoadError("");
+    setContextLost(false);
   const map = new MapLibreMap({
       container: containerRef.current,
       style: STYLE_PATH(project),
@@ -652,6 +656,19 @@ const MapViewer = forwardRef(function MapViewer(
     try { window.__oawMap = map; } catch {}
     map.addControl(new NavigationControl({ visualizePitch: true }), "bottom-right");
     map.addControl(new ScaleControl({ maxWidth: 120, unit: "metric" }), "bottom-left");
+    // F-III-2：WebGL 上下文丢失时展示可点击恢复条；恢复事件/手动重试都可重建地图。
+    const canvas = map.getCanvas?.();
+    const handleContextLost = (event) => {
+      try { event?.preventDefault?.(); } catch {}
+      if (mapRef.current === map) setContextLost(true);
+    };
+    const handleContextRestored = () => {
+      if (mapRef.current !== map) return;
+      setContextLost(false);
+      try { map.triggerRepaint?.(); } catch {}
+    };
+    canvas?.addEventListener?.("webglcontextlost", handleContextLost);
+    canvas?.addEventListener?.("webglcontextrestored", handleContextRestored);
     let ready = false;
     let fallbackTimer;
     const markReady = () => {
@@ -777,6 +794,8 @@ const MapViewer = forwardRef(function MapViewer(
     return () => {
       resizeObserver?.disconnect();
       if (resizeTimer) window.clearTimeout(resizeTimer);
+      canvas?.removeEventListener?.("webglcontextlost", handleContextLost);
+      canvas?.removeEventListener?.("webglcontextrestored", handleContextRestored);
       try { clearLayerRegistry(mapRef.current || map); } catch {}
       try { if (window.__oawMap === map) window.__oawMap = null; } catch {}
       try { map.remove(); } catch {}
@@ -839,11 +858,8 @@ const MapViewer = forwardRef(function MapViewer(
         }
       }
       const p = pick.properties;
-      const rows = Object.entries(p)
-        .filter(([, v]) => v !== "" && v !== null && v !== undefined)
-        .map(([k, v]) => `<tr><td class="mp-pop-key">${k}</td><td>${v}</td></tr>`)
-        .join("");
-      popup.setLngLat(e.lngLat).setHTML(`<table class="mp-pop">${rows}</table>`).addTo(map);
+      // F-III-1：属性弹窗用 DOM 节点 + textContent 构建，禁止把 GeoJSON 属性拼进 HTML。
+      popup.setLngLat(e.lngLat).setDOMContent(createPopupTable(p, document)).addTo(map);
     };
     map.on("click", onClick);
     const move = () => popup.remove();
@@ -1499,6 +1515,16 @@ const MapViewer = forwardRef(function MapViewer(
               <button type="button" className="btn-sm" onClick={() => setRetryToken((v) => v + 1)}>重新加载</button>
             </div>
           ) : "地图加载中…"}
+        </div>
+      )}
+      {contextLost && (
+        <div className="map-gl-lost" role="alert">
+          <span>地图渲染上下文丢失（WebGL），请重新加载地图</span>
+          <button
+            type="button"
+            className="btn-sm"
+            onClick={() => { setContextLost(false); setRetryToken((v) => v + 1); }}
+          >重新加载地图</button>
         </div>
       )}
 

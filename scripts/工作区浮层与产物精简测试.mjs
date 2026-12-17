@@ -26,11 +26,25 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const PROJECT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const {
+  buildArtifactRowMenuItems,
+  createArtifactSummaryState,
+  measureArtifactSummaryCanExpand,
+  observeArtifactSummaryResize,
+  reduceArtifactSummaryState,
+} = await import(pathToFileURL(path.join(PROJECT_DIR, "client", "src", "工作产物交互.js")).href);
 const read = (rel) => fs.readFileSync(path.join(PROJECT_DIR, rel), "utf8").replace(/\r\n/g, "\n");
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+function extractUseCallback(appSource, startMarker, endMarker) {
+  const start = appSource.indexOf(startMarker);
+  assert.ok(start >= 0, `App.jsx 中找不到 ${startMarker}`);
+  const end = appSource.indexOf(endMarker, start);
+  assert.ok(end > start, `App.jsx 中找不到 ${startMarker} 的结束标记 ${endMarker}`);
+  return appSource.slice(start, end + endMarker.length);
+}
 
 let failed = 0;
 const test = async (name, fn) => {
@@ -66,7 +80,8 @@ await test("ArtifactPanel 移除重复内嵌的 FileChangesPanel，保留链接�
   assert.match(panel, /<ContextMenu/, "更多菜单复用 ContextMenu");
   assert.match(panel, /复制相对路径/, "更多菜单提供复制相对路径");
   // 审查 P1-7 / P2-9 / P2-11 契约
-  assert.match(panel, /rowMenu\.artifact\.source === "staged" \? \[\] : \[\{ icon: "externalLink", label: "打开预览"/, "审查 P1-7：staged 条目不得提供打开预览入口");
+  assert.match(panel, /items=\{buildArtifactRowMenuItems\(\{/, "审查 P1-7：产物菜单条目由共享纯函数构造");
+  assert.match(panel, /onOpenPreview: \(\) => onOpenFile\?\./, "审查 P1-7：菜单打开预览仍走 onOpenFile");
   assert.match(product, /artifact-run-summary-text\$\{expanded \? " expanded"/, "审查 P2-9：任务摘要结论支持展开/收起");
   assert.match(panel, /notifySuccess\("已复制相对路径"\)/, "审查 P2-11：复制相对路径需有成功反馈");
   assert.doesNotMatch(panel, /setRowMenu\(\{[^}]*canConfirm/, "审查 P2-11：rowMenu 不再保存未使用的 canConfirm");
@@ -101,6 +116,110 @@ await test("App 接入任务进度上报、工作区浮层、双浮层互斥、�
   assert.match(chat, /onTaskProgressChange\?\.\(\{[\s\S]{0,260}?changedCount: latestRunProgress\.changedCount,[\s\S]{0,80}?artifactCount: latestRunProgress\.artifactCount,/, "ChatPanel 应上报最新 Run 的计数");
   assert.match(chat, /change\?\.role !== "internal" && change\?\.relativePath/, "改动计数应按投影字段 relativePath 过滤");
   assert.match(chat, /<TaskProgressCard tasks=\{taskOrbItems\} running=\{busy\} onOpenWorkspacePopover=\{onOpenWorkspacePopover\} \/>/);
+});
+
+await test("审查 P1-6：切会话/新建/切工作区仅在成功路径复位 taskProgress，早退/失败保留旧进度", async () => {
+  const resetCall = "setTaskProgress({ items: [], running: false, progress: null, changedCount: 0, artifactCount: 0 });";
+  const newSession = extractUseCallback(app, "const handleNewSession = useCallback", "}, [clientId, currentWorkspace, projects, persistSessionDocs]);");
+  const newTry = newSession.indexOf("try {");
+  const newReset = newSession.indexOf(resetCall);
+  assert.ok(newTry > 0 && newReset > newTry, "新建会话在早退/发起请求前不得复位 taskProgress");
+  const newCatch = newSession.indexOf("} catch (e) {", newTry);
+  const newCatchReturn = newSession.indexOf("return null;", newCatch);
+  assert.ok(newCatch > newTry && newCatchReturn > newCatch, "新建会话缺少失败保留分支");
+  assert.ok(!newSession.slice(newCatch, newCatchReturn + "return null;".length).includes("setTaskProgress"), "新建失败保留旧会话时不得清空进度");
+  const newGenGuard = newSession.indexOf("if (generation !== navGenerationRef.current)", newTry);
+  assert.ok(newGenGuard > newTry && newReset > newGenGuard, "新建会话仅在成功创建并通过导航代际校验后复位 taskProgress");
+  assert.ok(newReset > newSession.indexOf("await createAgentThread"), "新建会话复位不得早于创建成功");
+
+  const workspaceChange = extractUseCallback(app, "const handleWorkspaceChange = useCallback", "}, [currentWorkspace, handleNewSession, refreshFiles, refreshProjects]);");
+  const wsGuard = workspaceChange.indexOf("if (!requestedPath || sameWorkspacePath(requestedPath, currentWorkspace)) return;");
+  const wsReset = workspaceChange.indexOf(resetCall);
+  assert.ok(wsGuard > 0 && wsReset > wsGuard, "点击当前工作区早退不得复位 taskProgress");
+  const wsAwait = workspaceChange.indexOf("await switchWorkspace(requestedPath)");
+  const wsSeq = workspaceChange.indexOf("if (switchSeq !== workspaceSwitchSeqRef.current) return;", wsAwait);
+  assert.ok(wsAwait > 0 && wsSeq > wsAwait, "切工作区缺少成功/代际校验锚点");
+  assert.ok(wsReset > wsSeq, "切工作区仅在 switchWorkspace 成功且仍为最新请求后复位 taskProgress");
+  const wsCatch = workspaceChange.indexOf("} catch (e) {", wsSeq);
+  assert.ok(wsCatch > wsSeq && !workspaceChange.slice(wsCatch).includes("setTaskProgress"), "切工作区失败保留旧会话时不得清空进度");
+
+  const selectSession = extractUseCallback(app, "const handleSelectSession = useCallback", "}, [clientId, currentWorkspace, open, refreshProjects, openCanvasView, openDesignCanvas, persistSessionDocs, restoreSessionDocs]);");
+  const historyOk = selectSession.indexOf("const { d, runData } = historyResult;");
+  const selectReset = selectSession.indexOf(resetCall);
+  assert.ok(historyOk > 0 && selectReset > historyOk, "切会话仅在历史加载成功（含目标工作区可用）后复位 taskProgress");
+  assert.ok(!selectSession.slice(0, historyOk).includes("setTaskProgress"), "切会话工作区切换失败或历史加载失败/提前返回不得清空旧进度");
+});
+
+await test("审查 P1-7：staged 菜单无首分隔线且不提供打开预览；正常产物菜单保留分组", async () => {
+  const noop = () => {};
+  const labels = (items) => items.map((item) => (item.separator ? "|" : item.label));
+  const staged = buildArtifactRowMenuItems({ artifact: { source: "staged", path: "报告/暂存.md" }, canPublish: false, onOpenPreview: noop, onPublish: noop, onCopy: noop });
+  assert.deepEqual(labels(staged), ["复制相对路径"], "staged 暂存产物菜单不得出现首分隔线或打开预览/固定成果");
+  const normal = buildArtifactRowMenuItems({ artifact: { source: "write-ledger", path: "报告/成果.md" }, canPublish: false, onOpenPreview: noop, onPublish: noop, onCopy: noop });
+  assert.deepEqual(labels(normal), ["打开预览", "|", "复制相对路径"], "普通产物菜单应保留打开预览与分隔线");
+  const publishable = buildArtifactRowMenuItems({ artifact: { source: "write-ledger", path: "报告/成果.md" }, canPublish: true, onOpenPreview: noop, onPublish: noop, onCopy: noop });
+  assert.deepEqual(labels(publishable), ["打开预览", "固定成果", "|", "复制相对路径"], "可固定成果菜单应保留固定成果与分隔线");
+  let copied = 0;
+  const wired = buildArtifactRowMenuItems({ artifact: { source: "staged" }, canPublish: false, onOpenPreview: noop, onPublish: noop, onCopy: () => { copied += 1; } });
+  wired[wired.length - 1].onClick();
+  assert.equal(copied, 1, "复制相对路径回调应保持接线");
+});
+
+await test("审查 P2-9：摘要缩放重测与切换 Run 复位展开态", async () => {
+  let state = createArtifactSummaryState("run-a");
+  state = reduceArtifactSummaryState(state, { type: "measure", runKey: "run-a", canExpand: true });
+  state = reduceArtifactSummaryState(state, { type: "toggle", runKey: "run-a" });
+  assert.equal(state.expanded, true);
+  state = reduceArtifactSummaryState(state, { type: "measure", runKey: "run-a", canExpand: true });
+  assert.equal(state.expanded, true, "同 Run 重测仍可展开时应保留展开态");
+  state = reduceArtifactSummaryState(state, { type: "measure", runKey: "run-a", canExpand: false });
+  assert.equal(state.expanded, false, "面板变宽后不再超过两行时应复位展开态");
+  state = reduceArtifactSummaryState(state, { type: "measure", runKey: "run-a", canExpand: true });
+  state = reduceArtifactSummaryState(state, { type: "toggle", runKey: "run-a" });
+  assert.equal(state.expanded, true);
+  state = reduceArtifactSummaryState(state, { type: "measure", runKey: "run-b", canExpand: true });
+  assert.equal(state.expanded, false, "切换不同 Run 后展开态必须复位");
+  assert.equal(state.runKey, "run-b");
+
+  let observerCallback = null;
+  let observedNode = null;
+  let disconnected = false;
+  let calls = 0;
+  class FakeResizeObserver {
+    constructor(callback) { observerCallback = callback; }
+    observe(node) { observedNode = node; }
+    disconnect() { disconnected = true; }
+  }
+  const node = {};
+  const cleanup = observeArtifactSummaryResize(node, () => { calls += 1; }, { windowLike: null, ResizeObserverCtor: FakeResizeObserver });
+  assert.equal(observedNode, node, "应观察摘要节点尺寸变化");
+  observerCallback();
+  assert.equal(calls, 1, "面板缩放触发 ResizeObserver 后应重新测高");
+  cleanup();
+  assert.equal(disconnected, true, "卸载时应断开 ResizeObserver");
+
+  let resizeHandler = null;
+  let removed = false;
+  const fakeWindow = {
+    addEventListener(type, fn) { if (type === "resize") resizeHandler = fn; },
+    removeEventListener(type, fn) { if (type === "resize" && fn === resizeHandler) removed = true; },
+  };
+  const cleanupFallback = observeArtifactSummaryResize(node, () => { calls += 1; }, { windowLike: fakeWindow, ResizeObserverCtor: null });
+  assert.equal(typeof resizeHandler, "function", "无 ResizeObserver 时应回退监听 window resize");
+  resizeHandler();
+  assert.equal(calls, 2);
+  cleanupFallback();
+  assert.equal(removed, true, "卸载时应移除 window resize 监听");
+
+  const fakeWin = { getComputedStyle: () => ({ lineHeight: "20px" }) };
+  const makeNode = (width, fullHeight) => ({
+    clientWidth: width,
+    parentElement: { appendChild() {} },
+    cloneNode() { return { style: { cssText: "" }, scrollHeight: fullHeight, remove() {} }; },
+  });
+  assert.equal(measureArtifactSummaryCanExpand(makeNode(300, 40), fakeWin), false, "两行内不应判定可展开");
+  assert.equal(measureArtifactSummaryCanExpand(makeNode(120, 100), fakeWin), true, "面板变窄后超过两行应判定可展开");
+  assert.equal(measureArtifactSummaryCanExpand(null, fakeWin), false);
 });
 
 await test("工作区进度浮层：Portal、两可折叠区块、1-based 进度、焦点语义", async () => {
@@ -198,6 +317,16 @@ const artifacts = [
   { artifactId: "art-pop-1", path: "报告/成果一.md", status: "completed", source: "write-ledger", confidence: "confirmed", deliverable: true, size: 4096, acceptanceStatus: "passed" },
   { artifactId: "art-pop-2", path: "报告/成果二.xlsx", status: "completed", source: "write-ledger", confidence: "confirmed", deliverable: true, size: 8192, acceptanceStatus: "passed" },
 ];
+const stagedArtifact = {
+  artifactId: "art-pop-staged",
+  path: "报告/暂存草稿.md",
+  status: "completed",
+  source: "staged",
+  confidence: "confirmed",
+  deliverable: false,
+  size: 1024,
+  acceptanceStatus: "not_checked",
+};
 const runStub = {
   id: RUN_ID,
   runId: RUN_ID,
@@ -346,6 +475,10 @@ async function openStubApp() {
       }
       if (p === "/api/agent/resume" && method === "POST") {
         return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ ok: true }) });
+      }
+      if (p === "/api/agent/new" && method === "POST") {
+        // 审查 P1-6 回归：新建失败时必须保留旧会话与 taskProgress。
+        return route.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ error: "模拟新建会话失败" }) });
       }
       if (p === "/api/agent/stream" && method === "GET") {
         const thread = url.searchParams.get("thread") || THREAD;
@@ -514,23 +647,19 @@ try {
       const produced = rows[1]?.querySelector("small")?.textContent?.trim();
       return changed === "2" && produced === "2";
     }, "run_finished 计数");
-    // 审查 P2-12：RunChangesCard 默认折叠 → 点击展开 → 再点击收起。
-    await page.waitForSelector(".rc-card", { timeout: 5000 });
-    const rcCollapsed = await page.evaluate(() => {
-      const card = document.querySelector(".rc-card");
-      const toggle = card?.querySelector(".rc-toggle");
-      return { list: Boolean(card?.querySelector(".rc-list")), expanded: toggle?.getAttribute("aria-expanded") || "" };
-    });
-    assert.equal(rcCollapsed.list, false, "RunChangesCard 默认应折叠，不渲染文件列表");
-    assert.equal(rcCollapsed.expanded, "false", "RunChangesCard 折叠按钮 aria-expanded 应为 false");
-    await page.click(".rc-card .rc-toggle");
-    await page.waitForSelector(".rc-card .rc-list", { timeout: 3000 });
-    assert.ok((await page.locator(".rc-card .rc-row").count()) >= 2, "展开后应列出本轮改动文件");
-    await page.click(".rc-card .rc-toggle");
-    await page.waitForFunction(() => !document.querySelector(".rc-card .rc-list"), null, { timeout: 3000 });
-    // 点击对话区改动卡属于浮层外部点击，会按设计关闭浮层；重新打开以继续场景 3 的 Escape 验证。
-    await page.click('[data-ui-id="workspace-progress-trigger"]');
-    await page.waitForSelector(".workspace-progress-popover", { timeout: 3000 });
+    // 2026-12-17 F-I-5：本轮改动与产物完全重合时，RunChangesCard 去重隐藏，
+    // 「查看 diff」入口合并到 ArtifactCard 头部，产物操作按钮完整保留。
+    await page.waitForSelector(".ac-card", { timeout: 5000 });
+    assert.equal(await page.locator(".rc-card").count(), 0, "同一批文件不应同时渲染 RunChangesCard 重复列表");
+    const acDiffText = await page.locator(".ac-card .ac-changes-link").first().textContent();
+    assert.match(acDiffText || "", /查看 diff/, "去重后 ArtifactCard 头部应承接查看 diff 入口");
+    assert.equal(await page.locator(".ac-card").first().locator(".product-card").count(), 2, "ArtifactCard 产物行保持完整");
+    assert.ok((await page.locator(".ac-card").first().locator(".product-card-open").count()) >= 2, "产物打开操作保留");
+    // 浮层保持打开（本场景未点外部）；若已关闭则重新打开以继续场景 3 的 Escape 验证。
+    if (!(await page.locator(".workspace-progress-popover").count())) {
+      await page.click('[data-ui-id="workspace-progress-trigger"]');
+      await page.waitForSelector(".workspace-progress-popover", { timeout: 3000 });
+    }
     // 恢复运行态进度供场景 3 点击输入框上方小圆球（run_finished 后空闲态会按既有逻辑回收计划条）。
     await injectUntil({
       type: "todo_updated",
@@ -543,6 +672,25 @@ try {
         todoProgress: { completed: 1, total: 3 },
       },
     }, () => Boolean(document.querySelector(".task-orb-btn")), "恢复任务圆球");
+
+    console.log("  · 场景 2b：新建会话失败保留旧会话与 taskProgress（审查 P1-6）");
+    await page.click(".wpp-start-link");
+    await page.waitForSelector(".start-newchat", { timeout: 5000 });
+    await page.click(".start-newchat");
+    await page.waitForFunction(() => /新建会话失败/.test(document.body.innerText || ""), null, { timeout: 5000 });
+    await page.click('[data-ui-id="workspace-progress-trigger"]');
+    await page.waitForSelector(".workspace-progress-popover", { timeout: 3000 });
+    const afterFailInfo = await page.evaluate(() => {
+      const rows = [...document.querySelectorAll(".wpp-env-row")];
+      return {
+        items: document.querySelectorAll(".wpp-progress-item").length,
+        changed: rows[0]?.querySelector("small")?.textContent?.trim() || "",
+        produced: rows[1]?.querySelector("small")?.textContent?.trim() || "",
+      };
+    });
+    assert.equal(afterFailInfo.items, 3, "新建失败保留旧会话时进度项不得被清空");
+    assert.equal(afterFailInfo.changed, "2", "新建失败保留旧会话时变更计数不得被清空");
+    assert.equal(afterFailInfo.produced, "2", "新建失败保留旧会话时产物计数不得被清空");
 
     console.log("  · 场景 3：Escape 关闭焦点归还 + 小圆球唤起浮层 + 任务中心互斥");
     await page.keyboard.press("Escape");
@@ -572,6 +720,10 @@ try {
     assert.equal(await page.locator(".task-center-float .task-center-panel").count(), 0, "打开工作区浮层时任务中心必须关闭（互斥）");
 
     console.log("  · 场景 4：右栏「本轮产物」瘦身（无嵌套 FileChangesPanel / 无链接隐藏分段条 / 版本默认折叠）");
+    runStub.artifacts = [...artifacts, stagedArtifact];
+    const longSummary = "本轮已完成交通规划分析报告、图表与数据核验，并补充了多轮对比结论与后续工作建议；".repeat(4);
+    runStub.summary = longSummary;
+    runStub.completion = { ...runStub.completion, summary: longSummary };
     const artifactsRow = page.locator(".wpp-env-row", { hasText: "本轮产物" }).first();
     await artifactsRow.click();
     await page.waitForSelector(".artifact-workspace-compact", { timeout: 10000 });
@@ -604,12 +756,41 @@ try {
     await page.waitForSelector(".preview-publication", { timeout: 3000 });
     assert.ok((await page.locator(".preview-publication").count()) >= 1, "展开后应显示正式版本行");
 
+    // 审查 P2-9 回归：超过两行摘要可点击展开/收起。
+    const summaryBefore = await page.evaluate(() => {
+      const el = document.querySelector(".artifact-run-summary-text");
+      return { expandable: el?.classList.contains("expandable"), expanded: el?.getAttribute("aria-expanded") || "" };
+    });
+    assert.equal(summaryBefore.expandable, true, "超两行摘要应可展开");
+    assert.equal(summaryBefore.expanded, "false", "摘要默认收起");
+    await page.click(".artifact-run-summary-text");
+    await page.waitForFunction(() => document.querySelector(".artifact-run-summary-text")?.getAttribute("aria-expanded") === "true", null, { timeout: 3000 });
+    await page.click(".artifact-run-summary-text");
+    await page.waitForFunction(() => document.querySelector(".artifact-run-summary-text")?.getAttribute("aria-expanded") === "false", null, { timeout: 3000 });
+
     // 审查 P2-11：右栏 ··· 菜单可打开 ContextMenu，并提供复制相对路径。
     await page.click(".preview-artifact-more");
     await page.waitForSelector(".context-menu[role=menu]", { timeout: 3000 });
     const rowMenuLabels = await page.evaluate(() => [...document.querySelectorAll(".context-menu[role=menu] .context-menu-item")].map((node) => node.textContent?.trim() || ""));
     assert.ok(rowMenuLabels.some((label) => label.includes("打开预览")), `右栏 ··· 菜单应包含打开预览：${JSON.stringify(rowMenuLabels)}`);
     assert.ok(rowMenuLabels.some((label) => label.includes("复制相对路径")), `右栏 ··· 菜单应包含复制相对路径：${JSON.stringify(rowMenuLabels)}`);
+    await page.keyboard.press("Escape");
+    await page.waitForFunction(() => !document.querySelector(".context-menu"), null, { timeout: 3000 });
+
+    // 审查 P1-7 回归：staged 暂存产物的 ··· 菜单无打开预览/固定成果，且不得出现首分隔线。
+    await page.locator(".preview-artifact", { hasText: "暂存草稿" }).locator(".preview-artifact-more").click();
+    await page.waitForSelector(".context-menu[role=menu]", { timeout: 3000 });
+    const stagedMenuInfo = await page.evaluate(() => {
+      const menu = document.querySelector(".context-menu[role=menu]");
+      return {
+        labels: [...menu.querySelectorAll(".context-menu-item")].map((node) => node.textContent?.trim() || ""),
+        separators: menu.querySelectorAll(".context-menu-separator").length,
+        firstClass: menu.firstElementChild?.className || "",
+      };
+    });
+    assert.deepEqual(stagedMenuInfo.labels, ["复制相对路径"], `staged 菜单条目异常：${JSON.stringify(stagedMenuInfo.labels)}`);
+    assert.equal(stagedMenuInfo.separators, 0, "staged 菜单不得出现首分隔线");
+    assert.notEqual(stagedMenuInfo.firstClass, "context-menu-separator", "staged 菜单首元素不得是分隔线");
     await page.keyboard.press("Escape");
     await page.waitForFunction(() => !document.querySelector(".context-menu"), null, { timeout: 3000 });
 

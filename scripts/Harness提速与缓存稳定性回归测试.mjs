@@ -508,6 +508,7 @@ await test("H7 运行时记录 trimAndPersist 为 300ms debounce；flushPersist 
   const written = JSON.parse(fs.readFileSync(recordFile, "utf8"));
   assert.ok(Array.isArray(written) && written.some((item) => item.runtimeId === "rt-debounce"));
   manager.records.push({ runtimeId: "rt-flush", status: "idle" });
+  manager.trimAndPersist();
   manager.flushPersist();
   const flushed = JSON.parse(fs.readFileSync(recordFile, "utf8"));
   assert.ok(flushed.some((item) => item.runtimeId === "rt-flush"), "flushPersist 应立即写盘");
@@ -517,6 +518,30 @@ await test("H7 运行时记录 trimAndPersist 为 300ms debounce；flushPersist 
   assert.doesNotMatch(source, /process\.once\("SIGINT", flushAll\)/, "审查 P2-4：不得直接监听 SIGINT，避免非 index 脚本首次 Ctrl+C 不退出");
   assert.doesNotMatch(source, /process\.once\("SIGTERM", flushAll\)/, "审查 P2-4：不得直接监听 SIGTERM");
   assert.match(source, /new WeakRef\(manager\)/, "审查 P2-4：persistHookManagers 应使用 WeakRef 避免持有短生命周期 manager");
+});
+
+await test("H7 审查 P2-4：无脏不写、只读加载不覆写、beforeExit+exit 连续 flush 不重复写盘", async () => {
+  const cleanFile = path.join(tmp, "p2-4-clean-runtime-records.json");
+  const cleanManager = new PiRuntimeManager({ recordFile: cleanFile });
+  cleanManager.flushPersist();
+  assert.equal(fs.existsSync(cleanFile), false, "无记录变更时 flushPersist 不得创建/覆写记录文件");
+
+  const sentinel = `${JSON.stringify([{ runtimeId: "rt-keep", status: "idle" }], null, 2)}\n`;
+  fs.writeFileSync(cleanFile, sentinel, "utf8");
+  const readOnlyManager = new PiRuntimeManager({ recordFile: cleanFile });
+  readOnlyManager.flushPersist();
+  assert.equal(fs.readFileSync(cleanFile, "utf8"), sentinel, "只读加载后退出刷盘不得覆写现有记录文件");
+
+  const dirtyFile = path.join(tmp, "p2-4-dirty-runtime-records.json");
+  const dirtyManager = new PiRuntimeManager({ recordFile: dirtyFile });
+  dirtyManager.records = [{ runtimeId: "rt-once", status: "idle" }];
+  dirtyManager.trimAndPersist();
+  dirtyManager.flushPersist();
+  assert.ok(fs.readFileSync(dirtyFile, "utf8").includes("rt-once"), "有脏态时 flushPersist 必须写盘");
+  const afterFlush = "SENTINEL-AFTER-FLUSH";
+  fs.writeFileSync(dirtyFile, afterFlush, "utf8");
+  dirtyManager.flushPersist();
+  assert.equal(fs.readFileSync(dirtyFile, "utf8"), afterFlush, "已刷盘后再次 flush（beforeExit 后紧跟 exit）不得重复写盘");
 });
 
 await test("H7 completeText 走 modelRuntime().completeSimple 且不创建会话文件", async () => {

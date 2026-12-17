@@ -5,36 +5,13 @@ import remarkMath from "remark-math";
 import rehypeSlug from "rehype-slug";
 import remarkToc from "remark-toc";
 import Icon from "./Icon.jsx";
-import { buildArtifactIndex, resolveArtifactTarget, normalizeLocalFileHref, normalizeArtifactPath } from "../产物类型.js";
-import { buildDocUrls } from "../文件地址.js";
+import { buildArtifactIndex, resolveArtifactTarget, normalizeLocalFileHref } from "../产物类型.js";
+import { resolveMarkdownImageSrc } from "../文件地址.js";
 import { normalizeAtxHeadings, numberTopLevelSections, stripDanglingOrdinals } from "../markdown规范化.js";
 import { motionScrollBehavior } from "../界面外观.js";
 
-/** cwd 前缀剥离：模型可能写工作区绝对路径（/Volumes/.../ws/回报/截图/x.png），
-    剥掉 cwd（含收尾斜杠）得到相对路径；剥不掉（前缀不匹配）就按原样归一。 */
-function stripWorkspacePrefix(path, cwd) {
-  const normalized = normalizeArtifactPath(path);
-  const root = String(cwd || "").replace(/\\/g, "/").replace(/\/+$/, "");
-  if (!root) return normalized;
-  const lower = normalized.toLowerCase();
-  const rootLower = root.toLowerCase();
-  if (lower.startsWith(rootLower + "/")) return normalized.slice(root.length + 1);
-  if (lower === rootLower) return "";
-  return normalized;
-}
-
-/** 图片 src → 可访问地址：本地文件（工作区相对/绝对/file://）改写为 /api/doc/<rel>/raw?cwd=...，
-    外链 / data: URL / 无法解析（缺 cwd）时原样返回。2026-11-17-002。 */
-function resolveImgSrc(src, cwd) {
-  const value = String(src || "").trim();
-  if (!value || /^(data:|https?:)/i.test(value)) return value;
-  if (!cwd) return value;
-  const relative = normalizeLocalFileHref(value);
-  if (!relative) return value;
-  const rel = stripWorkspacePrefix(relative, cwd);
-  if (!rel) return value;
-  return buildDocUrls({ cwd, relativePath: rel }).raw;
-}
+/** 图片 src → 可访问地址：委托到 文件地址.js 的 resolveMarkdownImageSrc（统一处理 mdast 的 URI 编码）。
+    外链 / data: URL / 无法解析（缺 cwd）时原样返回。2026-11-17-002；2026-12-15 修双重编码。 */
 
 /**
  * 统一 Markdown 渲染组件（聊天消息 + MD 文档共用）
@@ -316,7 +293,7 @@ function MarkdownBody({ children, className = "", withToc = false, onTagClick, o
     ),
     // 图片：本地文件路径改写为文件服务地址（2026-11-17-002）；点击打开灯箱（Esc / 点遮罩关闭）
     img: ({ src, alt }) => {
-      const shown = resolveImgSrc(src, handlersRef.current.cwd);
+      const shown = resolveMarkdownImageSrc(src, handlersRef.current.cwd);
       return (
         <button
           type="button"

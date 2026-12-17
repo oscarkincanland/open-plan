@@ -893,26 +893,37 @@ function todoSignature(items = []) {
 }
 
 /**
- * 持久化 Agent 的结构化 Todo。Todo 是“计划事实”，和 steps 的底层工具执行事实分开。
- * 事件只在这里写入一次；调用方可以再通过会话 SSE 把同一快照推给前端。
+ * 持久化 Agent 的结构化 Todo 状态。Todo 是“计划事实”，和 steps 的底层工具执行事实分开。
+ *
+ * 兼容约定（2026-12-16 二修）：wire 上的 `todoVersion` 恒为 1（历史字段，旧客户端据此走 todos 分支，
+ * 不回退 steps 伪进度）；新增 `todoSeq`（初始 0，每次变更 +1）专用于新客户端排序/版本门闩/提醒判定，
+ * 以及“从未创建(0) vs 计划已清空(≥1)”的区分。
+ *
+ * 本函数只负责持久化 todo 状态，不写事件、不广播——事件由调用方经 emitChannelSafe(..., { persist:true })
+ * 统一走 recordRunEvent（run.events + 全局事件流）与通道实时送达，避免重复广播。
+ *
+ * 返回 `{ run, changed }`：changed=false 表示清单签名未变化（含「空 → 空」重复提交），
+ * 调用方应跳过广播与计划落盘，确保「空 → A → A → 清空 → 清空」只产生 2 条事件、todoSeq 0→1→2。
  */
 export function updateRunTodo(id, items = [], { source = "agent" } = {}) {
   const run = loadRun(id);
   if (!run) return null;
+  // 取消/取消中/终态 Run 禁止写入待办：直接返回 changed=false，不修改 todos/todoSeq、不保存、不广播。
+  // 防御取消后排队追加仍被派发并尝试写 todo 的场景（队列出队前已按 runId 跳过派发，此处双保险）。
+  const status = String(run.status || "");
+  if (status === "cancel_requested" || TERMINAL_RUN_STATUSES.has(status)) {
+    return { run: getRun(id), changed: false };
+  }
   const next = normalizeTodoItems(items);
-  if (todoSignature(run.todos || []) === todoSignature(next) && run.todoVersion === 1) return getRun(id);
+  // 去重：清单签名未变化时不重复持久化（含「初始空清单 → 空清单」，避免无意义空更新）。
+  if (todoSignature(run.todos || []) === todoSignature(next)) return { run: getRun(id), changed: false };
   const updatedAt = new Date().toISOString();
-  run.todoVersion = 1;
+  run.todoVersion = 1; // 兼容旧客户端：恒为 1，让旧客户端永远走 todos 分支（空清单显示为空，不回退 steps）
+  run.todoSeq = (Number(run.todoSeq) || 0) + 1; // 单调递增：0=从未建计划，≥1=已建立/更新过计划
   run.todos = next;
   run.todoUpdatedAt = updatedAt;
-  run.events = Array.isArray(run.events) ? run.events : [];
-  const data = { source: String(source || "agent"), todos: next };
-  const seq = Number(run.eventSeq || run.events[run.events.length - 1]?.seq || run.events.length || 0) + 1;
-  run.eventSeq = seq;
-  run.events.push({ seq, type: "todo_updated", data, at: updatedAt });
   const saved = saveRun(run);
-  appendEvent({ clientId: run.clientId, threadId: run.threadId, runId: run.id, type: "todo_updated", data });
-  return getRun(saved.id);
+  return { run: getRun(saved.id), changed: true };
 }
 
 function ensureStep(run, stepId, name, status = "pending") {
@@ -1103,7 +1114,10 @@ export function beginRun({ clientId, threadId, sessionId = null, cwd = getWorksp
       updatedAt: new Date().toISOString(),
     },
     workflow: workflow ? { id: workflow.id, name: workflow.name, valid: workflow.valid, missing: workflow.missing || [] } : null,
+    // 兼容约定：todoVersion 恒为 1（旧客户端回退兼容）；todoSeq 单调递增（新客户端排序/版本门闩）。
+    // todoSeq=0 且 todos=[] 表示「从未创建计划」，不得被当作「已有计划」。
     todoVersion: 1,
+    todoSeq: 0,
     todos: [],
     steps: Array.isArray(workflow?.steps) ? workflow.steps.map((name, index) => ({ id: `${workflow.id}:step-${index + 1}`, index, name, status: index === 0 ? "ready" : "pending", attempts: 0, startedAt: null, finishedAt: null, error: null })) : [],
     references: references || [],
@@ -1410,6 +1424,64 @@ function finalizeFileChanges(run, changes, after) {
   return out;
 }
 
+/**
+ * 把「已发布」的暂存产物并回产物清单（2026-12-15 缺陷修复：本轮产物出不来）。
+ *
+ * run.staging.files 是发布（staging → 工作区）的权威结果，但收尾时 run.artifacts 会被
+ * 快照 diff 的重算结果整体覆盖：工作区过大导致快照截断、或同工作区有并行 Run 使
+ * mtime 扫描被禁用时，重算结果为空，已经写进工作区的文件就从「本轮产物」里消失
+ *（文件在盘上，卡片是空的，用户也就没有可点的「在外部打开」入口）。
+ *
+ * 合并口径：按路径去重；快照已认出的条目保留它的 before/after 证据，只补发布事实；
+ * 快照没认出的以发布结果为准补一条交付条目（前端按 deliverable / publicationStatus
+ * 判为交付物，见 client/src/运行展示投影.js:94-97）。
+ */
+export function mergePublishedArtifacts(artifacts = [], stagedFiles = []) {
+  const list = Array.isArray(artifacts) ? artifacts : [];
+  const staged = Array.isArray(stagedFiles) ? stagedFiles : [];
+  const byPath = new Map();
+  for (const item of list) {
+    const key = String(item?.path || item?.relativePath || "").replace(/\\/g, "/");
+    if (key) byPath.set(key, item);
+  }
+  for (const entry of staged) {
+    const key = String(entry?.path || "").replace(/\\/g, "/");
+    if (!key) continue;
+    // 只认真正落地的发布结果：published（正常发布）与 conflict（目标被改过，保留冲突副本）。
+    // skipped / 临时文件跳过项不在 published 返回值里，这里也挡一次，避免把中间产物算成交付。
+    if (entry.status !== "published" && entry.status !== "conflict") continue;
+    const previous = byPath.get(key);
+    if (previous) {
+      previous.publishedAt = entry.publishedAt || previous.publishedAt || null;
+      previous.publicationStatus = entry.status;
+      if (entry.status === "conflict" && entry.conflictPath) previous.conflictPath = entry.conflictPath;
+      continue;
+    }
+    byPath.set(key, {
+      path: entry.path,
+      relativePath: key,
+      changeId: changeIdForPath(key),
+      changeType: entry.baseExisted ? "modified" : "added",
+      status: entry.status,
+      kind: entry.kind || "write",
+      // 发布已经由写入协调器落盘并加锁，属台账确认的交付，不再是「待确认线索」。
+      deliverable: true,
+      publicationStatus: entry.status,
+      source: "write-ledger",
+      confidence: "confirmed",
+      autoDeliverable: true,
+      attributed: true,
+      detectedBy: "artifact-publish",
+      detectable: true,
+      size: Number(entry.size) || 0,
+      publishedAt: entry.publishedAt || null,
+      conflictPath: entry.conflictPath || null,
+      blobs: { before: Boolean(entry.baseExisted), after: true },
+    });
+  }
+  return [...byPath.values()];
+}
+
 function changedFiles(before, after, { runId = "" } = {}) {
   const a = before?.files || {};
   const b = after?.files || {};
@@ -1659,15 +1731,18 @@ export function finishRun(id, { status = "completed", error = null, summary = ""
     run.after = after;
     // C01：补全审计字段 + 剔除“没有内容差异”的疑似变更（必须在 after blob 复制之后判定）
     const recomputedArtifacts = shouldTrackWorkspace ? finalizeFileChanges(run, rawChanges, after) : [];
+    // 2026-12-15：已发布的暂存产物是交付的权威事实，必须并回清单——否则快照截断 /
+    // 并行 Run 禁用 mtime 扫描时，重算结果为空会把已落盘的文件从「本轮产物」里抹掉。
+    const artifactsWithPublished = mergePublishedArtifacts(recomputedArtifacts, run.staging?.files);
     // R1：失败/取消收尾不能清空已经落盘并通过校验的产物。
     // 恢复性完成（source=recovered）同样保留既有产物：重启后工作区可能已被继续修改，
     // 重算结果未必能覆盖原产物，不能因为“重新扫描”把成果抹掉。
     const previousArtifacts = Array.isArray(run.artifacts) ? run.artifacts : [];
     if (finalStatus === "completed" && completion?.source !== "recovered") {
-      run.artifacts = recomputedArtifacts;
+      run.artifacts = artifactsWithPublished;
     } else {
-      const seenArtifactPaths = new Set(recomputedArtifacts.map((item) => String(item?.path || "").replace(/\\/g, "/")));
-      run.artifacts = [...recomputedArtifacts];
+      const seenArtifactPaths = new Set(artifactsWithPublished.map((item) => String(item?.path || "").replace(/\\/g, "/")));
+      run.artifacts = [...artifactsWithPublished];
       for (const item of previousArtifacts) {
         const key = String(item?.path || "").replace(/\\/g, "/");
         if (!key || seenArtifactPaths.has(key)) continue;
@@ -2166,6 +2241,12 @@ function publicRunView(run, { includeEvents = true, eventByteBudget = 0 } = {}) 
   // 产物面板与会话总结里，无需改写 Run 记录。
   // 2026-11-11-010：画布内部文件（project/**、operations.jsonl）同样不进产物视图——
   // 交付物是导出文件与数据产物；画布本体经画布模块与版本时间线呈现。
+  if (Array.isArray(publicRun.artifacts) || Array.isArray(publicRun.staging?.files)) {
+    // 2026-12-15：读时回填已发布产物。发布结果只落在 run.staging.files，收尾时若快照重算为空，
+    // 已写进工作区的文件就不会出现在产物视图里；这里按同一口径补齐，历史 Run 也随之恢复。
+    // 传浅拷贝，避免读接口改动内存中的 Run 记录。
+    publicRun.artifacts = mergePublishedArtifacts((publicRun.artifacts || []).map((item) => ({ ...item })), publicRun.staging?.files);
+  }
   if (Array.isArray(publicRun.artifacts)) {
     publicRun.artifacts = publicRun.artifacts.filter((item) => !isNoiseArtifactPath(item?.path) && !isCanvasInternalArtifactPath(item?.path) && !isChartInternalArtifactPath(item?.path));
   }

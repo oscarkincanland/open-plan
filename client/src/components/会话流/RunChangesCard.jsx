@@ -34,7 +34,7 @@ function changeTypeOf(change) {
  * （`FileChangesPanel` + `/api/runs/:id/changes/:changeId/diff`）。
  * 不折叠、不放进过程折叠体：它是结论旁边的交付事实（规范 §2 折叠体外常显）。
  */
-export default function RunChangesCard({ changes = [], onOpenChanges, onOpenFile }) {
+export default function RunChangesCard({ changes = [], onOpenChanges, onOpenFile, duplicateCount = 0 }) {
   const [expanded, setExpanded] = React.useState(false);
   const list = Array.isArray(changes) ? changes.filter((item) => item?.path) : [];
   if (!list.length) return null;
@@ -59,7 +59,7 @@ export default function RunChangesCard({ changes = [], onOpenChanges, onOpenFile
     <div className={`rc-card${expanded ? " open" : ""}`} aria-label="本轮改动">
       <div className="rc-head">
         <Icon name="edit" size={12} />
-        <span className="rc-title">本轮文件变更 · {list.length} 个文件{summaryBits ? `：${summaryBits}` : ""}</span>
+        <span className="rc-title">本轮文件变更 · {list.length} 个文件{duplicateCount > 0 ? `（另有 ${duplicateCount} 个已在产物中）` : ""}{summaryBits ? `：${summaryBits}` : ""}</span>
         <button
           type="button"
           className="rc-toggle"

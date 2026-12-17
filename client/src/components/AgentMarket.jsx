@@ -7,6 +7,9 @@ import { askConfirm } from "./Feedback.jsx";
  * 智能体广场：面向交通规划工程师的预置专用助手
  * 每个助手 = 一组 skill + 角色指令，可一键 @ 到对话栏
  */
+// 可选的 Agent 图标（全部来自 Icon.jsx 既有字形，不引入图片/emoji）。
+const AGENT_ICON_CHOICES = ["robot", "file", "locate", "search", "xls", "map", "chart", "globe", "brain", "tool", "sparkles", "flow"];
+
 const DEFAULT_AGENTS = [
   {
     id: "agent-gongwen",
@@ -139,6 +142,26 @@ export default function AgentMarket({ open, onClose, onAtMention, onPromoteToAge
                 <option value="verifier">verifier（只读独立核验）</option>
                 <option value="worker">worker（可写执行，仅 Work）</option>
               </select>
+              <div className="agent-icon-picker" role="radiogroup" aria-label="Agent 图标">
+                <span className="agent-icon-picker-label">图标</span>
+                {AGENT_ICON_CHOICES.map((name) => {
+                  const active = String(editor.icon || "robot") === name;
+                  return (
+                    <button
+                      key={name}
+                      type="button"
+                      role="radio"
+                      aria-checked={active}
+                      aria-label={`图标：${name}`}
+                      title={name}
+                      className={`agent-icon-choice${active ? " active" : ""}`}
+                      onClick={() => setEditor((v) => ({ ...v, icon: name }))}
+                    >
+                      <Icon name={name} size={15} />
+                    </button>
+                  );
+                })}
+              </div>
               <textarea className="sp-textarea" placeholder="Agent 指令（必填）" value={editor.prompt} onChange={(e) => setEditor((v) => ({ ...v, prompt: e.target.value }))} />
             </div>
             <div className="agent-editor-actions"><button className="btn-sm primary" onClick={save} disabled={loading}>保存</button><button className="btn-sm" onClick={() => setEditor(null)}>取消</button></div>

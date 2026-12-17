@@ -1,17 +1,15 @@
 import React from "react";
 import Icon from "./Icon.jsx";
-import 子代理头像 from "./子代理头像.jsx";
+import 子代理身份图标 from "./子代理身份图标.jsx";
 import TimelineRow from "./会话流/TimelineRow.jsx";
 import 跑马灯文本 from "./跑马灯文本.jsx";
 import { toolIdentity } from "../事件展示.js";
 import { toolPhrase } from "../工具展示.js";
 import { foldToolPairs, toolArgText } from "../会话流/子代理轨迹折叠.js";
+import { SUBAGENT_ROLE_LABELS, SUBAGENT_STATUS_LABELS } from "../会话流/子代理概览.js";
 
-// 角色标签与 ChatPanel.jsx 的 roleText 对齐（含两个流水线内部角色，
-// 方案 2026-12-08-001 步骤 4：缺这两个键会让详情面板出现「角色色头像 + 只读任务」错配）。
-const ROLE_TEXT = { scout: "资料探索", reviewer: "审阅", planner: "方案拆解", verifier: "独立核验", worker: "执行", pipeline_planner: "规划结构", pipeline_writer: "撰写正文" };
-const STATUS_TEXT = { running: "执行中", completed: "已完成", failed: "失败", cancelled: "已取消", planned: "已编排" };
-const VERDICT_TEXT = { pass: "核验通过", revise: "核验需修订", fail: "核验不通过" };
+// 角色/状态标签统一从 会话流/子代理概览.js 取（2026-12-15-005：去掉本地第二份字典）。
+const VERDICT_TEXT = { pass: "核验通过", revise: "核验需修订", fail: "核验不通过", unverified: "核验未完成" };
 
 /** 轨迹为空时（旧数据/回放缺 transcript）用工具列表 + 摘要兜底，保证详情不为空。 */
 function synthesizeTranscript(block, tools) {
@@ -112,8 +110,8 @@ export default function 子代理详情面板({ block }) {
       </div>
     );
   }
-  const roleText = ROLE_TEXT[block.role] || "只读任务";
-  const statusText = STATUS_TEXT[block.status] || "执行中";
+  const roleText = SUBAGENT_ROLE_LABELS[block.role] || "只读任务";
+  const statusText = SUBAGENT_STATUS_LABELS[block.status] || "执行中";
   const tools = Array.isArray(block.tools) ? block.tools : [];
   const rawTranscript = Array.isArray(block.transcript) && block.transcript.length
     ? block.transcript
@@ -124,8 +122,16 @@ export default function 子代理详情面板({ block }) {
     <div className="preview-subagent-panel">
       <div className="subagent-detail-head">
         <div className="subagent-detail-title">
-          <span className="subagent-detail-icon"><子代理头像 role={block.role} size={18} state={block.status} /></span>
-          <strong>子 Agent · {roleText}</strong>
+          <span className="subagent-detail-icon">
+            <子代理身份图标
+              role={block.role}
+              size={18}
+              state={block.status}
+              agentIcon={block.agentIcon}
+              agentColor={block.agentColor}
+            />
+          </span>
+          <strong>子 Agent · {block.agentName ? `${block.agentName} · ${roleText}` : roleText}</strong>
           <span className={`subagent-detail-status ${block.status || "running"}`}>{block.status === "running" ? <i /> : null}{statusText}</span>
         </div>
         {block.task ? <div className="subagent-detail-task">{block.task}</div> : null}

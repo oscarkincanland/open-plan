@@ -305,7 +305,8 @@ export const removeFileRoot = (id) => api(`/api/file-roots/${encodeURIComponent(
 export const resolveContext = (references, text) => api("/api/context/resolve", { method: "POST", body: JSON.stringify({ references, text }) });
 export const readContext = (reference, query, range) => api("/api/context/read", { method: "POST", body: JSON.stringify({ reference, query, range }) });
 
-export const listSkills = () => api("/api/skills");
+export const listSkills = (workspace = "") =>
+  api(`/api/skills${workspace ? `?workspace=${encodeURIComponent(workspace)}` : ""}`);
 // 2026-11-24 计划 2026-11-24-003：技能依赖设备优先（只读探测 + 设置）。
 export const skillDeps = (name, workspace = "") =>
   api(`/api/skills/${encodeURIComponent(name)}/deps${workspace ? `?workspace=${encodeURIComponent(workspace)}` : ""}`);

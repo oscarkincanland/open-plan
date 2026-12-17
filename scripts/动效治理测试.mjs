@@ -137,11 +137,14 @@ const 期望持续动画 = [
   // 2026-12-10（审计 B4）：持续动画从 31 种收敛到 21 种。
   // 启动层 3 种、浏览器 2 种、头像 3 种（保留眨眼/视线）、跑马灯 1 种、
   // 柔和状态 1 种改为有限次数（只播 1–3 次），不再计入持续动画。
+  // 2026-12-15（用户拍板）：头像那 3 种（sa-face-breathe / sa-antenna-sway / sa-blush-flush）
+  // 改回持续循环 —— 角色签名动作与配件动效都依赖它们；预算 21 → 24。
+  // 其余被 B4 收敛的（启动层 / 浏览器 / 跑马灯 / 柔和状态）仍保持有限次数，不动。
   "activity-marquee-sweep", "blink", "brain-pulse", "dot-breathe-soft",
   "marquee-scroll", "marquee-shine",
   "mp-spin", "oaw-agent-glow", "oaw-agent-pulse", "oaw-agent-tab-glow", "oaw-strip-shimmer",
   "pulse", "pulse-status",
-  "sa-eye-blink", "sa-gaze-shift",
+  "sa-antenna-sway", "sa-blush-flush", "sa-eye-blink", "sa-face-breathe", "sa-gaze-shift",
   "session-pulse", "spin", "streaming-label-breathe", "thinking-caret-blink", "task-orb-spin", "tl-shimmer-flow",
 ];
 assert.deepEqual(
@@ -171,6 +174,9 @@ const 持续动画宿主 = {
   "oaw-strip-shimmer": [".oaw-canvas-strip-skeleton"],
   "task-orb-spin": [".task-orb.running .task-orb-ring"],
   "tl-shimmer-flow": [".tl-shimmer"],
+  "sa-face-breathe": [".subagent-avatar .sa-head", ".subagent-avatar .sa-antenna", ".subagent-avatar .sa-prop-r1"],
+  "sa-antenna-sway": [".subagent-avatar .sa-antenna", ".subagent-avatar .sa-prop-bar1"],
+  "sa-blush-flush": [".subagent-avatar .sa-blush", ".subagent-avatar .sa-prop-dot2", ".subagent-avatar .sa-prop-r1", ".subagent-avatar .sa-prop-r2", ".subagent-avatar .sa-prop-r3"],
   "sa-gaze-shift": [".subagent-avatar .sa-gaze"],
   "sa-eye-blink": [".subagent-avatar .sa-eye"],
 };

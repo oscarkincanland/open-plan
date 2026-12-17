@@ -9,7 +9,7 @@
  *    4) compact() 结束消费排队模型并释放 compacting。
  * B. Playwright 浏览器验证（服务不可达退出码 2）：
  *    - 宽视口（.chat-compose > 600px）下模型按钮副标题单行省略、不溢出工具条；
- *    - 运行中切换返回 pending：显示旧模型、不写 oaw_model、只在工具栏 .model-msg 单处展示；
+ *    - 运行中切换返回 pending：显示旧模型、不写 oaw_model、只在输入卡顶部 .chat-input-notices .model-msg 单处展示；
  *    - failed 事件还原 data.from 并持久展示失败提示；
  *    - 短提示到期恢复持久提示而非清空；
  *    - 超过 8s 后自身排队的成功事件不误报 external，并真正写入 oaw_model。
@@ -153,7 +153,7 @@ await test("compact() 结束消费排队模型并释放 compacting（含异常�
 
 await test("结构守卫：_promptEntry finally 先消费 pending 再释放 busy（try/finally）", () => {
   const source = read("server/agent.mjs");
-  assert.match(source, /try \{\n        if \(entry\.pendingModelSpec\) await this\._drainPendingModel\(entry\);\n      \} finally \{\n        entry\.busy = false;/, "本轮结束必须先消费排队模型再释放 busy");
+  assert.match(source, /try \{\n        if \(entry\.pendingModelSpec\) await this\._drainPendingModel\(entry\);\n      \} finally \{\n        if \(isOwner\(\)\) entry\.busy = false;/, "本轮结束必须先消费排队模型再释放 busy");
   assert.match(source, /for \(let i = 0; i < 8 && entry\.pendingModelSpec; i \+= 1\) \{/, "_drainPendingModel 必须有 8 轮上限");
   const chat = read("client/src/components/ChatPanel.jsx");
   assert.match(chat, /const clearModelMsgTimer = \(\) => \{/, "前端应有统一 modelMsg 定时器管理");
@@ -303,7 +303,7 @@ try {
     const small = document.querySelector(".model-control-current small");
     const trigger = document.querySelector(".model-control-trigger");
     const toolbar = document.querySelector(".chat-toolbar");
-    const msg = document.querySelector(".chat-toolbar .model-msg");
+    const msg = document.querySelector(".chat-input-notices .model-msg");
     const rect = (el) => (el ? el.getBoundingClientRect() : null);
     const smallRect = rect(small);
     const triggerRect = rect(trigger);
@@ -335,7 +335,7 @@ try {
   if (await searchInput.count()) await searchInput.fill("mq-new-model");
   await page.waitForSelector('.model-option[title*="mq-new-model"]', { timeout: 5000 });
   await page.click('.model-option[title*="mq-new-model"]');
-  await page.waitForFunction(() => /已排队/.test(document.querySelector(".chat-toolbar .model-msg")?.textContent || ""), null, { timeout: 8000 });
+  await page.waitForFunction(() => /已排队/.test(document.querySelector(".chat-input-notices .model-msg")?.textContent || ""), null, { timeout: 8000 });
   await page.waitForTimeout(300);
 
   const pendingState = await getToolbarGeometry();
@@ -345,9 +345,9 @@ try {
   assert.ok(pendingState.smallDisplay !== "none" && pendingState.smallHeight > 0 && pendingState.smallHeight <= 20, `模型副标题应可见且单行（0 < height <= 20）：display=${pendingState.smallDisplay} height=${pendingState.smallHeight}`);
   assert.ok(!pendingState.smallText.includes("已排队"), "副标题不应再承载 modelMsg（必须单处展示）");
   assert.match(pendingState.smallText, /·/, "副标题应显示 供应商 · 思考深度");
-  assert.ok(pendingState.msgText.includes("已排队"), "工具栏 .model-msg 应展示排队提示");
-  assert.ok(pendingState.msgHeight > 0 && pendingState.msgHeight <= 24, `工具栏 .model-msg 应单行（height<=24）：${pendingState.msgHeight}`);
-  assert.ok(pendingState.msgWidth <= 261, `.model-msg 应受限宽 max-width:260：${pendingState.msgWidth}`);
+  assert.ok(pendingState.msgText.includes("已排队"), "输入卡顶部 .model-msg 应展示排队提示");
+  assert.ok(pendingState.msgHeight > 0 && pendingState.msgHeight <= 24, `顶部 model-msg 应单行（height<=24）：${pendingState.msgHeight}`);
+  assert.ok(pendingState.msgWidth > 0 && pendingState.msgWidth <= 600, `.model-msg 宽度应受限且可见：${pendingState.msgWidth}`);
   assert.ok(pendingState.msgTitle.includes("已排队"), "截断时 title 应可悬浮看全文");
   assert.equal(pendingState.smallDuplicatesMsg, false, "同一文案不得在两处同时渲染");
   assert.ok(pendingState.modelStrong.includes("Old") || pendingState.modelStrong.includes("MQ Old"), `pending 时按钮仍显示本轮实际执行的旧模型：${pendingState.modelStrong}`);
@@ -364,7 +364,7 @@ try {
       data: { from: oldModel, to: newModel, reason: "queued", effective: "failed", message: "模拟切换失败" },
     });
   }, { oldModel: OLD_MODEL, newModel: NEW_MODEL });
-  await page.waitForFunction(() => /模型切换失败/.test(document.querySelector(".chat-toolbar .model-msg")?.textContent || ""), null, { timeout: 5000 });
+  await page.waitForFunction(() => /模型切换失败/.test(document.querySelector(".chat-input-notices .model-msg")?.textContent || ""), null, { timeout: 5000 });
   const failedState = await getToolbarGeometry();
   assert.ok(failedState.modelStrong.includes("Old") || failedState.modelStrong.includes("MQ Old"), `failed 后显示模型应还原为 data.from：${failedState.modelStrong}`);
   assert.ok(!failedState.smallText.includes("模型切换失败"), "失败提示不得回到副标题");
@@ -376,13 +376,13 @@ try {
   await textarea.fill("/compact");
   await page.locator(".chat-toolbar .send-btn").click();
   await page.waitForFunction(() => {
-    const text = document.querySelector(".chat-toolbar .model-msg")?.textContent || "";
+    const text = document.querySelector(".chat-input-notices .model-msg")?.textContent || "";
     return text.length > 0 && !text.includes("模型切换失败");
   }, null, { timeout: 6000 });
-  const duringShort = await page.evaluate(() => document.querySelector(".chat-toolbar .model-msg")?.textContent || "");
+  const duringShort = await page.evaluate(() => document.querySelector(".chat-input-notices .model-msg")?.textContent || "");
   assert.ok(!duringShort.includes("模型切换失败"), "短提示期间应暂时展示新提示");
   await page.waitForTimeout(3300);
-  const afterShort = await page.evaluate(() => document.querySelector(".chat-toolbar .model-msg")?.textContent || "");
+  const afterShort = await page.evaluate(() => document.querySelector(".chat-input-notices .model-msg")?.textContent || "");
   assert.ok(afterShort.includes("模型切换失败"), `短提示到期后应恢复持久提示（实际：${afterShort.slice(0, 60)}）`);
   console.log("  ✓ 短提示到期后恢复持久失败提示（不再被定时器清空）");
 

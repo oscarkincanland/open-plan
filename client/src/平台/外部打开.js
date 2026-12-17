@@ -14,46 +14,67 @@
 
 import { hostBridge } from "./宿主.js";
 
+/**
+ * 调服务端原生接口并归一化结果。
+ * 2026-12-17：服务端优先。桌面壳的 systemOpenFile 对 open-plan 工作区会静默拒绝
+ * （路径授权按 Proma 自己的工作区算），先走服务端才能保证“点了就打开”。
+ */
+async function postNative(path, body) {
+  const res = await fetch(path, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  let payload = null;
+  try { payload = await res.json(); } catch {}
+  const ok = res.ok && payload?.ok !== false;
+  return {
+    ok,
+    error: ok ? "" : (payload?.error || `HTTP ${res.status}`),
+    code: payload?.code || "",
+    status: res.status,
+  };
+}
+
+/** 只有“请求没到业务层”才回退桌面宿主：网络失败、路由不存在（无 code 的 404）、5xx。 */
+function shouldFallbackToHost(result) {
+  if (!result || result.ok) return false;
+  if (result.code) return false;
+  return result.status === 0 || result.status === 404 || result.status >= 500;
+}
+
 /** 用系统默认应用打开某路径。 */
 export async function 用系统打开(target, cwd = "") {
-  const bridge = hostBridge();
-  if (typeof bridge?.openPath === "function") {
-    const result = await bridge.openPath(target);
-    return { ok: Boolean(result?.ok), error: result?.error || "" };
-  }
+  let result;
   try {
-    const res = await fetch("/api/system/open", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ path: target, cwd }),
-    });
-    let payload = null;
-    try { payload = await res.json(); } catch {}
-    return { ok: res.ok && payload?.ok !== false, error: res.ok ? "" : (payload?.error || `HTTP ${res.status}`) };
+    result = await postNative("/api/system/open", { path: target, cwd });
   } catch (error) {
-    return { ok: false, error: String(error?.message || error) };
+    result = { ok: false, error: String(error?.message || error), code: "", status: 0 };
   }
+  if (result.ok || !shouldFallbackToHost(result)) return result;
+  const bridge = hostBridge();
+  if (typeof bridge?.openPath !== "function") return result;
+  const bridged = await bridge.openPath(target, { cwd });
+  return bridged?.ok
+    ? { ok: true, error: "" }
+    : { ok: false, error: bridged?.error || result.error, code: result.code || "" };
 }
 
 /** 在文件管理器中定位某路径。 */
 export async function 在文件夹中显示(target, cwd = "") {
-  const bridge = hostBridge();
-  if (typeof bridge?.showItemInFolder === "function") {
-    const result = await bridge.showItemInFolder(target);
-    return { ok: Boolean(result?.ok), error: "" };
-  }
+  let result;
   try {
-    const res = await fetch("/api/system/reveal", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ path: target, cwd }),
-    });
-    let payload = null;
-    try { payload = await res.json(); } catch {}
-    return { ok: res.ok && payload?.ok !== false, error: res.ok ? "" : (payload?.error || `HTTP ${res.status}`) };
+    result = await postNative("/api/system/reveal", { path: target, cwd });
   } catch (error) {
-    return { ok: false, error: String(error?.message || error) };
+    result = { ok: false, error: String(error?.message || error), code: "", status: 0 };
   }
+  if (result.ok || !shouldFallbackToHost(result)) return result;
+  const bridge = hostBridge();
+  if (typeof bridge?.showItemInFolder !== "function") return result;
+  const bridged = await bridge.showItemInFolder(target, { cwd });
+  return bridged?.ok
+    ? { ok: true, error: "" }
+    : { ok: false, error: bridged?.error || result.error, code: result.code || "" };
 }
 
 /**
