@@ -41,25 +41,120 @@ export function resolveReplayCursor({ clientStreamId = "", channelStreamId = "",
 }
 
 /**
- * 写入通道历史并对超限做语义化淘汰：优先丢弃最早的高频增量，
- * 只有全为生命周期事件时才退回 FIFO。生命周期事件（工具边界、错误、
- * assistant_final、run_finished 等）因此不会被 token 洪水挤出窗口。
+ * 通道历史内部状态（F-IV-2）：
+ * 用生命周期 FIFO + 增量 FIFO 两个队列分别保存，再按进入顺序合并成对外的 history 视图。
+ * 旧实现每写入一条事件都在 history 数组里 findIndex + splice，超 4000 条后
+ * 最坏变成 O(n²)（审计实测 10,000 条增量 ≈99ms）。双队列淘汰是 O(1)，
+ * 只在读取 channel.history 时惰性合并成普通数组，语义与旧实现一致：
+ * 溢出时优先淘汰最早的增量事件，只有不存在增量时才 FIFO 淘汰生命周期事件。
  */
-export function pushChannelEvent(channel, event) {
-  channel.history.push(event);
+const historyStates = new WeakMap();
+
+function resetHistoryState(channel, initial = []) {
+  const state = {
+    delta: [],
+    deltaHead: 0,
+    protected: [],
+    protectedHead: 0,
+    nextOrder: 0,
+    version: 0,
+    cache: null,
+    cacheVersion: -1,
+  };
+  for (const event of Array.isArray(initial) ? initial : []) {
+    const entry = { event, order: state.nextOrder++ };
+    if (DELTA_EVENT_TYPES.has(event?.type)) state.delta.push(entry);
+    else state.protected.push(entry);
+  }
+  state.version += 1;
+  historyStates.set(channel, state);
+  return state;
+}
+
+function compactQueue(queue, head) {
+  if (head < 1024 || head * 2 < queue.length) return head;
+  queue.splice(0, head);
+  return 0;
+}
+
+function materializeHistory(channel) {
+  const state = historyStates.get(channel);
+  if (!state) return [];
+  if (state.cache && state.cacheVersion === state.version) return state.cache;
+  const merged = [];
+  let deltaIndex = state.deltaHead;
+  let protectedIndex = state.protectedHead;
+  while (deltaIndex < state.delta.length || protectedIndex < state.protected.length) {
+    const left = state.delta[deltaIndex];
+    const right = state.protected[protectedIndex];
+    if (!right || (left && left.order < right.order)) {
+      merged.push(left.event);
+      deltaIndex += 1;
+    } else {
+      merged.push(right.event);
+      protectedIndex += 1;
+    }
+  }
+  state.cache = merged;
+  state.cacheVersion = state.version;
+  return state.cache;
+}
+
+function legacyPushChannelEvent(channel, event) {
+  const history = Array.isArray(channel.history) ? channel.history : (channel.history = []);
+  history.push(event);
   const limit = Number(channel.historyLimit) > 0 ? Number(channel.historyLimit) : CHANNEL_HISTORY_LIMIT;
-  // 2026-12-10（审计 SSE-P1-1）：记录被淘汰的最大事件 id。
-  // 只靠 history[0].id 判断截断会漏报：淘汰的是中间 delta 时，首条 id 仍是 1，
-  // 断线重连不会触发 stream_resync，静默丢掉片段。
   const evictAt = (index) => {
-    const [removed] = channel.history.splice(index, 1);
+    const [removed] = history.splice(index, 1);
     const removedId = Number(removed?.id || 0);
     if (removedId > Number(channel.maxEvictedId || 0)) channel.maxEvictedId = removedId;
   };
-  while (channel.history.length > limit) {
-    const deltaIndex = channel.history.findIndex((item) => DELTA_EVENT_TYPES.has(item?.type));
+  while (history.length > limit) {
+    const deltaIndex = history.findIndex((item) => DELTA_EVENT_TYPES.has(item?.type));
     if (deltaIndex >= 0) evictAt(deltaIndex);
     else evictAt(0);
+  }
+}
+
+export function pushChannelEvent(channel, event) {
+  let state = historyStates.get(channel);
+  if (!state) {
+    const initial = Array.isArray(channel.history) ? channel.history : [];
+    state = resetHistoryState(channel, initial);
+    // 将 channel.history 变成惰性物化视图；保留普通数组形态（Array.isArray / length / slice / 遍历均兼容）。
+    try {
+      Object.defineProperty(channel, "history", {
+        configurable: true,
+        enumerable: true,
+        get() { return materializeHistory(channel); },
+        set(value) { resetHistoryState(channel, Array.isArray(value) ? value : []); },
+      });
+    } catch {
+      historyStates.delete(channel);
+      return legacyPushChannelEvent(channel, event);
+    }
+  }
+  const entry = { event, order: state.nextOrder++ };
+  if (DELTA_EVENT_TYPES.has(event?.type)) state.delta.push(entry);
+  else state.protected.push(entry);
+  state.version += 1;
+  const limit = Number(channel.historyLimit) > 0 ? Number(channel.historyLimit) : CHANNEL_HISTORY_LIMIT;
+  const evict = (removedEntry) => {
+    const removedId = Number(removedEntry?.event?.id || 0);
+    if (removedId > Number(channel.maxEvictedId || 0)) channel.maxEvictedId = removedId;
+  };
+  while ((state.delta.length - state.deltaHead) + (state.protected.length - state.protectedHead) > limit) {
+    if (state.deltaHead < state.delta.length) {
+      evict(state.delta[state.deltaHead]);
+      state.delta[state.deltaHead] = undefined;
+      state.deltaHead += 1;
+      state.deltaHead = compactQueue(state.delta, state.deltaHead);
+    } else {
+      evict(state.protected[state.protectedHead]);
+      state.protected[state.protectedHead] = undefined;
+      state.protectedHead += 1;
+      state.protectedHead = compactQueue(state.protected, state.protectedHead);
+    }
   }
 }
 

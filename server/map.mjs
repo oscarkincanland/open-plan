@@ -14,12 +14,74 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { WORKSPACE_DIR } from "./workspace.mjs";
 import { LAYER_DEFS, GROUP_BY_TYPE, buildProjectTiles } from "../scripts/lib/tiler.mjs";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { 图层默认色 } from "../client/src/地图/色板.js";
 import { atomicWriteJson, atomicWriteFile, appendJsonLine } from "./持久化工具.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const MAPS_ROOT = path.join(WORKSPACE_DIR, "maps");
 export const DEFAULT_PROJECT = "zhejiang-map";
+
+/** 内置共享图层 id 集合（来自 tiler LAYER_DEFS，单一事实源；供 map/图层仓库共用）。 */
+export const BUILTIN_LAYER_IDS = new Set(LAYER_DEFS.map((def) => String(def.id)));
+
+/** 是否共享数据集：内置图层，或项目 config.sharedLayers 显式声明的共享图层。 */
+export function isSharedLayerId(layerId, config = null) {
+  const id = String(layerId || "");
+  if (!id) return false;
+  if (BUILTIN_LAYER_IDS.has(id)) return true;
+  const list = Array.isArray(config?.sharedLayers) ? config.sharedLayers : [];
+  return list.some((value) => String(value || "").trim() === id);
+}
+
+/** 项目级写串行队列（F-III-3）：同一地图项目的异步写操作按到达顺序执行，避免并发读改写覆盖。 */
+const projectWriteChains = new Map();
+const projectWriteContext = new AsyncLocalStorage();
+function projectQueueKey(name) {
+  return String(name || DEFAULT_PROJECT).trim().toLowerCase();
+}
+export function withProjectWrite(name, task) {
+  const key = projectQueueKey(name);
+  const active = projectWriteContext.getStore();
+  // 同项目任务内部复用（confirmDraft → importLayer 等）直接在当前队列段内执行，避免嵌套自锁。
+  if (active && active.has(key)) return Promise.resolve().then(() => task());
+  const previous = projectWriteChains.get(key) || Promise.resolve();
+  const run = previous.catch(() => {}).then(() => projectWriteContext.run(new Set([key]), () => task()));
+  const guard = run.catch(() => {});
+  projectWriteChains.set(key, guard);
+  guard.finally(() => { if (projectWriteChains.get(key) === guard) projectWriteChains.delete(key); });
+  return run;
+}
+
+/** 合并并发新增的正式图层：saveStyle 使用旧快照时不能丢掉已固化的新图层。 */
+function mergeFormalLayers(name, incomingLayers = [], incomingSources = null) {
+  const dir = projectDir(name);
+  if (!dir) return { layers: Array.isArray(incomingLayers) ? incomingLayers : [], sources: incomingSources };
+  const latest = readJson(path.join(dir, "map.config.json"), null);
+  const currentStyle = readJson(path.join(dir, "style.json"), null);
+  const formalIds = new Set(((latest?.layers || []).map((l) => String(l?.id || ""))).filter(Boolean));
+  const incoming = Array.isArray(incomingLayers) ? incomingLayers : [];
+  const incomingIds = new Set(incoming.map((l) => String(l?.id || "")));
+  const missing = (Array.isArray(currentStyle?.layers) ? currentStyle.layers : []).filter((l) => {
+    const id = String(l?.id || "");
+    if (!id || incomingIds.has(id)) return false;
+    const source = String(l?.source || "");
+    return formalIds.has(id) || formalIds.has(id.replace(/-label$/, "")) || formalIds.has(source);
+  });
+  if (!missing.length) return { layers: incoming, sources: incomingSources };
+  const layers = [...incoming, ...missing];
+  let sources = incomingSources;
+  if (sources && typeof sources === "object" && currentStyle?.sources) {
+    sources = { ...sources };
+    for (const layer of missing) {
+      const sourceId = String(layer?.source || "");
+      if (sourceId && !sources[sourceId] && currentStyle.sources[sourceId]) sources[sourceId] = currentStyle.sources[sourceId];
+    }
+  }
+  return { layers, sources };
+}
+
+
 /** 工程配置版本：v2 起带基线/图层元数据/操作日志 */
 export const MAP_SCHEMA_VERSION = 2;
 const BASELINE_FILE = "map.baseline.json";
@@ -184,7 +246,7 @@ export function saveMapSettings(basemaps = {}) {
     esriToken: String(basemaps.esriToken ?? cur.basemaps.esriToken ?? ""),
   };
   fs.mkdirSync(MAPS_ROOT, { recursive: true });
-  fs.writeFileSync(MAP_SETTINGS_LOCAL_PATH, JSON.stringify({ basemaps: cur.basemaps }, null, 2));
+  atomicWriteJson(MAP_SETTINGS_LOCAL_PATH, { basemaps: cur.basemaps });
   return cur;
 }
 
@@ -1115,7 +1177,7 @@ export function ensureProject(name = DEFAULT_PROJECT, options = {}) {
   if (!raw || changed) writeConfig(name, config);
   if (!fs.existsSync(stylePath)) {
     const blank = config.kind === "blank" && !(config.layers || []).length;
-    fs.writeFileSync(stylePath, JSON.stringify(redactBasemapCredentials(getDefaultStyle(name, config.baseProject, { includeBusiness: !blank })), null, 2));
+    atomicWriteJson(stylePath, redactBasemapCredentials(getDefaultStyle(name, config.baseProject, { includeBusiness: !blank })));
   }
   return dir;
 }
@@ -1275,7 +1337,7 @@ export function archiveProject(name, archived = true) {
   const config = readJson(cfgPath, {}) || {};
   config.archived = Boolean(archived);
   config.archivedAt = archived ? new Date().toISOString() : null;
-  fs.writeFileSync(cfgPath, JSON.stringify(config, null, 2));
+  atomicWriteJson(cfgPath, config);
   return config;
 }
 
@@ -1354,16 +1416,38 @@ export function getProject(name = DEFAULT_PROJECT) {
 export function saveStyle(name, style) {
   const dir = ensureProject(name);
   if (!dir || !style || typeof style !== "object") return null;
-  writeStyle(name, style);
+  const merged = { ...style };
+  if (Array.isArray(style.layers)) {
+    const outcome = mergeFormalLayers(name, style.layers, style.sources || null);
+    merged.layers = outcome.layers;
+    if (outcome.sources) merged.sources = outcome.sources;
+  }
+  writeStyle(name, merged);
   return true;
+}
+
+/** 队列化保存样式（HTTP 并发写路径使用）；直接调用 saveStyle 仍保持同步兼容。 */
+export async function saveStyleQueued(name, style) {
+  return withProjectWrite(name, () => saveStyle(name, style));
 }
 
 export function saveConfig(name, config) {
   const dir = ensureProject(name);
   if (!dir || !config) return null;
   const normalized = normalizeConfig(name, config);
-  writeConfig(name, normalized.config);
+  const next = { ...normalized.config };
+  // 并发固化/导入新增的图层不能在旧 UI 快照保存 config 时被覆盖丢失。
+  const current = normalizeConfig(name, readJson(path.join(dir, "map.config.json"), null)).config;
+  const incomingLayers = Array.isArray(next.layers) ? next.layers : [];
+  const incomingIds = new Set(incomingLayers.map((l) => String(l?.id || "")));
+  const latestLayers = (current.layers || []).filter((l) => l?.id && !incomingIds.has(String(l.id)));
+  if (latestLayers.length) next.layers = [...incomingLayers, ...latestLayers];
+  writeConfig(name, next);
   return true;
+}
+
+export async function saveConfigQueued(name, config) {
+  return withProjectWrite(name, () => saveConfig(name, config));
 }
 
 /**
@@ -1473,7 +1557,7 @@ export function rebuildBasemapStyle(name = DEFAULT_PROJECT) {
 }
 
 /** 导入/覆盖一个 GeoJSON 图层并重建其瓦片（事务化：失败回滚，不破坏现有项目）。 */
-export async function importLayer(name, layerId, geojson, { actor = "user", format = "geojson", validation = {} } = {}) {
+function importLayerCore(name, layerId, geojson, { actor = "user", format = "geojson", validation = {} } = {}) {
   const dir = ensureProject(name);
   const safeId = String(layerId || "").replace(/[^a-zA-Z0-9_-]/g, "");
   if (!dir || !safeId) return null;
@@ -1550,8 +1634,17 @@ export async function importLayer(name, layerId, geojson, { actor = "user", form
   }
 }
 
+/** 项目写队列入口：同一项目导入串行，内部 confirmDraft/replaceLayer 复用 core。 */
+export async function importLayer(name, layerId, geojson, options = {}) {
+  return withProjectWrite(name, () => importLayerCore(name, layerId, geojson, options));
+}
+
 /** 替换图层数据：先校验新数据，成功后再把旧数据与瓦片移入回收站，失败自动回滚。 */
 export async function replaceLayer(name, layerId, geojson, { actor = "user", format = "geojson", validation = {} } = {}) {
+  return withProjectWrite(name, () => replaceLayerCore(name, layerId, geojson, { actor, format, validation }));
+}
+
+async function replaceLayerCore(name, layerId, geojson, { actor = "user", format = "geojson", validation = {} } = {}) {
   const dir = projectDir(name);
   const safeId = String(layerId || "").replace(/[^a-zA-Z0-9_-]/g, "");
   if (!dir || !safeId) return { ok: false, error: "invalid layer" };
@@ -1571,29 +1664,6 @@ export async function replaceLayer(name, layerId, geojson, { actor = "user", for
   }
   logOperation(name, { action: "layer.replace", actor, layerId: safeId, detail: { discarded } });
   return { ...imported, discarded };
-}
-
-/** 从回收站恢复图层数据与瓦片（替换失败回滚用）。 */
-function restoreLayerFromTrash(name, layerId, trashDir) {
-  if (!trashDir || !fs.existsSync(trashDir)) return false;
-  const dir = projectDir(name);
-  if (!dir) return false;
-  try {
-    const dataFile = path.join(trashDir, `${layerId}.geojson`);
-    if (fs.existsSync(dataFile)) {
-      fs.mkdirSync(path.join(dir, "layers"), { recursive: true });
-      fs.copyFileSync(dataFile, path.join(dir, "layers", `${layerId}.geojson`));
-    }
-    const tilesDir = path.join(trashDir, "tiles");
-    if (fs.existsSync(tilesDir)) {
-      const dest = path.join(dir, "tiles", layerId);
-      fs.rmSync(dest, { recursive: true, force: true });
-      fs.cpSync(tilesDir, dest, { recursive: true });
-    }
-    return true;
-  } catch {
-    return false;
-  }
 }
 
 // 中国范围硬约束（AGENTS §6）：经度 73–135°E、纬度 18–54°N
@@ -1740,8 +1810,10 @@ export function draftSummary(draft = {}) {
   };
 }
 
-/** 列出项目草稿（按更新时间倒序）。 */
-export function listDrafts(name = DEFAULT_PROJECT) {
+export const MAP_DRAFT_BATCH_MAX = 20;
+export const MAP_DRAFT_BATCH_MAX_BYTES = 4 * 1024 * 1024;
+
+function readAllDrafts(name = DEFAULT_PROJECT) {
   const dir = draftsDir(name);
   if (!dir || !fs.existsSync(dir)) return [];
   const out = [];
@@ -1753,7 +1825,49 @@ export function listDrafts(name = DEFAULT_PROJECT) {
     } catch { /* 跳过损坏草稿 */ }
   }
   out.sort((a, b) => String(b.updatedAt || "").localeCompare(String(a.updatedAt || "")));
-  return out.map(draftSummary);
+  return out;
+}
+
+/**
+ * 列出项目草稿（按更新时间倒序）。
+ * options.includeGeojson=true 时合并返回完整 GeoJSON（F-III-3 批量预览接口，消除 N+1）；
+ * 默认条数上限 20、字节上限 4MB，超限条目只保留摘要并标记 truncated，缺几何的由前端按需回退详情。
+ */
+export function listDrafts(name = DEFAULT_PROJECT, options = {}) {
+  const records = readAllDrafts(name);
+  const includeGeojson = options?.includeGeojson === true;
+  if (!includeGeojson) return records.map(draftSummary);
+  const maxEntries = Math.max(1, Math.min(MAP_DRAFT_BATCH_MAX, Number(options.limit) || MAP_DRAFT_BATCH_MAX));
+  const maxBytes = Math.max(64 * 1024, Math.min(MAP_DRAFT_BATCH_MAX_BYTES, Number(options.maxBytes) || MAP_DRAFT_BATCH_MAX_BYTES));
+  let usedBytes = 0;
+  let detailed = 0;
+  let truncated = false;
+  const out = records.map((draft, index) => {
+    const summary = draftSummary(draft);
+    if (index >= maxEntries) { truncated = true; return summary; }
+    if (!draft.geojson) { truncated = true; return summary; }
+    const geoBytes = Buffer.byteLength(JSON.stringify(draft.geojson));
+    if (geoBytes > maxBytes || usedBytes + geoBytes > maxBytes) { truncated = true; return summary; }
+    usedBytes += geoBytes;
+    detailed += 1;
+    return { ...summary, geojson: draft.geojson };
+  });
+  return out;
+}
+
+/** 批量草稿接口的完整响应信息（条数/字节上限、截断标记、名称）。 */
+export function listDraftsDetailed(name = DEFAULT_PROJECT, options = {}) {
+  const drafts = listDrafts(name, { ...options, includeGeojson: true });
+  const total = readAllDrafts(name).length;
+  const detailed = drafts.filter((item) => item && item.geojson).length;
+  return {
+    drafts,
+    total,
+    detailed,
+    truncated: detailed < total || drafts.length < total,
+    maxDrafts: Math.max(1, Math.min(MAP_DRAFT_BATCH_MAX, Number(options.limit) || MAP_DRAFT_BATCH_MAX)),
+    maxBytes: Math.max(64 * 1024, Math.min(MAP_DRAFT_BATCH_MAX_BYTES, Number(options.maxBytes) || MAP_DRAFT_BATCH_MAX_BYTES)),
+  };
 }
 
 /** 读取单个草稿全文。 */
@@ -1950,6 +2064,12 @@ function applyDraftStyleToLayer(name, layerId, style = {}) {
 export async function confirmDraft(name = DEFAULT_PROJECT, id = "", {
   layerId = "", layerName = "", group = "", visible = true, actor = "user", confirmedBy = "user",
 } = {}) {
+  // 项目写串行队列入口（同项目任务内部复用直接执行，避免嵌套自锁）。
+  const queueKey = projectQueueKey(name);
+  const activeQueue = projectWriteContext.getStore();
+  if (!(activeQueue && activeQueue.has(queueKey))) {
+    return withProjectWrite(name, () => confirmDraft(name, id, { layerId, layerName, group, visible, actor, confirmedBy }));
+  }
   const draft = readDraft(name, id);
   if (!draft) throw mapError("草稿不存在", "MAP_DRAFT_NOT_FOUND");
   const dir = projectDir(name);
@@ -1959,8 +2079,7 @@ export async function confirmDraft(name = DEFAULT_PROJECT, id = "", {
   const { config } = normalizeConfig(name, readJson(path.join(dir, "map.config.json"), null));
   // 共享数据集禁止固化；锁定图层禁止覆盖。
   const repoShared = new Set([...(config.sharedLayers || []), ...(config.layers || []).filter((l) => l.origin === "shared").map((l) => l.id)]);
-  const builtinShared = ["boundary-city", "boundary-county", "highways", "roads-trunk", "toll-stations", "junctions"];
-  if (repoShared.has(targetId) || builtinShared.includes(targetId)) {
+  if (repoShared.has(targetId) || isSharedLayerId(targetId, config)) {
     throw mapError(`目标图层 ${targetId} 属于共享数据集，不能固化到此 id`, "MAP_SHARED_DENIED");
   }
   const existing = (config.layers || []).find((l) => String(l.id) === targetId);

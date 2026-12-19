@@ -5211,6 +5211,25 @@ button.msg-reference-chip:hover { background: color-mix(in srgb, var(--accent) 1
   font-size: 13px;
   box-shadow: 0 4px 14px rgba(0, 0, 0, 0.16);
 }
+.mp-load-error {
+  position: absolute;
+  top: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 14;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: min(540px, calc(100% - 24px));
+  padding: 6px 10px;
+  background: var(--panel-bg);
+  border: 1px solid var(--danger);
+  border-radius: 6px;
+  color: var(--danger);
+  font-size: 13px;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.16);
+}
+
 .map-toolbar {
   position: absolute;
   top: 10px;

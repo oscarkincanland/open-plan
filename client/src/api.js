@@ -403,7 +403,12 @@ export const listRuns = (thread = "", limit = 50, options = {}) => {
   params.set("limit", String(limit));
   return api(`/api/runs?${params.toString()}`, options.signal ? { signal: options.signal } : {});
 };
-export const getRun = (id, options = {}) => api(`/api/runs/${encodeURIComponent(id)}`, options.signal ? { signal: options.signal } : {});
+export const getRun = (id, options = {}) => {
+  const params = new URLSearchParams();
+  if (options.fields) params.set("fields", String(options.fields));
+  const qs = params.toString();
+  return api(`/api/runs/${encodeURIComponent(id)}${qs ? `?${qs}` : ""}`, options.signal ? { signal: options.signal } : {});
+};
 export const cancelRun = (id, reason = "用户请求取消") => api(`/api/runs/${encodeURIComponent(id)}/cancel`, { method: "POST", body: JSON.stringify({ reason }) });
 export const resumeRun = (id) => api(`/api/runs/${encodeURIComponent(id)}/resume`, { method: "POST", body: JSON.stringify({}) });
 export const retryRun = (id) => api(`/api/runs/${encodeURIComponent(id)}/retry`, { method: "POST", body: JSON.stringify({}) });
@@ -545,7 +550,14 @@ export const mapUpdateLayerMeta = (name, layerId, patch) =>
 export const mapLayerExport = (name, layerId) =>
   api(`/api/map/project/${encodeURIComponent(name)}/layer/${encodeURIComponent(layerId)}/export`);
 // 地图草稿层（2026-11-07）：Agent 生成、等待用户确认固化的点/线/面图层。
-export const mapDrafts = (name) => api(`/api/map/project/${encodeURIComponent(name)}/drafts`);
+export const mapDrafts = (name, options = {}) => {
+  const params = new URLSearchParams();
+  // F-III-3：默认批量带上 GeoJSON（≤20 条/4MB，由服务端限流），预览消除 N+1 详情请求。
+  if (options.includeGeojson !== false) params.set("includeGeojson", "1");
+  if (options.limit) params.set("limit", String(options.limit));
+  const qs = params.toString();
+  return api(`/api/map/project/${encodeURIComponent(name)}/drafts${qs ? `?${qs}` : ""}`);
+};
 export const mapDraft = (name, id) => api(`/api/map/project/${encodeURIComponent(name)}/drafts/${encodeURIComponent(id)}`);
 export const mapDraftConfirm = (name, id, payload = {}) =>
   api(`/api/map/project/${encodeURIComponent(name)}/drafts/${encodeURIComponent(id)}/confirm`, {

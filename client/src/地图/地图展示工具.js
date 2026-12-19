@@ -50,6 +50,14 @@ export function pickRegionField(source, propertySets = [], { fallback = false } 
   const sets = Array.isArray(propertySets) ? propertySets.filter((item) => item && typeof item === "object") : [];
   for (const candidate of candidates) {
     if (sets.some((properties) => Object.prototype.hasOwnProperty.call(properties, candidate))) return candidate;
+    // 真实历史 GeoJSON 中偶见尾部被替换成 U+FFFD 的字段名（区划编码 → 区划编�）：
+    // 返回数据里真实存在的键名，保证 MapLibre 的 get 表达式能取到值，而不是全部滤空。
+    if (candidate === "区划编码") {
+      for (const properties of sets) {
+        const actual = Object.keys(properties).find((key) => key.startsWith("区划编") && key.includes("\uFFFD"));
+        if (actual) return actual;
+      }
+    }
   }
   if (!fallback) return null;
   return source === "roads-province" ? "XZQDM" : source === "roads-trunk" ? "区划编码" : null;

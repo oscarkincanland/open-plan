@@ -3757,7 +3757,15 @@ export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "
             const resolved = resolveTodoSnapshot(todoSyncRef.current, { runId: live.id, seq: snapshotSeqOf(live), todos: live.todos }, { currentRunId: anchorBeforeProbe });
             if (resolved.accept) {
               todoSyncRef.current = { runId: resolved.runId, seq: resolved.seq };
-              if (nextTodos.length || resolved.authoritative) setTodoItems(nextTodos);
+              if (nextTodos.length || resolved.authoritative) setTodoItems((previous) => {
+            if (previous === nextTodos) return previous;
+            if (Array.isArray(previous) && previous.length === nextTodos.length) {
+              try {
+                if (JSON.stringify(previous) === JSON.stringify(nextTodos)) return previous;
+              } catch {}
+            }
+            return nextTodos;
+          });
             }
             // 运行动画/轨迹：列表接口只给尾部 160KB 事件（早期 turn_started/tool_start 会被裁掉），
             // 单条 Run 查询不受预算限制，恢复一律以它为准。
@@ -3794,7 +3802,15 @@ export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "
               const resolved = resolveTodoSnapshot(todoSyncRef.current, { runId: terminalRun.id, seq: snapshotSeqOf(terminalRun), todos: terminalRun.todos }, { currentRunId: activeRunIdRef.current });
               if (resolved.accept) {
                 todoSyncRef.current = { runId: resolved.runId, seq: resolved.seq };
-                if (nextTodos.length || resolved.authoritative) setTodoItems(nextTodos);
+                if (nextTodos.length || resolved.authoritative) setTodoItems((previous) => {
+            if (previous === nextTodos) return previous;
+            if (Array.isArray(previous) && previous.length === nextTodos.length) {
+              try {
+                if (JSON.stringify(previous) === JSON.stringify(nextTodos)) return previous;
+              } catch {}
+            }
+            return nextTodos;
+          });
                 // 标记本 thread 的终态清单已恢复：随后完成的历史水合不得再把 todoItems 清空（竞态）
                 terminalTodoThreadRef.current = probeThread;
               }
@@ -3825,7 +3841,9 @@ export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "
       try {
         let run = null;
         if (runId) {
-          run = (await getRun(runId))?.run || null;
+          // F-IV-2：运行中对账只取状态/待办轻量字段（避免每 900ms 拉整条 Run 数百 KB 事件）；
+          // 终态或需要补事件时再按需拉一次完整 Run。
+          run = (await getRun(runId, { fields: "todo" }))?.run || null;
         } else {
           const result = await listRuns(threadId, 12, { cwd: workspace });
           run = (result?.runs || [])
@@ -3842,9 +3860,26 @@ export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "
         const resolved = resolveTodoSnapshot(todoSyncRef.current, { runId: run.id, seq: snapshotSeqOf(run), todos: run.todos }, { currentRunId: activeRunIdRef.current });
         if (resolved.accept) {
           todoSyncRef.current = { runId: resolved.runId, seq: resolved.seq };
-          if (nextTodos.length || resolved.authoritative) setTodoItems(nextTodos);
+          if (nextTodos.length || resolved.authoritative) setTodoItems((previous) => {
+            if (previous === nextTodos) return previous;
+            if (Array.isArray(previous) && previous.length === nextTodos.length) {
+              try {
+                if (JSON.stringify(previous) === JSON.stringify(nextTodos)) return previous;
+              } catch {}
+            }
+            return nextTodos;
+          });
         }
         const terminal = ["completed", "failed", "cancelled", "aborted"].includes(run.status);
+        // 轻量对账没有 events：终态为补 run_finished 指标/明细再拉一次完整 Run。
+        if (terminal && runId && !Array.isArray(run.events)) {
+          try {
+            const detail = await getRun(run.id);
+            if (detail?.run) run = detail.run;
+          } catch {}
+          if (cancelled) return;
+          if (isStaleRunResponse(run.id)) return;
+        }
         // 运行中对账要同时守住两件事（刷新/切会话后事件窗口可能已被裁剪）：
         //   1) live 事实与恢复气泡不能被后续水合/快照替换丢掉（否则终止按钮消失）；
         //   2) 用单条 Run 的完整事件补齐 executionFlow 缺失的早期 turn_started/tool_start，
@@ -3852,8 +3887,14 @@ export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "
         if (!terminal && run.id) {
           probeLiveRunRef.current = { thread: threadId, runId: run.id, status: run.status };
           ensureLiveBubble(run.id, run.status);
+          const currentEvents = executionEventsRef.current || [];
+          const firstType = String(currentEvents[0]?.type || "");
+          const hasHead = currentEvents.length > 0 && RUN_HEAD_FLOW_TYPES.has(firstType);
+          // 只在实时轨迹明显缺头（水合被清空 / 回放窗口只剩尾部）且本轮尚未恢复时
+          // 才补全事件；已有头事件时不再二次拉完整 Run，900ms 轻量对账恒定 1 次 fields=todo。
+          const needsEventRestore = !hasHead && (!currentEvents.length || runEventsRestoreRef.current !== run.id);
           let fullRun = run;
-          if (!runId) {
+          if (needsEventRestore && (!Array.isArray(fullRun.events) || !runId)) {
             try {
               const detail = await getRun(run.id);
               if (detail?.run) fullRun = detail.run;
@@ -3862,25 +3903,24 @@ export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "
           if (cancelled) return;
           // 二次 await（getRun 补全事件）返回后再校验：期间可能切轮/发送/锚定别的 Run。
           if (isStaleRunResponse(run.id)) return;
-          const flowEvents = (Array.isArray(fullRun.events) ? fullRun.events : [])
-            .filter((event) => FLOW_EVENT_TYPES.has(event?.type))
-            .map((event, eventIndex) => ({
-              ...event,
-              key: event.key || `run:${run.id}:${event.seq || eventIndex}`,
-              // 打上归属：水合/后续 Run 判断事件属于哪一轮，不能只看 data.runId
-              // （Run 落盘事件本身不带 runId）。
-              data: { ...(event.data || {}), runId: event.data?.runId || run.id },
-              at: event.at || new Date().toISOString(),
-            }));
-          // 只在实时轨迹明显缺头（水合被清空 / 回放窗口只剩尾部）时整段恢复；
+          let flowEvents = [];
+          if (!hasHead) {
+            flowEvents = (Array.isArray(fullRun.events) ? fullRun.events : [])
+              .filter((event) => FLOW_EVENT_TYPES.has(event?.type))
+              .map((event, eventIndex) => ({
+                ...event,
+                key: event.key || `run:${run.id}:${event.seq || eventIndex}`,
+                // 打上归属：水合/后续 Run 判断事件属于哪一轮，不能只看 data.runId
+                // （Run 落盘事件本身不带 runId）。
+                data: { ...(event.data || {}), runId: event.data?.runId || run.id },
+                at: event.at || new Date().toISOString(),
+              }));
+          }
           // 每轮只恢复一次——长 Run 的首事件永远不是 run_admitted，若不记住已恢复，
           // 900ms 对账会反复清空 80ms 队列并重渲染。
-          const currentEvents = executionEventsRef.current || [];
-          const firstType = String(currentEvents[0]?.type || "");
-          const hasHead = currentEvents.length > 0 && RUN_HEAD_FLOW_TYPES.has(firstType);
           if (hasHead) {
             runEventsRestoreRef.current = run.id;
-          } else if ((!currentEvents.length || runEventsRestoreRef.current !== run.id) && flowEvents.length) {
+          } else if (needsEventRestore && flowEvents.length) {
             replaceExecutionEvents(flowEvents);
             runEventsRestoreRef.current = run.id;
           }

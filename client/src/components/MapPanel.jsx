@@ -188,6 +188,8 @@ export default function MapPanel({
   const [projects, setProjects] = useState([]);
   const [project, setProject] = useState(initialProject || "zhejiang-map");
   const [cfg, setCfg] = useState(null);
+  // F-III-2：项目加载失败可重试，切换项目/工作区成功前不沿用上一个项目的数据。
+  const [projectLoadError, setProjectLoadError] = useState("");
   const [style, setStyle] = useState(null);
   const [files, setFiles] = useState([]);
   // 图层归属视图（阶段 1）：[{id,name,type,group,origin,owner,ref,editable,visible}]。
@@ -404,6 +406,7 @@ export default function MapPanel({
   const draftLoadSeqRef = useRef(0);
   // F-III-2：项目详情请求令牌；项目或工作区快速切换时只允许最新请求回填 cfg/style/files。
   const projectLoadSeqRef = useRef(0);
+  const projectDataKeyRef = useRef("");
   const projectRef = useRef(project);
   projectRef.current = project;
   // 临时分析就绪队列（方案 2026-11-18-002 C4）：事件先于地图就绪时记账，onReady 消费。
@@ -420,17 +423,21 @@ export default function MapPanel({
   const loadDrafts = useCallback(async (name) => {
     const target = String(name || project || "").trim();
     if (!target) return [];
+    if (String(target) !== String(projectRef.current)) return [];
     const requestId = ++draftLoadSeqRef.current;
     const isCurrent = () => requestId === draftLoadSeqRef.current && String(target) === String(projectRef.current);
     try {
+      // F-III-3：批量接口一次带回摘要 + GeoJSON（≤20 条/4MB）；超出上限或缓存缺失的条目才回退单条详情。
       const r = await mapDrafts(target);
       const list = Array.isArray(r?.drafts) ? r.drafts : [];
-      // 列表接口只返回摘要（不含 GeoJSON）。按"摘要签名"缓存几何（方案 2026-11-18-002 C3）：
-      // 摘要未变的草稿跳过详情请求，只有新增/变更（revision/要素数/样式）才重新拉取。
       const detailed = await Promise.all(list.map(async (item) => {
         const key = `${target}:${item.id}`;
         const sig = JSON.stringify({ f: item.features ?? null, s: item.style || {}, r: item.revision ?? null });
         const cached = draftGeoCacheRef.current.get(key);
+        if (item.geojson) {
+          draftGeoCacheRef.current.set(key, { sig, geojson: item.geojson, style: item.style || {} });
+          return { ...item, geojson: item.geojson, style: item.style || {} };
+        }
         if (cached && cached.sig === sig) return { ...item, geojson: cached.geojson, style: item.style || cached.style || {} };
         try {
           const full = await mapDraft(target, item.id);
@@ -459,8 +466,25 @@ export default function MapPanel({
   }, [project]);
 
   const loadProject = useCallback(async (name) => {
+    const targetProject = String(name || project || "").trim();
+    // 旧项目/旧工作区回调（如延迟的 agent end / file_changed）不得抢占当前项目加载令牌。
+    if (!targetProject || targetProject !== String(projectRef.current)) return;
     const requestId = ++projectLoadSeqRef.current;
-    const isCurrent = () => requestId === projectLoadSeqRef.current;
+    const dataKey = `${targetProject}::${workspace || ""}`;
+    const isCurrent = () => requestId === projectLoadSeqRef.current && String(targetProject) === String(projectRef.current);
+    // F-III-2：切换项目/工作区先清掉旧项目数据，避免加载期间以旧 config/style/registry 呈现或点击。
+    if (projectDataKeyRef.current !== dataKey) {
+      projectDataKeyRef.current = "";
+      draftLoadSeqRef.current += 1;
+      setProjectLoadError("");
+      setCfg(null);
+      setStyle(null);
+      setFiles([]);
+      setLayerViews([]);
+      setRegistry(null);
+      setDrafts([]);
+      mapRef.current?.showDrafts?.([]);
+    }
     try {
       // 归属视图随工作区变化：共享数据集 + 本工作区自有图层（阶段 1）。
       const p = await mapProject(name, workspace);
@@ -469,6 +493,7 @@ export default function MapPanel({
       let registry = null;
       try { registry = await mapLayerRegistry(name); } catch { registry = null; }
       if (!isCurrent()) return;
+      setProjectLoadError("");
       setCfg(p.config);
       setStyle(p.style);
       setFiles(p.files || []);
@@ -476,10 +501,12 @@ export default function MapPanel({
       setBasemapMeta(Array.isArray(p.basemapMeta) && p.basemapMeta.length ? p.basemapMeta : BASEMAP_FALLBACK);
       // 工程注册表（要素数/锁定/基线归属）用于属性对话框与重置影响清单。
       setRegistry(registry);
+      projectDataKeyRef.current = dataKey;
       // 草稿层随项目恢复（刷新/重启后可继续确认固化）。
-      void loadDrafts(name);
+      void loadDrafts(targetProject);
     } catch (e) {
       if (!isCurrent()) return;
+      setProjectLoadError(`加载项目失败：${e.message || e}`);
       flash("加载项目失败: " + e.message);
     }
   }, [flash, workspace]);
@@ -2585,6 +2612,12 @@ export default function MapPanel({
 
         {/* 中栏：地图 */}
         <div className="mp-center">
+          {projectLoadError && (
+            <div className="mp-load-error" role="alert">
+              <span>{projectLoadError}</span>
+              <button type="button" className="btn-sm" onClick={() => { void loadProject(project); }}>重试加载项目</button>
+            </div>
+          )}
           <MapViewer
             ref={mapRef}
             project={project}

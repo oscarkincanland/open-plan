@@ -90,6 +90,8 @@ export default function MiniMapPreview({ project, view = null, height = 168, onO
       if (cancelled) return;
       const limited = list.slice(0, MAX_PREVIEW_DRAFTS);
       const detailed = await Promise.all(limited.map(async (draft) => {
+        // F-III-3：批量接口已带 geojson 时不再逐条请求详情（20 条草稿 21 次 → 1 次）。
+        if (draft.geojson) return { ...draft, geojson: draft.geojson, style: draft.style || {} };
         try {
           const full = await mapDraft(project, draft.id);
           const geojson = full?.draft?.geojson || null;

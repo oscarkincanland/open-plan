@@ -65,6 +65,8 @@ const MapViewer = forwardRef(function MapViewer(
   const containerRef = useRef(null);
   const mapRef = useRef(null);
   const styleHashRef = useRef("");
+  // F-IV-2 / F-III-2：样式拉取请求序号，迟到的旧响应不得覆盖新项目/新样式哈希。
+  const styleRequestSeqRef = useRef(0);
   const popupEnabledRef = useRef(true); // 绘制/测量模式下禁用属性弹窗
   // 当前 style 中实际存在的底图图层 id（服务端按 Key 配置动态生成）
   const basemapIdsRef = useRef([...BASEMAP_IDS]);
@@ -271,7 +273,7 @@ const MapViewer = forwardRef(function MapViewer(
           if (feature?.properties && Object.keys(feature.properties).length) propertySets.push(feature.properties);
         }
       };
-      try { collectProps(map.querySourceFeatures?.(source)); } catch {}
+      try { collectProps(map.querySourceFeatures?.(source, layer["source-layer"] ? { sourceLayer: layer["source-layer"] } : undefined)); } catch {}
       if (!propertySets.length) {
         try { collectProps(map.queryRenderedFeatures?.({ layers: [layer.id] })); } catch {}
       }
@@ -636,6 +638,7 @@ const MapViewer = forwardRef(function MapViewer(
   // 初始化地图
   useEffect(() => {
     if (!containerRef.current) return undefined;
+    let disposed = false;
     regionFieldCacheRef.current.clear();
     loadedRef.current = false;
     setLoaded(false);
@@ -646,8 +649,8 @@ const MapViewer = forwardRef(function MapViewer(
       style: STYLE_PATH(project),
       center: initialView?.center || config?.center || [120.0, 29.2],
       zoom: initialView?.zoom || config?.zoom || 7,
-      // MapLibre 5.x 通过 canvasContextAttributes 保留 WebGL 绘制缓冲，供导出读回。
-      canvasContextAttributes: { preserveDrawingBuffer: true },
+      // F-III-3：只有可导出的草稿/工作地图需要保留绘制缓冲；只读小地图关闭，避免每帧额外拷贝。
+      canvasContextAttributes: { preserveDrawingBuffer: !readOnly },
       attributionControl: { compact: true },
     });
     mapRef.current = map;
@@ -672,7 +675,7 @@ const MapViewer = forwardRef(function MapViewer(
     let ready = false;
     let fallbackTimer;
     const markReady = () => {
-      if (ready || mapRef.current !== map) return;
+      if (disposed || ready || mapRef.current !== map) return;
       ready = true;
       window.clearTimeout(fallbackTimer);
       setLoadError("");
@@ -687,9 +690,11 @@ const MapViewer = forwardRef(function MapViewer(
         if (drillRef.current) applyDrillState(map, drillRef.current);
       }).catch(() => {});
       // 立即同步图层列表（避免加载后第一时间下钻时 ref 为空）
+      const requestId = ++styleRequestSeqRef.current;
       fetch(STYLE_PATH(project))
         .then((r) => r.text())
         .then((text) => {
+          if (disposed || requestId !== styleRequestSeqRef.current || mapRef.current !== map) return;
           styleHashRef.current = styleHash(text);
           const s = JSON.parse(text);
           syncLayerRefs(s);
@@ -701,6 +706,9 @@ const MapViewer = forwardRef(function MapViewer(
     map.on("error", (event) => {
       const detail = event?.error?.message || event?.error?.statusText || String(event?.error || "地图资源加载失败");
       console.error("[MapLibre]", detail);
+      if (!ready && mapRef.current === map && /style|样式|404|not found|failed to fetch|networkerror/i.test(detail)) {
+        setLoadError("地图样式加载失败，请重试");
+      }
     });
     // 从 style 提取底图/路网图层 id（下钻过滤与底图切换用）
     const syncLayerRefs = (s) => {
@@ -792,6 +800,7 @@ const MapViewer = forwardRef(function MapViewer(
       : null;
     resizeObserver?.observe(containerRef.current);
     return () => {
+      disposed = true;
       resizeObserver?.disconnect();
       if (resizeTimer) window.clearTimeout(resizeTimer);
       canvas?.removeEventListener?.("webglcontextlost", handleContextLost);
@@ -817,6 +826,20 @@ const MapViewer = forwardRef(function MapViewer(
     if (String(pending.project || "") !== String(projectRef.current || "")) return;
     try { callback({ ...pending, updatedAt: Date.now() }); } catch {}
   }, []);
+
+  // 项目切换/首次加载：配置到达（且确实属于当前项目）后应用项目中心与缩放；迟到的旧项目配置不生效。
+  const appliedConfigProjectRef = useRef("");
+  useEffect(() => {
+    if (!loaded || !config || config.project !== project) return;
+    if (appliedConfigProjectRef.current === project) return;
+    const map = mapRef.current;
+    if (!map) return;
+    appliedConfigProjectRef.current = project;
+    const center = Array.isArray(initialView?.center) ? initialView.center : config.center;
+    const zoom = Number(initialView?.zoom || config.zoom);
+    if (!Array.isArray(center) || center.length !== 2) return;
+    try { map.jumpTo({ center, ...(Number.isFinite(zoom) && zoom > 0 ? { zoom } : {}) }); } catch {}
+  }, [loaded, config, project, initialView]);
 
   // 项目配置加载/切换后同步底图；配置是持久化选择的唯一来源，避免热更新时回到样式文件中的旧默认值。
   useEffect(() => {
@@ -871,22 +894,35 @@ const MapViewer = forwardRef(function MapViewer(
     };
   }, [loaded, readOnly]);
 
-  // 轮询 style.json + map.config.json，感知 agent 修改（file_changed 后由上层触发立即刷新）
+  // 轮询 style.json，感知 agent/外部修改（file_changed 后由上层触发立即刷新）。
+  // F-III-3：页面隐藏时跳过（后台标签不再每 3s 发请求）；恢复可见立即对账一次。
   useEffect(() => {
     // 只读小地图不轮询 style：避免为卡片持续请求样式并反复 setStyle。
     if (!loaded || readOnly) return undefined;
-    const timer = setInterval(async () => {
+    let cancelled = false;
+    const checkStyle = async () => {
+      if (cancelled) return;
+      if (typeof document !== "undefined" && document.hidden) return;
+      const requestId = ++styleRequestSeqRef.current;
       try {
         const res = await fetch(STYLE_PATH(project));
         const text = await res.text();
+        if (cancelled || requestId !== styleRequestSeqRef.current || projectRef.current !== project) return;
         const hash = styleHash(text);
         if (hash !== styleHashRef.current) {
           styleHashRef.current = hash;
           applyStyle(JSON.parse(text));
         }
       } catch {}
-    }, 3000);
-    return () => clearInterval(timer);
+    };
+    const timer = setInterval(checkStyle, 3000);
+    const onVisibilityChange = () => { if (!document.hidden) void checkStyle(); };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loaded, project, readOnly]);
 
@@ -966,9 +1002,12 @@ const MapViewer = forwardRef(function MapViewer(
 
   /** 热更新：agent 修改 style.json 后调用；保留相机，不重挂地图。 */
   const reloadStyleNow = useCallback(async () => {
+    const targetProject = project;
+    const requestId = ++styleRequestSeqRef.current;
     try {
       const res = await fetch(STYLE_PATH(project));
       const text = await res.text();
+      if (requestId !== styleRequestSeqRef.current || projectRef.current !== targetProject) return false;
       styleHashRef.current = styleHash(text);
       const style = JSON.parse(text);
       applyStyle(style);

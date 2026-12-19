@@ -876,7 +876,12 @@ function mapDraftError(res, error) {
 
 app.get("/api/map/project/:name/drafts", (req, res) => {
   if (!map.projectDir(req.params.name)) return res.status(400).json({ ok: false, error: "项目名不合法", code: "MAP_PROJECT_INVALID" });
-  res.json({ ok: true, drafts: map.listDrafts(req.params.name) });
+  const includeGeojson = ["1", "true", "yes"].includes(String(req.query.includeGeojson || "").toLowerCase());
+  if (!includeGeojson) return res.json({ ok: true, drafts: map.listDrafts(req.params.name) });
+  const limit = Math.max(1, Math.min(map.MAP_DRAFT_BATCH_MAX, Number(req.query.limit) || map.MAP_DRAFT_BATCH_MAX));
+  const maxBytes = Math.max(64 * 1024, Math.min(map.MAP_DRAFT_BATCH_MAX_BYTES, Number(req.query.maxBytes) || map.MAP_DRAFT_BATCH_MAX_BYTES));
+  const result = map.listDraftsDetailed(req.params.name, { limit, maxBytes });
+  res.json({ ok: true, ...result });
 });
 
 app.get("/api/map/project/:name/drafts/:id", (req, res) => {
@@ -1083,16 +1088,16 @@ app.post("/api/map/projects/delete", (req, res) => {
   }
 });
 
-app.post("/api/map/style", (req, res) => {
+app.post("/api/map/style", async (req, res) => {
   const { name, style } = req.body || {};
-  const r = map.saveStyle(name || map.DEFAULT_PROJECT, style);
+  const r = await map.saveStyleQueued(name || map.DEFAULT_PROJECT, style);
   if (!r) return res.status(400).json({ error: "invalid style" });
   res.json({ ok: true });
 });
 
-app.post("/api/map/config", (req, res) => {
+app.post("/api/map/config", async (req, res) => {
   const { name, config } = req.body || {};
-  const r = map.saveConfig(name || map.DEFAULT_PROJECT, config);
+  const r = await map.saveConfigQueued(name || map.DEFAULT_PROJECT, config);
   if (!r) return res.status(400).json({ error: "invalid config" });
   res.json({ ok: true });
 });
@@ -4191,6 +4196,20 @@ app.post("/api/agent/events/read", (req, res) => {
 app.get("/api/runs/:id", (req, res) => {
   const run = getRun(req.params.id);
   if (!run) return res.status(404).json({ error: "run not found" });
+  // F-IV-2：运行中对账只需要状态与待办，避免每 900ms 拉取完整事件/快照（长 Run 可达数百 KB）。
+  if (String(req.query.fields || "") === "todo") {
+    return res.json({ run: {
+      id: run.id,
+      status: run.status,
+      todoVersion: run.todoVersion,
+      todos: run.todos || [],
+      steps: Array.isArray(run.steps) ? run.steps.map((step) => ({ id: step.id, title: step.title, status: step.status })) : [],
+      startedAt: run.startedAt || null,
+      updatedAt: run.updatedAt || null,
+      finishedAt: run.finishedAt || null,
+      error: run.error || "",
+    } });
+  }
   // 计划 007 块 B：详情也带“未落盘文件”，历史回放时才提示得到（原始事件仍保留在 run.events）。
   // 2026-12-15：详情与服务端列表视图同口径回填已发布产物（浅拷贝，不写回内存 Run）。
   const artifacts = mergePublishedArtifacts((run.artifacts || []).map((item) => ({ ...item })), run.staging?.files);
@@ -8211,15 +8230,15 @@ app.get("/api/map/project/:name", (req, res) => {
 });
 
 // 保存样式（agent/前端可写回 style.json）
-app.post("/api/map/project/:name/style", (req, res) => {
-  const ok = mapSvc.saveStyle(req.params.name, req.body?.style);
+app.post("/api/map/project/:name/style", async (req, res) => {
+  const ok = await mapSvc.saveStyleQueued(req.params.name, req.body?.style);
   if (!ok) return res.status(400).json({ error: "invalid style" });
   res.json({ ok: true });
 });
 
 // 保存配置（图层显隐/顺序/中心点）
-app.post("/api/map/project/:name/config", (req, res) => {
-  const ok = mapSvc.saveConfig(req.params.name, req.body?.config);
+app.post("/api/map/project/:name/config", async (req, res) => {
+  const ok = await mapSvc.saveConfigQueued(req.params.name, req.body?.config);
   if (!ok) return res.status(400).json({ error: "invalid config" });
   res.json({ ok: true });
 });

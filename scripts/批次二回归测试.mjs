@@ -212,7 +212,7 @@ await test("MapViewer 接线：DOM 弹窗、WebGL 恢复条、动态字段、全
   assert.match(src, /webglcontextrestored/);
   assert.match(src, /className="map-gl-lost"/);
   assert.match(src, /重新加载地图/);
-  assert.match(src, /querySourceFeatures\?\.\(source\)/);
+  assert.match(src, /querySourceFeatures\?\.\(source/);
   assert.match(src, /pickRegionField\(source, propertySets\)/);
   assert.match(src, /import \{ styleHash, createPopupTable, regionFieldCandidates, pickRegionField \} from "\.\.\/地图\/地图展示工具\.js"/);
 });

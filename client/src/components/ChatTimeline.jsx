@@ -79,6 +79,7 @@ export default function ChatTimeline({ messages, containerRef, hidden = false })
   }, [containerRef]);
 
   // 滚动跟随：把视口上沿附近的那条消息记为"当前刻度"。用 rAF 合帧，滚动本身不做别的活。
+  // F-IV-2：只在消息条数变化时重绑监听/初始化阅读位置——流式 token 同条消息内容变化不再每帧 getBoundingClientRect 强制重排。
   useEffect(() => {
     const root = containerRef?.current;
     if (!root) return undefined;
@@ -102,7 +103,7 @@ export default function ChatTimeline({ messages, containerRef, hidden = false })
       root.removeEventListener("scroll", onScroll);
       if (raf) cancelAnimationFrame(raf);
     };
-  }, [containerRef, messages]);
+  }, [containerRef, messages.length]);
 
   // 目录条目：用户 + 助手消息都进列表（角色徽标区分）；相邻重复的用户消息合并成一条。
   const entries = useMemo(() => {

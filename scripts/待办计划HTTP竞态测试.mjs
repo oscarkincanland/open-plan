@@ -99,7 +99,11 @@ function makeO({ busy = false, mode = "probe" } = {}) {
   // mock 写入记录：把副作用回填到 log / refs（贴近真实 setter 语义）
   o.setBusy = (v) => { o.busy = v; o.log.push(`busy ${v}`); };
   o.setRunState = (f) => { o.runState = f(o.runState); o.log.push(`state ${o.runState.runId}`); };
-  o.setTodoItems = (v) => { o.todoItems = v; o.log.push(`todos ${JSON.stringify(v)}`); };
+  o.setTodoItems = (v) => {
+    const next = typeof v === "function" ? v(o.todoItems || []) : v;
+    o.todoItems = next;
+    o.log.push(`todos ${JSON.stringify(next)}`);
+  };
   o.ensureLiveBubble = (id) => { o.log.push(`bubble ${id}`); };
   o.replaceExecutionEvents = (v) => { o.log.push(`events ${v.length}`); };
   o.bindRunAnchor = new Function("o", "with(o){ return runId => {" + bindCode + "} }")(o);
