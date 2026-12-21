@@ -92,6 +92,7 @@
     "test:session-resume": "node scripts/会话恢复与中断一致性测试.mjs",
     "test:session-recovery": "node scripts/会话重建恢复回归测试.mjs",
     "test:session-recovery-e2e": "node scripts/会话重建恢复端到端测试.mjs",
+    "test:scroll-lock": "node scripts/页面滚动锁与侧栏裁切回归测试.mjs",
     "test:session-archive": "node scripts/会话归档测试.mjs",
     "test:context-single-read": "node scripts/上下文单次读取测试.mjs",
     "test:workspace-init": "node scripts/工作区初始化测试.mjs",

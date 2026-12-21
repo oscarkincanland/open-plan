@@ -755,6 +755,20 @@ export default function App() {
     // 旧 thread 下新建空 Pi 会话，导致上下文归零、模型看不到历史。
     return `thread-${globalThis.crypto?.randomUUID?.() || Math.random().toString(36).slice(2)}`;
   });
+  // 2026-12-21：固定视口工作台，任何情况下都不允许整页被滚动（否则顶栏/侧栏品牌行会被滚出视口、左侧内容被裁切）。
+  useEffect(() => {
+    const reset = () => {
+      if (window.scrollX !== 0 || window.scrollY !== 0) window.scrollTo(0, 0);
+      const root = document.documentElement;
+      if (root.scrollLeft || root.scrollTop) {
+        root.scrollLeft = 0;
+        root.scrollTop = 0;
+      }
+    };
+    reset();
+    window.addEventListener("scroll", reset, { passive: true });
+    return () => window.removeEventListener("scroll", reset);
+  }, []);
   const [mapContexts, setMapContexts] = useState({});
   // mapContextsRef：全局流 handlePayload 在 mount-once 的 effect 里闭包，直读 state 会拿到
   // 挂载时的旧值——活动跟踪里回退会话绑定项目必须走 ref（2026-11-11-012）。

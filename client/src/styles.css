@@ -226,7 +226,10 @@
 *[data-scrolling="1"] {
   scrollbar-color: var(--border) transparent;
 }
-html, body, #root { height: 100%; }
+/* 2026-12-21：应用是固定视口工作台，根容器绝不滚动。
+   此前 body 未裁剪溢出，任何临时挂到 body 的绝对定位浮层/焦点滚动都可能把整页
+   横向或纵向滚走，表现为顶栏与侧栏品牌行消失、侧栏左侧被裁切。 */
+html, body, #root { height: 100%; overflow: hidden; overflow: clip; }
 /*
  * 字体策略：
  *   拉丁字母、数字、半角标点由系统字体（Segoe UI Variable Text / Segoe UI）优先渲染，
@@ -248,8 +251,6 @@ body.resizing { cursor: col-resize; user-select: none; }
   outline: 2px solid var(--accent);
   outline-offset: 1px;
 }
-.app { display: flex; height: 100vh; overflow: hidden; }
-/* 桌面标题栏（ADR 0044 P5）：Proma 壳 frameless 窗口的窗口控制承接。
 .app { display: flex; height: 100vh; overflow: hidden; overflow: clip; }
 /* 桌面标题栏（ADR 0044 P5）：桌面壳 frameless 窗口的窗口控制承接。
    仅桌面宿主渲染（body.desktop-host 由桌面标题栏组件挂载/卸载）；
@@ -5774,11 +5775,13 @@ button.msg-reference-chip:hover { background: color-mix(in srgb, var(--accent) 1
 .kb-preview-scroll { flex: 1; overflow: auto; padding: 12px 14px; }
 
 /* ===== 左侧栏重排（上历史/中文件树/下产物记忆设置） ===== */
+/* 2026-12-21：侧栏同样不允许被焦点/scrollIntoView 滚动，避免品牌行与左侧内容被裁切。 */
 .sidebar {
   display: flex;
   flex-direction: column;
   min-height: 0;
   overflow: hidden;
+  overflow: clip;
 }
 .workspace-selector {
   display: flex;
@@ -5865,9 +5868,10 @@ button.msg-reference-chip:hover { background: color-mix(in srgb, var(--accent) 1
 /* 去文字后不能再依赖 .sidebar-brand-copy 的 flex:1 占位，动作按钮组自己靠右。 */
 .sidebar-brand-actions { display: inline-flex; align-items: center; gap: 4px; margin-left: auto; }
 /* 2026-12-08：模式切换放在品牌行下方整行，保留 Chat / Work / Review 完整文字。 */
-.sidebar-mode-row { flex: 0 0 auto; padding: 6px 10px 0; }
-.sidebar-mode-row .sidebar-mode-switch { width: 100%; padding: 2px; gap: 0; }
-.sidebar-mode-row .conversation-mode-option { flex: 1 1 0; min-width: 0; height: 28px; padding: 0 6px; gap: 4px; font-size: 11px; }
+.sidebar-mode-row { flex: 0 0 auto; padding: 6px 10px 0; min-width: 0; max-width: 100%; }
+.sidebar-mode-row .sidebar-mode-switch { width: 100%; max-width: 100%; min-width: 0; padding: 2px; gap: 0; }
+.sidebar-mode-row .conversation-mode-option { flex: 1 1 0; min-width: 0; height: 28px; padding: 0 6px; gap: 4px; font-size: 11px; overflow: hidden; }
+.sidebar-mode-row .conversation-mode-option > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .topbar .topbar-mode-switch { flex: 0 0 auto; padding: 2px; gap: 0; margin-left: 2px; }
 .topbar .topbar-mode-switch .conversation-mode-option { min-width: 0; height: 26px; padding: 0 8px; gap: 4px; font-size: 11px; }
 /* 侧栏顶部整行「新建任务」（2026-12-04-001）：与项目卡「+」同一动作，占满侧栏宽度。 */

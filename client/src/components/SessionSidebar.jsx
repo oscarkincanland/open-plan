@@ -440,6 +440,8 @@ export default function SessionSidebar({ files, currentName, onOpenFile, onRefre
   const [switcherOpen, setSwitcherOpen] = useState(false);
   const [historyProjectId, setHistoryProjectId] = useState(null);
   const [contextMenu, setContextMenu] = useState(null);
+  // 2026-12-21：侧栏容器禁止被焦点/scrollIntoView 滚动，防止品牌行与左侧内容被裁切。
+  const sidebarRef = useRef(null);
   const [newFiles, setNewFiles] = useState(new Set()); // 跟踪新创建的文件
   const [rootOpen, setRootOpen] = useState(false);
   const [rootPath, setRootPath] = useState("");
@@ -487,6 +489,21 @@ export default function SessionSidebar({ files, currentName, onOpenFile, onRefre
   };
   const historyProject = projects.find((project) => project.id === historyProjectId) || currentProject;
   const historySessions = historyProject ? projectSessions(historyProject) : [];
+
+  // 2026-12-21：侧栏容器禁止被焦点/scrollIntoView 滚动，防止品牌行与左侧内容被裁切。
+  useEffect(() => {
+    const el = sidebarRef.current;
+    if (!el) return undefined;
+    const reset = () => {
+      if (el.scrollLeft !== 0 || el.scrollTop !== 0) {
+        el.scrollLeft = 0;
+        el.scrollTop = 0;
+      }
+    };
+    reset();
+    el.addEventListener("scroll", reset, { passive: true });
+    return () => el.removeEventListener("scroll", reset);
+  }, []);
 
   useEffect(() => {
     const query = fileQ.trim();
@@ -892,7 +909,7 @@ export default function SessionSidebar({ files, currentName, onOpenFile, onRefre
   };
 
   return (
-    <div className="sidebar">
+    <div className="sidebar" ref={sidebarRef}>
       <div className="sidebar-brand">
         <Logo size={24} />
         <div className="sidebar-brand-actions">
