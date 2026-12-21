@@ -13,6 +13,7 @@ import fs from "node:fs";
 import path from "node:path";
 
 import { agentManager as 默认管理器, isAbortLikeError, isProviderTruncation } from "./agent.mjs";
+import { isTrailingFinalError } from "./运行收尾判定.mjs";
 import {
   beginRun,
   recordRunEvent,
@@ -520,14 +521,25 @@ export function 创建执行句柄(初始依赖 = {}) {
       // （emitAbortedOnce，带幂等 + 排空）统一发；这里抢发会产生第二条 aborted，
       // 还会绕过排空让在途 token 被前端 generation 守卫丢弃。
       const userAborted = cancelRequestedHere && isAbortLikeError(diagnostic.message);
-      if (entry && !userAborted) {
+      const cancelled = userAborted || deps.runs.getRun(run.id)?.status === "cancel_requested";
+      // 2026-12-21（ADR 0069 / 方案 2026-12-21-001）：终稿已交付且**归属本 Run**（entry.lastFinalRunId === run.id，
+      // 防旧 entry 残留上一 Run 终稿把新 Run 误判完成）后的可重试尾随错误，按已交付（completed）收尾：
+      // 不广播 agent_error、不写 runtime_error、不判 failed。无终稿 / 不可重试 / 已取消 / 供应商流截断仍按原口径。
+      const finalOwnedByRun = Boolean(run?.id)
+        && String(entry?.lastFinalText || "").trim().length > 0
+        && entry?.lastFinalRunId === run.id
+        && !userAborted && !cancelled;
+      const trailingFinalError = finalOwnedByRun
+        && !isProviderTruncation(diagnostic.message)
+        && isTrailingFinalError({ finalText: entry?.lastFinalText, retryable: diagnostic.retryable });
+      if (entry && !userAborted && !trailingFinalError) {
         deps.emit(entry, "agent_error", { message: diagnostic.message, code: diagnostic.errorCode || e?.code || null, category: diagnostic.errorCategory || null, providerStatus: diagnostic.providerStatus || null, runId: run?.id || null, requestId, retryable: diagnostic.retryable });
       }
       // 同 Run 排队追加：本回合（失败/取消）不是最新回合时不得收尾，交给最新追加轮统一完成。
       // 中途失败/取消且仍有排队追加时，不丢合法追加、也不把 Run 提前终态化。
       if (!isLatestRunRound(run.id, roundToken)) { releaseRunRound(run.id); return; }
-      // 失败前已生成的权威文本也写入 run 记录，供前端断线兜底渲染
-      if (run && entry?.lastFinalText) deps.runs.recordRunEvent(run.id, "assistant_final", { text: entry.lastFinalText, ...(Array.isArray(entry.lastFinalNextActions) && entry.lastFinalNextActions.length ? { nextActions: entry.lastFinalNextActions } : {}) });
+      // 失败前已生成的权威文本也写入 run 记录，供前端断线兜底渲染（只认归属本 Run 的终稿，防旧 entry 残留串写）。
+      if (run && entry?.lastFinalText && entry?.lastFinalRunId === run.id) deps.runs.recordRunEvent(run.id, "assistant_final", { text: entry.lastFinalText, ...(Array.isArray(entry.lastFinalNextActions) && entry.lastFinalNextActions.length ? { nextActions: entry.lastFinalNextActions } : {}) });
       // 出错也检测产物（agent 可能已部分写入文件）；清单走内容哈希口径，
       // 只碰了 mtime、内容没变的文件不算变更。validatableRunArtifacts：跳过 deleted 与画布内部文件。
       const stagedElsewhere = otherRunsStagedPaths(run?.id || "");
@@ -543,7 +555,9 @@ export function 创建执行句柄(初始依赖 = {}) {
         deps.emit(entry, "agent_summary", {
           products: changed,
           // A02-3：总结正文只给数量，文件清单走 products/artifacts，不再把全部文件名塞进正文
-          summary: `对话异常结束，仍处理了 ${changed.length} 个文件`,
+          summary: trailingFinalError
+            ? "本轮对话完成（终稿已交付；收尾阶段模型连接错误已忽略）"
+            : `对话异常结束，仍处理了 ${changed.length} 个文件`,
           runId: run?.id || null,
           artifacts: [],
         });
@@ -554,8 +568,11 @@ export function 创建执行句柄(初始依赖 = {}) {
       const truncatedRecoverable = !userAborted
         && isProviderTruncation(diagnostic.message)
         && (Boolean(entry?.lastFinalText) || changed.length > 0 || stagedValidations.length > 0);
-      if (runtimeHealth && !userAborted && !truncatedRecoverable) deps.runs.recordRunEvent(run.id, "runtime_error", { code: diagnostic.errorCode || e?.code || null, message: diagnostic.message, runtime: runtimeHealth });
-      const cancelled = userAborted || deps.runs.getRun(run.id)?.status === "cancel_requested";
+      // 终稿已交付后的尾随连接错误：不判 failed、不写 runtime_error，按已交付（completed）收尾并保留终稿与产物；
+      // 供应商流截断优先走 partial 口径（trailingFinalError 已排除截断，这里再排除 truncatedRecoverable 双保险）。
+      const finalDeliveredRecoverable = trailingFinalError && !truncatedRecoverable;
+      const recoveredCompleted = truncatedRecoverable || finalDeliveredRecoverable;
+      if (runtimeHealth && !userAborted && !truncatedRecoverable && !finalDeliveredRecoverable) deps.runs.recordRunEvent(run.id, "runtime_error", { code: diagnostic.errorCode || e?.code || null, message: diagnostic.message, runtime: runtimeHealth });
       // 供应商流截断但活已经干完：按「部分完成」收尾而不是「本轮失败」——
       // 判定必须看客观产物（有改动或有过校验通过）与模型的最终文本，而不是只看调用是否干净收尾。
       const truncationCompletion = truncatedRecoverable
@@ -569,19 +586,34 @@ export function 创建执行句柄(初始依赖 = {}) {
           verificationStatus: "not_checked",
         }
         : null;
-      const failureCompletion = truncationCompletion || resolveRunCompletion(entry, cancelled ? "cancelled" : "failed", { artifacts: changed.length, validations: [...validations, ...stagedValidations], runId: run.id, finalText: entry?.lastFinalText || "" });
+      // 终稿已交付后的尾随连接错误：按正常完成口径推断 completion（success；产物校验照常参与，校验失败仍会由 finishRun 降级）。
+      const finalDeliveredCompletion = finalDeliveredRecoverable
+        ? resolveRunCompletion(entry, "completed", { artifacts: changed.length, validations: [...validations, ...stagedValidations], runId: run.id, finalText: entry?.lastFinalText || "" })
+        : null;
+      const failureCompletion = truncationCompletion || finalDeliveredCompletion || resolveRunCompletion(entry, cancelled ? "cancelled" : "failed", { artifacts: changed.length, validations: [...validations, ...stagedValidations], runId: run.id, finalText: entry?.lastFinalText || "" });
       const failed = deps.runs.finishRun(run.id, {
-        status: cancelled ? "cancelled" : (truncatedRecoverable ? "completed" : "failed"),
+        status: cancelled ? "cancelled" : (recoveredCompleted ? "completed" : "failed"),
         sessionId: entry?.session?.sessionId || null,
-        error: cancelled ? "用户请求取消" : (truncatedRecoverable ? "模型流被供应商截断（产物已产出）" : e.message),
-        summary: cancelled ? "任务已中断" : (truncatedRecoverable ? "部分完成（模型流被截断）" : "Agent 执行失败"),
+        error: cancelled ? "用户请求取消" : (truncatedRecoverable ? "模型流被供应商截断（产物已产出）" : (finalDeliveredRecoverable ? null : e.message)),
+        summary: cancelled ? "任务已中断" : (truncatedRecoverable ? "部分完成（模型流被截断）" : (finalDeliveredRecoverable ? "本轮对话完成（终稿已交付；收尾阶段模型连接错误已忽略）" : "Agent 执行失败")),
         validations: [...validations, ...stagedValidations],
         completion: failureCompletion,
         afterSnapshot,
       });
-      if (entry) deps.emit(entry, "run_finished", { runId: run.id, task, artifacts: failed?.artifacts || [], references: resolved, reviewSources: entry.reviewSources || [], status: failed?.status || (cancelled ? "cancelled" : "failed"), verificationStatus: failed?.verificationStatus || "not_checked", completion: failed?.completion || failureCompletion, finalText: getRunFinalText(deps.runs.getRun(run.id)), model: deps.runs.getRun(run.id)?.model || null, finalMessageId: deps.runs.getRun(run.id)?.finalMessageId || null });
+      if (entry && finalDeliveredRecoverable && !changed.length) {
+        // 与正常完成路径一致：终态总结无条件发出（无文件变更时 catch 路径也要有成功汇总卡）。
+        deps.emit(entry, "agent_summary", {
+          products: [],
+          summary: "本轮对话完成（终稿已交付；收尾阶段模型连接错误已忽略）",
+          runId: run.id,
+          artifacts: failed?.artifacts || [],
+          references: resolved,
+          status: failed?.status || "completed",
+        });
+      }
+      if (entry) deps.emit(entry, "run_finished", { runId: run.id, task, artifacts: failed?.artifacts || [], references: resolved, reviewSources: entry.reviewSources || [], status: failed?.status || (cancelled ? "cancelled" : (recoveredCompleted ? "completed" : "failed")), verificationStatus: failed?.verificationStatus || "not_checked", completion: failed?.completion || failureCompletion, finalText: getRunFinalText(deps.runs.getRun(run.id)), model: deps.runs.getRun(run.id)?.model || null, finalMessageId: deps.runs.getRun(run.id)?.finalMessageId || null });
       releaseRunRound(run.id);
-      通知("执行失败", { runId: run.id, aborted: Boolean(userAborted) });
+      通知(finalDeliveredRecoverable ? "执行完成" : "执行失败", { runId: run.id, aborted: Boolean(userAborted) });
       return;
     }
 

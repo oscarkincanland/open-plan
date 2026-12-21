@@ -24,7 +24,7 @@ import { Type } from "typebox";
 import { RUNTIME_FLAGS, officeGateActiveFor } from "./运行开关.mjs";
 import { evaluateTodoPlanReminder, isSubstantiveToolCall, shouldReevaluateTodoPlan, buildUserAppendPrompt } from "./待办提醒.mjs";
 // 2026-12-01：断线续跑与完成度降级的纯判定（可单测，见 运行收尾判定.mjs）
-import { shouldContinueAfterError } from "./运行收尾判定.mjs";
+import { shouldContinueAfterError, isTrailingFinalError } from "./运行收尾判定.mjs";
 // Qoder P0-2：单帧体积护栏（纯函数；开关关闭时不参与任何逻辑）
 import { 工具输出分片, 工具输出帧上限 } from "./流连接.mjs";
 import { canonicalFromEnvelope } from "./事件规范化.mjs";
@@ -843,7 +843,7 @@ const PIPELINE_WRITER_TIMEOUT_MS = Math.max(60_000, Number.parseInt(process.env.
 const PIPELINE_PLANNER_TIMEOUT_MS = Math.max(60_000, Number.parseInt(process.env.OAW_PIPELINE_PLANNER_TIMEOUT_MS || "120000", 10) || 120_000);
 const PIPELINE_TEXT_LIMIT = 60_000;
 const TERMINAL_AGENT_ERROR_PATTERN = /(?:invalid.?api.?key|authentication|unauthori[sz]ed|forbidden|permission denied|model not found|no model selected|insufficient(?:[_\s-]?user)?[_\s-]?quota|quota exceeded|available balance|credit\s+insufficient|balance\s*=\s*0|out of budget|billing|usage limit|monthly usage|invalid request|bad request|context length|content policy|abort(?:ed|ing)?|cancel(?:led|ed)?)/i;
-const TRANSIENT_AGENT_ERROR_PATTERN = /(?:429|408|425|500|501|502|503|504|529|rate.?limit|overloaded|service.?unavailable|internal.?error|provider.?returned.?error|network.?error|connection.?error|connection.?refused|connection.?lost|other side closed|fetch failed|getaddrinfo|ENOTFOUND|EAI_AGAIN|upstream.?connect|reset before headers|socket hang up|socket connection was closed|timed?.?out|timeout|terminated|websocket.?closed|temporar(?:y|ily)|try again|模型连接超过|模型流式输出超过|没有响应|已自动中止)/i;
+const TRANSIENT_AGENT_ERROR_PATTERN = /(?:429|408|425|500|501|502|503|504|529|rate.?limit|overloaded|service.?unavailable|internal.?error|provider.?returned.?error|network.?error|connection.?error|connection.?refused|connection.?lost|other side closed|fetch failed|getaddrinfo|ENOTFOUND|EAI_AGAIN|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EPIPE|UND_ERR_CONNECT_TIMEOUT|UND_ERR_SOCKET|upstream.?connect|reset before headers|socket hang up|socket connection was closed|timed?.?out|timeout|terminated|websocket.?closed|temporar(?:y|ily)|try again|模型连接超过|模型流式输出超过|没有响应|已自动中止)/i;
 // 供应商流被截断：请求本身没报错，只是流在没有 finish_reason 的情况下结束。
 // 这不是"模型调用失败"的终态错误——重试通常能恢复，而且此时产物往往已经写完，
 // 必须与真实故障分开（否则界面把干完的活报成「本轮失败」）。
@@ -942,6 +942,21 @@ export function captureSettledAgentError(entry) {
   return settledError;
 }
 
+/**
+ * 2026-12-21（ADR 0069 / 方案 2026-12-21-001）：终稿已交付后忽略收尾阶段可重试连接错误的统一出口。
+ * 循环 catch（9413）与 runPrompt 返回后的补查共用，避免两处事件载荷漂移。
+ */
+function emitFinalDeliveredIgnored(entry) {
+  emitChannelSafe(entry, "agent_retry_end", {
+    success: true,
+    attempt: 0,
+    message: "终稿已交付，忽略收尾阶段的连接错误",
+    source: "final-delivered",
+  });
+  entry.lastSettledError = null;
+  entry.lastAgentError = null;
+}
+
 const invalidCredentials = new Map();
 
 function recordInvalidCredential(provider, message) {
@@ -971,7 +986,7 @@ export function classifyAgentError(error) {
   const configurationFailure = /(?:provider\s+is\s+not\s+configured|provider.*not configured|no provider configuration|missing (?:an? )?(?:api key|credentials?))/i.test(message);
   const timeout = ["MODEL_TIMEOUT", "MODEL_STREAM_TIMEOUT", "MODEL_PROBE_TIMEOUT"].includes(String(error?.code || "")) || /(?:timed?.?out|timeout)/i.test(message);
   const rateLimited = [408, 425, 429, 529].includes(status) || /(?:429|rate.?limit|overloaded)/i.test(message);
-  const network = /(?:network.?error|connection.?error|connection.?refused|connection.?lost|other side closed|fetch failed|getaddrinfo|ENOTFOUND|EAI_AGAIN|upstream.?connect|reset before headers|socket hang up|socket connection was closed|websocket.?closed)/i.test(message);
+  const network = /(?:network.?error|connection.?error|connection.?refused|connection.?lost|other side closed|fetch failed|getaddrinfo|ENOTFOUND|EAI_AGAIN|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EPIPE|UND_ERR_CONNECT_TIMEOUT|UND_ERR_SOCKET|upstream.?connect|reset before headers|socket hang up|socket connection was closed|websocket.?closed)/i.test(message);
   const terminal = authFailure || configurationFailure || TERMINAL_AGENT_ERROR_PATTERN.test(message) || ([400, 404].includes(status) && !safeEmpty400);
   const retryable = !configurationFailure && (safeEmpty400 || isProviderTruncation(message) || (!terminal && Boolean(
     ["MODEL_TIMEOUT", "MODEL_STREAM_TIMEOUT"].includes(String(error?.code || ""))
@@ -8282,20 +8297,39 @@ execute: async (_toolCallId, params, signal) => {
                 emitAbortedOnce(entry, "用户请求中断");
               } else {
                 const classification = classifyAgentError(settledError);
-                emit("agent_error", {
-                  message: classification.message,
-                  code: classification.code || "PI_SETTLED_ERROR",
-                  category: classification.category,
-                  providerStatus: classification.status,
-                  retryable: classification.retryable,
-                });
+                // 2026-12-21（ADR 0069 / 方案 2026-12-21-001）：终稿将在此事件后立即交付时，
+                // 尾随的可重试连接错误不再广播 agent_error（否则事件流/过程轨迹与 completed 终态矛盾）；
+                // 该错误稍后由 _promptEntry 的 final-delivered 分支按「终稿已交付，忽略收尾阶段的连接错误」收尾。
+                const trailingAfterFinal = Boolean(entry.lastAssistantText && !entry.suppressFinalText)
+                  && isTrailingFinalError({ finalText: entry.lastAssistantText, retryable: classification.retryable });
+                if (!trailingAfterFinal) {
+                  emit("agent_error", {
+                    message: classification.message,
+                    code: classification.code || "PI_SETTLED_ERROR",
+                    category: classification.category,
+                    providerStatus: classification.status,
+                    retryable: classification.retryable,
+                  });
+                }
               }
             }
           }
           if (entry.lastAssistantText && !entry.suppressFinalText) {
             // 保留最终权威文本副本，供 run 记录补写 assistant_final（前端断线兜底渲染）
-            entry.lastFinalText = entry.lastAssistantText;
-            emit("assistant_final", { text: entry.lastAssistantText, runId: entry.activeRunId || null });
+            // 2026-12-19 终态决策卡（ADR 0066）：从终稿剥离可选 nextActions 尾块并做元素级校验；
+            // 只有合法非空时才带 nextActions 字段（旧事件/无字段不渲染）。
+            const extracted = RUNTIME_FLAGS.nextActionCard
+              ? extractFinalNextActions(entry.lastAssistantText)
+              : { text: entry.lastAssistantText, nextActions: [] };
+            entry.lastFinalText = extracted.text;
+            // 2026-12-21（ADR 0069）：终稿归属的 Run；执行句柄兜底只认本 Run 的终稿（防旧 entry 残留跨 Run 误判）。
+            entry.lastFinalRunId = entry.activeRunId || null;
+            entry.lastFinalNextActions = extracted.nextActions;
+            emit("assistant_final", {
+              text: extracted.text,
+              ...(extracted.nextActions.length ? { nextActions: extracted.nextActions } : {}),
+              runId: entry.activeRunId || null,
+            });
           }
           emit("agent_end", {
             turns: Number(entry?.turnCount || 0),
@@ -8819,6 +8853,7 @@ promptWithContext(clientId, text, images = [], effort, references = [], runConte
     entry.memoryWrittenThisRun = false;
     // 终稿缓存按 Run 隔离：新 Run 开始即清空，旧 Run 迟到文本不会串入本轮。
     entry.lastFinalText = "";
+    entry.lastFinalRunId = null;
     entry.suppressFinalText = false;
     entry.turnCount = 0;
     entry.runToolCount = 0;
@@ -9400,15 +9435,8 @@ promptWithContext(clientId, text, images = [], effort, references = [], runConte
             // 2026-12-01：终稿已交付时不再续跑，也不把收尾阶段的连接错误判成任务失败。
             // 实测 run_a318a782：assistant_final 之后仍触发 workbench-continuation，多跑 20 轮、
             // 产出第二段结论（用户："本来都结束了，还在生成一轮"）。
-            if (String(entry.lastFinalText || "").trim() && info.retryable) {
-              emitChannelSafe(entry, "agent_retry_end", {
-                success: true,
-                attempt: 0,
-                message: "终稿已交付，忽略收尾阶段的连接错误",
-                source: "final-delivered",
-              });
-              entry.lastSettledError = null;
-              entry.lastAgentError = null;
+            if (isTrailingFinalError({ finalText: entry.lastFinalText, retryable: info.retryable })) {
+              emitFinalDeliveredIgnored(entry);
               break;
             }
             const canContinueFromPartialRun = shouldContinueAfterError({
@@ -9526,7 +9554,18 @@ promptWithContext(clientId, text, images = [], effort, references = [], runConte
       });
       const settledError = entry.lastSettledError;
       entry.lastSettledError = null;
-      if (settledError) throw createSettledAgentError(settledError);
+      if (settledError) {
+        // 2026-12-21（ADR 0069 / 方案 2026-12-21-001）：runPrompt 返回后的补查同样要过「终稿已交付」放行。
+        // Pi 可能把尾随连接错误放进 assistant message 后正常结束（agent_settled 在 runPrompt 返回前后才补写
+        // lastSettledError），这里直接 throw 会把已经交付终稿（并已落盘产物）的 Run 标成 failed。
+        // 命中纯函数规则：只发 agent_retry_end(final-delivered)、清错误、正常返回 → 执行回合走完成收尾。
+        const settledInfo = classifyAgentError(settledError);
+        if (isTrailingFinalError({ finalText: entry.lastFinalText, retryable: settledInfo.retryable })) {
+          emitFinalDeliveredIgnored(entry);
+        } else {
+          throw createSettledAgentError(settledError);
+        }
+      }
     } finally {
       await this._finalizePromptEntry(entry, { runId: promptRunId, generation: promptGeneration, token: promptToken });
     }

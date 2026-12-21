@@ -13,7 +13,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { shouldContinueAfterError, shouldDowngradeCompletionForTodos } from "../server/运行收尾判定.mjs";
+import { shouldContinueAfterError, shouldDowngradeCompletionForTodos, isTrailingFinalError } from "../server/运行收尾判定.mjs";
 import { runSummaryView } from "../server/runs.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -136,6 +136,12 @@ test("未勾待办：有终稿且校验通过不降级，无终稿/校验失败�
     finalText: "已交付", validations: [{ status: "failed" }], unfinished: 1,
   }), true);
   assert.equal(shouldDowngradeCompletionForTodos({ finalText: "", validations: [], unfinished: 0 }), false);
+});
+
+test("终稿已交付后的尾随连接错误判定（ADR 0069）", () => {
+  assert.equal(isTrailingFinalError({ finalText: "已交付", retryable: true }), true, "终稿 + 可重试错误 → 忽略");
+  assert.equal(isTrailingFinalError({ finalText: "", retryable: true }), false, "无终稿 → 不能忽略");
+  assert.equal(isTrailingFinalError({ finalText: "已交付", retryable: false }), false, "不可重试错误 → 不能忽略");
 });
 
 test("接线：agent.mjs 用续跑判定且保留 final-delivered 收尾；runs.mjs 用降级判定", () => {

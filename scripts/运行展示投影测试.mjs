@@ -481,7 +481,7 @@ test("服务端不再把全部文件名塞进总结正文（A02-3）", () => {
   assert.match(execHandle, /summary: completed\?\.summary \|\|/, "成功/取消路径沿用 run 记录文案");
   assert.match(execHandle, /本轮对话完成，共处理 \$\{publishedCount\} 个文件/, "成功路径只保留数量");
   assert.match(execHandle, /本轮对话完成，未检测到文件变更/, "无产物轮次也要有明确文案");
-  assert.match(execHandle, /summary: `对话异常结束，仍处理了 \$\{changed\.length\} 个文件`/, "异常路径同样只保留数量");
+  assert.match(execHandle, /summary: trailingFinalError[\s\S]{0,140}: `对话异常结束，仍处理了 \$\{changed\.length\} 个文件`/, "异常路径同样只保留数量");
   assert.match(index, /summary: finished\?\.summary \|\|/, "恢复路径沿用 run 记录文案");
   assert.match(index, /恢复任务完成，共处理 \$\{productPaths\.length\} 个文件/, "恢复路径只保留数量");
   assert.match(execHandle, /if \(productPaths\.length\) deps\.emit\(entry, "file_changed"/, "总结无条件，file_changed 仍按需");

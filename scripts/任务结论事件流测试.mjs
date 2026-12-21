@@ -17,6 +17,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { flowEventTone, runConclusion, toolIdentity } from "../client/src/事件展示.js";
 import { applyObjectiveDowngrade, inferCompletion, summarizeFinalText } from "../server/运行轨迹.mjs";
+import { isTrailingFinalError } from "../server/运行收尾判定.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, "..");
@@ -364,7 +365,7 @@ test("发送路由：中断不写 runtime_error，也不发 agent_error", () => 
   // 两条执行路径（排队执行器 + 直接发送路由）都要守住：runtime_error 一旦写入，
   // Run 会被标成"需要恢复"、Runtime 被标成 failed，用户中断后还要"恢复任务"。
   // 发送路由在 index.mjs，排队执行器已迁到执行句柄。
-  const guardPattern = /if \(runtimeHealth && !userAborted(?: && !truncatedRecoverable)?\) (?:deps\.runs\.)?recordRunEvent\(run\.id, "runtime_error"/g;
+  const guardPattern = /if \(runtimeHealth && !userAborted(?: && !truncatedRecoverable)?(?: && !finalDeliveredRecoverable)?\) (?:deps\.runs\.)?recordRunEvent\(run\.id, "runtime_error"/g;
   const guards = (index源.match(guardPattern) || []).length + (执行句柄源.match(guardPattern) || []).length;
   assert.equal(guards, 2, "排队执行器与发送路由都必须跳过 runtime_error");
   assert.match(执行句柄源, /const userAborted = cancelRequestedHere && isAbortLikeError\(diagnostic\.message\)/,
@@ -434,8 +435,40 @@ test("流截断但有产物 → 按「部分完成」收尾，而不是「本轮
   assert.match(执行句柄源, /const truncatedRecoverable = !userAborted[\s\S]{0,200}?isProviderTruncation\(diagnostic\.message\)[\s\S]{0,120}?changed\.length > 0 \|\| stagedValidations\.length > 0\)/,
     "截断可恢复判定必须同时看「非用户中断 + 形如截断 + 有客观产出」");
   assert.match(执行句柄源, /status: "partial",[\s\S]{0,400}?模型流被供应商截断/, "结论卡要说明是流被截断");
-  assert.match(执行句柄源, /status: cancelled \? "cancelled" : \(truncatedRecoverable \? "completed" : "failed"\)/, "有产出的截断必须落 completed（这样才会发布产物）");
-  assert.match(执行句柄源, /if \(runtimeHealth && !userAborted && !truncatedRecoverable\) deps\.runs\.recordRunEvent\(run\.id, "runtime_error"/, "截断可恢复时不写 runtime_error");
+  assert.match(执行句柄源, /const finalOwnedByRun = Boolean\(run\?\.id\)[\s\S]{0,200}?entry\?\.lastFinalRunId === run\.id/, "终稿兜底只认归属本 Run 的终稿（防旧 entry 残留）");
+  assert.match(执行句柄源, /const trailingFinalError = finalOwnedByRun[\s\S]{0,160}?isTrailingFinalError\(\{ finalText: entry\?\.lastFinalText, retryable: diagnostic\.retryable \}\)/, "终稿已交付后的可重试尾随错误判定必须走统一纯函数（2026-12-21）");
+  assert.match(执行句柄源, /const finalDeliveredRecoverable = trailingFinalError && !truncatedRecoverable;/, "截断优先，终稿已交付兜底不让截断口径失效");
+  assert.match(执行句柄源, /const recoveredCompleted = truncatedRecoverable \|\| finalDeliveredRecoverable;/, "截断与终稿已交付共用同一完成口径");
+  assert.match(执行句柄源, /status: cancelled \? "cancelled" : \(recoveredCompleted \? "completed" : "failed"\)/, "有产出的截断 / 终稿已交付后的尾随连接错误必须落 completed（这样才会发布产物）");
+  assert.match(执行句柄源, /if \(runtimeHealth && !userAborted && !truncatedRecoverable && !finalDeliveredRecoverable\) deps\.runs\.recordRunEvent\(run\.id, "runtime_error"/, "截断可恢复 / 终稿已交付后的尾随错误不写 runtime_error");
+});
+
+// ---------- 7b. 终稿已交付后的尾随连接错误（ADR 0069 / 方案 2026-12-21-001）----------
+console.log("\n▶ 终稿已交付后的尾随连接错误");
+
+test("纯函数 isTrailingFinalError：仅终稿非空且错误可重试才忽略", () => {
+  assert.equal(isTrailingFinalError({ finalText: "已完成并回读验证", retryable: true }), true);
+  assert.equal(isTrailingFinalError({ finalText: "", retryable: true }), false, "没有终稿不能忽略");
+  assert.equal(isTrailingFinalError({ finalText: "   \n", retryable: true }), false, "空白终稿不算交付");
+  assert.equal(isTrailingFinalError({ finalText: "已完成", retryable: false }), false, "不可重试错误（鉴权/配置/参数）不能忽略");
+  assert.equal(isTrailingFinalError(), false, "缺省安全");
+});
+
+test("agent.mjs：runPrompt 返回后的 settledError 补查走同一放行，不再直接 throw 成 failed", () => {
+  assert.match(agent源, /import \{ shouldContinueAfterError, isTrailingFinalError \} from "\.\/运行收尾判定\.mjs"/, "统一纯函数导入");
+  assert.match(agent源, /function emitFinalDeliveredIgnored\(entry\) \{[\s\S]{0,360}?source: "final-delivered"/, "终稿已交付忽略收尾的单一事件出口");
+  assert.match(agent源, /if \(isTrailingFinalError\(\{ finalText: entry\.lastFinalText, retryable: info\.retryable \}\)\) \{\s*emitFinalDeliveredIgnored\(entry\);\s*break;/, "循环 catch 走同一纯函数 + 单一出口");
+  assert.match(agent源, /const settledInfo = classifyAgentError\(settledError\);\s*if \(isTrailingFinalError\(\{ finalText: entry\.lastFinalText, retryable: settledInfo\.retryable \}\)\) \{\s*emitFinalDeliveredIgnored\(entry\);\s*\} else \{\s*throw createSettledAgentError\(settledError\);/, "runPrompt 后补查命中放行、未命中才抛成失败");
+  assert.match(agent源, /entry\.lastFinalRunId = entry\.activeRunId \|\| null;/, "终稿记录归属 Run（防旧 entry 跨 Run 误判）");
+  assert.match(agent源, /if \(!trailingAfterFinal\) \{\s*emit\("agent_error", \{/, "终稿将交付时不再广播 agent_error");
+  assert.match(agent源, /const trailingAfterFinal = Boolean\(entry\.lastAssistantText && !entry\.suppressFinalText\)\s*&& isTrailingFinalError\(\{ finalText: entry\.lastAssistantText, retryable: classification\.retryable \}\)/, "agent_settled 的 suppress 判定与统一纯函数同源");
+});
+
+test("执行句柄：终稿已交付后的尾随连接错误不写 error、不广播 agent_error、通知按完成", () => {
+  assert.match(执行句柄源, /finalDeliveredRecoverable \? null : e\.message/, "终稿已交付收尾不写 error 文案");
+  assert.match(执行句柄源, /if \(entry && !userAborted && !trailingFinalError\) \{\s*deps\.emit\(entry, "agent_error"/, "尾随终稿错误不广播 agent_error");
+  assert.match(执行句柄源, /finalDeliveredRecoverable && !changed\.length[\s\S]{0,320}?summary: "本轮对话完成（终稿已交付；收尾阶段模型连接错误已忽略）"/, "无文件变更时也补发成功汇总");
+  assert.match(执行句柄源, /通知\(finalDeliveredRecoverable \? "执行完成" : "执行失败"/, "终稿已交付收尾通知按完成");
 });
 
 // ---------- 8. 写入通道（暂存 ↔ officecli）----------

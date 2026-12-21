@@ -51,7 +51,8 @@ try {
   assert.equal(failed.events.at(-1).data.status, "failed");
 
   const agentSource = fs.readFileSync(path.join(repo, "server", "agent.mjs"), "utf8");
-  assert.match(agentSource, /if \(settledError\) throw createSettledAgentError\(settledError\)/);
+  // 2026-12-21（ADR 0069）：runPrompt 返回后的 settledError 先过 isTrailingFinalError 放行；未命中时仍抛 createSettledAgentError。
+  assert.match(agentSource, /if \(isTrailingFinalError\(\{ finalText: entry\.lastFinalText, retryable: settledInfo\.retryable \}\)\) \{[\s\S]{0,420}?throw createSettledAgentError\(settledError\)/);
   assert.match(agentSource, /async probeModel\(spec, options = \{\}\)/);
   const indexSource = fs.readFileSync(path.join(repo, "server", "index.mjs"), "utf8");
   assert.match(indexSource, /\/api\/agent\/model\/probe/);
