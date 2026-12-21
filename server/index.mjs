@@ -4039,6 +4039,20 @@ function findSessionFile(id) {
   return null;
 }
 
+/** 2026-12-20：按前端携带的 sessionId 找到会话文件；工作区不匹配时拒绝复用。 */
+function resolveRequestedSessionPath(sessionId, workspace = "") {
+  const id = String(sessionId || "").trim();
+  if (!id) return null;
+  const found = findSessionFile(id);
+  if (!found?.fullPath) return null;
+  const header = readSessionHeader(found);
+  // 只恢复真正的 Pi 会话文件；/api/sessions 创建的空 header 元数据文件不能交给 Pi SessionManager。
+  if (header?.type !== "session") return null;
+  const sessionWorkspace = normalizeWorkspace(header?.cwd || "");
+  if (sessionWorkspace && workspace && sessionWorkspace !== workspace) return null;
+  return found.fullPath;
+}
+
 function materializeWritableSession(found) {
   if (!found || found.storeDir === SESSIONS_DIR) return found;
   const target = path.join(SESSIONS_DIR, found.fileName);
@@ -5806,7 +5820,7 @@ app.post("/api/agent/prompt", async (req, res) => {
   // 首字延迟分项（方案 §3.5）：服务端收到请求的时刻。runId 要到 beginRun 才有，
   // 因此先在请求作用域内取时间戳，admission 就绪后再连同 runId 一起登记。
   const serverReceivedAt = Date.now();
-  const { client, thread, text, intentText, images, attachments, references, effort, model: requestedModel, task: taskInput, latency: clientLatency, tab: clientTab } = req.body || {};
+  const { client, thread, sessionId: requestedSessionId, text, intentText, images, attachments, references, effort, model: requestedModel, task: taskInput, latency: clientLatency, tab: clientTab } = req.body || {};
   const hasImages = Array.isArray(images) && images.some((img) => img?.data);
   const hasAttachments = Array.isArray(attachments) && attachments.some((att) => att?.data);
   if (!client || (!String(text || "").trim() && !hasImages && !hasAttachments)) {
@@ -5843,7 +5857,15 @@ app.post("/api/agent/prompt", async (req, res) => {
     const initialModel = String(requestedModel || initialProjectSettings.defaultModel || "").trim();
     let entry;
     try {
-      entry = await timed("ensureRuntime", () => ensureRuntimeWithTimeout(key, { threadId: thread, cwd: requestedWorkspace, modelSpec: initialModel }));
+      // 2026-12-20：Runtime 被空闲淘汰/服务重启后，按前端带来的 sessionId 恢复原会话文件，
+      // 不再让 ensureRuntime 直接新建空会话（上下文归零与历史丢失根因）。
+      const requestedSessionPath = resolveRequestedSessionPath(requestedSessionId, requestedWorkspace);
+      entry = await timed("ensureRuntime", () => ensureRuntimeWithTimeout(key, {
+        threadId: thread,
+        cwd: requestedWorkspace,
+        modelSpec: initialModel,
+        ...(requestedSessionPath ? { sessionPath: requestedSessionPath, sessionId: String(requestedSessionId || "").trim() } : {}),
+      }));
     } catch (e) {
       const diagnostic = recordAgentDiagnostic(req, { client, thread, error: e });
       return res.status(500).json({ error: diagnostic.message, requestId: req.requestId, retryable: diagnostic.retryable });
@@ -6492,7 +6514,7 @@ app.post("/api/agent/resume", async (req, res) => {
         code: "SESSION_WORKSPACE_MISMATCH",
       });
     }
-    const expectedSessionId = String(found.sessionId || "").trim()
+    const expectedSessionId = String(found.sessionId || header?.id || header?.sessionId || "").trim()
       || path.basename(String(found.fileName || found.fullPath || ""), path.extname(String(found.fileName || found.fullPath || "")));
     const result = await agentManager.resumeThread(agentKey(client, thread), thread, found.fullPath, workspace, expectedSessionId);
     annotateSessionThread(result.sessionId, thread);
@@ -6536,6 +6558,9 @@ app.get("/api/agent/stream", async (req, res) => {
   const thread = String(req.query.thread || "");
   if (!client) return res.status(400).end();
   const workspace = normalizeWorkspace(req.query.cwd || getWorkspace()) || getWorkspace();
+  // 2026-12-20：重连（尤其空闲淘汰后）带当前 sessionId，服务端据此恢复原会话文件，
+  // 不再为同一 thread 静默新建空会话。
+  const requestedSessionId = String(req.query.session || req.query.sessionId || "").trim();
   const project = projectManager.getProjectForWorkspace(workspace);
   const defaultModel = String(project?.settings?.defaultModel || "").trim();
 
@@ -6680,7 +6705,13 @@ app.get("/api/agent/stream", async (req, res) => {
   }, RUNTIME_FLAGS.heartbeatChatMs);
 
 try {
-    entry = await ensureRuntimeWithTimeout(agentKey(client, thread), { threadId: thread, cwd: workspace, modelSpec: defaultModel });
+    const requestedSessionPath = resolveRequestedSessionPath(requestedSessionId, workspace);
+    entry = await ensureRuntimeWithTimeout(agentKey(client, thread), {
+      threadId: thread,
+      cwd: workspace,
+      modelSpec: defaultModel,
+      ...(requestedSessionPath ? { sessionPath: requestedSessionPath, sessionId: requestedSessionId } : {}),
+    });
     if (closed) return;
   // EventSource 新建连接时不会把上一次对象的 Last-Event-ID 带过来，
   // 因此前端同时通过 query 传递游标；两者取最大值，避免重连重复消费历史事件。

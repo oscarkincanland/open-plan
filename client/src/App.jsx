@@ -750,11 +750,10 @@ export default function App() {
   const [paletteOpen, setPaletteOpen] = useState(false); // 命令面板（Ctrl/Cmd+K）
   const [clientId] = useState(getClientId);
   const [threadId, setThreadId] = useState(() => {
-    const saved = localStorage.getItem("oaw_thread_id");
-    if (saved) return saved;
-    const id = `thread-${globalThis.crypto?.randomUUID?.() || Math.random().toString(36).slice(2)}`;
-    localStorage.setItem("oaw_thread_id", id);
-    return id;
+    // 2026-12-20：刷新进入空白新会话，必须使用全新 thread；不得复用 localStorage.oaw_thread_id。
+    // 旧值只保留给「运行中刷新探测」读取；否则空白会话挂到旧 thread 上，SSE 冷启动会在
+    // 旧 thread 下新建空 Pi 会话，导致上下文归零、模型看不到历史。
+    return `thread-${globalThis.crypto?.randomUUID?.() || Math.random().toString(36).slice(2)}`;
   });
   const [mapContexts, setMapContexts] = useState({});
   // mapContextsRef：全局流 handlePayload 在 mount-once 的 effect 里闭包，直读 state 会拿到
@@ -3394,6 +3393,9 @@ export default function App() {
     }
     activeSessionKeyRef.current = id;
     setCurrentSessionId(id);
+    // 拿到真实 sessionId 后再把当前 thread 记为最近活动 thread（供运行中刷新探测）；
+    // 启动空白会话阶段不覆盖旧值，避免抢在探测之前改掉上次 thread。
+    if (threadIdRef.current) localStorage.setItem("oaw_thread_id", threadIdRef.current);
   }, []);
 
   // ===== 界面状态固化（localStorage）=====

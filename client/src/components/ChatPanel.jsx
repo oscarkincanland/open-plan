@@ -806,6 +806,9 @@ export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "
   // 行式过程区 + 运行扫光 + 折叠解析式补偿；关闭时下面的分支完全不生效。
   const transcriptV3 = flag("transcriptV3");
   const [messages, setMessages] = useState(() => loadEmbeddedMessages(threadId, embedded));
+  // 2026-12-20：SSE 重连与 prompt 都携带当前 sessionId，服务端据此恢复原会话文件（空闲淘汰/重启后不再新建空会话）。
+  const sessionIdRef = useRef(sessionId || "");
+  sessionIdRef.current = sessionId || "";
   // 供非渲染事件（重试复用气泡、终态清理）同步读取最新消息，避免依赖异步 state。
   const messagesRef = useRef([]);
   useEffect(() => { messagesRef.current = messages; }, [messages]);
@@ -3489,7 +3492,8 @@ export default forwardRef(function ChatPanel({ clientId, threadId, workspace = "
       // 否则 Runtime 重建后新通道的前 N 个事件会被旧游标整段过滤。
       const knownStreamId = streamIdsRef.current.get(streamKey) || "";
       const streamQuery = knownStreamId ? `&stream=${encodeURIComponent(knownStreamId)}` : "";
-      const nextSource = new EventSource(`/api/agent/stream?client=${encodeURIComponent(clientId)}&tab=${encodeURIComponent(getTabId())}&thread=${encodeURIComponent(threadId || "")}${workspaceQuery}${cursorQuery}${streamQuery}`);
+      const sessionQuery = sessionIdRef.current ? `&session=${encodeURIComponent(sessionIdRef.current)}` : "";
+      const nextSource = new EventSource(`/api/agent/stream?client=${encodeURIComponent(clientId)}&tab=${encodeURIComponent(getTabId())}&thread=${encodeURIComponent(threadId || "")}${workspaceQuery}${sessionQuery}${cursorQuery}${streamQuery}`);
       es = nextSource;
       slot?.attach(() => closeEventSourceQuietly(nextSource, { client: clientId, thread: threadId || "" }));
       
@@ -6284,6 +6288,8 @@ case "runtime_connecting":
         body: JSON.stringify({
           client: clientId,
           thread: threadId,
+          // 2026-12-20：携带当前会话 id，服务端在 Runtime 重建时恢复原会话文件。
+          sessionId: sessionIdRef.current || undefined,
           // 2026-11-29 P0：UI 自操作按 client+tab 定向；旧客户端不带 tab 时服务端拒绝而不广播。
           tab: getTabId(),
           text: fullText,

@@ -79,6 +79,8 @@ import { buildBackgroundNotice, shouldInjectNotice, MAX_NOTICES_PER_RUN } from "
 import { ASK_BATCH_MAX, normalizeAskItems, describeWarnings, ASK_BATCH_CODES } from "./问答批次.mjs";
 // 2026-12-16 F-II：上下文用量三态（真零 / 未知 / 已知）与数值提取统一口径。
 import { contextTokensFromNormalizedUsage, parseCompactionEndEvent, resolveUsageSnapshotState } from "./上下文用量口径.mjs";
+// 2026-12-20：Runtime 重建（空闲淘汰 / SSE 重连 / 服务重启）恢复原 Pi 会话，禁止静默新建空会话。
+import { loadThreadSessionMap, resolveThreadSessionFile, threadSessionMapKey, upsertThreadSessionEntry, readPiSessionHeader } from "./会话归属.mjs";
 
 /** OfficeCLI 工具约束（O-28）：Work/Review 两处 prompt 共用同一常量，避免措辞分叉。 */
 const OFFICE_TOOL_RULE = "- ALWAYS operate on office documents through the `officecli` tool — it resolves file names relative to the current workspace and runs on Windows natively. NEVER try to run `officecli` via the bash tool.";
@@ -477,8 +479,10 @@ function extensionToolNames(loader, enabledEntries) {
 
 // Pi 的全局 sessions 目录在当前桌面进程下可读但不可写；工作台会话改存项目内，
 // 这样切换模型、发送消息和恢复会话都不会再因 Windows ACL 触发 EPERM。
-const SESSION_STORE = path.join(PROJECT_DIR, ".规聚会话");
+const SESSION_STORE = process.env.OAW_SESSION_STORE || process.env.OAW_SESSIONS_DIR || path.join(PROJECT_DIR, ".规聚会话");
 fs.mkdirSync(SESSION_STORE, { recursive: true });
+// thread → Pi 会话文件映射（Runtime 重建恢复用；与 运行时记录.json 同级，可用环境变量隔离测试）。
+const THREAD_SESSION_MAP_FILE = process.env.OAW_THREAD_SESSION_MAP || path.join(PROJECT_DIR, ".oaw", "thread-sessions.json");
 
 // Agent 运行时恢复不能依赖 index.mjs 中的路由辅助函数（两者会形成循环依赖）。
 // 这里仅在失败恢复时查找具体 JSONL 文件，避免把会话目录本身传给 Pi。
@@ -1468,6 +1472,8 @@ class AgentManager extends EventEmitter {
     // 单飞锁避免两个 Pi Runtime 互相覆盖，导致新事件通道被替换。
     this.resumePromises = new Map();
     this.recoveryPromises = new Map();
+    // 2026-12-20：clientId::workspace → { sessionId, sessionFile, workspace, threadId }，懒加载自磁盘。
+    this.threadSessionEntries = null;
     // runId -> agentEntry key：中断（执行句柄.中断）在只剩 runId 的场景下反向定位 entry，
     // 弥补 resolveLiveEntry 在链路清空/键漂移时的空命中（计划 2026-11-03-001 P0-4）。
     this.runEntryKeys = new Map();
@@ -1480,6 +1486,51 @@ class AgentManager extends EventEmitter {
 
   touchSession(entry) {
     if (entry) entry.lastActiveAt = Date.now();
+  }
+
+  /** 读取 thread → 会话文件映射（懒加载；损坏时忽略，回退到运行时记录/会话头）。 */
+  threadSessionMapEntries() {
+    if (!this.threadSessionEntries || typeof this.threadSessionEntries !== "object") {
+      this.threadSessionEntries = loadThreadSessionMap(THREAD_SESSION_MAP_FILE);
+    }
+    return this.threadSessionEntries;
+  }
+
+  /** 记住 client::thread 当前绑定的 Pi 会话文件（Runtime 重建恢复用）。 */
+  rememberThreadSession(clientId, { session = null, sessionManager = null, workspace = "", threadId = null } = {}) {
+    try {
+      const sessionId = String(session?.sessionId || "").trim();
+      const sessionFile = String(session?.sessionFile || sessionManager?.getSessionFile?.() || "").trim();
+      if (!sessionId || !sessionFile) return false;
+      const entries = this.threadSessionMapEntries();
+      const key = threadSessionMapKey(clientId, workspace);
+      const next = upsertThreadSessionEntry(entries, key, {
+        sessionId,
+        sessionFile,
+        workspace: String(workspace || ""),
+        threadId: threadId || null,
+      });
+      this.threadSessionEntries = next;
+      atomicWriteJson(THREAD_SESSION_MAP_FILE, { version: 1, entries: next });
+      return true;
+    } catch { return false; }
+  }
+
+  /** 为没有显式 sessionPath 的 Runtime 重建解析原会话文件；找不到返回 null（才允许新建）。 */
+  findThreadSessionPath(clientId, { threadId = null, workspace = "" } = {}) {
+    try {
+      const entries = this.threadSessionMapEntries();
+      const mappingEntry = entries[threadSessionMapKey(clientId, workspace)] || null;
+      const resolved = resolveThreadSessionFile({
+        sessionStore: SESSION_STORE,
+        clientId,
+        threadId: threadId || "",
+        workspace,
+        mappingEntry,
+        runtimeRecords: piRuntimeManager.records || [],
+      });
+      return resolved?.fullPath || null;
+    } catch { return null; }
   }
 
   sweepIdleSessions({ keepKey = "" } = {}) {
@@ -1499,6 +1550,16 @@ class AgentManager extends EventEmitter {
     for (const [key, entry] of idle) {
       const stale = now - Number(entry.lastActiveAt || 0) > IDLE_MS;
       if (!stale && excess <= 0) break;
+      // 2026-12-20：淘汰前把 thread → 会话文件关联落盘，后续 SSE 重连/发送重建 Runtime 时恢复原会话，
+      // 不再静默新建空会话（上下文归零 + 模型看不到历史的根因）。
+      try {
+        this.rememberThreadSession(key, {
+          session: entry.session,
+          sessionManager: entry.sessionManager,
+          workspace: entry.workspace,
+          threadId: entry.threadId,
+        });
+      } catch {}
       // 2026-12-15-004 B4：淘汰前先通知该会话的 SSE 连接收流（触发前端自动重连到重建后的会话），
       // 否则旧连接仍挂在旧通道上，重建会话后最长 5s 事件黑洞。
       try { entry.channel?.emitter?.emit("evicted", { reason: "idle_evicted" }); } catch {}
@@ -7644,7 +7705,11 @@ execute: async (_toolCallId, params, signal) => {
         }
       },
     });
-    const writableSessionPath = materializeSessionPath(options.sessionPath);
+    // 2026-12-20：没有显式 sessionPath 时先按 thread 解析原会话文件（映射 → 运行时记录 → 会话头），
+    // 只有确实找不到旧会话才允许新建；newThread 用 forceNewSession 跳过恢复。
+    const resolvedSessionPath = options.sessionPath
+      || (options.forceNewSession ? null : this.findThreadSessionPath(clientId, { threadId: options.threadId || null, workspace }));
+    const writableSessionPath = materializeSessionPath(resolvedSessionPath);
     // 批次 1：read/write/edit 的可信回执包装必须挂在 wrapCustomTool 之前（包装点唯一）。
     const receiptContext = () => ({ runId: entry?.activeRunId, workspace: entry?.workspace || workspace });
     const receiptReadTool = withWriteReceipt(managedReadTool, { kind: "read", getContext: receiptContext });
@@ -8294,6 +8359,8 @@ execute: async (_toolCallId, params, signal) => {
       } catch {}
     }
     piRuntimeManager.bindSession(runtimeRecord.runtimeId, { session, profile: options.profile, toolPolicy: null });
+    // 2026-12-20：绑定后立即记录 thread → 会话文件映射，供空闲淘汰/服务重启后的 Runtime 重建恢复。
+    this.rememberThreadSession(clientId, { session, sessionManager, workspace, threadId: options.threadId || null });
     this.sessions.set(clientId, entry);
     return entry;
   }
@@ -8369,6 +8436,22 @@ execute: async (_toolCallId, params, signal) => {
     const requested = normalizeWorkspace(options.cwd);
     if (requested && existing.workspace && requested !== existing.workspace) {
       return this.getOrCreate(clientId, options);
+    }
+    // 2026-12-20：请求明确指向另一份会话（SSE 重连 / prompt 带 sessionId）时，
+    // 空闲 Runtime 应切到该会话；忙时保持现有运行时，避免打断在途任务。
+    const requestedSessionPath = String(options.sessionPath || "").trim();
+    const occupied = existing.busy || existing.compacting || existing.queuedCount > 0 || (existing.chainDepth || 0) > 0;
+    if (requestedSessionPath && !occupied) {
+      const liveFile = String(existing.session?.sessionFile || existing.sessionManager?.getSessionFile?.() || "").trim();
+      const requestedSessionId = String(options.sessionId || "").trim();
+      const liveSessionId = String(existing.session?.sessionId || "").trim();
+      const sameFile = Boolean(liveFile) && path.resolve(liveFile).toLowerCase() === path.resolve(requestedSessionPath).toLowerCase();
+      const sameId = Boolean(requestedSessionId && liveSessionId && requestedSessionId === liveSessionId);
+      if (!sameFile && !sameId) {
+        await this.resumeThread(clientId, options.threadId || existing.threadId || null, requestedSessionPath, requested || existing.workspace, requestedSessionId);
+        const switched = this.sessions.get(clientId);
+        if (switched) return switched;
+      }
     }
     const health = this.runtimeHealth(clientId);
     const staleError = ["PI_SETTLED_ERROR", "MODEL_TIMEOUT", "PI_RUNTIME_FAILED"].includes(String(health?.error?.code || ""));
@@ -9712,6 +9795,8 @@ promptWithContext(clientId, text, images = [], effort, references = [], runConte
     const entry = await this._create(clientId, {
       cwd: workspace,
       threadId,
+      // 新建会话必须创建全新 Pi 会话文件，不得按 thread 复用旧会话（与 Runtime 重建恢复区分）。
+      forceNewSession: true,
       ...(options.mode ? { mode: normalizeTaskMode(options.mode), activeModule: options.activeModule || "" } : {}),
     });
     return { ok: true, threadId, sessionId: entry.session.sessionId, runtimeId: entry.runtimeId, cwd: workspace };
@@ -9756,13 +9841,20 @@ promptWithContext(clientId, text, images = [], effort, references = [], runConte
     const resume = (async () => {
     const workspace = normalizeWorkspace(cwd) || normalizeWorkspace(getWorkspace());
     if (!workspace) throw new Error("当前工作区不存在或不是文件夹");
+    // 2026-12-20：缺省 expectedSessionId 时从会话文件头读取真实 id；旧实现用文件名主干
+    // （时间戳_uuid）与 live sessionId 比较永远不相等，导致同一会话反复 dispose/reopen。
+    const pathHeader = sessionPath ? readPiSessionHeader(sessionPath) : null;
     const targetSessionId = String(expectedSessionId || "").trim()
+      || String(pathHeader?.id || "").trim()
       || (sessionPath ? path.basename(String(sessionPath), path.extname(String(sessionPath))) : "");
     const old = this.sessions.get(clientId);
     if (old) {
       const liveSessionId = String(old.session?.sessionId || "").trim();
       const sameWorkspace = !old.workspace || normalizeWorkspace(old.workspace) === workspace;
-      if (targetSessionId && liveSessionId && liveSessionId === targetSessionId && sameWorkspace) {
+      const liveSessionFile = String(old.session?.sessionFile || old.sessionManager?.getSessionFile?.() || "").trim();
+      const sameSessionFile = Boolean(sessionPath && liveSessionFile
+        && path.resolve(String(sessionPath)).toLowerCase() === path.resolve(liveSessionFile).toLowerCase());
+      if (((targetSessionId && liveSessionId && liveSessionId === targetSessionId) || sameSessionFile) && sameWorkspace) {
         return {
           ok: true,
           reused: true,
@@ -9776,7 +9868,37 @@ promptWithContext(clientId, text, images = [], effort, references = [], runConte
       piRuntimeManager.dispose(old.runtimeId, old.session);
       this.sessions.delete(clientId);
     }
-    const entry = await this._create(clientId, { cwd: workspace, sessionPath, threadId });
+    // 2026-12-20：与 getOrCreate 共用 creates 单飞锁，避免恢复期间并发的 SSE/prompt 又建出一个 Runtime。
+    // 若并发创建的是同一目标会话则直接复用；不是则等它落定后释放，再按目标会话重建。
+    if (!this.creates) this.creates = new Map();
+    const inFlightCreate = this.creates.get(clientId);
+    let entry = null;
+    if (inFlightCreate) {
+      let concurrent = null;
+      try { concurrent = await inFlightCreate; } catch {}
+      const concurrentId = String(concurrent?.session?.sessionId || "").trim();
+      const concurrentFile = String(concurrent?.session?.sessionFile || "").trim();
+      const matchesTarget = Boolean(
+        (targetSessionId && concurrentId && concurrentId === targetSessionId)
+        || (sessionPath && concurrentFile && path.resolve(concurrentFile).toLowerCase() === path.resolve(String(sessionPath)).toLowerCase())
+      );
+      if (concurrent && matchesTarget) {
+        entry = concurrent;
+      } else if (concurrent) {
+        if (concurrent.busy || concurrent.compacting || concurrent.queuedCount > 0 || (concurrent.chainDepth || 0) > 0) throw this._sessionBusyError(concurrent);
+        try { piRuntimeManager.dispose(concurrent.runtimeId, concurrent.session); } catch {}
+        this.sessions.delete(clientId);
+      }
+    }
+    if (!entry) {
+      const creation = this._create(clientId, { cwd: workspace, sessionPath, threadId });
+      this.creates.set(clientId, creation);
+      try {
+        entry = await creation;
+      } finally {
+        if (this.creates.get(clientId) === creation) this.creates.delete(clientId);
+      }
+    }
     return { ok: true, reused: false, threadId, sessionId: entry.session.sessionId, runtimeId: entry.runtimeId, cwd: workspace };
     })();
     this.resumePromises.set(clientId, resume);
