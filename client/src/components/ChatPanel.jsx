@@ -39,6 +39,7 @@ import { USAGE_STATE, buildUsageFromSnapshot, contextUsageEventHasSignal, resolv
 import { associateRunMessages, findAssistantEntryByText, hiddenLegacySummaryRuns, isInternalHarnessMessage, projectLegacyRunSummary, projectRunView, upsertRunSummaryMessage } from "../运行展示投影.js";
 import { FLOW_EVENT_TYPES, toolIdentity } from "../事件展示.js";
 import { buildArtifactIndex } from "../产物类型.js";
+import { focusedPreviewMatchesFile } from "../文件地址.js";
 import { SessionList } from "./SessionSidebar.jsx";
 import { loadSettings } from "./SettingsPanel.jsx";
 import { MODE_META } from "../对话模式.js";
@@ -7122,6 +7123,9 @@ case "runtime_connecting":
   const targetContextFile = contextFileDismissed ? "" : (currentDoc || "");
   // 2026-12-07-008：当前预览从独立一行并入目标 meta 行，没有内容时整行不渲染。
   const showPreviewChip = Boolean(focusedPreview && !previewChipHidden && (focusedPreview.path || focusedPreview.title));
+  // 2026-12-20：当前预览就是「当前打开文件」时只保留文件 chip，不再重复渲染「当前预览：…」。
+  const previewIsContextFile = Boolean(focusedPreview && focusedPreviewMatchesFile(focusedPreview, currentDoc));
+  const showPreviewMetaChip = showPreviewChip && !previewIsContextFile;
   // 2026-11-11-005：图片 / 附件 / 引用统一为卡内只读 token（图标 + 短名 + ×，完整信息走 title）。
   // 引用不再在界面上展示完整路径；路径交给 title 与发送时的结构化 references。
   const composerTokens = useMemo(() => {
@@ -7940,7 +7944,7 @@ case "runtime_connecting":
           <ComposerTokenBar tokens={composerTokens} />
           {/* 目标范围：发送前可检查这轮用哪个工作区、带上哪个文件、会不会写盘。
               2026-12-07-008：与“当前预览”合并为一行紧凑 meta；保留 chat-target-bar 锚点。 */}
-          {(workspace || targetContextFile || showPreviewChip) && (
+          {(workspace || targetContextFile || showPreviewMetaChip) && (
             <div className="chat-target-bar" data-composer-meta="true" aria-label="本轮目标范围">
               {workspace ? (
                 <span className="chat-target-chip scope" title={`会话工作区（跨轮生效，在左侧会话栏切换）：${workspace}`}>
@@ -7948,8 +7952,14 @@ case "runtime_connecting":
                 </span>
               ) : null}
               {targetContextFile && (
-                <span className="chat-target-chip file" title={`本轮会带上当前打开文件：${targetContextFile}`}>
+                <span
+                  className="chat-target-chip file"
+                  title={previewIsContextFile
+                    ? `本轮会带上当前打开文件，它也是你当前查看的预览（需要正文时 Agent 会用 preview_read 只读读取）：${targetContextFile}`
+                    : `本轮会带上当前打开文件：${targetContextFile}`}
+                >
                   <Icon name="file" size={12} /> {pathBaseName(targetContextFile)}
+                  {previewIsContextFile && focusedPreview?.selection?.text ? <span>· 已选 {focusedPreview.selection.text.length} 字</span> : null}
                   <button
                     type="button"
                     onClick={() => setContextFileDismissed(true)}
@@ -7958,7 +7968,7 @@ case "runtime_connecting":
                   >×</button>
                 </span>
               )}
-              {showPreviewChip && (
+              {showPreviewMetaChip && (
                 <span className="composer-preview-chip" role="status" title="Agent 已知你当前查看的预览；需要正文时会用 preview_read 只读读取">
                   <Icon name="file" size={12} />
                   <span>当前预览：</span>

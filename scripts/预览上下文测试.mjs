@@ -11,6 +11,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createTaskEnvelope, planTaskCapabilities } from "../server/task.mjs";
+import { focusedPreviewMatchesFile } from "../client/src/文件地址.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const read = (relativePath) => fs.readFileSync(path.join(ROOT, relativePath), "utf8");
@@ -91,6 +92,29 @@ check("DocViewer 去抖 300ms 上报滚动/选区", () => {
   assert.match(doc, /\}, 300\);/);
   assert.match(doc, /selectionchange/);
   assert.match(doc, /scroll: \{ top: Math\.round\(win\.scrollY/);
+});
+
+console.log("▶ 输入栏去重（2026-12-20）");
+check("同一份文件的当前预览与当前文件判定为重复", () => {
+  assert.equal(focusedPreviewMatchesFile({ kind: "doc", title: "报告.docx", path: "" }, "报告.docx"), true, "同名 doc 预览应判重");
+  assert.equal(focusedPreviewMatchesFile({ kind: "doc", title: "docs/报告.docx", path: "" }, "docs/报告.docx"), true, "同相对路径 doc 预览应判重");
+  assert.equal(focusedPreviewMatchesFile({ kind: "doc", title: "报告.docx", path: "d:/ws::报告.docx" }, "报告.docx"), true, "带工作区身份键的 path 也应判重");
+  assert.equal(focusedPreviewMatchesFile({ kind: "doc", title: "报告.DOCX", path: "" }, "报告.docx"), true, "大小写差异不应漏判");
+});
+check("不同文件与非文件预览不判重", () => {
+  assert.equal(focusedPreviewMatchesFile({ kind: "doc", title: "A/报告.docx", path: "" }, "B/报告.docx"), false, "不同目录的同名文件不得误判");
+  assert.equal(focusedPreviewMatchesFile({ kind: "doc", title: "", path: "docs/报告.docx" }, "其他/报告.docx"), false, "仅路径且不同路径不得判重");
+  assert.equal(focusedPreviewMatchesFile({ kind: "browser", title: "报告.docx", path: "" }, "报告.docx"), false, "浏览器预览即使同名也不是文件上下文");
+  assert.equal(focusedPreviewMatchesFile({ kind: "design", title: "画布" }, "报告.docx"), false, "画布预览不判重");
+  assert.equal(focusedPreviewMatchesFile(null, "报告.docx"), false, "无预览不判重");
+  assert.equal(focusedPreviewMatchesFile({ kind: "doc", title: "报告.docx" }, ""), false, "无当前文件不判重");
+});
+check("ChatPanel 同文件只渲染文件 chip，非文件预览仍渲染当前预览 chip", () => {
+  assert.match(chat, /const previewIsContextFile = Boolean\(focusedPreview && focusedPreviewMatchesFile\(focusedPreview, currentDoc\)\)/);
+  assert.match(chat, /const showPreviewMetaChip = showPreviewChip && !previewIsContextFile/);
+  assert.match(chat, /\{targetContextFile && \([\s\S]{0,900}?previewIsContextFile && focusedPreview\?\.selection\?\.text/);
+  assert.match(chat, /\{showPreviewMetaChip && \(/);
+  assert.doesNotMatch(chat, /\{showPreviewChip && \(\s*<span className="composer-preview-chip"/, "不得再直接渲染重复的预览 chip");
 });
 
 if (failed) {

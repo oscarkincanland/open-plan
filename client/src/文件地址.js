@@ -52,6 +52,27 @@ export function normalizeRelativePath(value) {
 }
 
 /**
+ * 当前预览（focusedPreview）是否就是输入区「当前打开文件」同一份文件。
+ *
+ * 2026-12-20：文件预览（doc 标签）的标题与当前打开文件同源，若两份都渲染会在输入栏
+ * 出现两个同名文件 chip；meta 行只保留一个文件 chip。判定规则：
+ * - doc 预览标签：标题等于当前文件相对路径或末段文件名即视为同一份；
+ * - 其他预览：只在带工作区相对路径且与当前文件同路径时判定，避免同名误判；
+ *   浏览器 / 画布 / 地图等没有文件路径的预览恒为 false。
+ */
+export function focusedPreviewMatchesFile(preview, contextFile) {
+  if (!preview || !contextFile) return false;
+  const contextPath = normalizeRelativePath(contextFile).toLowerCase();
+  if (!contextPath) return false;
+  const contextName = contextPath.split("/").pop();
+  const title = normalizeRelativePath(preview.title).toLowerCase();
+  if (preview.kind === "doc" && title && (title === contextPath || title === contextName)) return true;
+  const rawPath = String(preview.path || "");
+  const previewPath = normalizeRelativePath(rawPath.includes("::") ? rawPath.split("::").pop() : rawPath).toLowerCase();
+  return Boolean(previewPath && previewPath === contextPath);
+}
+
+/**
  * 构造文件身份。relativePath 缺失时回退 name，便于旧调用点迁移。
  * workspaceId 缺失时回退 cwd。
  */
