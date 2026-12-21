@@ -4,6 +4,7 @@ import crypto from "node:crypto";
 import { PROJECT_DIR } from "./workspace.mjs";
 import { atomicWriteJson, ensureDirectory } from "./持久化工具.mjs";
 import { SUBAGENT_ROLES } from "./子代理编排器.mjs";
+import { normalizeModelId } from "./模型标识.mjs";
 
 const AGENTS_FILE = process.env.OAW_AGENTS_FILE || path.join(PROJECT_DIR, ".oaw", "agents.json");
 
@@ -87,7 +88,7 @@ function saveCustomAgents(agents) {
   atomicWriteJson(AGENTS_FILE, agents);
 }
 
-function cleanAgent(input = {}, previous = {}) {
+function cleanAgent(input = {}, previous = {}, options = {}) {
   const name = String(input.name ?? previous.name ?? "").trim();
   const description = String(input.description ?? previous.description ?? "").trim();
   const prompt = String(input.prompt ?? previous.prompt ?? "").trim();
@@ -101,6 +102,22 @@ function cleanAgent(input = {}, previous = {}) {
   const role = String(input.role ?? previous.role ?? "reviewer");
   if (!DISPATCH_ROLES.includes(role)) return { ok: false, error: `派发角色无效：${role}` };
   const expert = (input.expert ?? previous.expert ?? true) !== false;
+  // 2026-12-19（R20 / 方案 2026-12-19-001 §5.2.2）：预设字段扩展——tools 限角色白名单子集，model 必须是存在模型或 null。
+  const roleTools = Array.isArray(SUBAGENT_ROLES[role]?.tools) ? SUBAGENT_ROLES[role].tools : [];
+  const rawTools = Array.isArray(input.tools) ? input.tools : (Array.isArray(previous.tools) ? previous.tools : []);
+  const tools = [...new Set(rawTools.map((item) => String(item || "").trim()).filter(Boolean))];
+  const invalidTools = tools.filter((tool) => !roleTools.includes(tool));
+  if (invalidTools.length) return { ok: false, error: `工具超出角色 ${role} 白名单：${invalidTools.join("、")}` };
+  const rawModel = input.model !== undefined ? input.model : previous.model;
+  let model = null;
+  if (rawModel !== null && rawModel !== undefined && String(rawModel).trim()) {
+    const normalized = normalizeModelId(rawModel);
+    if (!normalized || !normalized.includes("/")) return { ok: false, error: "模型标识无效（需要 provider/model 格式）" };
+    const available = Array.isArray(options.availableModels) ? new Set(options.availableModels) : null;
+    if (available && !available.has(normalized)) return { ok: false, error: `模型不存在或未启用：${normalized}` };
+    model = normalized;
+  }
+  const defaultWorkspace = String(input.defaultWorkspace ?? previous.defaultWorkspace ?? "").trim().slice(0, 400) || null;
   return {
     ok: true,
     agent: {
@@ -113,6 +130,9 @@ function cleanAgent(input = {}, previous = {}) {
       color: String(input.color ?? previous.color ?? "#638e2d"),
       role,
       expert,
+      tools,
+      model,
+      defaultWorkspace,
       builtin: false,
       updatedAt: new Date().toISOString(),
     },
@@ -123,8 +143,8 @@ export function listAgents() {
   return [...BUILTIN_AGENTS.map((item) => ({ ...item })), ...readCustomAgents()];
 }
 
-export function createAgent(input = {}) {
-  const result = cleanAgent(input);
+export function createAgent(input = {}, options = {}) {
+  const result = cleanAgent(input, {}, options);
   if (!result.ok) return result;
   const custom = readCustomAgents();
   custom.push(result.agent);
@@ -132,11 +152,11 @@ export function createAgent(input = {}) {
   return { ok: true, agent: result.agent };
 }
 
-export function updateAgent(id, patch = {}) {
+export function updateAgent(id, patch = {}, options = {}) {
   const custom = readCustomAgents();
   const index = custom.findIndex((item) => item.id === String(id || ""));
   if (index < 0) return { ok: false, error: "自定义智能体不存在或内置智能体不可编辑" };
-  const result = cleanAgent({ ...patch, id: custom[index].id }, custom[index]);
+  const result = cleanAgent({ ...patch, id: custom[index].id }, custom[index], options);
   if (!result.ok) return result;
   custom[index] = result.agent;
   saveCustomAgents(custom);

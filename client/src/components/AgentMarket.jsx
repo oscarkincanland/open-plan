@@ -1,7 +1,16 @@
 import React, { useEffect, useState } from "react";
 import Icon from "./Icon.jsx";
-import { createAgent, deleteAgent, listAgents, updateAgent } from "../api.js";
+import { agentModelConfigs, createAgent, deleteAgent, listAgents, updateAgent } from "../api.js";
 import { askConfirm } from "./Feedback.jsx";
+
+// 2026-12-19（R20 / 方案 §5.2.2）：角色 → 可选工具白名单（与服务端 SUBAGENT_ROLES 对齐）。
+const ROLE_TOOL_OPTIONS = {
+  reviewer: ["read", "grep", "find", "ls"],
+  scout: ["read", "grep", "find", "ls"],
+  planner: ["read", "grep", "find", "ls"],
+  verifier: ["read", "grep", "find", "ls"],
+  worker: ["read", "grep", "find", "ls", "write", "edit", "officecli"],
+};
 
 /**
  * 智能体广场：面向交通规划工程师的预置专用助手
@@ -62,6 +71,7 @@ export default function AgentMarket({ open, onClose, onAtMention, onPromoteToAge
   const [editor, setEditor] = useState(null);
   const [loading, setLoading] = useState(false);
   const [message, setMessage] = useState("");
+  const [modelOptions, setModelOptions] = useState([]);
 
   useEffect(() => {
     if (!open) return;
@@ -69,6 +79,19 @@ export default function AgentMarket({ open, onClose, onAtMention, onPromoteToAge
     listAgents().then((result) => setAgents(Array.isArray(result.agents) && result.agents.length ? result.agents : DEFAULT_AGENTS))
       .catch((error) => setMessage(`加载智能体失败：${error.message}`))
       .finally(() => setLoading(false));
+    // 2026-12-19：预设可选模型来自已配置且启用的模型（与服务端校验一致）。
+    agentModelConfigs().then((result) => {
+      const keys = [];
+      for (const config of Array.isArray(result?.configs) ? result.configs : []) {
+        if (config?.enabled === false) continue;
+        for (const model of Array.isArray(config?.models) ? config.models : []) {
+          if (model?.enabled === false) continue;
+          const id = String(model?.id || "").trim();
+          if (id) keys.push(`${config.provider}/${id}`);
+        }
+      }
+      setModelOptions(keys);
+    }).catch(() => {});
   }, [open]);
 
   if (!open) return null;
@@ -84,13 +107,18 @@ export default function AgentMarket({ open, onClose, onAtMention, onPromoteToAge
     onClose();
   };
 
-  const beginCreate = () => setEditor({ id: "", name: "", description: "", prompt: "", skills: "", icon: "robot", color: "#638e2d", role: "reviewer" });
-  const beginEdit = (agent) => setEditor({ ...agent, skills: (agent.skills || []).join(", "), role: agent.role || "reviewer" });
+  const beginCreate = () => setEditor({ id: "", name: "", description: "", prompt: "", skills: "", icon: "robot", color: "#638e2d", role: "reviewer", tools: "", model: "" });
+  const beginEdit = (agent) => setEditor({ ...agent, skills: (agent.skills || []).join(", "), role: agent.role || "reviewer", tools: (agent.tools || []).join(", "), model: agent.model || "" });
   const save = async () => {
     if (!editor?.name?.trim() || !editor?.prompt?.trim()) { setMessage("请填写名称和 Agent 指令"); return; }
     setLoading(true);
     try {
-      const payload = { ...editor, skills: String(editor.skills || "").split(/[,，\n]/).map((item) => item.trim()).filter(Boolean) };
+      const payload = {
+        ...editor,
+        skills: String(editor.skills || "").split(/[,，\n]/).map((item) => item.trim()).filter(Boolean),
+        tools: String(editor.tools || "").split(/[,，\n]/).map((item) => item.trim()).filter(Boolean),
+        model: editor.model ? String(editor.model) : null,
+      };
       const result = editor.id ? await updateAgent(editor.id, payload) : await createAgent(payload);
       if (!result.ok) throw new Error(result.error || "保存失败");
       setAgents((current) => editor.id ? current.map((item) => item.id === editor.id ? result.agent : item) : [...current, result.agent]);
@@ -133,7 +161,7 @@ export default function AgentMarket({ open, onClose, onAtMention, onPromoteToAge
               <select
                 className="sp-input"
                 value={editor.role || "reviewer"}
-                onChange={(e) => setEditor((v) => ({ ...v, role: e.target.value }))}
+                onChange={(e) => setEditor((v) => ({ ...v, role: e.target.value, tools: "" }))}
                 title="派发角色：决定子代理可用的工具与读写权限；自定义默认只读 reviewer"
               >
                 <option value="reviewer">reviewer（只读审阅，推荐）</option>
@@ -141,6 +169,23 @@ export default function AgentMarket({ open, onClose, onAtMention, onPromoteToAge
                 <option value="planner">planner（只读方案拆解）</option>
                 <option value="verifier">verifier（只读独立核验）</option>
                 <option value="worker">worker（可写执行，仅 Work）</option>
+              </select>
+              {/* 2026-12-19 预设字段扩展：工具子集（限角色白名单）与模型（留空跟随子代理角色/主模型）。 */}
+              <input
+                className="sp-input"
+                placeholder={`可用工具，逗号分隔（留空用角色默认；可选：${(ROLE_TOOL_OPTIONS[editor.role || "reviewer"] || []).join(" / ")}）`}
+                value={editor.tools || ""}
+                onChange={(e) => setEditor((v) => ({ ...v, tools: e.target.value }))}
+                title="仅可填写当前角色白名单内的工具；越权工具保存时会被拒绝"
+              />
+              <select
+                className="sp-input"
+                value={editor.model || ""}
+                onChange={(e) => setEditor((v) => ({ ...v, model: e.target.value }))}
+                title="派发该专家时使用的模型；留空跟随子代理角色配置，再回退主模型"
+              >
+                <option value="">模型：跟随子代理角色 / 主模型</option>
+                {modelOptions.map((key) => <option key={key} value={key}>{key}</option>)}
               </select>
               <div className="agent-icon-picker" role="radiogroup" aria-label="Agent 图标">
                 <span className="agent-icon-picker-label">图标</span>

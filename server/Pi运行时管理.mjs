@@ -10,6 +10,7 @@ import {
   createLocalBashOperations,
   createLsToolDefinition,
   createReadToolDefinition,
+  createToolSearchExtension,
   createWriteToolDefinition,
   DefaultResourceLoader,
   createAgentSession,
@@ -607,7 +608,7 @@ export class PiRuntimeManager {
    * 2026-12-15-005 H7：轻量单次文本补全封装（无工具、不创建会话、不落垃圾 .jsonl）。
    * 供后台记忆抽取等轻量场景使用（AGENTS §5.1：Pi SDK 调用统一经本模块封装）。
    */
-  async completeText({ model = null, system = "", prompt = "", timeoutMs = 60000, maxTokens = 512 } = {}) {
+  async completeText({ model = null, system = "", prompt = "", timeoutMs = 60000, maxTokens = 512, signal = undefined } = {}) {
     const runtime = await this.modelRuntime();
     let resolved = model;
     if (typeof model === "string") {
@@ -623,6 +624,12 @@ export class PiRuntimeManager {
     const limit = Math.max(3000, Math.min(120000, Number(timeoutMs) || 60000));
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), limit);
+    // 2026-12-19（ADR 0064）：外部取消信号（如 Run 取消）联动中止补全请求。
+    const onExternalAbort = () => controller.abort();
+    if (signal) {
+      if (signal.aborted) controller.abort();
+      else signal.addEventListener?.("abort", onExternalAbort, { once: true });
+    }
     const startedAt = Date.now();
     const sessionId = `complete-${crypto.randomUUID()}`;
     const isOpencodeGateway = (() => {
@@ -659,6 +666,9 @@ export class PiRuntimeManager {
       return { text, response, latencyMs: Date.now() - startedAt };
     } finally {
       clearTimeout(timer);
+      if (signal) {
+        try { signal.removeEventListener?.("abort", onExternalAbort); } catch {}
+      }
     }
   }
 
@@ -834,6 +844,7 @@ export {
   createLocalBashOperations,
   createLsToolDefinition,
   createReadToolDefinition,
+  createToolSearchExtension,
   createWriteToolDefinition,
   DefaultResourceLoader,
   defineTool,

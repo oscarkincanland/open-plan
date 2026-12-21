@@ -48,6 +48,12 @@ const REGISTRY = [
   // ---- 工具与写入 ----
   { type: "tool_start", lifecycle: true, runEvent: true, persist: true, note: "工具调用开始" },
   { type: "tool_end", lifecycle: true, runEvent: true, persist: true, note: "工具调用结束", schema: { required: ["name"], types: { name: "string", isError: "boolean" } } },
+  // 2026-12-19 工具按需检索（ADR 0063）：Work tool_search 命中并激活白名单内工具。
+  { type: "tool_search_loaded", lifecycle: true, persist: true, note: "按需检索加载工具（Work tool_search）", schema: { required: ["loaded"], types: { query: "string", loaded: "array" } } },
+  // 2026-12-19 跨模型顾问（ADR 0064，Beta 默认关）：只记长度与摘要，不存建议全文。
+  { type: "advisor_started", lifecycle: true, persist: true, note: "顾问审阅开始（节点/模型/尝试）", schema: { required: ["node"], types: { node: "string", model: "string", attempt: "number", runId: "string" } } },
+  { type: "advisor_advice", lifecycle: true, persist: true, note: "顾问审阅返回建议（只存摘要与长度）", schema: { required: ["node"], types: { node: "string", model: "string", summary: "string", length: "number", verdict: "string", elapsedMs: "number", runId: "string" } } },
+  { type: "advisor_failed", lifecycle: true, persist: true, note: "顾问审阅失败/超时（不阻塞主流程）", schema: { required: ["node"], types: { node: "string", code: "string", message: "string", elapsedMs: "number", runId: "string" } } },
   { type: "tool_call_progress", lifecycle: true, persist: false, note: "工具分段进度（高频）" },
   // ---- 内置浏览器步骤/读取（可观测性，2026-11-06 批次）----
   { type: "browser_step_start", lifecycle: true, persist: true, note: "浏览器步骤开始（browser_* 工具）", schema: { required: ["toolCallId", "kind"], types: { toolCallId: "string", kind: "string", url: "string", title: "string" } } },

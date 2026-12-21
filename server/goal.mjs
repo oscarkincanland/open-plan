@@ -59,7 +59,28 @@ function normalizeGoal(sessionId, raw) {
     updatedAt: raw.updatedAt || new Date().toISOString(),
     completedAt: raw.completedAt || null,
     lastRunId: raw.lastRunId || null,
+    budgetWarnedAt: raw.budgetWarnedAt || null,
   };
+}
+
+/**
+ * Goal Token 预算进度（2026-12-19，R20 / 方案 §5.5.2，纯函数）。
+ * 不重写累加逻辑：只读取既有 budgetTokens/usedTokens 给出百分比与 80% 提示。
+ * @returns {{hasBudget:boolean, ratio:number, percent:number, level:"none"|"ok"|"warn"|"limit", hint:string}}
+ */
+export function goalBudgetProgress(goal = null) {
+  const budget = Number(goal?.budgetTokens) || 0;
+  const used = Number(goal?.usedTokens) || 0;
+  if (budget <= 0) return { hasBudget: false, ratio: 0, percent: 0, level: "none", hint: "" };
+  const ratio = used / budget;
+  const percent = Math.min(999, Math.round(ratio * 100));
+  const level = used >= budget ? "limit" : ratio >= 0.8 ? "warn" : "ok";
+  const hint = level === "limit"
+    ? `目标 Token 预算已用尽（${used}/${budget}），自动推进已停止；可用 /goal budget 追加预算。`
+    : level === "warn"
+      ? `目标 Token 预算已用 ${percent}%（${used}/${budget}），请优先收束并完成目标。`
+      : "";
+  return { hasBudget: true, ratio, percent, level, hint };
 }
 
 export function readGoal(sessionId) {
@@ -215,6 +236,7 @@ export function goalPromptContext(sessionId) {
     usedTokens: goal.usedTokens,
     budgetTokens: goal.budgetTokens,
     maxTurns: goal.maxTurns,
+    budgetHint: goalBudgetProgress(goal).hint,
   };
 }
 
@@ -250,6 +272,9 @@ export function recordRunFinished({ sessionId, threadId = "", runId = "", status
     lastRunId: runId || goal.lastRunId,
     updatedAt: new Date().toISOString(),
   };
+  // 2026-12-19（R20 / 方案 §5.5.2）：达 80% 首次记录提示时间（只记录一次，供审计与进度提示）。
+  const progress = goalBudgetProgress(next);
+  if (progress.level === "warn" && !next.budgetWarnedAt) next.budgetWarnedAt = new Date().toISOString();
   if (String(completionStatus || status || "") === "blocked") next.status = "blocked";
   else if (next.budgetTokens > 0 && next.usedTokens >= next.budgetTokens) next.status = "budget_limited";
   else if (next.maxTurns > 0 && next.turns >= next.maxTurns) next.status = "max_turns";

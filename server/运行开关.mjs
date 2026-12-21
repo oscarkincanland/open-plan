@@ -333,6 +333,19 @@ function buildRuntimeFlags() {
       关闭时工具仍可见但执行直接拒绝，不产生任何客户端动作。 */
   uiSelfOperation: readFlag("OAW_UI_SELF_OPERATION"),
 
+  /* ===== Harness 能力补齐（2026-12-19，方案 2026-12-19-001 / ADR 0063–0066）===== */
+  /** 工具按需检索（ADR 0063）：Work 模式持有 tool_search（Pi 原生扩展 + 白名单桥接）；
+      默认开，OAW_TOOL_SEARCH=0 回退为仅按域激活。 */
+  toolSearch: readFlagDefault("OAW_TOOL_SEARCH", true),
+  /** 角色模型分层（ADR 0065）：设置页可配置子代理/顾问/记忆抽取模型；默认开、默认全部跟随主模型。 */
+  modelRoles: readFlagDefault("OAW_MODEL_ROLES", true),
+  /** 跨模型顾问（ADR 0064，Beta）：默认关闭（对 ADR 0043 的显式例外），需用户手动打开并选顾问模型。 */
+  advisorReview: readFlagDefault("OAW_ADVISOR_REVIEW", false),
+  /** Agent 预设字段扩展（tools/model）：默认开；复用既有 /api/agents CRUD。 */
+  agentPresets: readFlagDefault("OAW_AGENT_PRESETS", true),
+  /** 终态决策卡（ADR 0066）：终稿可选 nextActions chips；默认开。 */
+  nextActionCard: readFlagDefault("OAW_NEXT_ACTION_CARD", true),
+
   /* ===== ZCode Harness 对标开关族（默认全关）===== */
   /** 总开关：一键打开 H 线整族（仅测试/预览；关闭即整体回滚） */
   harnessAlign: HARNESS_ALIGN,
@@ -432,6 +445,8 @@ export const USER_EDITABLE_FLAGS = Object.freeze([
   { key: "mapExport", env: "OAW_MAP_EXPORT", group: "常用", label: "地图批量导出", description: "多项目×多图层×多尺寸×PNG/PDF 队列" },
   { key: "mapTemplates", env: "OAW_MAP_TEMPLATES", group: "常用", label: "场景化分析模板", description: "v1 OD 通勤分析确定性编排" },
   { key: "mapBookmarks", env: "OAW_MAP_BOOKMARKS", group: "常用", label: "地图视图书签", description: "视角收藏与一键恢复" },
+  { key: "toolSearch", env: "OAW_TOOL_SEARCH", group: "常用", label: "工具按需检索", description: "Work 模式可用 tool_search 检索并加载白名单内未激活的工具（与按域激活并存）" },
+  { key: "nextActionCard", env: "OAW_NEXT_ACTION_CARD", group: "常用", label: "终态决策卡", description: "终稿下方显示最多 3 个可点后续选项（reply / 白名单面板动作）" },
   // ---- 高级组（默认折叠）----
   { key: "teamGuard", env: "OAW_TEAM_GUARD", group: "高级", label: "组队护栏", description: "无可认领任务时阻断 team_spawn", confirmOnDisable: true },
   { key: "teamRequiredEntry", env: "OAW_TEAM_REQUIRED_ENTRY", group: "高级", label: "/team 显式入口", description: "输入区 /team 置 required 意图", confirmOnDisable: true },
@@ -461,6 +476,9 @@ export const USER_EDITABLE_FLAGS = Object.freeze([
   { key: "browserAdaptiveStream", env: "OAW_BROWSER_ADAPTIVE_STREAM", group: "高级", label: "自适应推流", description: "面板不可见时自适应/暂停 screencast 推流" },
   { key: "browserFullpage", env: "OAW_BROWSER_FULLPAGE", group: "高级", label: "整页截图与 PDF", description: "浏览器整页截图与 PDF 导出底座" },
   { key: "goalAutoContinue", env: "OAW_GOAL_AUTO_CONTINUE", group: "高级", label: "目标自动推进", description: "目标未达成且会话空闲时自动续轮（默认关；连续无进展或取消即停）" },
+  { key: "advisorReview", env: "OAW_ADVISOR_REVIEW", group: "高级", label: "顾问（Beta）", description: "跨模型顾问：写前/卡住/终稿前自动审阅（默认关闭；需在模型页选择顾问模型后生效）" },
+  { key: "modelRoles", env: "OAW_MODEL_ROLES", group: "高级", label: "角色模型分层", description: "设置页可配置子代理/顾问/记忆抽取模型（默认全部跟随主模型）" },
+  { key: "agentPresets", env: "OAW_AGENT_PRESETS", group: "高级", label: "Agent 预设字段", description: "自定义智能体可配置工具子集与模型，派发时生效" },
 ]);
 
 /**
@@ -550,6 +568,12 @@ export function runtimeFlagsSnapshot() {
     chartWorkbench: RUNTIME_FLAGS.chartWorkbench,
     // 2026-11-29 P0：UI 自操作开关（默认 false；前端据此启停 pending 轮询）。
     uiSelfOperation: RUNTIME_FLAGS.uiSelfOperation,
+    // 2026-12-19 Harness 能力补齐（ADR 0063–0066）
+    toolSearch: RUNTIME_FLAGS.toolSearch,
+    modelRoles: RUNTIME_FLAGS.modelRoles,
+    advisorReview: RUNTIME_FLAGS.advisorReview,
+    agentPresets: RUNTIME_FLAGS.agentPresets,
+    nextActionCard: RUNTIME_FLAGS.nextActionCard,
     // ZCode Harness 对标开关族
     harnessAlign: RUNTIME_FLAGS.harnessAlign,
     toolMetadata: RUNTIME_FLAGS.toolMetadata,

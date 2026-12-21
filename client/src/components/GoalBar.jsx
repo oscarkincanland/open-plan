@@ -79,6 +79,15 @@ export default function GoalBar({ goal, busy = false, openDetailsSignal = 0, onA
   };
 
   const statusLabel = GOAL_STATUS_LABELS[goal.status] || goal.status;
+  // 2026-12-19（R20 / 方案 §5.5.2）：Goal 预算 80% 提示（只展示，不改累加逻辑）。
+  const budgetPercent = Number(goal.budgetTokens) > 0
+    ? Math.min(999, Math.round((Number(goal.usedTokens) || 0) / Number(goal.budgetTokens) * 100))
+    : 0;
+  const budgetHint = budgetPercent >= 100
+    ? `目标 Token 预算已用尽（${formatTokens(goal.usedTokens)} / ${formatTokens(goal.budgetTokens)}），自动推进已停止；可在详情里追加预算。`
+    : budgetPercent >= 80
+      ? `目标 Token 预算已用 ${budgetPercent}%（${formatTokens(goal.usedTokens)} / ${formatTokens(goal.budgetTokens)}），请优先收束并完成目标。`
+      : "";
   const canEdit = !busy;
   const saveEdit = () => {
     const text = draft.trim();
@@ -111,6 +120,11 @@ export default function GoalBar({ goal, busy = false, openDetailsSignal = 0, onA
       <span className="chat-goal-stats" title="轮次 / Token / 活跃时长">
         {Number(goal.turns) || 0} 轮 · {formatTokens(goal.usedTokens)}{goal.budgetTokens > 0 ? ` / ${formatTokens(goal.budgetTokens)}` : ""} · {formatDuration(goal.activeMs)}{goal.autoAdvance ? " · 自动推进" : ""}
       </span>
+      {budgetPercent >= 80 && (
+        <span className={`chat-goal-budget-hint${budgetPercent >= 100 ? " is-limit" : ""}`} title={budgetHint}>
+          {budgetPercent >= 100 ? "预算已用尽" : `预算已用 ${budgetPercent}%`}
+        </span>
+      )}
       <div className="chat-goal-actions">
         {editing ? (
           <>
@@ -153,6 +167,10 @@ export default function GoalBar({ goal, busy = false, openDetailsSignal = 0, onA
           <div className="chat-goal-detail-row"><span>状态</span><b>{statusLabel}</b></div>
           <div className="chat-goal-detail-row"><span>轮次</span><b>{Number(goal.turns) || 0}{goal.maxTurns > 0 ? ` / ${goal.maxTurns}` : ""}</b></div>
           <div className="chat-goal-detail-row"><span>Token</span><b>{formatTokens(goal.usedTokens)}{goal.budgetTokens > 0 ? ` / ${formatTokens(goal.budgetTokens)}` : ""}</b></div>
+          {goal.budgetTokens > 0 && (
+            <div className="chat-goal-detail-row"><span>预算进度</span><b>{budgetPercent}%</b></div>
+          )}
+          {budgetHint && <div className="chat-goal-detail-hint" role="note">{budgetHint}</div>}
           <div className="chat-goal-detail-row"><span>活跃时长</span><b>{formatDuration(goal.activeMs)}</b></div>
           <div className="chat-goal-detail-row"><span>自动推进</span><b>{goal.autoAdvance ? `开（上限 ${Number(goal.maxRounds) || 0} 轮）` : "关"}</b></div>
           <label className="chat-goal-detail-field">

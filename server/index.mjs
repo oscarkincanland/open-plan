@@ -57,6 +57,7 @@ import { buildMapContextPatch } from "./会话地图上下文.mjs";
 import { listConnectors, getConnector, beginConnectorAuth, setConnectorStatus } from "./connectors.mjs";
 import * as projectManager from "./项目管理.mjs";
 import { listAgents, createAgent, updateAgent, deleteAgent } from "./智能体管理.mjs";
+import { publicModelRoleConfig, saveModelRoleConfig } from "./模型角色.mjs";
 import { writeWorkspaceFile, withWriteLockAsync, acquireWriteLock, releaseWriteLock } from "./写入协调.mjs";
 import { evaluateWorkspaceWrite, runRuntimeEvaluation } from "./运行评测.mjs";
 import { normalizeOfficeFailure, normalizeWorkspaceWriteError, workspaceWriteHttpStatus } from "./文件权限错误.mjs";
@@ -3458,17 +3459,44 @@ app.post("/api/domain-workflows/preflight", async (req, res) => {
 });
 
 // 智能体广场：内置 Agent 保留只读，自定义 Agent 写入项目 .oaw 配置并可再次编辑。
+// 2026-12-19（R20）：预设字段扩展 tools/model，保存时按当前已配置且启用的模型校验。
+function availableRoleModelKeys() {
+  const keys = new Set();
+  try {
+    for (const config of publicModelConfigs()) {
+      if (!config || config.enabled === false) continue;
+      for (const model of Array.isArray(config.models) ? config.models : []) {
+        if (model?.enabled === false) continue;
+        const id = String(model?.id || "").trim();
+        if (id) keys.add(`${config.provider}/${id}`);
+      }
+    }
+  } catch {}
+  return [...keys];
+}
+
 app.get("/api/agents", (_req, res) => {
   res.json({ agents: listAgents() });
 });
 
 app.post("/api/agents", (req, res) => {
-  const result = createAgent(req.body || {});
+  const result = createAgent(req.body || {}, { availableModels: availableRoleModelKeys() });
   res.status(result.ok ? 201 : 400).json(result);
 });
 
 app.patch("/api/agents/:id", (req, res) => {
-  const result = updateAgent(req.params.id, req.body || {});
+  const result = updateAgent(req.params.id, req.body || {}, { availableModels: availableRoleModelKeys() });
+  res.status(result.ok ? 200 : 400).json(result);
+});
+
+// ---------- 模型角色分层（2026-12-19，ADR 0065 / R20） ----------
+// 角色：subagent / advisor / memory，默认全部「跟随主模型」（model=null）。
+app.get("/api/model-roles", (_req, res) => {
+  res.json({ ok: true, config: publicModelRoleConfig(), models: availableRoleModelKeys() });
+});
+
+app.post("/api/model-roles", (req, res) => {
+  const result = saveModelRoleConfig(req.body || {}, { availableModels: availableRoleModelKeys() });
   res.status(result.ok ? 200 : 400).json(result);
 });
 
@@ -6086,7 +6114,7 @@ async function executeContinuation({ key, entry, run, task, references, workflow
   try {
     // 2026-11-19-010 P2：目标推进轮用 goalRoundPrompt 预置提示词；恢复路径仍用 continuationPrompt。
     await agentManager.promptWithContext(key, promptText || continuationPrompt(task, task.recoveryAction), [], undefined, references, { runId: run.id, task, workflow });
-    if (entry?.lastFinalText) recordRunEvent(run.id, "assistant_final", { text: entry.lastFinalText });
+    if (entry?.lastFinalText) recordRunEvent(run.id, "assistant_final", { text: entry.lastFinalText, ...(Array.isArray(entry.lastFinalNextActions) && entry.lastFinalNextActions.length ? { nextActions: entry.lastFinalNextActions } : {}) });
     const continuationWorkspace = entry.workspace || run.cwd || getWorkspace();
     let continuationAfterSnapshot = null;
     await waitForFlush(before, continuationWorkspace, { needsFlushPoll: Boolean(entry?.usedFlushTools), onSnapshot: (snapshot) => { continuationAfterSnapshot = snapshot; } });

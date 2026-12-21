@@ -10810,6 +10810,36 @@ button.run-result-chip:hover { border-color: var(--accent); color: var(--accent)
 }
 .final-answer-missing p { margin: 5px 0 0; font-size: 11px; color: var(--muted); line-height: 1.55; }
 .final-answer-missing .fam-actions { display: flex; gap: 6px; margin-top: 8px; }
+/* 角色模型与顾问（Beta）卡片（ADR 0064/0065） */
+.model-role-cards { display: grid; gap: 12px; padding: 0 18px 18px; }
+.model-role-grid { display: flex; flex-wrap: wrap; align-items: end; gap: 10px; margin-top: 10px; }
+.model-role-field { display: flex; flex-direction: column; gap: 4px; min-width: 200px; flex: 1 1 200px; font-size: 12px; color: var(--muted); }
+.model-role-field.model-role-switch { flex-direction: row; align-items: center; justify-content: space-between; gap: 8px; flex: 0 1 220px; }
+/* 终态决策卡 chips（ADR 0066）：终稿下方最多 3 个可点后续选项 */
+.next-action-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 10px;
+}
+.next-action-chip {
+  padding: 5px 10px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--panel);
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.4;
+  cursor: pointer;
+  transition: border-color .15s ease, background .15s ease, color .15s ease;
+}
+.next-action-chip:hover { border-color: color-mix(in srgb, var(--accent) 55%, var(--border)); color: var(--accent); }
+.next-action-chip.is-recommended {
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--border));
+  background: color-mix(in srgb, var(--accent) 10%, var(--panel));
+  color: var(--accent);
+  font-weight: 600;
+}
 /* 内部文件在清单里弱化，不与交付物争夺注意力 */
 .summary-product.role-internal { opacity: .6; }
 .summary-product.role-deliverable { border-color: color-mix(in srgb, var(--accent) 45%, var(--border)); }
@@ -13407,6 +13437,17 @@ html[data-boot-state="timeout"] .oaw-boot-timeout { display: block; }
 .chat-goal-bar.status-blocked .chat-goal-status { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 40%, var(--border)); background: color-mix(in srgb, var(--danger) 10%, transparent); }
 .chat-goal-bar.status-max_turns .chat-goal-status,
 .chat-goal-bar.status-budget_limited .chat-goal-status { color: var(--status-budget); border-color: color-mix(in srgb, var(--status-budget) 45%, var(--border)); background: color-mix(in srgb, var(--status-budget) 12%, transparent); }
+/* 2026-12-19 Goal 预算 80% 提示（R20） */
+.chat-goal-budget-hint {
+  padding: 1px 7px;
+  border: 1px solid color-mix(in srgb, var(--warning) 45%, var(--border));
+  border-radius: 999px;
+  color: var(--warning);
+  font-size: 11px;
+  white-space: nowrap;
+}
+.chat-goal-budget-hint.is-limit { border-color: color-mix(in srgb, var(--error) 45%, var(--border)); color: var(--error); }
+.chat-goal-detail-hint { margin-top: 6px; padding: 6px 8px; border-radius: 8px; background: color-mix(in srgb, var(--warning) 8%, var(--panel)); color: var(--text); font-size: 11px; line-height: 1.5; }
 .chat-goal-text { flex: 1 1 220px; min-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
 .chat-goal-stats { flex: 0 0 auto; color: var(--dim); font-size: 10px; font-variant-numeric: tabular-nums; }
 .chat-goal-actions { display: flex; align-items: center; gap: 4px; margin-left: auto; }

@@ -27,7 +27,9 @@ const allModeTools = [...new Set(["chat", "office", "agent", "review"].flatMap((
 // run_subagent 由会话按 hasSubagent 动态注入（AGENTS.md §5 明文允许），不进静态白名单。
 // cad_read/cad_edit 由 OAW_CAD_AGENT 门控：开关关闭时不进任何模式白名单，
 // 但元数据表始终保留其能力事实（开启后可追溯）。
-const INTERNAL_TOOLS = new Set(["editorial_pipeline", "review_copy", "review_source_apply", "run_subagent", "cad_read", "cad_edit"]);
+// tool_search 由 OAW_TOOL_SEARCH 门控（ADR 0063）：开关关闭时不进任何模式白名单，
+// 但元数据表始终保留其能力事实；用 OAW_TOOL_SEARCH=0 跑本测试时反向断言不应误报 orphan。
+const INTERNAL_TOOLS = new Set(["editorial_pipeline", "review_copy", "review_source_apply", "run_subagent", "cad_read", "cad_edit", "tool_search"]);
 
 test("所有模式白名单工具都有元数据", () => {
   const report = validateToolMetadata(allModeTools);

@@ -1190,15 +1190,27 @@ export function updateRunStep(id, stepId, patch = {}) {
  * - 文本被修正 → 更新同一条事件（保留 seq 与位置），version 递增，不新增气泡
  * 所有 assistant_final 写入都必须经过这里，实现“唯一归属”。
  */
-export function recordRunFinalText(id, text, { source = "agent", messageId = null } = {}) {
+export function recordRunFinalText(id, text, { source = "agent", messageId = null, nextActions = undefined } = {}) {
   const run = loadRun(id);
   if (!run) return null;
+  // 2026-12-19 终态决策卡（ADR 0066）：只接受纯数组字段，避免把任意对象写进 Run 快照。
+  const normalizedActions = Array.isArray(nextActions)
+    ? nextActions.filter((item) => item && typeof item === "object" && item.id && item.label).slice(0, 3)
+    : undefined;
+  const applyActions = (data) => {
+    if (normalizedActions === undefined) return data;
+    if (normalizedActions.length) data.nextActions = normalizedActions;
+    else delete data.nextActions;
+    return data;
+  };
   // 终态 Run 的最终文本不得再被迟到事件改写：否则前端会看到“任务结束后又冒出一段回答”。
   if (isTerminalRun(run)) {
     rememberTerminalRun(id, true);
     run.lateEvents = Array.isArray(run.lateEvents) ? run.lateEvents : [];
     if (run.lateEvents.length < 80) {
-      run.lateEvents.push({ type: "assistant_final", data: { text: String(text || "").slice(0, 4000), source, messageId }, at: new Date().toISOString() });
+      const lateData = { text: String(text || "").slice(0, 4000), source, messageId };
+      if (normalizedActions?.length) lateData.nextActions = normalizedActions;
+      run.lateEvents.push({ type: "assistant_final", data: lateData, at: new Date().toISOString() });
       saveRun(run);
     }
     return { changed: false, event: null, run };
@@ -1214,25 +1226,45 @@ export function recordRunFinalText(id, text, { source = "agent", messageId = nul
   const index = run.events.findIndex((item) => item?.type === "assistant_final");
   if (index >= 0) {
     const existing = run.events[index];
-    if (String(existing?.data?.text || "").trim() === value) return { changed: false, event: existing, run: getRun(id) };
+    if (String(existing?.data?.text || "").trim() === value) {
+      // 同文本重复写入：合并/更新 nextActions（仅在调用方显式传入时）。
+      if (normalizedActions === undefined) return { changed: false, event: existing, run: getRun(id) };
+      const before = JSON.stringify(existing?.data?.nextActions || []);
+      const after = JSON.stringify(normalizedActions);
+      if (before === after) return { changed: false, event: existing, run: getRun(id) };
+      const data = applyActions({ ...(existing.data || {}) });
+      existing.data = data;
+      if (normalizedActions.length) run.finalNextActions = normalizedActions;
+      else delete run.finalNextActions;
+      const saved = saveRun(run);
+      appendEvent({ clientId: run.clientId, threadId: run.threadId, runId: run.id, type: "assistant_final", data });
+      return { changed: true, event: existing, run: saved };
+    }
     const version = Number(existing?.data?.version || 1) + 1;
-    const data = { ...(existing.data || {}), text: value, source, messageId: stableMessageId, version, updatedAt: new Date().toISOString() };
+    // 文本修正：nextActions 同步替换（未传时清空旧值，避免旧选项与新终稿错配）。
+    const baseData = { ...(existing.data || {}), text: value, source, messageId: stableMessageId, version, updatedAt: new Date().toISOString() };
+    delete baseData.nextActions;
+    const data = applyActions(baseData);
     existing.data = data;
     run.finalText = value;
     run.finalMessageId = stableMessageId;
     run.finalTextVersion = version;
+    if (normalizedActions?.length) run.finalNextActions = normalizedActions;
+    else delete run.finalNextActions;
     const saved = saveRun(run);
     appendEvent({ clientId: run.clientId, threadId: run.threadId, runId: run.id, type: "assistant_final", data });
     return { changed: true, event: existing, run: saved };
   }
   const seq = Number(run.eventSeq || run.events[run.events.length - 1]?.seq || run.events.length || 0) + 1;
   run.eventSeq = seq;
-  const data = { text: value, source, messageId: stableMessageId, version: 1, at: new Date().toISOString() };
+  const data = applyActions({ text: value, source, messageId: stableMessageId, version: 1, at: new Date().toISOString() });
   const event = { seq, type: "assistant_final", data, at: data.at };
   pushRunEvent(run, event);
   run.finalText = value;
   run.finalMessageId = stableMessageId;
   run.finalTextVersion = 1;
+  if (normalizedActions?.length) run.finalNextActions = normalizedActions;
+  else delete run.finalNextActions;
   const saved = saveRun(run);
   appendEvent({ clientId: run.clientId, threadId: run.threadId, runId: run.id, type: "assistant_final", data });
   return { changed: true, event, run: saved };
@@ -1258,7 +1290,11 @@ export function recordRunEvent(id, type, data = {}) {
   }
   // 终稿有唯一写入点：任何 assistant_final 都走幂等路径，避免同 Run 双终稿。
   if (type === "assistant_final") {
-    return recordRunFinalText(id, data?.text, { source: data?.source || "agent", messageId: data?.messageId || null })?.run || null;
+    return recordRunFinalText(id, data?.text, {
+      source: data?.source || "agent",
+      messageId: data?.messageId || null,
+      nextActions: data?.nextActions,
+    })?.run || null;
   }
   run.events = Array.isArray(run.events) ? run.events : [];
   if (["write_started", "artifact_staged", "artifact_materialized", "artifact_conflict"].includes(type) && data && typeof data === "object") {
@@ -1891,6 +1927,8 @@ export function finishRun(id, { status = "completed", error = null, summary = ""
       completion: run.completion || null,
       finalText: run.finalText || null,
       finalMessageId: run.finalMessageId || null,
+      // 2026-12-19 终态决策卡（ADR 0066）：run_finished 兜底携带 nextActions，刷新后仍可渲染 chips。
+      finalNextActions: Array.isArray(run.finalNextActions) ? run.finalNextActions : null,
       snapshotTruncated: Boolean(run.snapshotTruncated),
       eventsTruncated: Boolean(run.eventsTruncated),
     };
@@ -1935,6 +1973,7 @@ export function finishRun(id, { status = "completed", error = null, summary = ""
           completion: run.completion || null,
           finalText: run.finalText || null,
           finalMessageId: run.finalMessageId || null,
+          finalNextActions: Array.isArray(run.finalNextActions) ? run.finalNextActions : null,
           snapshotTruncated: Boolean(run.snapshotTruncated),
           eventsTruncated: Boolean(run.eventsTruncated),
         };
@@ -2385,6 +2424,8 @@ export function runSummaryView(view) {
     // 失败卡需要真实错误（401/400/模型不兼容），不能只显示泛化的“任务执行失败”。
     error: view.error || "",
     finalText: view.finalText || "",
+    // 2026-12-19 终态决策卡（ADR 0066）：历史首屏摘要携带 nextActions，刷新后 chips 不消失。
+    finalNextActions: Array.isArray(view.finalNextActions) ? view.finalNextActions : null,
     summarySource: view.completion?.summary ? "completion" : view.summary ? "run" : view.finalText ? "final" : "none",
     completion: view.completion || null,
     interruption: classifyRunInterruption(view),

@@ -57,6 +57,7 @@ const PRESENTATION_OVERRIDES = new Map([
   ["web_fetch", { verb: "抓取网页", icon: "search" }],
   ["cad_read", { verb: "读取 CAD 图纸", icon: "doc" }],
   ["cad_edit", { verb: "修改 CAD 图纸", icon: "edit" }],
+  ["tool_search", { verb: "检索工具", icon: "search" }],
 ]);
 
 const PRESENTATION_RULES = [
@@ -377,6 +378,13 @@ add([
   }),
 
   // ---- 任务与记忆 ----
+  // 2026-12-19（ADR 0063）：Work 按需检索工具（Pi 原生 tool_search + 白名单桥接）。
+  // 开关关闭时不在任何模式白名单中；契约测试的 INTERNAL_TOOLS 显式豁免反向断言。
+  meta("tool_search", {
+    ...READ,
+    resultBudget: budget(8 * KB, "head", "truncate"),
+    notes: "检索并加载 Work 白名单内未激活的工具；仅 Work，受 toolSearch 开关控制（ADR 0063）",
+  }),
   meta("todo", {
     readOnly: false,
     destructive: false,

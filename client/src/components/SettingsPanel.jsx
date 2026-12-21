@@ -5,7 +5,7 @@ import MemoryTab from "./MemoryTab.jsx";
 import { useTheme, SKINS } from "../theme.jsx";
 import 跑马灯文本 from "./跑马灯文本.jsx";
 import { ACTIVITY_DISPLAY_OPTIONS, ANSWER_DETAIL_OPTIONS, MARQUEE_COLORS, MARQUEE_SPEEDS, MARQUEE_STYLES, MOTION_LEVELS, PREVIEW_AUTO_OPEN_OPTIONS, useAppearance, useAppearanceSetter } from "../界面外观.js";
-import { agentDiagnostics, agentNetworkSettings, agentNetworkSettingsSave, agentSetDefaultModel, archiveProject, archiveSession, archiveSessions, classifyProjects, createProject, createWorkspaceFolder, deleteSession, deleteSessions, getClientId, getPermissionRules, listSessions, mapSettings, mapSettingsSave, pinProject, pickWorkspace, removePermissionRule, runtimeFlagsGet, runtimeFlagsSave, searchSettings, searchSettingsSave, searchSettingsTest, skillDepsSettings, skillDepsSettingsSave, updateProject, updateProjectSettings } from "../api.js";
+import { agentDiagnostics, agentNetworkSettings, agentNetworkSettingsSave, agentSetDefaultModel, archiveProject, archiveSession, archiveSessions, classifyProjects, createProject, createWorkspaceFolder, deleteSession, deleteSessions, getClientId, getPermissionRules, harnessUsage, listSessions, mapSettings, mapSettingsSave, pinProject, pickWorkspace, removePermissionRule, runtimeFlagsGet, runtimeFlagsSave, searchSettings, searchSettingsSave, searchSettingsTest, skillDepsSettings, skillDepsSettingsSave, updateProject, updateProjectSettings } from "../api.js";
 import { useRuntimeFlagsVersion } from "../运行开关.js";
 import { notifyError, askConfirm } from "./Feedback.jsx";
 import { providerIdentity } from "../供应商标识.js";
@@ -755,6 +755,8 @@ export default function SettingsPanel({ onReset, onClose, project = null, projec
   const [diagnostics, setDiagnostics] = useState(null);
   const [diagnosticsLoading, setDiagnosticsLoading] = useState(false);
   const [diagnosticsMsg, setDiagnosticsMsg] = useState("");
+  // 2026-12-19（R20）：用量按角色/按模型视图（数据来自 /api/harness/usage 的 byActor / byModel）。
+  const [usageSummary, setUsageSummary] = useState(null);
   const [version, setVersion] = useState("");
   // 底图服务 Key（服务端不回传明文，仅状态）
   const [basemapKeys, setBasemapKeys] = useState({ tianditu: "", maptiler: "", geoapify: "" });
@@ -798,6 +800,13 @@ export default function SettingsPanel({ onReset, onClose, project = null, projec
   }, []);
 
   useEffect(() => { if (settingsSection === "permission") loadPermissionRules(); }, [settingsSection, loadPermissionRules]);
+
+  useEffect(() => {
+    if (settingsSection !== "advanced") return undefined;
+    let alive = true;
+    harnessUsage().then((result) => { if (alive) setUsageSummary(result || null); }).catch(() => {});
+    return () => { alive = false; };
+  }, [settingsSection]);
 
   const revokePermissionRule = useCallback(async (rule) => {
     setPermissionBusy(true);
@@ -1792,6 +1801,23 @@ export default function SettingsPanel({ onReset, onClose, project = null, projec
           </> : <div className="model-diagnostics-empty">{diagnosticsLoading ? "正在读取服务、模型目录和 Runtime 状态…" : "尚未读取诊断状态"}</div>}
           {diagnosticsMsg && <div className="model-feedback">{diagnosticsMsg}</div>}
           <div className="sp-note">诊断接口只返回版本、状态、错误码和掩码信息，不返回 API Key；Runtime 尚未创建通常表示还没有在当前会话启动 Agent。</div>
+        </div>
+        <div className="model-credentials-card model-diagnostics-card" id="settings-usage-by-role">
+          <div className="model-credentials-head">
+            <div><strong>用量（按角色 / 按模型）</strong><p>来自本地用量归集（.oaw/usage/用量.jsonl），区分主模型、子代理、顾问与记忆抽取。</p></div>
+          </div>
+          {usageSummary?.summary?.total?.count > 0 ? (
+            <div className="model-diagnostics-grid">
+              {(Array.isArray(usageSummary.summary.byActor) ? usageSummary.summary.byActor : []).map((item) => (
+                <span key={`actor-${item.key}`} className="ok"><i className="status-dot" /><span>角色 {item.key}</span><strong>{Number(item.totalTokens || 0).toLocaleString()} tok · {item.count} 次</strong></span>
+              ))}
+              {(Array.isArray(usageSummary.summary.byModel) ? usageSummary.summary.byModel : []).slice(0, 6).map((item) => (
+                <span key={`model-${item.key}`} className="ok"><i className="status-dot" /><span>模型 {item.key || "未知"}</span><strong>{Number(item.totalTokens || 0).toLocaleString()} tok · {item.count} 次</strong></span>
+              ))}
+            </div>
+          ) : (
+            <div className="model-diagnostics-empty">暂无用量记录（需要开启用量归集并至少完成一次模型调用）。</div>
+          )}
         </div>
         <div className="sp-section-title" style={{ marginTop: 12 }}><Icon name="menu" size={12} /> 高级</div>
         <div className="sp-note">命令面板：按 Ctrl/Cmd+K，或点击左侧顶部搜索按钮打开。</div>

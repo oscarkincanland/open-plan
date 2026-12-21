@@ -708,6 +708,12 @@ export const mapSettingsSave = (basemaps) =>
 export const runtimeFlagsGet = () => api("/api/runtime-flags");
 export const runtimeFlagsSave = (flags, client) =>
   api("/api/runtime-flags", { method: "POST", body: JSON.stringify({ flags, client }) });
+// 2026-12-19 角色模型分层（ADR 0065）：GET 当前角色配置与可用模型；POST 保存（模型不存在/越权由服务端拒绝）。
+export const modelRolesGet = () => api("/api/model-roles");
+export const modelRolesSave = (roles) =>
+  api("/api/model-roles", { method: "POST", body: JSON.stringify({ roles }) });
+// 2026-12-19 用量按角色/按模型视图（R20）：/api/harness/usage 已返回 byActor / byModel。
+export const harnessUsage = () => api("/api/harness/usage");
 // UI 自操作（2026-11-29 P0，ADR 0049）：目标标签轮询 pending，执行后回传结果。
 export const getUiPending = ({ client, tab, thread = "" } = {}) => {
   const query = new URLSearchParams({ client: String(client || ""), tab: String(tab || ""), thread: String(thread || "") });

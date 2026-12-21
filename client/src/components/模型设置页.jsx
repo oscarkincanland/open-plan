@@ -9,6 +9,7 @@ import {
   agentProviderCatalog, agentProviderCatalogRefresh, agentProviderDetail, agentProviderImport,
   agentNetworkSettings, agentSetDefaultModel, deleteAgentModelConfig, diagnoseAgentModel, fetchAgentModels,
   probeAgentModel, refreshModels, saveAgentModelConfig,
+  modelRolesGet, modelRolesSave, runtimeFlagsGet, runtimeFlagsSave,
 } from "../api.js";
 import { askConfirm, askText } from "./Feedback.jsx";
 
@@ -179,6 +180,14 @@ export default function 模型设置页({
   const [piImporting, setPiImporting] = useState(false);
   const [piImportSessions, setPiImportSessions] = useState(false);
   const [maintenanceMsg, setMaintenanceMsg] = useState("");
+  // 2026-12-19 角色模型与顾问（Beta）（ADR 0064 / 0065 / R20）
+  const [roleConfig, setRoleConfig] = useState({ subagent: null, advisor: null, memory: null });
+  const [roleDraft, setRoleDraft] = useState({ subagent: "", advisor: "", memory: "" });
+  const [roleModels, setRoleModels] = useState([]);
+  const [roleSaving, setRoleSaving] = useState(false);
+  const [roleMsg, setRoleMsg] = useState("");
+  const [advisorFlag, setAdvisorFlag] = useState(false);
+  const [advisorFlagBusy, setAdvisorFlagBusy] = useState(false);
 
   const loadCore = useCallback(async ({ quiet = false } = {}) => {
     if (!quiet) setLoading(true);
@@ -217,6 +226,84 @@ export default function 模型设置页({
       await loadCore({ quiet: true });
     }
   }, [loadCore]);
+
+  // 2026-12-19：加载角色模型配置与顾问开关（默认全部跟随主模型 / 顾问默认关）。
+  const loadRoleSettings = useCallback(async () => {
+    try {
+      const [rolesResult, flagsResult] = await Promise.allSettled([modelRolesGet(), runtimeFlagsGet()]);
+      if (rolesResult.status === "fulfilled") {
+        const config = rolesResult.value?.config || {};
+        const roles = config.roles || {};
+        const next = {
+          subagent: roles.subagent?.model || null,
+          advisor: roles.advisor?.model || null,
+          memory: roles.memory?.model || null,
+        };
+        setRoleConfig(next);
+        setRoleDraft({ subagent: next.subagent || "", advisor: next.advisor || "", memory: next.memory || "" });
+        setRoleModels(Array.isArray(rolesResult.value?.models) ? rolesResult.value.models : []);
+      }
+      if (flagsResult.status === "fulfilled") {
+        setAdvisorFlag(flagsResult.value?.flags?.advisorReview === true);
+      }
+    } catch {}
+  }, []);
+  useEffect(() => { loadRoleSettings(); }, [loadRoleSettings]);
+
+  const roleModelOptions = useMemo(() => {
+    const keys = new Set(roleModels);
+    for (const config of configs) {
+      if (config?.enabled === false) continue;
+      for (const model of config?.models || []) {
+        if (model?.enabled === false) continue;
+        const id = String(model?.id || "").trim();
+        if (id) keys.add(`${config.provider}/${id}`);
+      }
+    }
+    return [...keys].sort();
+  }, [roleModels, configs]);
+
+  const saveRoleConfig = useCallback(async () => {
+    setRoleSaving(true);
+    setRoleMsg("");
+    try {
+      const result = await modelRolesSave({
+        subagent: { model: roleDraft.subagent || null },
+        advisor: { model: roleDraft.advisor || null },
+        memory: { model: roleDraft.memory || null },
+      });
+      if (result?.ok === false) throw new Error(result.error || "保存失败");
+      const roles = result?.config?.roles || {};
+      const next = {
+        subagent: roles.subagent?.model || null,
+        advisor: roles.advisor?.model || null,
+        memory: roles.memory?.model || null,
+      };
+      setRoleConfig(next);
+      setRoleDraft({ subagent: next.subagent || "", advisor: next.advisor || "", memory: next.memory || "" });
+      setRoleMsg("角色模型已保存（下次派发子代理 / 记忆抽取 / 顾问审阅生效）");
+    } catch (error) {
+      setRoleMsg(`保存失败：${error.message}`);
+    } finally {
+      setRoleSaving(false);
+    }
+  }, [roleDraft]);
+
+  const toggleAdvisorFlag = useCallback(async (next) => {
+    setAdvisorFlagBusy(true);
+    setRoleMsg("");
+    try {
+      const result = await runtimeFlagsSave({ advisorReview: next });
+      setAdvisorFlag(result?.flags?.advisorReview === true);
+      if (Array.isArray(result?.envLocked) && result.envLocked.includes("advisorReview")) {
+        setRoleMsg("顾问开关被环境变量接管，当前修改不生效");
+      }
+    } catch (error) {
+      setRoleMsg(`顾问开关切换失败：${error.message}`);
+    } finally {
+      setAdvisorFlagBusy(false);
+    }
+  }, []);
 
   const refreshModelCatalog = useCallback(async () => {
     try {
@@ -1140,6 +1227,49 @@ export default function 模型设置页({
                 </div>
               )}
         </section>
+      </div>
+
+      {/* 2026-12-19 角色模型与顾问（Beta）：默认全部跟随主模型；顾问默认关闭，手动打开并选模型后生效。 */}
+      <div className="model-role-cards">
+        <section className="model-detail-card" id="settings-model-roles">
+          <div className="model-detail-card-head"><strong>角色模型</strong><span>默认全部跟随主模型</span></div>
+          <div className="model-detail-hint">为子代理、顾问与记忆抽取分别选择模型；未选择即跟随主模型。修改在下次派发/抽取/审阅时生效。</div>
+          <div className="model-role-grid">
+            {[
+              ["subagent", "子代理"],
+              ["advisor", "顾问"],
+              ["memory", "记忆抽取"],
+            ].map(([key, label]) => (
+              <label key={key} className="model-role-field">
+                <span>{label}</span>
+                <select className="sp-select" value={roleDraft[key] || ""} onChange={(event) => setRoleDraft((value) => ({ ...value, [key]: event.target.value }))}>
+                  <option value="">跟随主模型</option>
+                  {roleModelOptions.map((keyName) => <option key={keyName} value={keyName}>{keyName}</option>)}
+                </select>
+              </label>
+            ))}
+            <button type="button" className="btn-sm primary" onClick={saveRoleConfig} disabled={roleSaving}>{roleSaving ? "保存中…" : "保存角色模型"}</button>
+          </div>
+        </section>
+        <section className="model-detail-card" id="settings-advisor-beta">
+          <div className="model-detail-card-head"><strong>顾问（Beta）</strong><span>{advisorFlag ? "已开启" : "默认关闭"}</span></div>
+          <div className="model-detail-hint">跨模型顾问：写入类工具执行前、连续失败卡住、终稿前由顾问模型审阅并给出建议。每 Run 最多 2 次，失败/超时不影响主流程；未开启或未选模型时不会发起任何外部调用。</div>
+          <div className="model-role-grid">
+            <label className="model-role-field model-role-switch">
+              <span>启用顾问（Beta）</span>
+              <input type="checkbox" checked={advisorFlag} disabled={advisorFlagBusy} onChange={(event) => toggleAdvisorFlag(event.target.checked)} />
+            </label>
+            <label className="model-role-field">
+              <span>顾问模型</span>
+              <select className="sp-select" value={roleDraft.advisor || ""} onChange={(event) => setRoleDraft((value) => ({ ...value, advisor: event.target.value }))}>
+                <option value="">未选择（不启用）</option>
+                {roleModelOptions.map((keyName) => <option key={keyName} value={keyName}>{keyName}</option>)}
+              </select>
+            </label>
+          </div>
+          <div className="model-detail-hint warn">选择顾问模型并保存后，完整对话（含工具结果文本）会发给该模型；不含图片。建议只作参考，最终仍由主模型交付。</div>
+        </section>
+        {roleMsg && <div className="model-page-message" role="status">{roleMsg}</div>}
       </div>
 
       {fetchOpen && (

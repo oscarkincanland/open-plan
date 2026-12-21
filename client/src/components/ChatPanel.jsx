@@ -5068,6 +5068,7 @@ case "runtime_connecting":
             runId: m.runId || finalRunId || undefined,
             runStatus: m.runStatus || runState.status || undefined,
             authoritativeFinalText: String(data.text),
+            ...(Array.isArray(data.nextActions) ? { nextActions: data.nextActions } : {}),
             errorText: "",
             stopped: false,
             status: m.status === "error" ? "streaming" : m.status,
@@ -9200,6 +9201,37 @@ function Message({ m, model, onToggleTool, expandedToolIds = EMPTY_TOOL_IDS, onO
   // 模型偶尔把 <ask_user .../> 等工具意图写进正文；不能当成果渲染。
   const authoritativeFinalText = stripAnswerPrefill(stripToolMarkup(authoritativeFinalTextRaw));
   const toolMarkupStripped = Boolean(authoritativeFinalTextRaw && hasToolMarkup(authoritativeFinalTextRaw) && !authoritativeFinalText);
+  // 2026-12-19 终态决策卡（ADR 0066）：SSE 实时写入 m.nextActions；刷新后从 runSummary 快照/事件重建。
+  const finalNextActions = useMemo(() => {
+    if (Array.isArray(m.nextActions) && m.nextActions.length) return m.nextActions;
+    if (Array.isArray(runSummary?.finalNextActions) && runSummary.finalNextActions.length) return runSummary.finalNextActions;
+    const event = [...(Array.isArray(runSummary?.events) ? runSummary.events : [])].reverse()
+      .find((item) => item?.type === "assistant_final" && Array.isArray(item?.data?.nextActions));
+    return Array.isArray(event?.data?.nextActions) ? event.data.nextActions : [];
+  }, [m.nextActions, runSummary]);
+  const triggerNextAction = (action) => {
+    if (!action) return;
+    if (action.kind === "reply" && action.prompt) { onResend?.(action.prompt); return; }
+    if (action.kind !== "app_action") return;
+    if (action.action === "open_artifacts") onOpenRunArtifacts?.(runSummary?.runId || m.runId);
+    else if (action.action === "open_settings") onOpenSettings?.();
+    else if (action.action === "continue_goal") onResend?.("继续推进当前目标");
+  };
+  const nextActionsNode = (!streaming && authoritativeFinalText && finalNextActions.length && flag("nextActionCard")) ? (
+    <div className="next-action-chips" role="group" aria-label="后续操作建议">
+      {finalNextActions.map((action) => (
+        <button
+          key={action.id || action.label}
+          type="button"
+          className={`next-action-chip${action.recommended ? " is-recommended" : ""}`}
+          onClick={() => triggerNextAction(action)}
+          title={action.kind === "reply" ? "点击发送该内容" : "打开对应面板"}
+        >
+          {action.label}
+        </button>
+      ))}
+    </div>
+  ) : null;
   // 本轮展示投影只算一次：结论内嵌产物与结果卡（tab）共用，避免重复归约事件流。
   const runCardSource = useMemo(
     () => (runSummary ? { ...runSummary, authoritativeFinalText } : null),
@@ -10267,6 +10299,7 @@ function Message({ m, model, onToggleTool, expandedToolIds = EMPTY_TOOL_IDS, onO
               <div className="tl-lifted-sections">{liftedTimelineItems.map(renderTimelineItem)}</div>
             )}
             {timelineInteractionItems.map(renderTimelineInteraction)}
+            {nextActionsNode}
             {finalAnswerMissing && (
               <div className="final-answer-missing" role="status">
                 <div className="fam-title"><Icon name="info" size={13} /> 本轮没有最终答复</div>

@@ -527,7 +527,7 @@ export function 创建执行句柄(初始依赖 = {}) {
       // 中途失败/取消且仍有排队追加时，不丢合法追加、也不把 Run 提前终态化。
       if (!isLatestRunRound(run.id, roundToken)) { releaseRunRound(run.id); return; }
       // 失败前已生成的权威文本也写入 run 记录，供前端断线兜底渲染
-      if (run && entry?.lastFinalText) deps.runs.recordRunEvent(run.id, "assistant_final", { text: entry.lastFinalText });
+      if (run && entry?.lastFinalText) deps.runs.recordRunEvent(run.id, "assistant_final", { text: entry.lastFinalText, ...(Array.isArray(entry.lastFinalNextActions) && entry.lastFinalNextActions.length ? { nextActions: entry.lastFinalNextActions } : {}) });
       // 出错也检测产物（agent 可能已部分写入文件）；清单走内容哈希口径，
       // 只碰了 mtime、内容没变的文件不算变更。validatableRunArtifacts：跳过 deleted 与画布内部文件。
       const stagedElsewhere = otherRunsStagedPaths(run?.id || "");
@@ -591,7 +591,7 @@ export function 创建执行句柄(初始依赖 = {}) {
     // officecli keeps files in a resident process — disk writes flush asynchronously.
     // Poll until the workspace snapshot stabilizes, then diff.
     // 把最终权威文本写入 run 记录（assistant_final），前端 run_finished 用它兜底渲染
-    if (run && entry?.lastFinalText) deps.runs.recordRunEvent(run.id, "assistant_final", { text: entry.lastFinalText });
+    if (run && entry?.lastFinalText) deps.runs.recordRunEvent(run.id, "assistant_final", { text: entry.lastFinalText, ...(Array.isArray(entry.lastFinalNextActions) && entry.lastFinalNextActions.length ? { nextActions: entry.lastFinalNextActions } : {}) });
     const stagedElsewhere = otherRunsStagedPaths(run?.id || "");
     if (tracksWorkspace) await deps.waitForFlush(before, runWorkspace, flushOptions());
     // 收尾竞态：flush await 期间可能登记了新的追加轮——若已不是最新，放弃本次收尾。

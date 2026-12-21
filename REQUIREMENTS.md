@@ -559,6 +559,25 @@ Office 文档、AI Agent 协作、对话流、知识库、地图/GIS、模板库
 - `test:capability-contract`、`test:gis-flags`、`test:runtime-flags-file` 守护既有语义不回退。
 - `test:ui-actions`：动作白名单/禁止动作、目标标签过滤（client+tab+thread）、一次性消费与 409、超时与限流、默认关闭、工具元数据；手工验证开启后 Agent 能打开设置并高亮、双标签只有目标标签执行、审计文件可查。
 
+### R20 Harness 能力补齐（Work 工具检索 / 角色模型 / 顾问 Beta / 终态决策卡）
+
+> 依据：[方案 2026-12-19-001（已确认）](docs/plans/2026-12-19-001-对标通用Harness能力补齐方案.md)、[ADR 0063](docs/决策记录/0063-工具按需检索采用Pi原生tool_search与白名单桥接.md)、[ADR 0064](docs/决策记录/0064-跨模型顾问采用默认关闭的Beta能力与同Run拦截点.md)、[ADR 0065](docs/决策记录/0065-模型角色分层默认跟随主模型且压缩模型不做.md)、[ADR 0066](docs/决策记录/0066-终态决策卡采用assistant_final可选nextActions与Run落盘.md)。
+
+**需求**
+
+- **工具按需检索（仅 Work）**：复用 Pi 原生 `tool_search` 扩展 + 白名单过滤桥接；候选集实时等于 `toolPolicyForMode(当前模式).tools` 中未激活的工具；Chat / Office / Review 白名单不含 `tool_search`；与 ADR 0061 按域激活两层并存；默认开启，`OAW_TOOL_SEARCH=0` 或在设置页关闭即回退；检索加载触发 `tool_search_loaded` 事件；策略重算与恢复会话保留「已加载 ∩ 当前模式白名单」，不把创建期全量激活带进正式集合；越权 `setActiveTools` 直接拒绝（`TOOL_SEARCH_ESCALATION`）。
+- **角色模型分层**：设置 › 模型 ›「角色模型」为子代理 / 顾问 / 记忆抽取各提供一个模型下拉，默认全部「跟随主模型」；`modelRoles` 默认开启；子代理创建使用解析后的模型（显式指定 → 角色配置 → 主模型）；记忆抽取读取 `memory` 角色；顾问读取 `advisor` 角色；用量按既有 `actorKind` 分账并追加 `advisor` / `memory`；压缩模型不做。
+- **顾问（Beta）**：`advisorReview` 开关**默认关闭**、需要时手动打开；设置 › 模型 ›「顾问（Beta）」提供开关与顾问模型下拉（默认未选择），并提示「完整对话（含工具结果文本）会发给该模型」；未开开关或未选模型时零外部调用；代码触发节点：写入类工具执行前、连续失败达阈值、终稿前；每 Run 最多 2 次、单次超时 60s、失败/超时放行主流程、终稿前有异议至多修正 1 次；事件 `advisor_started` / `advisor_advice` / `advisor_failed`；建议只作参考，最终仍由主模型交付。
+- **终态决策卡**：`assistant_final` 可选 `nextActions`（最多 3 条，`kind` 为 `reply` 或白名单 `app_action`：`open_artifacts` / `open_settings` / `continue_goal`；`reply.prompt` ≤ 200 字）；模型输出约定 JSON 尾块由 `server/终稿.mjs` 纯函数剥离并做元素级校验，解析失败/超限静默不显示；`runs.mjs` 落盘并在重复写入/文本修正/迟到事件时合并更新；前端终稿下方渲染 chips，`recommended` 置前高亮，点击等价发送或调用既有面板入口；无 `nextActions` 的旧事件不渲染；`nextActionCard` 默认开启。
+- **Agent 预设字段扩展**：复用既有 `/api/agents` CRUD 与 `智能体管理.mjs`，自定义智能体增加可选 `tools`（⊆ 角色白名单）与 `model`（存在且已启用的模型 key 或 null）；越权工具/不存在模型拒绝；内置专家不可删；派发子任务按 `model` 解析模型；`agentPresets` 默认开启。
+- **Goal 预算 80% 提示与用量视图**：不重写 `budgetTokens`/`runTokens` 累加；达 80% 时提示一次（GoalBar 展示 + 目标上下文提示）；设置 › 诊断与日志展示用量按角色/按模型视图（`/api/harness/usage` 已返回 `byActor`/`byModel`）。
+- **插件中心**：本轮不做（用户决定待本任务修复后再出完整方案），不新增 `pluginCenter` 开关与第三方下载执行能力。
+
+**验收**
+
+- `scripts/工具检索契约测试.mjs`（`test:tool-search`）、`scripts/模型角色测试.mjs`（`test:model-roles`）、`scripts/顾问审阅测试.mjs`（`test:advisor`）、`scripts/终态决策卡测试.mjs`（`test:next-action`）、`scripts/智能体预设测试.mjs`（`test:agent-presets`）。
+- 回归：`test:event-registry`、`test:event-emission`、`test:event-payload`、`test:tool-metadata`、`test:tool-presentation`、`test:harness-perf`、`test:capability-contract`、`test:token-usage`、`test:usage-ledger`、`test:run-payload`、`test:run-view`、`test:runtime-flags-file`、`npm run verify`；触及 `client/` 跑 `test:ui-smoke`。
+
 ## 5. 非功能需求
 
 | 编号 | 要求 | 验收方式 |
@@ -621,11 +640,13 @@ Office 文档、AI Agent 协作、对话流、知识库、地图/GIS、模板库
 | R16 系统集成 | `server/内置浏览器.mjs`、`联网搜索.mjs`、`client/src/长连接预算.js` | `test:browser`、`test:search`、`test:stream-budget` |
 | R17 创作画布 | `server/创作画布.mjs`、`server/创作画布导出.mjs`、`server/agent.mjs`、`server/task.mjs`、`client/src/components/创作画布.jsx`、`创作画布导出视图.jsx`、`画布状态.js`、`引用标记.js`、`server/context.mjs` | `test:canvas-model`、`test:canvas-export`、`test:canvas-ui`、`test:ref-parser`、`test:capability-contract`、`test:event-payload` |
 | R19 功能开关设置 | `server/运行开关.mjs`、`server/index.mjs`、`server/事件注册表.mjs`、`server/task.mjs`、`server/workspace.mjs`、`server/context.mjs`、`client/src/运行开关.js`、`client/src/api.js`、`client/src/components/SettingsPanel.jsx`、`client/src/App.jsx`、`client/src/components/ChatPanel.jsx` | `test:flags-e2e`、`scripts/运行开关热更测试.mjs`、`scripts/运行开关API契约测试.mjs`、`test:capability-contract`、`test:gis-flags`、`test:runtime-flags-file`、`test:event-registry`、`test:ui-smoke` |
+| R20 Harness 能力补齐 | `server/工具检索.mjs`、`server/模型角色.mjs`、`server/顾问.mjs`、`server/终稿.mjs`、`server/runs.mjs`、`server/agent.mjs`、`server/task.mjs`、`server/智能体管理.mjs`、`server/goal.mjs`、`server/事件注册表.mjs`、`server/工具元数据.mjs`、`server/运行开关.mjs`、`client/src/components/模型设置页.jsx`、`SettingsPanel.jsx`、`ChatPanel.jsx`、`AgentMarket.jsx`、`GoalBar.jsx` | `test:tool-search`、`test:model-roles`、`test:advisor`、`test:next-action`、`test:agent-presets`、`test:event-registry`、`test:event-emission`、`test:tool-metadata`、`test:harness-perf`、`test:run-payload`、`test:run-view`、`npm run verify`、`test:ui-smoke` |
 
 ## 10. 需求变更记录
 
 | 日期 | 变更 | 影响 |
 |---|---|---|
+| 2026-12-19 | 新增 R20 Harness 能力补齐（工具按需检索仅 Work、角色模型默认跟随主模型、顾问 Beta 默认关、终态决策卡、Agent 预设字段、Goal 80% 提示；插件中心延后）；依据方案 2026-12-19-001 与 ADR 0063–0066 | 新增需求编号与验收口径；追踪矩阵同步 |
 | 2026-10-26 | 重写为 PRD v2.0，基线 v0.11.55；保留 R1–R9，新增 R10–R16；明确三模式与 `office` 仅历史兼容 | 产品范围、验收与追踪矩阵同步更新 |
 | 2026-11-09 | R10 地图预览口径调整（点会话即带出、草稿只读回放、手动入口、归档恢复联动）；新增 R17 创作画布（Work、默认关、多画布多标签、兼容 `.dc.html`、SVG/PNG/PDF/PPTX 导出）；R13 补画布导出产物验收 | 产品范围（新增 R17）、验收口径（R10/R13）、追踪矩阵同步更新 |
 | 2026-11-09 | R17 补画板/页、画布切换器、板级增量实时、选中加入对话、画布级版本时间线；验收口径与追踪矩阵同步 | 画布交互与版本范围扩大；新增 ADR-0033/0034/0035 |

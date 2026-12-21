@@ -191,6 +191,9 @@ export function toolPolicyForMode(mode) {
          "board_read", "board_write", "board_export", "board_delete",
          "data_read", "data_write", "data_delete"]
       : []),
+    // 工具按需检索（toolSearch 开关，ADR 0063 起默认开）：仅 Work；tool_search 自身不在任何域，
+    // 自动进核心常驻组（23→24）；候选集仍实时取自本函数返回的完整白名单，不另建可检索清单。
+    ...(normalized === "agent" && RUNTIME_FLAGS.toolSearch ? ["tool_search"] : []),
   ];
   return {
     mode: normalized,
@@ -836,6 +839,7 @@ export function taskSummary(task) {
     `目标：${task.goal || "（未提供）"}`,
     longTerm?.text ? `长期目标：${longTerm.text}` : "",
     longTerm?.text ? `目标状态：${longTerm.statusLabel || longTerm.status}；轮次 ${Number(longTerm.turns) || 0}；Token ${Number(longTerm.usedTokens) || 0}${Number(longTerm.budgetTokens) > 0 ? `/${longTerm.budgetTokens}` : ""}` : "",
+    longTerm?.budgetHint ? `目标预算提示：${longTerm.budgetHint}` : "",
     `模式：${task.modeLabel || modeLabel(task.mode)}`,
     task.workflowId ? `工作流：${task.workflowId}` : "",
     task.currentFile ? `当前文件：${task.currentFile}` : "",
