@@ -252,8 +252,8 @@ console.log("\n▶ 对比度（按主题变量实际计算）");
   const 主题 = [
     ["默认暗色", 主题变量合并(":root {", 收敛起点)],
     ["默认亮色", 主题变量合并('[data-theme="light"] {', 收敛起点)],
-    ["proma 暗色", 主题变量(':root[data-skin="proma"] {')],
-    ["proma 亮色", 主题变量(':root[data-skin="proma"][data-theme="light"] {')],
+    ["clarity 暗色", 主题变量(':root[data-skin="clarity"] {')],
+    ["clarity 亮色", 主题变量(':root[data-skin="clarity"][data-theme="light"] {')],
     ["glass 暗色", 主题变量(':root[data-skin="glass"] {')],
     ["glass 亮色", 主题变量(':root[data-skin="glass"][data-theme="light"] {')],
   ];

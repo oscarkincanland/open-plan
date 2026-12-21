@@ -217,7 +217,7 @@ test("__OAW_HOST__ 存在但 isDesktop=false → 不回退 electronAPI", () => {
   assert.equal(env.docEl.getAttribute("data-boot-desktop"), null);
 });
 
-test("electronAPI.selectFiles 存在 → 复刻标题栏条（Proma 桥）", () => {
+test("electronAPI.selectFiles 存在 → 复刻标题栏条（桌面桥）", () => {
   const env = makeEnvironment({ electronApi: { selectFiles() {} } });
   runHead(env);
   assert.equal(env.docEl.getAttribute("data-boot-desktop"), "1");

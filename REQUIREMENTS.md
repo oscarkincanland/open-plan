@@ -559,6 +559,16 @@ Office 文档、AI Agent 协作、对话流、知识库、地图/GIS、模板库
 - `test:capability-contract`、`test:gis-flags`、`test:runtime-flags-file` 守护既有语义不回退。
 - `test:ui-actions`：动作白名单/禁止动作、目标标签过滤（client+tab+thread）、一次性消费与 409、超时与限流、默认关闭、工具元数据；手工验证开启后 Agent 能打开设置并高亮、双标签只有目标标签执行、审计文件可查。
 
+### R21 桌面端去 Proma 品牌与最新功能同步
+
+> 依据：[方案 2026-12-20-001（已确认）](docs/plans/2026-12-20-001-桌面端去Proma品牌与最新功能同步方案.md)、[ADR 0067](docs/决策记录/0067-桌面端去Proma品牌与最新功能同步.md)。
+
+- **去品牌**：本仓活跃代码/当前生效文档不再出现 Proma 品牌；皮肤「清晰」（id `clarity`，旧值 `proma` 自动迁移）；桌面壳用户可见界面/菜单/托盘/弹窗/启动页/资源名/当前说明统一为 Open Plan 规聚；自动更新与发布日志不再指向 Proma 仓库。
+- **保留**：内部兼容标识（`@proma/*` 包名、`%APPDATA%\@proma` 数据目录、`proma-file://`、`PROMA_*`、DB 列）、历史 ADR/审计/计划原文、AGPL LICENSE 与版权归属；桌面特色（多标签 WebContentsView、内置浏览器原生视图、窗口三键/尺寸、托盘、启动页、更新、原生文件对话框）。
+- **最新功能对齐**：office-agent-web 当前工作区（含 R20 Harness 补齐）同步到 `D:\GuiJu-Desktop\open-plan` 与 `D:\GuiJu-Portable\resources\open-plan`，保留 `server/desktop-sidecar-entry.mjs`；重建 `client/dist`；便携版 `app.asar` 补丁替换 `dist/main.cjs` 且保持 23418 条目 / 380 unpacked 不变。
+
+**验收**：本仓 `npm run verify`、`test:a11y`、`test:design-tokens`、`test:ui-guard`、`test:chat-flow`、`test:ui-smoke` 与 R20 测试；桌面端 `guiju-smoke.mjs --dir D:\GuiJu-Portable`、`app.asar` 条目/unpacked 校验、便携版启动检查、`bun run typecheck`（如可用）。
+
 ### R20 Harness 能力补齐（Work 工具检索 / 角色模型 / 顾问 Beta / 终态决策卡）
 
 > 依据：[方案 2026-12-19-001（已确认）](docs/plans/2026-12-19-001-对标通用Harness能力补齐方案.md)、[ADR 0063](docs/决策记录/0063-工具按需检索采用Pi原生tool_search与白名单桥接.md)、[ADR 0064](docs/决策记录/0064-跨模型顾问采用默认关闭的Beta能力与同Run拦截点.md)、[ADR 0065](docs/决策记录/0065-模型角色分层默认跟随主模型且压缩模型不做.md)、[ADR 0066](docs/决策记录/0066-终态决策卡采用assistant_final可选nextActions与Run落盘.md)。
@@ -641,12 +651,14 @@ Office 文档、AI Agent 协作、对话流、知识库、地图/GIS、模板库
 | R17 创作画布 | `server/创作画布.mjs`、`server/创作画布导出.mjs`、`server/agent.mjs`、`server/task.mjs`、`client/src/components/创作画布.jsx`、`创作画布导出视图.jsx`、`画布状态.js`、`引用标记.js`、`server/context.mjs` | `test:canvas-model`、`test:canvas-export`、`test:canvas-ui`、`test:ref-parser`、`test:capability-contract`、`test:event-payload` |
 | R19 功能开关设置 | `server/运行开关.mjs`、`server/index.mjs`、`server/事件注册表.mjs`、`server/task.mjs`、`server/workspace.mjs`、`server/context.mjs`、`client/src/运行开关.js`、`client/src/api.js`、`client/src/components/SettingsPanel.jsx`、`client/src/App.jsx`、`client/src/components/ChatPanel.jsx` | `test:flags-e2e`、`scripts/运行开关热更测试.mjs`、`scripts/运行开关API契约测试.mjs`、`test:capability-contract`、`test:gis-flags`、`test:runtime-flags-file`、`test:event-registry`、`test:ui-smoke` |
 | R20 Harness 能力补齐 | `server/工具检索.mjs`、`server/模型角色.mjs`、`server/顾问.mjs`、`server/终稿.mjs`、`server/runs.mjs`、`server/agent.mjs`、`server/task.mjs`、`server/智能体管理.mjs`、`server/goal.mjs`、`server/事件注册表.mjs`、`server/工具元数据.mjs`、`server/运行开关.mjs`、`client/src/components/模型设置页.jsx`、`SettingsPanel.jsx`、`ChatPanel.jsx`、`AgentMarket.jsx`、`GoalBar.jsx` | `test:tool-search`、`test:model-roles`、`test:advisor`、`test:next-action`、`test:agent-presets`、`test:event-registry`、`test:event-emission`、`test:tool-metadata`、`test:harness-perf`、`test:run-payload`、`test:run-view`、`npm run verify`、`test:ui-smoke` |
+| R21 桌面端去 Proma 品牌与最新功能同步 | `client/src/theme.jsx`、`client/index.html`、`client/src/styles.css`、`client/src/平台/宿主.js`、`client/src/components/桌面标题栏.jsx`、当前生效文档、`D:\GuiJu-Desktop`、`D:\GuiJu-Portable` | `npm run verify`、`test:a11y`、`test:design-tokens`、`test:ui-guard`、`test:chat-flow`、`test:ui-smoke`、`guiju-smoke.mjs --dir D:\GuiJu-Portable`、asar 条目/unpacked 校验 |
 
 ## 10. 需求变更记录
 
 | 日期 | 变更 | 影响 |
 |---|---|---|
 | 2026-12-19 | 新增 R20 Harness 能力补齐（工具按需检索仅 Work、角色模型默认跟随主模型、顾问 Beta 默认关、终态决策卡、Agent 预设字段、Goal 80% 提示；插件中心延后）；依据方案 2026-12-19-001 与 ADR 0063–0066 | 新增需求编号与验收口径；追踪矩阵同步 |
+| 2026-12-20 | 新增 R21 桌面端去 Proma 品牌与最新功能同步（本仓活跃面去品牌、桌面壳去品牌、最新功能同步到桌面端与便携版、补丁 app.asar）；依据方案 2026-12-20-001 与 ADR 0067 | 新增需求编号与验收口径；追踪矩阵同步 |
 | 2026-10-26 | 重写为 PRD v2.0，基线 v0.11.55；保留 R1–R9，新增 R10–R16；明确三模式与 `office` 仅历史兼容 | 产品范围、验收与追踪矩阵同步更新 |
 | 2026-11-09 | R10 地图预览口径调整（点会话即带出、草稿只读回放、手动入口、归档恢复联动）；新增 R17 创作画布（Work、默认关、多画布多标签、兼容 `.dc.html`、SVG/PNG/PDF/PPTX 导出）；R13 补画布导出产物验收 | 产品范围（新增 R17）、验收口径（R10/R13）、追踪矩阵同步更新 |
 | 2026-11-09 | R17 补画板/页、画布切换器、板级增量实时、选中加入对话、画布级版本时间线；验收口径与追踪矩阵同步 | 画布交互与版本范围扩大；新增 ADR-0033/0034/0035 |

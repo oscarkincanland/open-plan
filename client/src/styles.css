@@ -250,6 +250,8 @@ body.resizing { cursor: col-resize; user-select: none; }
 }
 .app { display: flex; height: 100vh; overflow: hidden; }
 /* 桌面标题栏（ADR 0044 P5）：Proma 壳 frameless 窗口的窗口控制承接。
+.app { display: flex; height: 100vh; overflow: hidden; overflow: clip; }
+/* 桌面标题栏（ADR 0044 P5）：桌面壳 frameless 窗口的窗口控制承接。
    仅桌面宿主渲染（body.desktop-host 由桌面标题栏组件挂载/卸载）；
    顶栏整条可拖动（app-region: drag），三键 no-drag。 */
 .desktop-titlebar {
@@ -468,7 +470,7 @@ select::placeholder, input::placeholder, textarea::placeholder { color: var(--mu
 .session-group-more:hover { border-color: var(--accent); color: var(--accent); }
 .session-item { display: flex; align-items: flex-start; gap: 6px; padding: 8px 12px; cursor: pointer; border-bottom: 1px solid var(--border); position: relative; }
 .session-item:hover { background: var(--selected); }
-/* 会话状态指示器（Proma 风格：左侧彩色竖条） */
+/* 会话状态指示器（左侧彩色竖条） */
 .session-indicator {
   width: 3px;
   min-height: 28px;
@@ -1031,7 +1033,7 @@ select::placeholder, input::placeholder, textarea::placeholder { color: var(--mu
    只做一次性的透明度+位移过渡，不是循环动画；减少动效档位下直接移除（JS 侧延时为 0）。 */
 .msg.system.transient { transition: opacity .22s ease, transform .22s ease, margin .22s ease; }
 .msg.system.transient.is-leaving { opacity: 0; transform: translateY(-3px); margin-top: -4px; }
-/* 轮次文件变更汇总（Proma TurnFileChangesSummary） */
+/* 轮次文件变更汇总 */
 /* 只有"独立成条"的结果卡需要与头像列对齐（头像 28/30 + 间距 10/9）；
    嵌在助手消息里的结果卡本来就在正文列内，再加左内边距反而会错位。 */
 .msg.system.summary-msg { justify-content: flex-start; padding-left: 38px; }
@@ -1161,7 +1163,7 @@ html[data-marquee-style="static"] .message-process-fold.run-activity-fold.is-liv
   flex: 1;
   height: 0;
 }
-/* chat input（Proma 风格：卡片式输入区） */
+/* chat input（卡片式输入区） */
 .chat-input {
   border-top: 1px solid var(--border);
   padding: 12px 14px;
@@ -1592,7 +1594,7 @@ html[data-marquee-style="static"] .message-process-fold.run-activity-fold.is-liv
 
 /* ===== 对话流增强（参考 pi-web） ===== */
 .chat-title { font-weight: 600; }
-/* 复制按钮（操作条常显，hover 加深 —— Proma MessageActions 风格） */
+/* 复制按钮（操作条常显，hover 加深） */
 .msg { position: relative; }
 .msg-actions {
   display: flex;
@@ -2125,7 +2127,7 @@ html[data-marquee-style="static"] .message-process-fold.run-activity-fold.is-liv
 }
 .thinking-block.expanded .thinking-text { border-top: 1px solid var(--border); padding-top: 6px; }
 
-/* ===== 任务进度卡（Proma TaskProgressCard） ===== */
+/* ===== 任务进度卡 ===== */
 .task-card {
   border: 1px solid var(--border);
   border-radius: 6px;
@@ -3181,7 +3183,7 @@ button.msg-reference-chip:hover { background: color-mix(in srgb, var(--accent) 1
   font-family: monospace;
 }
 
-/* ===== 记忆系统（Proma WorkspaceMemory 风格） ===== */
+/* ===== 记忆系统 ===== */
 .memory-tab {
   flex: 1;
   display: flex;
@@ -7381,8 +7383,8 @@ button.msg-reference-chip:hover { background: color-mix(in srgb, var(--accent) 1
   border: 1px solid var(--border);
 }
 
-/* Proma 风格：中性灰阶 + 蓝色状态色，避免暗色界面使用高亮黄底造成文字边界不清。 */
-:root[data-skin="proma"] {
+/* 清晰皮肤：中性灰阶 + 蓝色状态色，避免暗色界面使用高亮黄底造成文字边界不清。 */
+:root[data-skin="clarity"] {
   --body-bg: #171717;
   --panel-bg: #212121;
   --panel2-bg: #2a2a2a;
@@ -7402,7 +7404,7 @@ button.msg-reference-chip:hover { background: color-mix(in srgb, var(--accent) 1
   --tool-success: #1e3325;
   --tool-error: #3b2424;
 }
-:root[data-skin="proma"][data-theme="light"] {
+:root[data-skin="clarity"][data-theme="light"] {
   --body-bg: #f7f7f7;
   --panel-bg: #ffffff;
   --panel2-bg: #f1f1f1;
@@ -12802,7 +12804,7 @@ html[data-boot-state="timeout"] .oaw-boot-timeout { display: block; }
 .tool-reconcile-hint { color: var(--warning); font-size: 12px; }
 
 /* ==========================================================================
-   P10 工作区画布（proma 式 tab 容器）：工作产物 + 内置浏览器整合为一个画布。
+   P10 工作区画布（标签容器）：工作产物 + 内置浏览器整合为一个画布。
    —— 顶栏两颗开关 = 画布的两个直达页签；悬浮 preview-reopen 重复入口已删除。
    —— 槽位不再挂 app-preview-slot / app-browser-slot 类名，因此「一半布局 /
       最大化 / 浏览器全屏 / 窄屏覆盖层」这些祖先状态规则在本块末尾以同口径重声明，

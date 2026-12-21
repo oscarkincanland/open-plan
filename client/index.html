@@ -30,7 +30,7 @@
       (function () {
         var THEMES = ["dark", "light"];
         var MODES = ["dark", "light", "system"];
-        var SKINS = ["proma", "glass", "default", "ocean", "forest", "sunset", "violet"];
+        var SKINS = ["clarity", "glass", "default", "ocean", "forest", "sunset", "violet"];
         var theme = "dark";
         var skin = "default";
         try {
@@ -43,6 +43,8 @@
             if (THEMES.indexOf(savedTheme) !== -1) theme = savedTheme;
           }
           var savedSkin = window.localStorage.getItem("oaw_skin");
+          // 兼容旧皮肤值：历史 proma 值映射为 clarity（首帧即生效，避免回退默认皮肤闪烁）。
+          if (savedSkin === "proma") savedSkin = "clarity";
           if (SKINS.indexOf(savedSkin) !== -1) skin = savedSkin;
         } catch (error) {}
         try {

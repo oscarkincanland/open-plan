@@ -276,7 +276,7 @@ await test("SSE 帧流有背压处理（保留最新帧）", () => {
   assert.match(stream, /session\.captureFrame\(\)/, "无缓存帧时应先截一帧，避免空白面板");
 });
 
-console.log("\n▶ 浏览器原子操作（Proma 对标，默认关）");
+console.log("\n▶ 浏览器原子操作（默认关）");
 
 await test("新导出存在：等待 / 点击并等待 / 区域抽取 / 原生下拉", () => {
   for (const [name, fn] of [["browserWaitFor", browserWaitFor], ["browserAct", browserAct], ["browserExtract", browserExtract], ["browserSelectOption", browserSelectOption]]) {

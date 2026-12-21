@@ -4,7 +4,7 @@
 
 > 规划 + 聚集 —— 面向交通规划工程师的 AI 一体化工作台
 
-基于 [Pi Agent SDK](https://github.com/nicepkg/pi-coding-agent) 的 Web 端规划工作台 + AI Agent 协作工具：Office 文档编辑、知识库、地图可视化、脑图、模板库一站式协同。前端设计参考 [Proma](https://github.com/proma-ai/Proma) 与 [siyuan](https://github.com/siyuan-note/siyuan) 项目。
+基于 [Pi Agent SDK](https://github.com/nicepkg/pi-coding-agent) 的 Web 端规划工作台 + AI Agent 协作工具：Office 文档编辑、知识库、地图可视化、脑图、模板库一站式协同。前端设计参考 [siyuan](https://github.com/siyuan-note/siyuan) 等开源项目。
 
 **规聚释义**：`规` = 规划（文档成果、规划报告、地图与图表），`聚` = 聚集（知识汇聚、文档反链、引用关系图谱）——为交通规划工程师提供"规划成果 + 知识汇聚 + 智能协作"的一体化工作台。
 

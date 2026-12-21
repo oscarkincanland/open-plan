@@ -704,7 +704,7 @@ export default function SettingsPanel({ onReset, onClose, project = null, projec
 
   const appearance = useAppearance();
   const setAppearance = useAppearanceSetter();
-  // 页面尺寸（2026-12-07-008）：仅自研桌面壳可读写；浏览器/Proma 显示禁用。
+  // 页面尺寸（2026-12-07-008）：仅桌面壳可读写；浏览器形态显示禁用。
   const windowSizeAvailable = 平台能力.窗口尺寸;
   const [windowSize, setWindowSize] = useState(null);
   const [windowSizeSaving, setWindowSizeSaving] = useState(false);

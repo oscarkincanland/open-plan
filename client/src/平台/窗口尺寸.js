@@ -2,7 +2,7 @@
  * 桌面窗口内容尺寸预设（计划 2026-12-07-008）。
  *
  * 只处理「预设 → 尺寸」与宿主调用；可用性统一问 `平台能力.窗口尺寸`，
- * 不在业务层判断是不是 Electron/桌面。浏览器与 Proma 壳没有 `windowSize`
+ * 不在业务层判断是不是 Electron/桌面。浏览器与桌面壳没有 `windowSize`
  * 命名空间时返回 null / unsupported，设置面板据此显示禁用态。
  *
  * 持久化在主进程 `userData/window-state.json`：桌面端每次启动服务端口随机，

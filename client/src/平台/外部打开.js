@@ -17,7 +17,7 @@ import { hostBridge } from "./宿主.js";
 /**
  * 调服务端原生接口并归一化结果。
  * 2026-12-17：服务端优先。桌面壳的 systemOpenFile 对 open-plan 工作区会静默拒绝
- * （路径授权按 Proma 自己的工作区算），先走服务端才能保证“点了就打开”。
+ * （路径授权按桌面壳自己的工作区算），先走服务端才能保证“点了就打开”。
  */
 async function postNative(path, body) {
   const res = await fetch(path, {

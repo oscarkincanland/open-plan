@@ -672,7 +672,7 @@ add([
   meta("browser_tabs", { readOnly: false, destructive: false, sideEffectScope: "network", riskLevel: "low" }),
   meta("browser_back", { readOnly: false, destructive: false, sideEffectScope: "network", riskLevel: "low" }),
   meta("browser_close", { readOnly: false, destructive: false, sideEffectScope: "network", riskLevel: "low" }),
-  // ---- 内置浏览器原子工具族（Proma 对标 opt-in）----
+  // ---- 内置浏览器原子工具族（opt-in）----
   // browser_wait_for：只观察页面状态，不执行脚本，不改页面。
   meta("browser_wait_for", { readOnly: true, sideEffectScope: "none", riskLevel: "low", resultBudget: budget(16 * KB, "head", "truncate") }),
   // browser_act：点击并等待，与 browser_click 同语义。

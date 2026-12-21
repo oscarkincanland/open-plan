@@ -133,7 +133,7 @@ function buildRuntimeFlags() {
      关掉即整体回滚。任一单项开关也可独立打开。 */
   const HARNESS_ALIGN = readFlagDefault("OAW_HARNESS_ALIGN", true);
 
-  /* 浏览器原子操作族开关（Proma 对标）：默认全关 = 与历史基线行为完全一致；
+  /* 浏览器原子操作族开关：默认全关 = 与历史基线行为完全一致；
      OAW_BROWSER_ATOMIC=1 可一键打开整族，关掉即整体回滚，无需改代码、无残留。 */
   const BROWSER_ATOMIC = readFlagDefault("OAW_BROWSER_ATOMIC", true);
 
@@ -220,7 +220,7 @@ function buildRuntimeFlags() {
   browserUrlGuard: readFlagDefault("OAW_BROWSER_URL_GUARD", true),
   /** B5 白名单配置：域名列表（留空 = 放行全部 http/https；子域名自动匹配） */
   browserUrlAllowlist: readStringList("OAW_BROWSER_URL_ALLOWLIST"),
-  /* ===== 浏览器原子操作（Proma 对标，默认全关；OAW_BROWSER_ATOMIC=1 一键开启整族）===== */
+  /* ===== 浏览器原子操作（默认全关；OAW_BROWSER_ATOMIC=1 一键开启整族）===== */
   /** 族开关：浏览器原子操作（等待 / 点击并等待 / 容器滚动 / 区域抽取 / 原生下拉） */
   browserAtomic: BROWSER_ATOMIC,
   /** 原子 A1：按 URL 片段/可见文本/CSS 选择器等待（默认关） */
@@ -233,7 +233,7 @@ function buildRuntimeFlags() {
   browserExtract: readFlagDefault("OAW_BROWSER_EXTRACT", BROWSER_ATOMIC),
   /** 原子 A5：原生 <select> 选项选择（默认关） */
   browserSelectOption: readFlagDefault("OAW_BROWSER_SELECT_OPTION", BROWSER_ATOMIC),
-  /* ===== 子代理增强（Proma 对标，默认全关）===== */
+  /* ===== 子代理增强（默认全关）===== */
   /** 子代理 A1：委派幂等缓存（同一 toolCallId 重放只执行一次，默认关） */
   subagentIdempotent: readFlagDefault("OAW_SUBAGENT_IDEMPOTENT", true),
   /** 子代理 A2：阻塞事件冒泡（子代理等待审批时向父事件流冒泡 blocked/unblocked，默认关） */

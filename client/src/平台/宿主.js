@@ -9,12 +9,12 @@
  */
 
 /**
- * Proma 壳适配（ADR 0044 / 计划 2026-11-21-002 P2）。
- * Proma preload 暴露 window.electronAPI（白名单桥），把其既有能力映射为
+ * 桌面壳适配（ADR 0044 / 计划 2026-11-21-002 P2）。
+ * 桌面壳 preload 暴露 window.electronAPI（白名单桥），把其既有能力映射为
  * open-plan 宿主契约（__OAW_HOST__）；缺口经 guiju:select-files IPC 最小追加。
- * 注意重名陷阱：Proma 的 openFile = 系统打开（≠ open-plan 的「选择文件」）。
+ * 注意重名陷阱：桌面壳的 openFile = 系统打开（≠ open-plan 的「选择文件」）。
  */
-function createPromaBridge(api) {
+function createElectronBridge(api) {
   return {
     isDesktop: true,
     async openFile(options) {
@@ -39,7 +39,7 @@ function createPromaBridge(api) {
         try {
           const cwd = String(options?.cwd || "").trim();
           // candidateBasePaths 只用于相对路径解析；绝对路径仍按壳的授权范围校验。
-          // open-plan 工作区不在 Proma 的工作区集合里，所以业务层优先走服务端接口，
+          // open-plan 工作区不在桌面壳的工作区集合里，所以业务层优先走服务端接口，
           // 这里只作为旧版壳/接口缺失时的兜底。
           await api.systemOpenFile(String(target), undefined, cwd ? { candidateBasePaths: [cwd] } : undefined);
           return { ok: true, error: "" };
@@ -61,7 +61,7 @@ function createPromaBridge(api) {
       }
       return { ok: false, error: "宿主未提供 showItemInFolder" };
     },
-    // 系统默认浏览器打开 http(s) 链接（Proma preload 已有 openExternal，仅 http/https）。
+    // 系统默认浏览器打开 http(s) 链接（桌面壳 preload 已有 openExternal，仅 http/https）。
     async openExternal(url) {
       if (typeof api.openExternal === "function") {
         try {
@@ -84,7 +84,7 @@ function createPromaBridge(api) {
         try { return await api.browserSetVisible(String(key), visible !== false); } catch { return { ok: false }; }
       },
     },
-    // 窗口尺寸（2026-12-12）：Proma preload 提供 window:get/set-content-size，
+    // 窗口尺寸（2026-12-12）：桌面壳 preload 提供 window:get/set-content-size，
     // 映射为 open-plan 宿主契约 windowSize（与自研壳同构），设置页「页面尺寸」据此启用。
     windowSize: {
       async get() {
@@ -108,8 +108,8 @@ function createPromaBridge(api) {
         }
       },
     },
-    // 窗口控制（ADR 0044 P5：Proma 壳 frameless 窗口的标题栏承接，
-    // 复用 Proma preload 既有 window:minimize/maximize/close IPC，不新增通道）
+    // 窗口控制（ADR 0044 P5：桌面壳 frameless 窗口的标题栏承接，
+    // 复用桌面壳 preload 既有 window:minimize/maximize/close IPC，不新增通道）
     window: {
       async minimize() {
         if (typeof api.windowMinimize !== "function") return { ok: false };
@@ -134,8 +134,8 @@ export function hostBridge() {
   const api = window.electronAPI;
   if (api && typeof api === "object" && typeof api.selectFiles === "function") {
     // 缓存适配桥，保证多次调用返回同一对象
-    if (!window.__OAW_PROMA_BRIDGE__) window.__OAW_PROMA_BRIDGE__ = createPromaBridge(api);
-    return window.__OAW_PROMA_BRIDGE__;
+    if (!window.__OAW_HOST_BRIDGE__) window.__OAW_HOST_BRIDGE__ = createElectronBridge(api);
+    return window.__OAW_HOST_BRIDGE__;
   }
   return null;
 }
@@ -145,7 +145,7 @@ export function isDesktopHost() {
   return Boolean(hostBridge()?.isDesktop);
 }
 
-/** 桌面窗口控制能力（仅 Proma 壳提供；浏览器形态返回 null）。 */
+/** 桌面窗口控制能力（仅桌面壳提供；浏览器形态返回 null）。 */
 export function 桌面窗口控制() {
   if (!isDesktopHost()) return null;
   return hostBridge()?.window || null;

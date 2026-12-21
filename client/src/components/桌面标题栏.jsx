@@ -5,12 +5,12 @@ import { isDesktopHost, 桌面窗口控制 } from "../平台/宿主.js";
 /**
  * 桌面标题栏（ADR 0044 P5）。
  *
- * Proma 壳主窗口为 frameless（titleBarStyle:"hidden"），原生标题栏控制
- * 由 Proma 自身 renderer 的自绘标题栏承接；嵌入 open-plan 页面后该标题栏
+ * 桌面壳主窗口为 frameless（titleBarStyle:"hidden"），原生标题栏控制
+ * 由桌面壳自身 renderer 的自绘标题栏承接；嵌入 open-plan 页面后该标题栏
  * 不存在，窗口会失去拖动区与最小化/最大化/关闭按钮。本组件在桌面宿主下
  * 渲染一条顶部标题栏补齐窗口语义：
  *   - 顶栏整体 `-webkit-app-region: drag`（可拖动窗口）
- *   - 右侧三键经宿主桥调用 Proma 既有 window:minimize/maximize/close IPC
+ *   - 右侧三键经宿主桥调用桌面壳既有 window:minimize/maximize/close IPC
  * 浏览器形态（isDesktopHost()===false）不渲染任何 DOM。
  */
 export default function 桌面标题栏() {
@@ -28,7 +28,7 @@ export default function 桌面标题栏() {
   const minimize = () => { controls.minimize(); };
   const toggleMaximize = () => {
     controls.toggleMaximize();
-    // Proma 未提供 is-maximized 查询的桌面桥，按本地翻转近似渲染图标
+    // 桌面壳未提供 is-maximized 查询的桌面桥，按本地翻转近似渲染图标
     setMaximized((v) => !v);
   };
   const close = () => { controls.close(); };

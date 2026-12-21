@@ -6874,7 +6874,7 @@ function loadSettingsDefault() {
   return (settings.defaultProvider ? settings.defaultProvider + "/" : "") + (settings.defaultModel || "");
 }
 
-// ---------- 记忆系统 API（Proma WorkspaceMemory 风格） ----------
+// ---------- 记忆系统 API ----------
 import { EventEmitter } from "node:events";
 const memoryEmitter = new EventEmitter();
 const memoryWatchers = new Map(); // dir -> fs.FSWatcher（按工作区隔离，避免两窗口互相抢监听）

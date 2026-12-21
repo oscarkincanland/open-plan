@@ -99,7 +99,7 @@ function formatSize(bytes) {
   return (bytes / 1024 / 1024).toFixed(1) + " MB";
 }
 
-// 日期分组（Proma groupByDate）
+// 日期分组
 function groupByDate(sessions) {
   const now = new Date();
   const today = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
@@ -114,7 +114,7 @@ function groupByDate(sessions) {
   return Object.entries(groups).filter(([, arr]) => arr.length > 0);
 }
 
-// 会话列表：置顶区 + 日期分组（Proma 风格，供左侧栏与对话栏历史抽屉共用）
+// 会话列表：置顶区 + 日期分组（供左侧栏与对话栏历史抽屉共用）
 export function SessionList({ sessions, unreadByThread = {}, onSelect, onDelete, onBatchDelete, onRename, onFork, onPin, onFreeze, onArchive, onBatchArchive, onRestored, initialEditingId = null }) {
   const [editingId, setEditingId] = useState(null);
   const [editValue, setEditValue] = useState("");

@@ -7,7 +7,7 @@ const THEMES = ["dark", "light"];
 const THEME_MODES = ["dark", "light", "system"];
 const SKIN_KEY = "oaw_skin";
 const SKINS = [
-  { id: "proma", label: "Proma 清晰" },
+  { id: "clarity", label: "清晰" },
   { id: "glass", label: "磨玻璃 · Open Plan" },
   { id: "default", label: "默认（青绿）" },
   { id: "ocean", label: "海洋蓝" },
@@ -15,6 +15,11 @@ const SKINS = [
   { id: "sunset", label: "暖橙" },
   { id: "violet", label: "紫罗兰" },
 ];
+
+/** 兼容旧皮肤值：历史 proma 值映射为 clarity（不破坏老用户已保存的外观）。 */
+function normalizeSkinId(saved) {
+  return saved === "proma" ? "clarity" : saved;
+}
 
 const ThemeContext = createContext({ theme: "dark", themeMode: "dark", setTheme: () => {}, setThemeMode: () => {}, skin: "default", setSkin: () => {} });
 
@@ -81,7 +86,7 @@ export function ThemeProvider({ children }) {
   });
   const [skin, setSkinState] = useState(() => {
     try {
-      const saved = localStorage.getItem(SKIN_KEY);
+      const saved = normalizeSkinId(localStorage.getItem(SKIN_KEY));
       return SKINS.some((s) => s.id === saved) ? saved : "default";
     } catch {
       return "default";
@@ -157,9 +162,10 @@ export function ThemeProvider({ children }) {
   }, [setThemeMode]);
 
   const setSkin = useCallback((s) => {
-    if (!SKINS.some((x) => x.id === s)) return;
-    try { localStorage.setItem(SKIN_KEY, s); } catch {}
-    setSkinState(s);
+    const next = normalizeSkinId(s);
+    if (!SKINS.some((x) => x.id === next)) return;
+    try { localStorage.setItem(SKIN_KEY, next); } catch {}
+    setSkinState(next);
   }, []);
 
   // 前进/后退缓存恢复或外部脚本改写属性后，从 localStorage 重新落定；
@@ -169,7 +175,7 @@ export function ThemeProvider({ children }) {
       try {
         const savedMode = localStorage.getItem(THEME_MODE_KEY);
         const savedTheme = localStorage.getItem(THEME_KEY);
-        const savedSkin = localStorage.getItem(SKIN_KEY);
+        const savedSkin = normalizeSkinId(localStorage.getItem(SKIN_KEY));
         const mode = THEME_MODES.includes(savedMode) ? savedMode : (THEMES.includes(savedTheme) ? savedTheme : "dark");
         const resolved = mode === "system" ? systemTheme() : mode;
         setThemeModeState(mode);

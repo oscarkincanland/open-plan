@@ -41,7 +41,7 @@ import 子代理详情面板 from "./components/子代理详情面板.jsx";
 import TeamHeaderChip from "./components/TeamHeaderChip.jsx";
 import TeamPanel from "./components/TeamPanel.jsx";
 import MiniMapPreview from "./components/MiniMapPreview.jsx";
-// 桌面标题栏（ADR 0044 P5）：Proma 壳 frameless 窗口的窗口控制承接，浏览器形态不渲染
+// 桌面标题栏（ADR 0044 P5）：桌面壳 frameless 窗口的窗口控制承接，浏览器形态不渲染
 import 桌面标题栏 from "./components/桌面标题栏.jsx";
 import { createDocTab, createViewTab, createDesignTab, designTabId, createChartTab, createSubagentTab, openCanvasTab, closeCanvasTab, reorderCanvasTabs, loadCanvasState, saveCanvasState, saveCanvasWidth, docTabId, canvasToolMeta, chartToolMeta, chartActivityTarget } from "./画布状态.js";
 import { loadSessionDocs, saveSessionDocs, clearSessionDocs, copySessionDocs, sessionDocKey } from "./会话画布记忆.js";

@@ -38,7 +38,7 @@ export function toolPresentationNames() {
 }
 
 /**
- * 工具语义短语（Proma tool-phrase：完成态/流式态短语）。
+ * 工具语义短语（完成态/流式态短语）。
  *
  * 2026-12-08-002：从 ChatPanel.jsx 抽到这里，与 `toolIdentity` 同居一个「工具展示映射」模块 ——
  * 工具行动词与图标是同一份工具语义的两个面，分开放必然漂移（此前详情面板误用了

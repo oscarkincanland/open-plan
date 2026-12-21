@@ -8300,7 +8300,7 @@ case "runtime_connecting":
               busy={busy}
               onCompact={compactContext}
             />
-            {/* 模型与思考程度：一个 Proma 式统一入口，底层仍使用 Pi 配置 */}
+            {/* 模型与思考程度：统一入口，底层仍使用 Pi 配置 */}
             <div className="chat-toolbar-group toolbar-agent-group" title="Agent 设置：模型与思考程度">
               <span className="chat-toolbar-label">Agent</span>
               <div className="ct-popwrap model-control-wrap">
@@ -9018,7 +9018,7 @@ function LiveRunSummaryBar({ m }) {
   );
 }
 
-// ========== 消息组件（Proma 风格：头部 + 无气泡长文 AI / 淡色气泡用户） ==========
+// ========== 消息组件（头部 + 无气泡长文 AI / 淡色气泡用户） ==========
 
 /**
  * Phase B 固定答案槽（2026-12-07-007）：
@@ -10442,7 +10442,7 @@ function Message({ m, model, onToggleTool, expandedToolIds = EMPTY_TOOL_IDS, onO
             {shouldShowGenerationError(m, authoritativeFinalText) && <div className="err-badge" title={m.errorText}>{m.errorText || "处理失败，请重试"}</div>}
           </>
         )}
-        {/* 操作条：常显微透明，hover 加深（Proma MessageActions 风格） */}
+        {/* 操作条：常显微透明，hover 加深 */}
         {actionsVisible && (
           <div className="msg-actions">
             <button className="msg-action" onClick={copyText} title="复制">
@@ -11204,7 +11204,7 @@ function ApprovalBlock({ block, onExpire }) {
   );
 }
 
-// ========== Proma 风格上下文用量圈 ==========
+// ========== 上下文用量圈 ==========
 // variant="text"：输入卡下方状态栏里的纯文本形态（「上下文 34%」），弹层向上展开；
 // 弹层内容不变，仍提供「压缩上下文」入口。其余形态保留环形触发器。
 function ContextUsageRing({ usage, contextWindow, contextTokens, compactThreshold, compactionMode, compactionReserveTokens, compactionKeepRecentTokens, compaction, model, compacting, busy, onCompact, variant = "default" }) {
@@ -11561,7 +11561,7 @@ function formatLiveCount(value) {
   return Number(value || 0).toLocaleString("zh-CN");
 }
 
-// ========== 工具语义短语（Proma tool-phrase：完成态/流式态短语） ==========
+// ========== 工具语义短语（完成态/流式态短语） ==========
 // 2026-12-08-002：实现已移到 client/src/工具展示.js，与 toolIdentity 同居「工具展示映射」模块，
 // 供会话流与子代理详情面板共用同一份工具行动词（此前 ChatPanel 与详情面板各用一套，必然漂移）。
 
@@ -11660,7 +11660,7 @@ function BrowserStepsCard({ steps }) {
   );
 }
 
-// ========== 工具调用行（Proma ToolUseBlock：状态图标 + 语义短语 + 展开详情） ==========
+// ========== 工具调用行（状态图标 + 语义短语 + 展开详情） ==========
 /**
  * 工具卡展开态的稳定键：优先用 toolCallId / block.id，其次退回调用方给的兜底键。
  * 同一 Run 的工具块会被聚合到一起，只有全局唯一的键才能让展开态跟着正确的卡片走。

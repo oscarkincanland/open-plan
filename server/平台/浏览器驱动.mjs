@@ -21,7 +21,7 @@
 let embeddedHost = null;
 
 /**
- * 桌面宿主契约（由 Proma 壳（D:\GuiJu-Desktop）的 open-plan-browser-host 实现，server 侧只调这些；ADR 0058）：
+ * 桌面宿主契约（由 Open Plan 桌面壳（D:\GuiJu-Desktop）的 open-plan-browser-host 实现，server 侧只调这些；ADR 0058）：
  * {
  *   kind: "embedded",
  *   supportsScreencast: false,              // 原生视图不需要帧流
