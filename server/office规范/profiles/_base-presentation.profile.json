@@ -1,0 +1,56 @@
+{
+  "schemaVersion": 1,
+  "id": "base-presentation",
+  "identity": {
+    "title": "PPT 汇报底座",
+    "category": "base",
+    "targetFormats": ["pptx"],
+    "defaultFormat": "pptx",
+    "keywords": [],
+    "sceneCompat": "report"
+  },
+  "structure": {
+    "chapterRange": [22, 80],
+    "headingScheme": { "levels": ["01", "1.1", "1.1.1"], "maxDepth": 3 },
+    "frontMatter": {
+      "mode": "cover-page",
+      "coverFields": ["title", "subtitle", "speaker", "date"],
+      "toc": { "enabled": true },
+      "salutation": false,
+      "signatureBlock": false
+    },
+    "chapters": [],
+    "specialTables": []
+  },
+  "writing": {
+    "persona": "高密度演示汇报人，观点句标题、大数字可视化、每页一论点",
+    "targetWords": [2000, 8000],
+    "preferredMode": "auto",
+    "styleCard": {
+      "tone": ["汇报口吻，观点句标题，每页一个核心论点"],
+      "syntax": ["「从X看」三段式、大数字可视化块、政策引用固定句式"],
+      "paragraph": ["每页要点 ≤6 条，每条 ≤20 字；正文要点 ≥18pt"],
+      "punctuation": ["标题不用句号；数字用阿拉伯数字"],
+      "numbering": ["章节用 01/02/03 双零编号，每页一论点"],
+      "forbidden": ["禁止整段长文堆页", "禁止正文小于 18pt", "禁止一页多个主题"],
+      "examples": []
+    }
+  },
+  "layout": {
+    "docx": null,
+    "pptx": {
+      "preset": "presentation",
+      "aspect": "16:9",
+      "fontFloorPt": 18,
+      "palettes": ["deep-blue", "china-red", "ink-green", "blue-gray"],
+      "slideLayouts": ["cover", "toc", "divider", "content", "ending"],
+      "referencePptx": null
+    }
+  },
+  "review": {
+    "styleLint": { "enabledRules": [], "disabledRules": [], "overrides": {} },
+    "qaRules": { "fontFloorPt": 18, "requireCjkIndent": false, "checkCoverOverflow": false, "maxLineSpacingVariants": 3 },
+    "essentials": [],
+    "evaluatorRubric": ["核查封面四要素齐全", "核查章节过渡页存在", "核查正文要点字号 ≥18pt"]
+  }
+}

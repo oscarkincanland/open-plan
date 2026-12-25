@@ -56,5 +56,17 @@ test("按 Run 过滤", () => {
   assert.equal(usageSnapshotForRun("run2", { file }).records.length, 1);
 });
 
+test("Pi usage.cost 对象按 total 归一（不产生 NaN）", () => {
+  appendUsageRecord({ runId: "run-cost", actorKind: "main", usage: { inputTokens: 1, outputTokens: 2, cost: { total: 0.0123, input: 0.01, output: 0.0023 } } }, { file });
+  const record = readUsageRecords({ file, runId: "run-cost" })[0];
+  assert.equal(record.cost, 0.0123);
+});
+
+test("usage.cost 无 total 时由 input/output 求和", () => {
+  appendUsageRecord({ runId: "run-cost2", actorKind: "main", usage: { cost: { input: 0.1, output: 0.2 } } }, { file });
+  const cost = readUsageRecords({ file, runId: "run-cost2" })[0].cost;
+  assert.ok(Math.abs(cost - 0.3) < 1e-9, `期望约 0.3，实际 ${cost}`);
+});
+
 fs.rmSync(dir, { recursive: true, force: true });
 process.exitCode = failed ? 1 : 0;

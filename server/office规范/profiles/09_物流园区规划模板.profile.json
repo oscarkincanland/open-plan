@@ -1,0 +1,80 @@
+{
+  "schemaVersion": 1,
+  "id": "traffic-logistics-park-plan",
+  "extends": "base-official-doc",
+  "identity": {
+    "title": "物流园区规划",
+    "category": "sucaiku",
+    "targetFormats": ["docx"],
+    "defaultFormat": "docx",
+    "sourceDoc": "templates/traffic-material/09_物流园区规划模板.md",
+    "keywords": ["物流园区规划", "物流园区", "物流枢纽规划", "园区规划"],
+    "sceneCompat": "official-doc"
+  },
+  "structure": {
+    "chapterRange": [5, 5],
+    "headingScheme": { "levels": ["第一章", "1.1", "1.1.1", "（一）"], "maxDepth": 4, "chapterSpace": true },
+    "frontMatter": {
+      "mode": "cover-page",
+      "coverRecipe": "R2",
+      "coverFields": ["title", "subtitle", "org", "date"],
+      "toc": { "enabled": true, "depth": "1-3", "romanPageNumbers": true },
+      "salutation": false,
+      "signatureBlock": false
+    },
+    "chapters": [
+      { "title": "第一章 规划背景", "required": true, "guidance": "区域发展背景 + 物流产业现状 + 规划必要性", "requiredTables": [], "requiredFigures": ["区位图"] },
+      { "title": "第二章 需求分析", "required": true, "guidance": "物流需求预测（货类、流向、规模），SWOT 分析", "requiredTables": ["物流需求预测表"], "requiredFigures": ["需求分布图"] },
+      { "title": "第三章 战略定位", "required": true, "guidance": "总体定位、发展目标、功能体系", "requiredTables": ["发展目标指标体系表"], "requiredFigures": [] },
+      { "title": "第四章 功能布局与建设", "required": true, "guidance": "核心章节：功能分区布局 + 交通组织 + 建设规模（GB 50072-2021 冷库等标准）", "requiredTables": ["功能分区一览表"], "requiredFigures": ["功能分区布局图"] },
+      { "title": "第五章 运营管理", "required": true, "guidance": "核心章节：运营模式、招商、盈利与配套政策", "requiredTables": [], "requiredFigures": [] }
+    ],
+    "specialTables": [
+      { "name": "物流需求预测表", "columns": ["货类", "基期", "近期", "远期"] },
+      { "name": "功能分区一览表", "columns": ["分区", "功能", "用地面积", "建设规模"] }
+    ]
+  },
+  "writing": {
+    "persona": "产业园区规划体，SWOT 分析、功能分区布局、物流需求预测规范",
+    "targetWords": [30000, 60000],
+    "preferredMode": "chaptered",
+    "styleCard": {
+      "tone": ["产业园区规划体：黑体+楷体+仿宋三体搭配，封面小标宋 26pt、章黑体 16pt 顶格", "节楷体 16pt 加粗缩 2 字、子标题仿宋 16pt 加粗缩 2 字、正文仿宋 16pt"],
+      "syntax": ["需求分析用 SWOT + 货类/流向/规模三要素", "功能分区按「分区—功能—规模—交通组织」逐项"],
+      "paragraph": ["固定 29 磅行距；每段 100–300 字；3–6 万字（11 图 10 表）", "目录罗马页码 / 正文阿拉伯页码"],
+      "punctuation": ["全角中文标点；面积用公顷（ha）"],
+      "numbering": ["层级：第一章 → 1.1 → 1.1.1 →（一）"],
+      "forbidden": ["禁止需求预测无货类/流向/规模", "禁止功能分区与交通组织脱节", "禁止引用过时物流标准"],
+      "examples": ["第二章 需求分析\n2.2 需求预测\n预测 2030 年园区物流吞吐量 1200 万吨/年，其中公路货运占比 75%、铁路 15%、水运 10%。\n第四章 功能布局与建设\n4.1 功能分区\n园区分为综合服务区、仓储物流区、多式联运区、冷链物流区（按 GB 50072-2021 冷库标准）四大分区。"]
+    }
+  },
+  "layout": {
+    "docx": {
+      "preset": "official-doc",
+      "margins": { "top": 2098, "bottom": 1984, "left": 1588, "right": 1474 },
+      "lineSpacing": { "line": 580, "rule": "exact" },
+      "firstLineTwips": 640,
+      "fonts": {
+        "coverTitle": { "eastAsia": "方正小标宋简体", "ascii": "Times New Roman", "pt": 26, "bold": false, "align": "center" },
+        "h1": { "eastAsia": "黑体", "ascii": "Times New Roman", "pt": 16, "bold": false, "firstLine": 0 },
+        "h2": { "eastAsia": "楷体_GB2312", "ascii": "Times New Roman", "pt": 16, "bold": true, "firstLine": 640 },
+        "h3": { "eastAsia": "仿宋_GB2312", "ascii": "Times New Roman", "pt": 16, "bold": true, "firstLine": 640 },
+        "body": { "eastAsia": "仿宋_GB2312", "ascii": "Times New Roman", "pt": 16, "bold": false }
+      },
+      "referenceDocx": null
+    }
+  },
+  "review": {
+    "styleLint": {
+      "enabledRules": ["pair_quotes", "year_range_hyphen"],
+      "disabledRules": ["date_cn"],
+      "overrides": { "para_length": { "maxChars": 360 } }
+    },
+    "qaRules": { "fontFloorPt": 10.5, "requireCjkIndent": true, "checkCoverOverflow": true, "maxLineSpacingVariants": 4 },
+    "essentials": [
+      { "id": "swot", "label": "SWOT 分析", "detect": "regex_present", "pattern": "SWOT|优势|劣势|机遇|挑战" },
+      { "id": "layout", "label": "功能分区布局", "detect": "regex_present", "pattern": "功能分区|功能布局" }
+    ],
+    "evaluatorRubric": ["核查需求预测含货类/流向/规模", "核查功能分区与交通组织一致", "核查物流标准引用准确"]
+  }
+}

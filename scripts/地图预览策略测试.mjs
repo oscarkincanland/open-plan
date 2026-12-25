@@ -18,6 +18,7 @@ import {
   buildMapPreviewPayload,
   sameMapPreviewPayload,
   normalizePreviewView,
+  shouldApplyPreviewView,
 } from "../client/src/地图/预览策略.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -118,7 +119,10 @@ test("同一项目不同会话 -> update（sessionId 不一致也算变化）", 
 test("只有视口 updatedAt 变化 -> update", () => {
   const next = { ...sessionA, mapView: { ...sessionA.mapView, updatedAt: 2000 } };
   const action = resolveMapPreviewAction({ session: next, previewTab: previewTabOf(sessionA) });
-  assert.equal(action.type, "update", "updatedAt 变化视为需要同步（触发预览重挂）");
+  // 方案 2026-12-08-002 改动 1：本函数仍把 updatedAt 视为「payload 需要同步」，
+  // 但调用方（MiniMapPreview）不再用 updatedAt 作 React key —— 同步只更新视口数据，
+  // 由 applyView 应用，不触发 MapLibre 重挂。这里断言的是「同步」语义，不是「重挂」。
+  assert.equal(action.type, "update", "updatedAt 变化视为需要同步（payload 更新，不再触发地图重挂）");
 });
 
 test("只有视口 center 变化 -> update", () => {
@@ -184,6 +188,83 @@ test("预览策略模块无 React 依赖，供 App 与 Node 测试共用", () =>
   assert.ok(!/from\s+["']react["']/.test(source), "不应 import react");
   assert.match(source, /export function resolveMapPreviewAction/);
   assert.match(source, /export function buildMapPreviewPayload/);
+});
+
+console.log("▶ 未绑定只读预览与默认打开（2026-12-07-006 §4.3）");
+
+test("App 拉取工作区地图项目，并提供最近项目兜底", () => {
+  const app = fs.readFileSync(path.join(ROOT, "client/src/App.jsx"), "utf8");
+  assert.match(app, /mapProjects as listMapProjectsApi/);
+  assert.match(app, /const \[mapProjects, setMapProjects\] = useState\(\[\]\)/);
+  assert.match(app, /const latestMapProjectName = useMemo/);
+  assert.match(app, /void refreshMapProjects\(\)/);
+});
+
+test("入口在未绑定时仍可用；预览带 unbound 只读标记", () => {
+  const app = fs.readFileSync(path.join(ROOT, "client/src/App.jsx"), "utf8");
+  assert.match(app, /showMapPreview=\{Boolean\(currentMapContext\?\.mapProject \|\| latestMapProjectName\)\}/);
+  assert.match(app, /disabled: !currentMapContext\?\.mapProject && !latestMapProjectName/);
+  assert.match(app, /unbound: !bound/);
+  const preview = fs.readFileSync(path.join(ROOT, "client/src/components/MiniMapPreview.jsx"), "utf8");
+  assert.match(preview, /unbound = false/);
+  assert.match(preview, /只读预览（会话未绑定）/);
+});
+
+test("绑定后清 unbound、切会话不沿用旧会话的只读预览", () => {
+  const app = fs.readFileSync(path.join(ROOT, "client/src/App.jsx"), "utf8");
+  assert.match(app, /action\.type === "none" && preview\?\.payload\?\.unbound/);
+  assert.match(app, /preview\?\.payload\?\.unbound && String\(preview\.payload\.sessionId \|\| ""\) !== sessionKey/);
+});
+
+test("被动打开走 silent，不抢焦点；继续编辑切 Work", () => {
+  const app = fs.readFileSync(path.join(ROOT, "client/src/App.jsx"), "utf8");
+  assert.match(app, /const openCanvasView = useCallback\(\(kind, payload = \{\}, options = \{\}\)/);
+  assert.match(app, /if \(options\.silent\) return;/);
+  assert.match(app, /openCanvasView\("mapPreview", previewAction\.payload, \{ silent: true \}\)/);
+  assert.match(app, /openExternalModule\("map"\)/);
+});
+
+test("服务端项目列表带 updatedAt，前端可按最近排序", () => {
+  const map = fs.readFileSync(path.join(ROOT, "server/map.mjs"), "utf8");
+  assert.match(map, /updatedAt = new Date\(fs\.statSync\(configPath\)\.mtimeMs\)\.toISOString\(\)/);
+  assert.match(map, /\.\.\.JSON\.parse\(fs\.readFileSync\(configPath, "utf8"\)\), updatedAt/);
+});
+
+console.log("▶ 预览相机是否需应用（方案 2026-12-08-002 改动 1）");
+// 这一组是方案 §4 验收项 2 的自动化落点：判断「视口变化是否需要调 applyView」。
+// 关键约束：updatedAt 变化但 center/zoom 不变时**不得**应用，否则每次 moveend
+// 都会无意义 jumpTo（小地图抖动）。
+test("只有 updatedAt 变化 -> 不应用相机", () => {
+  const prev = { center: [120.0, 29.2], zoom: 7, updatedAt: 1000 };
+  const next = { center: [120.0, 29.2], zoom: 7, updatedAt: 2000 };
+  assert.equal(shouldApplyPreviewView(prev, next), false, "updatedAt 变化不应触发 jumpTo");
+});
+
+test("center 变化 -> 应用相机", () => {
+  const prev = { center: [120.0, 29.2], zoom: 7, updatedAt: 1000 };
+  const next = { center: [120.9, 30.1], zoom: 7, updatedAt: 1000 };
+  assert.equal(shouldApplyPreviewView(prev, next), true);
+});
+
+test("zoom 变化 -> 应用相机", () => {
+  const prev = { center: [120.0, 29.2], zoom: 7 };
+  const next = { center: [120.0, 29.2], zoom: 9 };
+  assert.equal(shouldApplyPreviewView(prev, next), true);
+});
+
+test("首次有视口 -> 应用相机", () => {
+  assert.equal(shouldApplyPreviewView(null, { center: [120.0, 29.2], zoom: 7 }), true);
+});
+
+test("目标无相机信息 -> 不应用", () => {
+  assert.equal(shouldApplyPreviewView({ center: [120.0, 29.2], zoom: 7 }, null), false);
+  assert.equal(shouldApplyPreviewView({ center: [120.0, 29.2], zoom: 7 }, {}), false);
+  assert.equal(shouldApplyPreviewView({ center: [120.0, 29.2], zoom: 7 }, { updatedAt: 3000 }), false);
+});
+
+test("非法坐标 -> 不应用（不让 NaN 进 jumpTo）", () => {
+  const prev = { center: [120.0, 29.2], zoom: 7 };
+  assert.equal(shouldApplyPreviewView(prev, { center: ["x", "y"], zoom: 7 }), false);
 });
 
 console.log(`\n地图预览策略：通过 ${passed} 项${failures.length ? `，失败 ${failures.length} 项` : ""}`);

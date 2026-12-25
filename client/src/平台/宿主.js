@@ -9,12 +9,12 @@
  */
 
 /**
- * Proma 壳适配（ADR 0044 / 计划 2026-11-21-002 P2）。
- * Proma preload 暴露 window.electronAPI（白名单桥），把其既有能力映射为
+ * 桌面壳适配（ADR 0044 / 计划 2026-11-21-002 P2）。
+ * 桌面壳 preload 暴露 window.electronAPI（白名单桥），把其既有能力映射为
  * open-plan 宿主契约（__OAW_HOST__）；缺口经 guiju:select-files IPC 最小追加。
- * 注意重名陷阱：Proma 的 openFile = 系统打开（≠ open-plan 的「选择文件」）。
+ * 注意重名陷阱：桌面壳的 openFile = 系统打开（≠ open-plan 的「选择文件」）。
  */
-function createPromaBridge(api) {
+function createElectronBridge(api) {
   return {
     isDesktop: true,
     async openFile(options) {
@@ -34,10 +34,14 @@ function createPromaBridge(api) {
       }
       return { canceled: true, paths: [] };
     },
-    async openPath(target) {
+    async openPath(target, options = {}) {
       if (typeof api.systemOpenFile === "function") {
         try {
-          await api.systemOpenFile(String(target));
+          const cwd = String(options?.cwd || "").trim();
+          // candidateBasePaths 只用于相对路径解析；绝对路径仍按壳的授权范围校验。
+          // open-plan 工作区不在桌面壳的工作区集合里，所以业务层优先走服务端接口，
+          // 这里只作为旧版壳/接口缺失时的兜底。
+          await api.systemOpenFile(String(target), undefined, cwd ? { candidateBasePaths: [cwd] } : undefined);
           return { ok: true, error: "" };
         } catch (error) {
           return { ok: false, error: String(error?.message || error) };
@@ -45,16 +49,29 @@ function createPromaBridge(api) {
       }
       return { ok: false, error: "宿主未提供 systemOpenFile" };
     },
-    async showItemInFolder(target) {
+    async showItemInFolder(target, options = {}) {
       if (typeof api.showItemInFolder === "function") {
         try {
-          const ok = await api.showItemInFolder(String(target));
-          return { ok: Boolean(ok), error: "" };
+          const cwd = String(options?.cwd || "").trim();
+          const ok = await api.showItemInFolder(String(target), cwd ? [cwd] : undefined);
+          return { ok: Boolean(ok), error: ok ? "" : "宿主未能定位该文件" };
         } catch (error) {
           return { ok: false, error: String(error?.message || error) };
         }
       }
       return { ok: false, error: "宿主未提供 showItemInFolder" };
+    },
+    // 系统默认浏览器打开 http(s) 链接（桌面壳 preload 已有 openExternal，仅 http/https）。
+    async openExternal(url) {
+      if (typeof api.openExternal === "function") {
+        try {
+          await api.openExternal(String(url));
+          return { ok: true, error: "" };
+        } catch (error) {
+          return { ok: false, error: String(error?.message || error) };
+        }
+      }
+      return { ok: false, error: "宿主未提供 openExternal" };
     },
     // 内嵌浏览器视图边界上报：preload IPC 直达（ADR 0044 P2，与自研壳 __OAW_HOST__.browser 同构）
     browser: {
@@ -67,8 +84,32 @@ function createPromaBridge(api) {
         try { return await api.browserSetVisible(String(key), visible !== false); } catch { return { ok: false }; }
       },
     },
-    // 窗口控制（ADR 0044 P5：Proma 壳 frameless 窗口的标题栏承接，
-    // 复用 Proma preload 既有 window:minimize/maximize/close IPC，不新增通道）
+    // 窗口尺寸（2026-12-12）：桌面壳 preload 提供 window:get/set-content-size，
+    // 映射为 open-plan 宿主契约 windowSize（与自研壳同构），设置页「页面尺寸」据此启用。
+    windowSize: {
+      async get() {
+        if (typeof api.windowGetContentSize !== "function") return { ok: false, error: "unsupported" };
+        try {
+          const result = await api.windowGetContentSize();
+          if (!result?.ok) return { ok: false, error: String(result?.error || "窗口尺寸读取失败") };
+          return { ok: true, width: Number(result.width) || 0, height: Number(result.height) || 0 };
+        } catch (error) {
+          return { ok: false, error: String(error?.message || error) };
+        }
+      },
+      async set(width, height) {
+        if (typeof api.windowSetContentSize !== "function") return { ok: false, error: "unsupported" };
+        try {
+          const result = await api.windowSetContentSize(Number(width) || 0, Number(height) || 0);
+          if (!result?.ok) return { ok: false, error: String(result?.error || "窗口尺寸设置失败") };
+          return { ok: true, width: Number(result.width) || 0, height: Number(result.height) || 0 };
+        } catch (error) {
+          return { ok: false, error: String(error?.message || error) };
+        }
+      },
+    },
+    // 窗口控制（ADR 0044 P5：桌面壳 frameless 窗口的标题栏承接，
+    // 复用桌面壳 preload 既有 window:minimize/maximize/close IPC，不新增通道）
     window: {
       async minimize() {
         if (typeof api.windowMinimize !== "function") return { ok: false };
@@ -93,8 +134,8 @@ export function hostBridge() {
   const api = window.electronAPI;
   if (api && typeof api === "object" && typeof api.selectFiles === "function") {
     // 缓存适配桥，保证多次调用返回同一对象
-    if (!window.__OAW_PROMA_BRIDGE__) window.__OAW_PROMA_BRIDGE__ = createPromaBridge(api);
-    return window.__OAW_PROMA_BRIDGE__;
+    if (!window.__OAW_HOST_BRIDGE__) window.__OAW_HOST_BRIDGE__ = createElectronBridge(api);
+    return window.__OAW_HOST_BRIDGE__;
   }
   return null;
 }
@@ -104,7 +145,7 @@ export function isDesktopHost() {
   return Boolean(hostBridge()?.isDesktop);
 }
 
-/** 桌面窗口控制能力（仅 Proma 壳提供；浏览器形态返回 null）。 */
+/** 桌面窗口控制能力（仅桌面壳提供；浏览器形态返回 null）。 */
 export function 桌面窗口控制() {
   if (!isDesktopHost()) return null;
   return hostBridge()?.window || null;
@@ -128,9 +169,11 @@ export const 平台能力 = {
   get 原生目录对话框() { return typeof hostBridge()?.openDirectory === "function"; },
   get 系统打开文件() { return typeof hostBridge()?.openPath === "function"; },
   get 文件管理器定位() { return typeof hostBridge()?.showItemInFolder === "function"; },
+  /** 系统默认浏览器打开 http(s) 链接（桌面宿主走 openExternal；浏览器形态用 window.open 回退）。 */
+  get 外部浏览器() { return typeof hostBridge()?.openExternal === "function"; },
   /** 桌面端内置浏览器走原生视图（无帧流）；浏览器端走系统 Edge + CDP。 */
-  get 内嵌浏览器视图() { return Boolean(hostBridge()?.isDesktop); },
-  /** 桌面窗口内容尺寸可读写（仅自研 Electron 壳；Proma 壳/浏览器为 false）。 */
+  get 内嵌浏览器视图() { return Boolean(hostBridge()?.isDesktop && hostBridge()?.browser); },
+  /** 桌面窗口内容尺寸可读写（宿主提供 windowSize 通道时才为真；浏览器与未接线的壳为 false）。 */
   get 窗口尺寸() { return typeof 桌面窗口尺寸控制()?.set === "function"; },
 };
 

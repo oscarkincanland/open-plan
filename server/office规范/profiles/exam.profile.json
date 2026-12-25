@@ -1,0 +1,58 @@
+{
+  "schemaVersion": 1,
+  "id": "exam",
+  "extends": "base-official-doc",
+  "identity": {
+    "title": "试卷",
+    "category": "generic",
+    "targetFormats": ["docx"],
+    "defaultFormat": "docx",
+    "keywords": ["试卷", "试题", "考试", "题目", "测验", "练习"],
+    "sceneCompat": "exam"
+  },
+  "structure": {
+    "chapterRange": [1, 5],
+    "headingScheme": { "levels": ["一、", "1.", "（1）"], "maxDepth": 3 },
+    "frontMatter": {
+      "mode": "none",
+      "coverRecipe": null,
+      "coverFields": ["title", "subject", "score", "duration"],
+      "toc": { "enabled": false },
+      "salutation": false,
+      "signatureBlock": false
+    },
+    "chapters": [],
+    "specialTables": []
+  },
+  "writing": {
+    "persona": "命题人，题型清晰、分值明确、难度梯度合理",
+    "targetWords": [500, 5000],
+    "preferredMode": "auto",
+    "styleCard": {
+      "tone": ["指令明确：每题写清要求、分值、作答位置"],
+      "syntax": ["选择题 → 填空题 → 判断题 → 简答题 → 论述题"],
+      "paragraph": ["题目分点列写，每点独立、分值标注"],
+      "punctuation": ["全角中文标点；分值用括号标注"],
+      "numbering": ["层级：一、→ 1. →（1）"],
+      "forbidden": ["禁止题目表述歧义", "禁止分值缺失或重复"],
+      "examples": []
+    }
+  },
+  "layout": {
+    "docx": {
+      "preset": "official-doc",
+      "margins": { "top": 1440, "bottom": 1440, "left": 1800, "right": 1800 },
+      "lineSpacing": { "line": 312, "rule": "auto" },
+      "firstLineTwips": 0,
+      "referenceDocx": null
+    }
+  },
+  "review": {
+    "styleLint": { "enabledRules": [], "disabledRules": [], "overrides": {} },
+    "qaRules": { "fontFloorPt": 10.5, "requireCjkIndent": false, "checkCoverOverflow": false, "maxLineSpacingVariants": 3 },
+    "essentials": [
+      { "id": "score", "label": "分值标注", "detect": "regex_present", "pattern": "分" }
+    ],
+    "evaluatorRubric": ["核查题型与分值是否清晰", "核查题目表述无歧义"]
+  }
+}

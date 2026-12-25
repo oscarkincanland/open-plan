@@ -5,7 +5,9 @@ import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 
 const ASSETS_DIR = fileURLToPath(new URL("./dist/assets", import.meta.url));
-const ASSET_MAX_AGE_MS = 48 * 60 * 60_000;
+// 2026-12-10（审计 B3）：48h 旧资源保留在正常迭代下会堆积数千份 hash 文件
+// （实测 5,682 文件 / 839MB）。2h 足够覆盖一次重建期间仍开着的旧页面。
+const ASSET_MAX_AGE_MS = 2 * 60 * 60_000;
 
 /**
  * 清理 48 小时前的旧构建资源。
@@ -49,9 +51,11 @@ export default defineConfig({
     },
   },
   server: {
-    port: 3002,
+    // 2026-12-10（审计 B5）：dev 端口改 5173，代理到后端 3002。
+    // 旧配置自己代理自己（3002 → localhost:3002），vite dev 下 /api 永远自环。
+    port: 5173,
     proxy: {
-      "/api": "http://localhost:3002",
+      "/api": "http://127.0.0.1:3002",
     },
   },
   build: {
@@ -60,5 +64,6 @@ export default defineConfig({
     // （地图/知识库等 lazy chunk）不会 404。旧文件由 pruneOldAssets 兜底清理。
     emptyOutDir: false,
     chunkSizeWarningLimit: 1500,
+
   },
 });

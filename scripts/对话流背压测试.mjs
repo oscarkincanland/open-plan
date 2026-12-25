@@ -121,8 +121,9 @@ test("server：tool_output 埋点全部收口到 emitToolOutput（基线分支�
   assert.ok(/if \(!RUNTIME_FLAGS\.qoderToolOutputSplit\) \{\s*\n\s*emit\("tool_output", payload\);/.test(代码), "缺少开关关闭时的基线分支（必须逐字 emit 原对象）");
 });
 
-test("开关：qoderToolOutputSplit 默认关、上限默认 256 KiB 且已下发", () => {
-  assert.ok(/qoderToolOutputSplit: readFlag\("OAW_QODER_TOOL_OUTPUT_SPLIT"\)/.test(开关), "缺少 qoderToolOutputSplit");
+test("开关：qoderToolOutputSplit 默认随族开关（当前开）、上限默认 256 KiB 且已下发", () => {
+  // 2026-12-10（审计 B0-3）：子开关显式值优先，族开关只定默认值。
+  assert.ok(/qoderToolOutputSplit: readFlagDefault\("OAW_QODER_TOOL_OUTPUT_SPLIT", QODER_ALIGN\)/.test(开关), "缺少 qoderToolOutputSplit");
   assert.ok(开关.includes("qoderToolOutputSplit: RUNTIME_FLAGS.qoderToolOutputSplit,"), "快照未下发 qoderToolOutputSplit");
   assert.ok(/qoderToolOutputFrameMaxBytes: readPositiveInt\("OAW_QODER_TOOL_OUTPUT_FRAME_MAX_BYTES", 256 \* 1024\)/.test(开关), "单帧上限默认值应为 256 KiB");
 });
@@ -135,9 +136,9 @@ test("前端：归约层把增量帧当 tool_output 处理（共用分支 + 纯�
   assert.ok(/case "tool_output":\s*\n\s*case "tool_output_delta": \{/.test(轨迹), "运行轨迹的分支未与 tool_output 合流");
 });
 
-test("开关管线（实测）：默认关，且快照如实下发", () => {
-  assert.equal(原始开关.qoderToolOutputSplit, false, "不设环境变量时必须为 false（基线）");
-  assert.equal(原始快照().qoderToolOutputSplit, false, "快照必须如实反映默认关");
+test("开关管线（实测）：默认随 QODER_ALIGN（当前开），且快照如实下发", () => {
+  assert.equal(原始开关.qoderToolOutputSplit, true, "QODER_ALIGN 默认开时子开关默认开");
+  assert.equal(原始快照().qoderToolOutputSplit, true, "快照必须如实反映默认值");
   assert.equal(原始开关.qoderToolOutputFrameMaxBytes, 256 * 1024, "默认单帧上限应为 256 KiB");
 });
 
@@ -157,6 +158,14 @@ await 端到端("开关管线（实测）：OAW_QODER_TOOL_OUTPUT_SPLIT=1 + 自�
   assert.equal(工具输出帧上限(新.RUNTIME_FLAGS.qoderToolOutputFrameMaxBytes), 4096);
   delete process.env.OAW_QODER_TOOL_OUTPUT_SPLIT;
   delete process.env.OAW_QODER_TOOL_OUTPUT_FRAME_MAX_BYTES;
+});
+
+test("背压队列超限必须销毁连接（审计 SSE-P0-1）", () => {
+  const server = 读取("server", "index.mjs");
+  assert.ok(
+    /queuedBytes \+ bytes > queueMaxBytes\) \{[\s\S]{0,420}res\.destroy\(\)/.test(server),
+    "队列超限只 cleanup 会让 EventSource 空挂到看门狗超时，必须 res.destroy()",
+  );
 });
 
 console.log(failed ? "\n对话流背压测试：存在失败" : "\n对话流背压测试：全部通过");

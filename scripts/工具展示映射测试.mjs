@@ -79,12 +79,20 @@ test("脏数据不入缓存", () => {
 
 console.log("▶ 前端接入");
 
-test("ChatPanel 先读服务端展示、再回落内置 switch", () => {
-  const source = fs.readFileSync(path.join(ROOT, "client/src/components/ChatPanel.jsx"), "utf8");
-  const serverRead = source.indexOf("toolPresentationOf(name)");
-  const fallbackSwitch = source.indexOf("switch (name) {", serverRead);
+test("工具展示.js 先读服务端展示、再回落内置 switch", () => {
+  // 2026-12-21：toolPhrase 已从 ChatPanel.jsx 迁到 client/src/工具展示.js（与 toolIdentity 同源），
+  // 断言改读工具展示模块：先查 toolPresentationOf(toolName)，未下发时回落内置 switch。
+  const source = fs.readFileSync(path.join(ROOT, "client/src/工具展示.js"), "utf8");
+  const serverRead = source.indexOf("toolPresentationOf(toolName)");
+  const fallbackSwitch = source.indexOf("switch (toolName) {", serverRead);
   assert.ok(serverRead > 0, "toolPhrase 应读取服务端 presentation");
   assert.ok(fallbackSwitch > serverRead, "服务端未下发时应回落到内置 switch");
+});
+
+test("ChatPanel 的 toolPhrase 统一从 工具展示.js 引入", () => {
+  const source = fs.readFileSync(path.join(ROOT, "client/src/components/ChatPanel.jsx"), "utf8");
+  assert.match(source, /import \{[^}]*\btoolPhrase\b[^}]*\} from "\.\.\/工具展示\.js"/, "ChatPanel 应从 ../工具展示.js 引入 toolPhrase");
+  assert.doesNotMatch(source, /function toolPhrase\(/, "ChatPanel 不应再保留第二份 toolPhrase 实现");
 });
 
 test("事件展示.toolIdentity 先读服务端图标", () => {

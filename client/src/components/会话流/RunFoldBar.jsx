@@ -31,11 +31,16 @@ export default function RunFoldBar({
   defaultOpen = false,
   v3 = false,
   scrollRef = null,
+  onFirstOpen = null,
   children,
 }) {
   const [open, setOpen] = useState(defaultOpen);
   // v3：收起动画结束后再置 hidden="until-found"，让 Cmd+F 能命中折叠内容。
   const [settledHidden, setSettledHidden] = useState(false);
+  // 批次 1c：用户主动展开时给折叠体挂行级联滑入动画（is-revealing），播完即摘。
+  const [revealing, setRevealing] = useState(false);
+  const revealTimerRef = useRef(null);
+  const firstOpenRef = useRef(false);
   const headRef = useRef(null);
   const bodyRef = useRef(null);
   const outerRef = useRef(null);
@@ -48,6 +53,25 @@ export default function RunFoldBar({
     if (open) return;
     const active = typeof document === "undefined" ? null : document.activeElement;
     if (active && bodyRef.current && bodyRef.current.contains(active)) headRef.current?.focus();
+  }, [open]);
+
+  useEffect(() => () => { if (revealTimerRef.current) clearTimeout(revealTimerRef.current); }, []);
+
+  // 首次展开（或默认展开）时按需加载 Run 事件：最近 3 个由 ChatPanel 预取，
+  // 更老的轮次展开到这里才拉，避免首屏一次拉全部历史。
+  // 2026-12-10（审计 SSE-P1-6）：加载失败要允许再次展开重试，不能一次失败就永久锁死。
+  const onFirstOpenRef = useRef(onFirstOpen);
+  onFirstOpenRef.current = onFirstOpen;
+  useEffect(() => {
+    if (!open || firstOpenRef.current) return undefined;
+    const handler = onFirstOpenRef.current;
+    if (typeof handler !== "function") return undefined;
+    firstOpenRef.current = true;
+    let alive = true;
+    Promise.resolve()
+      .then(() => handler())
+      .catch(() => { if (alive) firstOpenRef.current = false; });
+    return () => { alive = false; };
   }, [open]);
 
   // v3：收起态由内联高度控制，展开态交回 CSS 自然高度。
@@ -118,6 +142,12 @@ export default function RunFoldBar({
         el.style.opacity = "0";
         await runUnfoldBatch({ bodyEl: el, reducedMotion: reduced });
         setOpen(true);
+        // 行级联滑入（批次 1c）：仅用户主动展开播一次，播完摘类；减少动效不播。
+        if (!reduced) {
+          setRevealing(true);
+          if (revealTimerRef.current) clearTimeout(revealTimerRef.current);
+          revealTimerRef.current = window.setTimeout(() => setRevealing(false), 900);
+        }
       }
     } finally {
       unlockIntent();
@@ -126,7 +156,7 @@ export default function RunFoldBar({
   };
 
   return (
-    <div className={`run-fold is-${state}${open ? " open" : ""}${v3 ? " run-fold-v3" : ""}`}>
+    <div className={`run-fold is-${state}${open ? " open" : ""}${v3 ? " run-fold-v3" : ""}${revealing ? " is-revealing" : ""}`}>
       <button
         type="button"
         className="run-fold-head"

@@ -1,12 +1,24 @@
 import React, { useEffect, useState } from "react";
 import Icon from "./Icon.jsx";
-import { createAgent, deleteAgent, listAgents, updateAgent } from "../api.js";
+import { agentModelConfigs, createAgent, deleteAgent, listAgents, updateAgent } from "../api.js";
 import { askConfirm } from "./Feedback.jsx";
+
+// 2026-12-19（R20 / 方案 §5.2.2）：角色 → 可选工具白名单（与服务端 SUBAGENT_ROLES 对齐）。
+const ROLE_TOOL_OPTIONS = {
+  reviewer: ["read", "grep", "find", "ls"],
+  scout: ["read", "grep", "find", "ls"],
+  planner: ["read", "grep", "find", "ls"],
+  verifier: ["read", "grep", "find", "ls"],
+  worker: ["read", "grep", "find", "ls", "write", "edit", "officecli"],
+};
 
 /**
  * 智能体广场：面向交通规划工程师的预置专用助手
  * 每个助手 = 一组 skill + 角色指令，可一键 @ 到对话栏
  */
+// 可选的 Agent 图标（全部来自 Icon.jsx 既有字形，不引入图片/emoji）。
+const AGENT_ICON_CHOICES = ["robot", "file", "locate", "search", "xls", "map", "chart", "globe", "brain", "tool", "sparkles", "flow"];
+
 const DEFAULT_AGENTS = [
   {
     id: "agent-gongwen",
@@ -59,6 +71,7 @@ export default function AgentMarket({ open, onClose, onAtMention, onPromoteToAge
   const [editor, setEditor] = useState(null);
   const [loading, setLoading] = useState(false);
   const [message, setMessage] = useState("");
+  const [modelOptions, setModelOptions] = useState([]);
 
   useEffect(() => {
     if (!open) return;
@@ -66,6 +79,19 @@ export default function AgentMarket({ open, onClose, onAtMention, onPromoteToAge
     listAgents().then((result) => setAgents(Array.isArray(result.agents) && result.agents.length ? result.agents : DEFAULT_AGENTS))
       .catch((error) => setMessage(`加载智能体失败：${error.message}`))
       .finally(() => setLoading(false));
+    // 2026-12-19：预设可选模型来自已配置且启用的模型（与服务端校验一致）。
+    agentModelConfigs().then((result) => {
+      const keys = [];
+      for (const config of Array.isArray(result?.configs) ? result.configs : []) {
+        if (config?.enabled === false) continue;
+        for (const model of Array.isArray(config?.models) ? config.models : []) {
+          if (model?.enabled === false) continue;
+          const id = String(model?.id || "").trim();
+          if (id) keys.push(`${config.provider}/${id}`);
+        }
+      }
+      setModelOptions(keys);
+    }).catch(() => {});
   }, [open]);
 
   if (!open) return null;
@@ -81,13 +107,18 @@ export default function AgentMarket({ open, onClose, onAtMention, onPromoteToAge
     onClose();
   };
 
-  const beginCreate = () => setEditor({ id: "", name: "", description: "", prompt: "", skills: "", icon: "robot", color: "#638e2d" });
-  const beginEdit = (agent) => setEditor({ ...agent, skills: (agent.skills || []).join(", ") });
+  const beginCreate = () => setEditor({ id: "", name: "", description: "", prompt: "", skills: "", icon: "robot", color: "#638e2d", role: "reviewer", tools: "", model: "" });
+  const beginEdit = (agent) => setEditor({ ...agent, skills: (agent.skills || []).join(", "), role: agent.role || "reviewer", tools: (agent.tools || []).join(", "), model: agent.model || "" });
   const save = async () => {
     if (!editor?.name?.trim() || !editor?.prompt?.trim()) { setMessage("请填写名称和 Agent 指令"); return; }
     setLoading(true);
     try {
-      const payload = { ...editor, skills: String(editor.skills || "").split(/[,，\n]/).map((item) => item.trim()).filter(Boolean) };
+      const payload = {
+        ...editor,
+        skills: String(editor.skills || "").split(/[,，\n]/).map((item) => item.trim()).filter(Boolean),
+        tools: String(editor.tools || "").split(/[,，\n]/).map((item) => item.trim()).filter(Boolean),
+        model: editor.model ? String(editor.model) : null,
+      };
       const result = editor.id ? await updateAgent(editor.id, payload) : await createAgent(payload);
       if (!result.ok) throw new Error(result.error || "保存失败");
       setAgents((current) => editor.id ? current.map((item) => item.id === editor.id ? result.agent : item) : [...current, result.agent]);
@@ -127,6 +158,55 @@ export default function AgentMarket({ open, onClose, onAtMention, onPromoteToAge
               <input className="sp-input" placeholder="名称" value={editor.name} onChange={(e) => setEditor((v) => ({ ...v, name: e.target.value }))} />
               <input className="sp-input" placeholder="简介" value={editor.description} onChange={(e) => setEditor((v) => ({ ...v, description: e.target.value }))} />
               <input className="sp-input" placeholder="技能名，逗号分隔（可选）" value={editor.skills} onChange={(e) => setEditor((v) => ({ ...v, skills: e.target.value }))} />
+              <select
+                className="sp-input"
+                value={editor.role || "reviewer"}
+                onChange={(e) => setEditor((v) => ({ ...v, role: e.target.value, tools: "" }))}
+                title="派发角色：决定子代理可用的工具与读写权限；自定义默认只读 reviewer"
+              >
+                <option value="reviewer">reviewer（只读审阅，推荐）</option>
+                <option value="scout">scout（只读资料探索）</option>
+                <option value="planner">planner（只读方案拆解）</option>
+                <option value="verifier">verifier（只读独立核验）</option>
+                <option value="worker">worker（可写执行，仅 Work）</option>
+              </select>
+              {/* 2026-12-19 预设字段扩展：工具子集（限角色白名单）与模型（留空跟随子代理角色/主模型）。 */}
+              <input
+                className="sp-input"
+                placeholder={`可用工具，逗号分隔（留空用角色默认；可选：${(ROLE_TOOL_OPTIONS[editor.role || "reviewer"] || []).join(" / ")}）`}
+                value={editor.tools || ""}
+                onChange={(e) => setEditor((v) => ({ ...v, tools: e.target.value }))}
+                title="仅可填写当前角色白名单内的工具；越权工具保存时会被拒绝"
+              />
+              <select
+                className="sp-input"
+                value={editor.model || ""}
+                onChange={(e) => setEditor((v) => ({ ...v, model: e.target.value }))}
+                title="派发该专家时使用的模型；留空跟随子代理角色配置，再回退主模型"
+              >
+                <option value="">模型：跟随子代理角色 / 主模型</option>
+                {modelOptions.map((key) => <option key={key} value={key}>{key}</option>)}
+              </select>
+              <div className="agent-icon-picker" role="radiogroup" aria-label="Agent 图标">
+                <span className="agent-icon-picker-label">图标</span>
+                {AGENT_ICON_CHOICES.map((name) => {
+                  const active = String(editor.icon || "robot") === name;
+                  return (
+                    <button
+                      key={name}
+                      type="button"
+                      role="radio"
+                      aria-checked={active}
+                      aria-label={`图标：${name}`}
+                      title={name}
+                      className={`agent-icon-choice${active ? " active" : ""}`}
+                      onClick={() => setEditor((v) => ({ ...v, icon: name }))}
+                    >
+                      <Icon name={name} size={15} />
+                    </button>
+                  );
+                })}
+              </div>
               <textarea className="sp-textarea" placeholder="Agent 指令（必填）" value={editor.prompt} onChange={(e) => setEditor((v) => ({ ...v, prompt: e.target.value }))} />
             </div>
             <div className="agent-editor-actions"><button className="btn-sm primary" onClick={save} disabled={loading}>保存</button><button className="btn-sm" onClick={() => setEditor(null)}>取消</button></div>
@@ -153,9 +233,10 @@ export default function AgentMarket({ open, onClose, onAtMention, onPromoteToAge
                     <div><span>所需输入</span><ul>{(Array.isArray(a.inputs) && a.inputs.length ? a.inputs : ["按任务描述提供资料"]).map((item) => <li key={item}>{item}</li>)}</ul></div>
                     <div><span>预计产物</span><ul>{(Array.isArray(a.outputs) && a.outputs.length ? a.outputs : ["模型按任务判断"]).map((item) => <li key={item}>{item}</li>)}</ul></div>
                     <div><span>依赖技能</span><p>{(Array.isArray(a.skills) && a.skills.length) ? a.skills.map((s) => `@${s}`).join("、") : "无（仅角色指令）"}</p></div>
+                    <div><span>派发角色</span><p>{a.role || "reviewer"}{a.role === "worker" ? "（可写执行，仅 Work）" : "（只读）"}</p></div>
                     <div><span>执行工作区</span><p title={workspace || ""}>{workspace || "当前工作区（对话栏顶部可切换）"}</p></div>
                   </div>
-                  <p className="agent-brief-note">点「带入对话」只会把角色指令与技能填入输入框；你确认并发送后才会真正开始执行。</p>
+                  <p className="agent-brief-note">点「带入对话」只会把角色指令与技能填入输入框；也可以直接在对话里说任务，主 Agent 会按专家目录自动派发（run_subagent）。</p>
                 </details>
               </div>
               <button

@@ -11,6 +11,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { chartActivityTarget } from "../client/src/画布状态.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const read = (rel) => fs.readFileSync(path.join(ROOT, rel), "utf8");
@@ -172,6 +173,57 @@ console.log("\n▶ 服务端路由与事件发射");
     const runs = read("server/runs.mjs");
     assert.ok(runs.includes("export function isChartInternalArtifactPath"), "缺判定函数");
     assert.ok(/!isCanvasInternalArtifactPath\(item\?\.path\) && !isChartInternalArtifactPath\(item\?\.path\)/.test(runs), "产物过滤未接入 chart 内部判定");
+  });
+}
+
+console.log("\n▶ Agent 活动可见性（2026-12-07-006 §4.2）");
+{
+  const app = read("client/src/App.jsx");
+  const workbench = read("client/src/components/图表工作台.jsx");
+  const state = read("client/src/画布状态.js");
+  test("chart_* / board_* / data_* 工具进入活动跟踪（含 slug 缺失兜底）", () => {
+    assert.ok(app.includes("const CHART_TOOL_RE = /^(chart_|board_|data_)/"), "缺工具匹配");
+    assert.match(app, /const \[chartActivity, setChartActivity\] = useState\(\{\}\)/);
+    assert.match(app, /const \[chartActivityAll, setChartActivityAll\] = useState\(\{\}\)/);
+    assert.match(app, /CHART_TOOL_RE\.test\(String\(data\.name/, "tool_start/end 缺图表分支");
+  });
+  test("标签呼吸点注入 chartWorkbench，并按 thread 兜底", () => {
+    assert.match(app, /tab\.kind === "chartWorkbench"[\s\S]{0,500}agentEditing:/);
+    assert.match(app, /chartActivityAll\[String\(threadId \|\| ""\)\]\?\.active/);
+  });
+  test("工作台收到 agentBusy/refreshHint，且 refresh 时重拉清单并按 chartId 选中", () => {
+    assert.match(app, /<图表工作台[\s\S]{0,1200}agentBusy=\{Boolean\(/);
+    assert.match(app, /refreshHint=\{chartRefresh\[tab\.payload\?\.slug\] \|\| null\}/);
+    assert.match(workbench, /void loadSummary\(\)/);
+    assert.match(workbench, /const hintChartId = String\(refreshHint\?\.chartId \|\| ""\)/);
+    assert.match(workbench, /chart-agent-activity/);
+  });
+  test("工具入参元数据（slug/chartId/datasetId/boardId）由共享模块解析", () => {
+    assert.match(state, /export function chartToolMeta\(data\)/);
+    assert.match(state, /chartId: String\(input\?\.chartId \|\| input\?\.id/);
+  });
+  test("tool_end 无 input 时按 callSlug 熄灭活动（真实事件形状）", () => {
+    const start = chartActivityTarget({ name: "chart_write", toolCallId: "t1", input: '{"slug":"demo","title":"x"}' }, { active: true });
+    assert.equal(start.slug, "demo");
+    assert.equal(start.nextCallSlug, "demo");
+    const end = chartActivityTarget({ name: "chart_write", toolCallId: "t1" }, { active: false, callSlug: start.nextCallSlug });
+    assert.equal(end.slug, "demo", "结束必须回到同一 slug");
+    assert.equal(end.wildcard, false);
+    assert.equal(end.nextCallSlug, "");
+    const unknown = chartActivityTarget({ name: "chart_write", toolCallId: "t2" }, { active: false, callSlug: "" });
+    assert.equal(unknown.wildcard, true, "没有 start 记录时退回 thread 兜底");
+    assert.match(app, /chartToolCallsRef\.current\.set\(callId/);
+    assert.match(app, /chartToolCallsRef\.current\.get\(callId\)/);
+  });
+  test("子代理工具活动（subagent_tool）同样点亮/熄灭图表活动", () => {
+    assert.match(app, /event\.type === "subagent_tool"/);
+    assert.match(app, /CHART_TOOL_RE\.test\(String\(data\.toolName/);
+    assert.match(app, /String\(data\.status \|\| ""\) === "start" \? "tool_start" : "tool_end"/);
+  });
+  test("快速写入结束后活动条至少保留 800ms（否则同一帧 start/end 看不见）", () => {
+    assert.match(app, /const chartActivityClearRef = useRef\(new Map\(\)\)/);
+    assert.match(app, /\}, 800\);/);
+    assert.match(app, /chartActivityClearRef\.current\.set\(clearKey, timer\)/);
   });
 }
 

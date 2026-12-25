@@ -16,6 +16,12 @@
  * 旧行为），第 4 条用例会失败——它正是本次修复引入的行为。
  */
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const PROJECT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const read = (rel) => fs.readFileSync(path.join(PROJECT_DIR, rel), "utf8");
 
 // localStorage shim：必须在导入被测模块之前装好（模块加载时就要写登记）。
 const store = new Map();
@@ -118,6 +124,17 @@ test("每标签页预算仍然生效（单标签页最多 3 条）", () => {
 
 test("全局上限为 4（6 槽里留 2 给控制面）", () => {
   assert.equal(quota.GLOBAL_MAX_STREAMS, 4);
+});
+
+test("标签页 id 不继承 sessionStorage；关闭请求按 tab 隔离；后台不参与租约（审计 SSE-P1-4）", () => {
+  const tab = read("client/src/标签页标识.js");
+  assert.match(tab, /crypto\?\.randomUUID/, "tabId 应使用 randomUUID");
+  assert.doesNotMatch(tab, /sessionStorage\.getItem\("oaw_tab_id"\)/, "不得再复用会被复制标签页继承的 sessionStorage");
+  const server = read("server/index.mjs");
+  assert.match(server, /const pool = tab \? candidates\.filter/, "带 tab 的关闭请求必须限定在本标签页");
+  assert.doesNotMatch(server, /scopedByTab\.length \? scopedByTab : candidates/, "不得回退全池误杀其他标签页");
+  const lease = read("client/src/跨标签页流租约.js");
+  assert.match(lease, /visibilityState === "hidden"/, "后台标签页应主动让出 leader");
 });
 
 if (failed) {

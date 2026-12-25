@@ -107,6 +107,10 @@ test("agent.mjs：决策表 / 建议注入 / 护栏 / 来源 trigger", () => {
   assert.match(agent, /const trigger = teamIntent === "required" \? "user"/);
   assert.match(agent, /RUNTIME_FLAGS\.teamGuard/);
   assert.match(agent, /TEAM_TASKS_REQUIRED/);
+  // 2026-12-07-006 §4.4：/team required 必须 ≥2 个任务；旧护栏只拦 0 个。
+  assert.match(agent, /const minTasks = teamIntent === "required" \? 2 : 0/);
+  assert.match(agent, /if \(taskCount < minTasks\)/);
+  assert.match(agent, /minTasks: Math\.max\(2, minTasks\)/);
 });
 
 test("团队编排器：team_started 携带 trigger/teamIntent/suggestReasons", () => {

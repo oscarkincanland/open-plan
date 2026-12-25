@@ -392,12 +392,50 @@ export class TeamService {
   }
 
   _continuationPrompt(member, message) {
+    const previous = String(member?.result || "").trim();
+    const previousBlock = [];
+    if (previous) {
+      previousBlock.push("【上一轮结果（续跑参考，避免重建空白上下文后失忆）】");
+      previousBlock.push(previous.slice(0, 4000));
+      if (previous.length > 4000) {
+        previousBlock.push(`…（上轮结果共 ${previous.length} 字符，仅节选前 4000 字符；完整结果仍保留在成员记录中）`);
+      }
+      previousBlock.push("");
+    }
+    const failure = String(member?.error || "").trim();
+    if (failure) previousBlock.push(`【上一轮失败原因】${failure.slice(0, 1200)}`, "");
     return [
       `你是团队队友「${member.name}」。以下是新的消息/补充要求：`,
       String(message || "").slice(0, TEAM_MAX_MESSAGE_BYTES),
       "",
+      ...previousBlock,
       "请结合你上一轮的结果继续处理；如果任务已完成，直接给出新的补充结论。",
     ].join("\n");
+  }
+
+  /** 队友异常时把其名下进行中任务置 failed、释放当前任务归属并通知等待者（避免 DAG 永久 claimed）。 */
+  _failMemberTasks(member, message) {
+    const reason = text(message || "执行失败", 1200);
+    const owned = [...this.tasks.values()].filter((task) =>
+      task && task.ownerId === member.id
+      && (task.id === member.currentTaskId || ["claimed", "running", "review"].includes(task.status))
+      && !TERMINAL_TASK_STATUSES.has(task.status));
+    for (const task of owned) {
+      task.status = "failed";
+      task.result = text(`队友执行失败：${reason}`, 4000);
+      task.revision += 1;
+      task.updatedAt = this.now();
+      task.updatedBy = member.id;
+      this._emit("team_task_updated", {
+        task: this._publicTask(task),
+        action: "failed",
+        actorId: member.id,
+        counts: this._counts(),
+        error: reason,
+      });
+    }
+    member.currentTaskId = null;
+    return owned;
   }
 
   async _execute(member, prompt, { initial = false, messageId = null } = {}) {
@@ -434,7 +472,14 @@ export class TeamService {
       });
     } catch (error) {
       if (this.closed) return;
-      const message = text(error?.message || error, 1200);
+      const rawMessage = text(error?.message || error, 1200);
+      // 批次四 F-V-3：异常释放任务归属 + 丢弃未执行排队消息，避免下游任务永久停在 claimed 死锁。
+      const failedTasks = this._failMemberTasks(member, rawMessage);
+      const queuedCount = Array.isArray(member.inbox) ? member.inbox.length : 0;
+      if (queuedCount) member.inbox.splice(0, queuedCount);
+      const message = queuedCount
+        ? `${rawMessage}（另有 ${queuedCount} 条排队消息未执行，已丢弃）`
+        : rawMessage;
       member.status = "failed";
       member.error = message;
       member.activity = "执行失败";
@@ -446,13 +491,18 @@ export class TeamService {
         transcript: member.transcript || [],
         isError: true,
         error: message,
+        failedTasks: failedTasks.map((task) => task.id),
+        droppedMessages: queuedCount,
       });
       this._emit("team_member_status", {
         memberId: member.id,
         status: member.status,
         activity: member.activity,
         error: message,
+        currentTaskId: member.currentTaskId,
       });
+      // 明确唤醒 team_wait / waiters（_emit 内部已 _notify；此处保证即使事件层异常也已通知）。
+      this._notify();
       return;
     }
     if (this.closed) return;
@@ -549,6 +599,9 @@ export class TeamService {
       status: member.status,
     });
     if (!ACTIVE_MEMBER_STATUSES.has(member.status)) {
+      // 批次四 F-V-3：空闲/失败队友的唤醒消息立即执行，不能同时留在 inbox 里被 _drainInbox 重复消费。
+      const queuedIndex = member.inbox.indexOf(record);
+      if (queuedIndex >= 0) member.inbox.splice(queuedIndex, 1);
       void this._execute(member, this._continuationPrompt(member, body), {
         initial: false,
         messageId: record.id,

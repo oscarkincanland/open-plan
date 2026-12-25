@@ -38,7 +38,8 @@ test("会话恢复校验 JSONL 头工作区", () => {
 });
 
 test("上下文文件按线程隔离（兼容旧文件名）", () => {
-  assert.match(agentSource, /\.agent-context\.\$\{entry\.threadId\}\.md/);
+  assert.match(agentSource, /const ctxStem = contextFileStem\(entry\?\.threadId\)/);
+  assert.match(agentSource, /\.agent-context\.\$\{ctxStem\}\.md/);
   assert.match(agentSource, /旧版 \.agent-context\.md 可能被其他会话覆盖/);
 });
 

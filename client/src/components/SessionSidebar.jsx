@@ -1,6 +1,7 @@
 import React, { useRef, useState, useEffect, useCallback } from "react";
 import { uploadFile, deleteFile, fileToBase64, searchFiles, listRuns, listPublishedArtifacts, getRunAcceptance, confirmArtifactAcceptance, publishArtifact, rollbackPublishedArtifact, validateWorkspace, pickWorkspace, cancelWorkspacePick, listFileRoots, addFileRoot, removeFileRoot, pickNativeFiles, openInSystem, revealInSystem, archiveProject } from "../api.js";
 import { sortFiles } from "./文件排序.js";
+import { absoluteArtifactPath } from "../产物类型.js";
 import 文件类型图标 from "./文件类型图标.jsx";
 import ContextMenu from "./ContextMenu.jsx";
 import Icon from "./Icon.jsx";
@@ -11,6 +12,7 @@ import 跑马灯文本 from "./跑马灯文本.jsx";
 import 提示气泡 from "./提示气泡.jsx";
 import 对话模式切换 from "./对话模式切换.jsx";
 import { notifyError, notifySuccess, askConfirm, askText } from "./Feedback.jsx";
+import { isConflictCopyName, CONFLICT_COPY_HINT } from "../冲突副本.js";
 import { hostBridge } from "../平台/宿主.js";
 
 // 运行中的状态集合：这些会话的名字用跑马灯 + 灯效展示，一眼看出"还在跑"
@@ -97,7 +99,7 @@ function formatSize(bytes) {
   return (bytes / 1024 / 1024).toFixed(1) + " MB";
 }
 
-// 日期分组（Proma groupByDate）
+// 日期分组
 function groupByDate(sessions) {
   const now = new Date();
   const today = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
@@ -112,7 +114,7 @@ function groupByDate(sessions) {
   return Object.entries(groups).filter(([, arr]) => arr.length > 0);
 }
 
-// 会话列表：置顶区 + 日期分组（Proma 风格，供左侧栏与对话栏历史抽屉共用）
+// 会话列表：置顶区 + 日期分组（供左侧栏与对话栏历史抽屉共用）
 export function SessionList({ sessions, unreadByThread = {}, onSelect, onDelete, onBatchDelete, onRename, onFork, onPin, onFreeze, onArchive, onBatchArchive, onRestored, initialEditingId = null }) {
   const [editingId, setEditingId] = useState(null);
   const [editValue, setEditValue] = useState("");
@@ -438,6 +440,8 @@ export default function SessionSidebar({ files, currentName, onOpenFile, onRefre
   const [switcherOpen, setSwitcherOpen] = useState(false);
   const [historyProjectId, setHistoryProjectId] = useState(null);
   const [contextMenu, setContextMenu] = useState(null);
+  // 2026-12-21：侧栏容器禁止被焦点/scrollIntoView 滚动，防止品牌行与左侧内容被裁切。
+  const sidebarRef = useRef(null);
   const [newFiles, setNewFiles] = useState(new Set()); // 跟踪新创建的文件
   const [rootOpen, setRootOpen] = useState(false);
   const [rootPath, setRootPath] = useState("");
@@ -485,6 +489,21 @@ export default function SessionSidebar({ files, currentName, onOpenFile, onRefre
   };
   const historyProject = projects.find((project) => project.id === historyProjectId) || currentProject;
   const historySessions = historyProject ? projectSessions(historyProject) : [];
+
+  // 2026-12-21：侧栏容器禁止被焦点/scrollIntoView 滚动，防止品牌行与左侧内容被裁切。
+  useEffect(() => {
+    const el = sidebarRef.current;
+    if (!el) return undefined;
+    const reset = () => {
+      if (el.scrollLeft !== 0 || el.scrollTop !== 0) {
+        el.scrollLeft = 0;
+        el.scrollTop = 0;
+      }
+    };
+    reset();
+    el.addEventListener("scroll", reset, { passive: true });
+    return () => el.removeEventListener("scroll", reset);
+  }, []);
 
   useEffect(() => {
     const query = fileQ.trim();
@@ -729,6 +748,17 @@ export default function SessionSidebar({ files, currentName, onOpenFile, onRefre
         try { await deleteFile(name, currentWorkspace); onRefreshFiles(); } catch (err) { notifyError("删除失败: " + err.message); }
   };
 
+  // 复制路径到剪贴板（2026-12-11-001 阶段 B）：失败必须提示，不能静默失败。
+  const copyPath = async (value, label) => {
+    if (!value) return;
+    try {
+      await navigator.clipboard.writeText(value);
+      notifySuccess(`已复制${label}`);
+    } catch (error) {
+      notifyError(`复制${label}失败：${error?.message || error}`);
+    }
+  };
+
   // 在文件管理器中显示（macOS 为 Finder 中选中该文件）
   const handleRevealInFileManager = async (filePath) => {
     try {
@@ -837,7 +867,18 @@ export default function SessionSidebar({ files, currentName, onOpenFile, onRefre
       {
         icon: "copy",
         label: "复制文件名",
-        onClick: () => navigator.clipboard.writeText(file.name)
+        onClick: () => copyPath(file.name, "文件名")
+      },
+      {
+        icon: "copy",
+        label: "复制相对路径",
+        onClick: () => copyPath(filePath, "相对路径")
+      },
+      {
+        icon: "copy",
+        label: "复制绝对路径",
+        disabled: !absoluteArtifactPath(currentWorkspace, filePath),
+        onClick: () => copyPath(absoluteArtifactPath(currentWorkspace, filePath), "绝对路径")
       },
       { separator: true },
       {
@@ -868,7 +909,7 @@ export default function SessionSidebar({ files, currentName, onOpenFile, onRefre
   };
 
   return (
-    <div className="sidebar">
+    <div className="sidebar" ref={sidebarRef}>
       <div className="sidebar-brand">
         <Logo size={24} />
         <div className="sidebar-brand-actions">
@@ -882,7 +923,7 @@ export default function SessionSidebar({ files, currentName, onOpenFile, onRefre
           </提示气泡>
           {onCollapseSidebar && (
             <提示气泡 label="收起侧栏">
-              <button className="sidebar-brand-action sidebar-collapse" data-ui-id="sidebar-toggle" onClick={onCollapseSidebar} aria-label="收起侧栏"><Icon name="chevronLeft" size={15} /></button>
+              <button className="sidebar-brand-action sidebar-collapse" data-ui-id="sidebar-toggle" onClick={onCollapseSidebar} aria-label="收起侧栏"><Icon name="chevronLeft" size={14} /></button>
             </提示气泡>
           )}
         </div>
@@ -1262,6 +1303,9 @@ export default function SessionSidebar({ files, currentName, onOpenFile, onRefre
                 >
                 <FileTypeIcon file={f} />
                 <span className="file-name" title={f.name}>{f.isDir ? f.name : f.name}</span>
+                {!f.isDir && isConflictCopyName(f.name) && (
+                  <Icon name="warning" size={11} className="file-conflict-badge" title={CONFLICT_COPY_HINT} aria-label={CONFLICT_COPY_HINT} />
+                )}
                 <span className="file-meta">
                   {fileQ.trim() ? <span className="file-path-hint" title={filePath}>{filePath}</span> : (f.isDir ? <Icon name="chevronRight" size={12} className="file-dir-chevron" /> : formatSize(f.size))}
                   {!f.isDir && <span className="file-mtime">{formatTime(new Date(f.mtime).toISOString())}</span>}

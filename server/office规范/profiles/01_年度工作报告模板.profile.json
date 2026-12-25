@@ -1,0 +1,74 @@
+{
+  "schemaVersion": 1,
+  "id": "traffic-annual-work-report",
+  "extends": "base-official-doc",
+  "identity": {
+    "title": "年度工作报告",
+    "category": "sucaiku",
+    "targetFormats": ["docx"],
+    "defaultFormat": "docx",
+    "sourceDoc": "templates/traffic-material/01_年度工作报告模板.md",
+    "keywords": ["年度工作报告", "年度报告", "年度工作总结", "年度总结"],
+    "sceneCompat": "official-doc"
+  },
+  "structure": {
+    "chapterRange": [3, 4],
+    "headingScheme": { "levels": ["一、", "（一）", "1.", "（1）"], "maxDepth": 4, "chapterSpace": false, "sectionSpace": false },
+    "frontMatter": {
+      "mode": "title-header",
+      "coverRecipe": null,
+      "coverFields": ["title", "subtitle", "speaker", "date"],
+      "toc": { "enabled": false },
+      "salutation": true,
+      "signatureBlock": false
+    },
+    "chapters": [
+      { "title": "一、年度主要工作和五年发展成就", "required": true, "guidance": "年度工作总判断 + 八项左右重点领域成效（一是/二是/三是…）+ 五年发展成就回顾（规模/质量/改革/民生/治理五维）+ 致谢与体会", "requiredTables": [], "requiredFigures": [] },
+      { "title": "二、五年总体考虑", "required": true, "guidance": "按使命要求、阶段性特征、发展导向、目标图景四层展开，目标图景用破折号排比句", "requiredTables": [], "requiredFigures": [] },
+      { "title": "三、年度工作安排", "required": true, "guidance": "总体思路 + 主要目标指标（破折号排比）+ 年度行动品牌 + 十大行动 + 民生实事 + 党建和党风廉政建设", "requiredTables": ["主要指标表", "年度重点项目清单"], "requiredFigures": [] },
+      { "title": "结尾：号召、部署、动员", "required": true, "guidance": "号召与主标题的工作总抓手相呼应，不写「已完成/建议后续」", "requiredTables": [], "requiredFigures": [] }
+    ],
+    "specialTables": [
+      { "name": "主要指标表", "columns": ["指标", "单位", "上一年", "本年目标", "增幅"] },
+      { "name": "年度重点项目清单", "columns": ["项目名称", "责任单位", "时序节点", "成果形态"] }
+    ]
+  },
+  "writing": {
+    "persona": "部门主要负责人会议发言口吻，成绩有事实、指标、项目、改革和群众感受支撑，部署落到行动名称、责任单位、时序节点",
+    "targetWords": [6000, 9000],
+    "preferredMode": "auto",
+    "styleCard": {
+      "tone": ["政务会议报告体：对仗标题、四字格、破折号排比句，庄重而有号召力", "称谓顶格：「同志们：」独占一行", "自称用「我们」，成绩归功于集体与群众，部署用「我们要」「必须」"],
+      "syntax": ["对仗式主标题 + 副题「——××年度××工作会议报告」", "重点成效用「一是……二是……三是……」逐项列，每项先给判断句再给数据", "目标图景用破折号排比：——综合实力更强——创新动力更足——民生福祉更厚"],
+      "paragraph": ["每段 100–300 字，一段一意；成绩段配数据，部署段配责任单位与节点", "年度主要工作约 37%、五年总体考虑约 17%、年度安排约 40%、结尾号召约 3%"],
+      "punctuation": ["全角中文标点；并列用顿号，破折号排比用双破折号「——」", "数字与百分比用阿拉伯数字，成文日期用汉字"],
+      "numbering": ["层级：一、→（一）→1.→（1），最多四层", "十大行动用「1. 第一项行动……10. 第十项行动」"],
+      "forbidden": ["不用「随着……的不断发展」「值得注意的是」空转开场", "成绩不写「取得显著成效」而无数据支撑", "部署不写「将进一步提升」这类无主体、无时限、无成果形态的承诺", "结尾不写「已完成/建议后续」"],
+      "examples": ["一、年度主要工作和五年发展成就\n（一）年度工作总判断。过去一年，全系统坚持稳中求进，完成综合交通投资3500亿元、增长6.8%，建成通车里程再创新高。\n（二）年度重点领域成效。一是重大项目建设提速：××高铁全线开工；二是民生交通持续改善：新改建农村公路1200公里……\n二、五年总体考虑\n（四）目标图景：——综合实力更强——创新动力更足——民生福祉更厚——治理效能更高"]
+    }
+  },
+  "layout": {
+    "docx": {
+      "preset": "official-doc",
+      "margins": { "top": 2098, "bottom": 1984, "left": 1588, "right": 1474 },
+      "lineSpacing": { "line": 580, "rule": "exact" },
+      "firstLineTwips": 640,
+      "referenceDocx": null
+    }
+  },
+  "review": {
+    "styleLint": {
+      "enabledRules": ["pair_quotes", "six_angle_bracket", "year_range_hyphen"],
+      "disabledRules": ["dash_density", "date_cn"],
+      "overrides": { "dash_density": { "maxCount": 20 } },
+      "warnOverrides": { "parallel_overuse": false }
+    },
+    "qaRules": { "fontFloorPt": 10.5, "requireCjkIndent": true, "checkCoverOverflow": false, "maxLineSpacingVariants": 4 },
+    "essentials": [
+      { "id": "salutation", "label": "称谓（同志们：）", "detect": "salutation" },
+      { "id": "annual_review", "label": "年度主要工作回顾", "detect": "heading_match", "pattern": "年度主要工作|年度工作|重点领域成效" },
+      { "id": "annual_plan", "label": "年度工作安排", "detect": "heading_match", "pattern": "年度工作安排|下一年|明年" }
+    ],
+    "evaluatorRubric": ["核查成绩是否有数据/项目/改革/群众感受支撑", "核查年度部署是否落到行动名称、责任单位、时序节点", "核查结尾号召与主标题总抓手呼应"]
+  }
+}

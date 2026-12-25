@@ -55,9 +55,10 @@ export function scoreSkill(skill, expanded = []) {
         continue;
       }
       // 反向包含：查询词是名称的一部分（如查询“ppt制作”，名称含 ppt）
-      if (variant.length >= 2 && names.some((name) => name.length >= 2 && variant.includes(name))) {
-        if (best < 40) { best = 40; bestReason = `名称包含：${name}`; }
-      }
+      const hitName = variant.length >= 2
+        ? names.find((name) => name.length >= 2 && variant.includes(name))
+        : "";
+      if (hitName && best < 40) { best = 40; bestReason = `名称包含：${hitName}`; }
     }
     if (best > 0) {
       total += best;

@@ -1,0 +1,61 @@
+{
+  "schemaVersion": 1,
+  "id": "official-doc",
+  "extends": "base-official-doc",
+  "identity": {
+    "title": "公文",
+    "category": "generic",
+    "targetFormats": ["docx"],
+    "defaultFormat": "docx",
+    "keywords": ["公文", "通知", "请示", "批复", "函", "通报", "决定", "纪要"],
+    "sceneCompat": "official-doc"
+  },
+  "structure": {
+    "chapterRange": [1, 3],
+    "headingScheme": { "levels": ["一、", "（一）", "1.", "（1）"], "maxDepth": 4 },
+    "frontMatter": {
+      "mode": "title-header",
+      "coverRecipe": null,
+      "coverFields": ["title", "docNo", "org", "date"],
+      "toc": { "enabled": false },
+      "salutation": true,
+      "signatureBlock": true
+    },
+    "chapters": [],
+    "specialTables": []
+  },
+  "writing": {
+    "persona": "政务公文写作人，庄重、平实、得体",
+    "targetWords": [500, 5000],
+    "preferredMode": "auto",
+    "styleCard": {
+      "tone": ["语体：庄重、平实、得体；用陈述句与祈使句", "称谓：主送机关顶格独占一行，以全角冒号结尾"],
+      "syntax": ["依据 → 事项 → 要求，一层一段", "指令性动词：现将……印发给你们，请认真贯彻执行"],
+      "paragraph": ["一段一意，每段 100–300 字"],
+      "punctuation": ["发文字号用六角括号：×政办发〔2026〕12号", "成文日期用汉字：二〇二六年一月十三日"],
+      "numbering": ["层级：一、→（一）→1.→（1）"],
+      "forbidden": ["不用「随着……的不断发展」空转开场", "不用网络流行语与口语缩写"],
+      "examples": []
+    }
+  },
+  "layout": {
+    "docx": {
+      "preset": "official-doc",
+      "margins": { "top": 2098, "bottom": 1984, "left": 1588, "right": 1474 },
+      "lineSpacing": { "line": 580, "rule": "exact" },
+      "firstLineTwips": 640,
+      "referenceDocx": null
+    }
+  },
+  "review": {
+    "styleLint": { "enabledRules": ["pair_quotes", "book_title_nested", "six_angle_bracket"], "disabledRules": [], "overrides": {} },
+    "qaRules": { "fontFloorPt": 10.5, "requireCjkIndent": true, "checkCoverOverflow": false, "maxLineSpacingVariants": 4 },
+    "essentials": [
+      { "id": "recipient", "label": "主送机关", "detect": "salutation", "exemptWhen": ["纪要", "公告", "通告"] },
+      { "id": "signer", "label": "发文机关署名", "detect": "signer" },
+      { "id": "date", "label": "成文日期", "detect": "date" },
+      { "id": "attachment", "label": "附件说明", "detect": "attachment", "onlyWhenMentioned": true }
+    ],
+    "evaluatorRubric": ["核查主送机关顶格", "核查发文机关署名与成文日期", "核查事项逐项写清"]
+  }
+}

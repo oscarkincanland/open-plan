@@ -171,10 +171,11 @@ export function ensureRunStaging(runId, workspace) {
   return { runId: info.id, workspace: root, directory: info.stagingDir, manifest: info.manifestFile };
 }
 
-export function acquireWriteLock({ workspace, targetPath, runId, threadId = null, kind = "file", skipExternalOverlap = false } = {}) {
+export function acquireWriteLock({ workspace, targetPath, runId, threadId = null, kind = "file", skipExternalOverlap = false, actorId = "main" } = {}) {
   const target = validateTarget(workspace, targetPath).target;
   const key = lockKey(target);
   const owner = String(runId || "").trim();
+  const actor = String(actorId || "main").trim() || "main";
   if (!owner) {
     const error = new Error("写入操作必须绑定活动 Run");
     error.code = "RUN_REQUIRED";
@@ -182,14 +183,17 @@ export function acquireWriteLock({ workspace, targetPath, runId, threadId = null
   }
   const current = locks.get(key);
   if (current) {
-    if (current.runId === owner) {
+    // F-V-1：同一 Run 内主会话/不同子代理按 actorId 隔离，仅同 actor 允许重入。
+    if (current.runId === owner && (current.actorId || "main") === actor) {
       current.references += 1;
-      return { key, runId: owner, reentrant: true };
+      return { key, runId: owner, actorId: actor, reentrant: true };
     }
     throw new WriteConflictError(`文件正在被其他任务修改：${path.relative(current.workspace, target).replace(/\\/g, "/") || "."}`, {
       target,
       workspace: current.workspace,
       ownerRunId: current.runId,
+      ownerActorId: current.actorId || "main",
+      actorId: actor,
       ownerThreadId: current.threadId,
       ownerKind: current.kind,
       lockedAt: current.lockedAt,
@@ -197,11 +201,13 @@ export function acquireWriteLock({ workspace, targetPath, runId, threadId = null
   }
 
   const overlap = (kind === "workspace_write_probe" || skipExternalOverlap) ? null : findExternalOverlap(target);
-  if (overlap && overlap.runId !== owner) {
+  if (overlap && (overlap.runId !== owner || (overlap.actorId || "main") !== actor)) {
     throw new WriteConflictError(`写入范围与其他任务冲突：${overlap.target}`, {
       target,
       workspace: overlap.workspace,
       ownerRunId: overlap.runId,
+      ownerActorId: overlap.actorId || "main",
+      actorId: actor,
       ownerThreadId: overlap.threadId,
       ownerKind: overlap.kind,
       lockedAt: overlap.lockedAt,
@@ -219,6 +225,8 @@ export function acquireWriteLock({ workspace, targetPath, runId, threadId = null
         target,
         workspace: existing.workspace,
         ownerRunId: existing.runId,
+        ownerActorId: existing.actorId || "main",
+        actorId: actor,
         ownerThreadId: existing.threadId,
         ownerKind: existing.kind,
         lockedAt: existing.lockedAt,
@@ -230,6 +238,7 @@ export function acquireWriteLock({ workspace, targetPath, runId, threadId = null
     target,
     workspace: path.resolve(workspace),
     runId: owner,
+    actorId: actor,
     threadId: threadId || null,
     kind,
     pid: process.pid,
@@ -242,11 +251,11 @@ export function acquireWriteLock({ workspace, targetPath, runId, threadId = null
     fs.writeFileSync(fd, JSON.stringify(record) + "\n", "utf8");
     try { fs.fsyncSync(fd); } catch {}
     locks.set(key, { ...record, lockFile: file });
-    return { key, runId: owner, reentrant: false };
+    return { key, runId: owner, actorId: actor, reentrant: false };
   } catch (error) {
     if (error?.code === "EEXIST") {
       const latest = readLockFile(file);
-      throw new WriteConflictError(`文件正在被其他进程修改：${target}`, { target, ...latest });
+      throw new WriteConflictError(`文件正在被其他进程修改：${target}`, { target, ...latest, ownerActorId: latest?.actorId || "main", actorId: actor });
     }
     throw error;
   } finally {
@@ -313,6 +322,7 @@ export function releaseWriteLock(token) {
   if (!token?.key) return false;
   const record = locks.get(token.key);
   if (!record || record.runId !== token.runId) return false;
+  if (token.actorId && (record.actorId || "main") !== token.actorId) return false;
   record.references = Math.max(0, Number(record.references || 1) - 1);
   if (record.references > 0) return true;
   locks.delete(token.key);
@@ -333,9 +343,9 @@ export function releaseRunLocks(runId) {
   return released;
 }
 
-export function holdWorkspaceWriteLock({ workspace, runId, threadId = null, kind = "workspace" } = {}) {
+export function holdWorkspaceWriteLock({ workspace, runId, threadId = null, kind = "workspace", actorId = "main" } = {}) {
   const root = normalizeWorkspace(workspace);
-  return acquireWriteLock({ workspace: root, targetPath: root, runId, threadId, kind });
+  return acquireWriteLock({ workspace: root, targetPath: root, runId, threadId, kind, actorId });
 }
 
 export function withWriteLock(options, callback) {
@@ -388,7 +398,7 @@ function eventData({ runId, workspace, target, relative, kind, threadId }) {
   return { runId, workspace, path: relative, target, kind, threadId: threadId || null };
 }
 
-export function stageWrite({ runId, workspace, targetPath, content, threadId = null, kind = "agent", onEvent } = {}) {
+export function stageWrite({ runId, workspace, targetPath, content, threadId = null, kind = "agent", onEvent, actorId = "main" } = {}) {
   const { root, target, relative } = validateTarget(workspace, targetPath, { allowWorkspaceRoot: false });
   if (!relative) throw new Error("不能把工作区根目录作为文件写入目标");
   if (isProtectedMemoryTarget(root, target) && !["attachment", "memory_approval"].includes(kind)) {
@@ -400,7 +410,7 @@ export function stageWrite({ runId, workspace, targetPath, content, threadId = n
   const data = eventData({ runId: safeRunId(runId), workspace: root, target, relative, kind, threadId });
   let token;
   try {
-    token = acquireWriteLock({ workspace: root, targetPath: target, runId, threadId, kind });
+    token = acquireWriteLock({ workspace: root, targetPath: target, runId, threadId, kind, actorId });
     return stageWriteLocked({ info, data, root, target, relative, content, runId, threadId, kind, onEvent });
   } catch (error) {
     emitWriteEvent(onEvent, "write_rejected", { ...data, code: error?.code || "WRITE_FAILED", message: String(error?.message || error) });
@@ -422,7 +432,7 @@ export function stageWrite({ runId, workspace, targetPath, content, threadId = n
  *
  * 锁语义与 stageWrite 一致：只保护写暂存；发布时重新取锁并做版本 CAS。
  */
-export async function stageWriteWithRetry({ runId, workspace, targetPath, content, threadId = null, kind = "agent", onEvent } = {}, { timeoutMs, intervalMs = 350, onWait = null } = {}) {
+export async function stageWriteWithRetry({ runId, workspace, targetPath, content, threadId = null, kind = "agent", onEvent, actorId = "main" } = {}, { timeoutMs, intervalMs = 350, onWait = null } = {}) {
   const { root, target, relative } = validateTarget(workspace, targetPath, { allowWorkspaceRoot: false });
   if (!relative) throw new Error("不能把工作区根目录作为文件写入目标");
   if (isProtectedMemoryTarget(root, target) && !["attachment", "memory_approval"].includes(kind)) {
@@ -434,7 +444,7 @@ export async function stageWriteWithRetry({ runId, workspace, targetPath, conten
   const data = eventData({ runId: safeRunId(runId), workspace: root, target, relative, kind, threadId });
   let token;
   try {
-    token = await acquireWriteLockWithRetry({ workspace: root, targetPath: target, runId, threadId, kind }, { timeoutMs, intervalMs, onWait });
+    token = await acquireWriteLockWithRetry({ workspace: root, targetPath: target, runId, threadId, kind, actorId }, { timeoutMs, intervalMs, onWait });
     return stageWriteLocked({ info, data, root, target, relative, content, runId, threadId, kind, onEvent });
   } catch (error) {
     emitWriteEvent(onEvent, "write_rejected", {
@@ -495,6 +505,21 @@ function stagedPathFor(runId, workspace, targetPath) {
   const stagedPath = entry ? path.resolve(info.runDir, entry.stagedPath) : null;
   if (stagedPath && isInside(info.stagingDir, stagedPath) && fs.existsSync(stagedPath)) return { root, target, relative, stagedPath, entry };
   return { root, target, relative, stagedPath: null, entry: null };
+}
+
+/**
+ * 查询某个目标路径在当前 Run 写入清单中的暂存条目。
+ * 供 write/edit/read 的可信回执取事实（批次 1，方案 2026-12-11-003）：
+ * 无暂存条目、路径非法或无活动 Run 时返回 null，不抛错、不建目录。
+ */
+export function stagedEntryFor({ runId, workspace, targetPath } = {}) {
+  try {
+    const result = stagedPathFor(runId, workspace, targetPath);
+    if (!result.entry) return null;
+    return { workspace: result.root, target: result.target, relative: result.relative, stagedPath: result.stagedPath, entry: result.entry };
+  } catch {
+    return null;
+  }
 }
 
 export function resolveReadablePath({ runId, workspace, targetPath } = {}) {
@@ -616,6 +641,25 @@ function isTransientPublishError(error) {
   return ["EPERM", "EACCES", "EBUSY", "ENOTEMPTY"].includes(error?.code);
 }
 
+/**
+ * 目标当前内容是否与暂存内容完全一致（2026-12-14）。
+ *
+ * 附件暂存可能早于目标落盘（UI 先登记附件、随后才复制文件），或另一个
+ * 会话写入了同样的内容；此时发布的目标已经达成，不应再制造 `.conflict` 副本。
+ * 只在原本会判冲突的分支调用，代价是一次读取 + SHA-1，不影响常规发布。
+ */
+function sameTargetContent(target, content) {
+  try {
+    const stat = fs.statSync(target);
+    if (!stat.isFile() || stat.size !== content.length) return false;
+    const current = fs.readFileSync(target);
+    const hash = (buffer) => crypto.createHash("sha1").update(buffer).digest("hex");
+    return hash(current) === hash(content);
+  } catch {
+    return false;
+  }
+}
+
 function materializeStagedFile(target, content, existed) {
   let lastError = null;
   for (let attempt = 0; attempt < 3; attempt += 1) {
@@ -704,6 +748,22 @@ export function publishStagedRun(runId, workspace, { onEvent, threadId = null, p
       const hasBase = Object.prototype.hasOwnProperty.call(entry, "baseRevision");
       const untouched = !hasBase || sameRevision(currentRevision, entry.baseRevision);
       if (!untouched) {
+        // 目标当前内容与暂存内容一致：写盘结果已经达成（典型场景是附件暂存早于
+        // 目标落盘），按已发布处理，不复制冲突副本，也不写 artifact_conflict。
+        if (sameTargetContent(entry.target, content)) {
+          entry.status = "published";
+          entry.publishedAt = now();
+          delete entry.conflictPath;
+          published.push(entry);
+          emitWriteEvent(onEvent, "artifact_materialized", {
+            runId: safeRunId(runId),
+            path: entry.path,
+            kind: entry.kind,
+            size: content.length,
+            reason: "content_identical",
+          });
+          continue;
+        }
         // 本轮暂存后目标被其他会话/外部程序改过：不覆盖，保留为冲突副本。
         const copyTarget = conflictCopyPath(entry.target, runId);
         ensureDirectory(path.dirname(copyTarget));

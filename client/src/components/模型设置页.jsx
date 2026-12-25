@@ -9,6 +9,7 @@ import {
   agentProviderCatalog, agentProviderCatalogRefresh, agentProviderDetail, agentProviderImport,
   agentNetworkSettings, agentSetDefaultModel, deleteAgentModelConfig, diagnoseAgentModel, fetchAgentModels,
   probeAgentModel, refreshModels, saveAgentModelConfig,
+  modelRolesGet, modelRolesSave, runtimeFlagsGet, runtimeFlagsSave,
 } from "../api.js";
 import { askConfirm, askText } from "./Feedback.jsx";
 
@@ -44,8 +45,13 @@ const GROUP_LIMIT = 6;
 /** Pi 内置库默认只展示前 4 项，其余由「全部展开」展开（线框图 §二）。 */
 const MODEL_API_OPTIONS = [
   ["openai-completions", "OpenAI Chat Completions"],
+  ["openai-responses", "OpenAI Responses"],
   ["anthropic-messages", "Anthropic Messages"],
-  ["openai-codex-responses", "OpenAI Responses"],
+  ["google-generative-ai", "Google Gemini"],
+  ["mistral-conversations", "Mistral"],
+  // 2026-12-10（审计 SUB-P0-6）：Codex 协议只用于 ChatGPT OAuth；
+  // 普通 API Key 会被当作 JWT 解析 accountId，必须与「OpenAI Responses」区分标注。
+  ["openai-codex-responses", "OpenAI Codex（仅 ChatGPT OAuth）"],
 ];
 // 线框图文案：列表副标题统一用「OpenAI 兼容 / Anthropic 协议 / OAuth」这类用户能读懂的说法。
 const PROTOCOL_LABELS = {
@@ -174,6 +180,14 @@ export default function 模型设置页({
   const [piImporting, setPiImporting] = useState(false);
   const [piImportSessions, setPiImportSessions] = useState(false);
   const [maintenanceMsg, setMaintenanceMsg] = useState("");
+  // 2026-12-19 角色模型与顾问（Beta）（ADR 0064 / 0065 / R20）
+  const [roleConfig, setRoleConfig] = useState({ subagent: null, advisor: null, memory: null });
+  const [roleDraft, setRoleDraft] = useState({ subagent: "", advisor: "", memory: "" });
+  const [roleModels, setRoleModels] = useState([]);
+  const [roleSaving, setRoleSaving] = useState(false);
+  const [roleMsg, setRoleMsg] = useState("");
+  const [advisorFlag, setAdvisorFlag] = useState(false);
+  const [advisorFlagBusy, setAdvisorFlagBusy] = useState(false);
 
   const loadCore = useCallback(async ({ quiet = false } = {}) => {
     if (!quiet) setLoading(true);
@@ -212,6 +226,84 @@ export default function 模型设置页({
       await loadCore({ quiet: true });
     }
   }, [loadCore]);
+
+  // 2026-12-19：加载角色模型配置与顾问开关（默认全部跟随主模型 / 顾问默认关）。
+  const loadRoleSettings = useCallback(async () => {
+    try {
+      const [rolesResult, flagsResult] = await Promise.allSettled([modelRolesGet(), runtimeFlagsGet()]);
+      if (rolesResult.status === "fulfilled") {
+        const config = rolesResult.value?.config || {};
+        const roles = config.roles || {};
+        const next = {
+          subagent: roles.subagent?.model || null,
+          advisor: roles.advisor?.model || null,
+          memory: roles.memory?.model || null,
+        };
+        setRoleConfig(next);
+        setRoleDraft({ subagent: next.subagent || "", advisor: next.advisor || "", memory: next.memory || "" });
+        setRoleModels(Array.isArray(rolesResult.value?.models) ? rolesResult.value.models : []);
+      }
+      if (flagsResult.status === "fulfilled") {
+        setAdvisorFlag(flagsResult.value?.flags?.advisorReview === true);
+      }
+    } catch {}
+  }, []);
+  useEffect(() => { loadRoleSettings(); }, [loadRoleSettings]);
+
+  const roleModelOptions = useMemo(() => {
+    const keys = new Set(roleModels);
+    for (const config of configs) {
+      if (config?.enabled === false) continue;
+      for (const model of config?.models || []) {
+        if (model?.enabled === false) continue;
+        const id = String(model?.id || "").trim();
+        if (id) keys.add(`${config.provider}/${id}`);
+      }
+    }
+    return [...keys].sort();
+  }, [roleModels, configs]);
+
+  const saveRoleConfig = useCallback(async () => {
+    setRoleSaving(true);
+    setRoleMsg("");
+    try {
+      const result = await modelRolesSave({
+        subagent: { model: roleDraft.subagent || null },
+        advisor: { model: roleDraft.advisor || null },
+        memory: { model: roleDraft.memory || null },
+      });
+      if (result?.ok === false) throw new Error(result.error || "保存失败");
+      const roles = result?.config?.roles || {};
+      const next = {
+        subagent: roles.subagent?.model || null,
+        advisor: roles.advisor?.model || null,
+        memory: roles.memory?.model || null,
+      };
+      setRoleConfig(next);
+      setRoleDraft({ subagent: next.subagent || "", advisor: next.advisor || "", memory: next.memory || "" });
+      setRoleMsg("角色模型已保存（下次派发子代理 / 记忆抽取 / 顾问审阅生效）");
+    } catch (error) {
+      setRoleMsg(`保存失败：${error.message}`);
+    } finally {
+      setRoleSaving(false);
+    }
+  }, [roleDraft]);
+
+  const toggleAdvisorFlag = useCallback(async (next) => {
+    setAdvisorFlagBusy(true);
+    setRoleMsg("");
+    try {
+      const result = await runtimeFlagsSave({ advisorReview: next });
+      setAdvisorFlag(result?.flags?.advisorReview === true);
+      if (Array.isArray(result?.envLocked) && result.envLocked.includes("advisorReview")) {
+        setRoleMsg("顾问开关被环境变量接管，当前修改不生效");
+      }
+    } catch (error) {
+      setRoleMsg(`顾问开关切换失败：${error.message}`);
+    } finally {
+      setAdvisorFlagBusy(false);
+    }
+  }, []);
 
   const refreshModelCatalog = useCallback(async () => {
     try {
@@ -340,9 +432,9 @@ export default function 模型设置页({
     setProbeMsg("");
   };
 
-  // 线框图统一状态徽标：●已连通 / ○未配置 / ⚠认证失败。
+  // 线框图统一状态徽标：●已连通 / ○未配置 / 认证失败。
   const providerStatus = (config) => {
-    if (authErrors[config.provider] || config.authError) return { tone: "warn", label: "⚠认证失败", title: authErrors[config.provider]?.message || config.authError || "" };
+    if (authErrors[config.provider] || config.authError) return { tone: "warn", label: "认证失败", title: authErrors[config.provider]?.message || config.authError || "" };
     if (config.keyConfigured === false || (auth[config.provider] === undefined && config.keyConfigured !== true)) return { tone: "muted", label: "○未配置", title: "尚未配置 API Key" };
     return { tone: "ok", label: "●已连通", title: "凭据与模型配置已保存" };
   };
@@ -384,7 +476,7 @@ export default function 模型设置页({
     try {
       const result = await diagnoseAgentModel(provider, modelId, null, 8000);
       setDiagState({ running: false, result, error: "" });
-      setProbeMsg(`${provider} ${result.ok ? "✅" : "⚠"} ${result.totalMs}ms`);
+      setProbeMsg(`${provider} ${result.ok ? "通过" : "异常"} ${result.totalMs}ms`);
     } catch (error) {
       setDiagState({ running: false, result: null, error: `体检失败 · ${error.message}` });
       setProbeMsg(`体检失败 · ${error.message}`);
@@ -392,7 +484,11 @@ export default function 模型设置页({
   };
 
   const saveConfig = async (overrideDraft = null) => {
-    const current = overrideDraft || draft;
+    // 2026-12-10（审计 SUB-P0-2）：按钮曾直接 onClick={saveConfig}，把 React 事件
+    // 当作草稿对象传入后 current.provider 为 undefined，点击即抛 TypeError。
+    // 只接受带 provider 字符串的草稿；其余（事件对象/null）回退到当前 draft。
+    const useOverride = overrideDraft && typeof overrideDraft.provider === "string";
+    const current = useOverride ? overrideDraft : draft;
     if (!current || busy) return;
     if (!current.provider.trim()) { setMessage("请先填写供应商 ID"); return; }
     // 2026-11-11-002：新建时若 ID 已存在，转为打开现有配置，避免静默覆盖。
@@ -836,8 +932,8 @@ export default function 模型设置页({
             <div className="model-detail-card-head"><strong>接入供应商</strong><span>{providerDescription(provider)}</span></div>
             {oauth && (
               <div className="model-detail-hint">
-                账号登录（订阅制）：在终端执行 <code>pi auth login {provider.id}</code> 后回到这里刷新目录即可。
-                <button type="button" className="btn-xs" onClick={() => navigator.clipboard?.writeText(`pi auth login ${provider.id}`).catch(() => {})}>复制命令</button>
+                账号登录（订阅制）：规聚读取自己的凭据文件，不读 <code>~/.pi</code>。可先用本地 Pi 完成登录，再点右上角「配置导入与凭据」→「从本地 Pi 导入配置」；也可直接在下方填 API Key。
+                <button type="button" className="btn-xs" onClick={() => navigator.clipboard?.writeText(`pi auth login ${provider.id}`).catch(() => {})}>复制 Pi 登录命令</button>
               </div>
             )}
             <label className="model-field">
@@ -920,7 +1016,7 @@ export default function 模型设置页({
               <label className="model-check-row model-check-row-inline"><input type="checkbox" checked={draft.enabled !== false} onChange={(event) => setDraft((value) => ({ ...value, enabled: event.target.checked }))} /><span className="model-check-name">启用供应商</span></label>
             </div>
             <div className="model-detail-footer">
-              <button type="button" className="btn-sm primary" onClick={saveConfig} disabled={Boolean(busy)}>{busy === "save" ? "保存中…" : "保存配置"}</button>
+              <button type="button" className="btn-sm primary" onClick={() => saveConfig()} disabled={Boolean(busy)}>{busy === "save" ? "保存中…" : "保存配置"}</button>
             </div>
           </section>
           <section className="model-detail-card">
@@ -956,7 +1052,7 @@ export default function 模型设置页({
                     {model.vision && <span className="sp-badge">图片</span>}
                     {model.reasoning !== false && <span className="sp-badge">思考</span>}
                     <button type="button" className="btn-xs" onClick={() => probe(draft.provider, model.id)} disabled={!model.id || Boolean(probingKey)}>{probingKey === modelKey ? "测试中…" : "测连接"}</button>
-                    {modelProbe && <small className={`model-probe-inline ${modelProbe.running ? "" : modelProbe.ok ? "ok" : "warn"}`} title={modelProbe.running ? "正在测试" : modelProbe.ok ? `连接成功 · ${modelProbe.latencyMs}ms` : (modelProbe.message || "连接失败")}>{modelProbe.running ? "测试中…" : modelProbe.ok ? `✅ ${modelProbe.latencyMs}ms` : "⚠ 失败"}</small>}
+                    {modelProbe && <small className={`model-probe-inline ${modelProbe.running ? "" : modelProbe.ok ? "ok" : "warn"}`} title={modelProbe.running ? "正在测试" : modelProbe.ok ? `连接成功 · ${modelProbe.latencyMs}ms` : (modelProbe.message || "连接失败")}>{modelProbe.running ? "测试中…" : modelProbe.ok ? `${modelProbe.latencyMs}ms` : "失败"}</small>}
                     <button type="button" className="btn-xs" onClick={() => setParamIndex(index)}>参数</button>
                     <button type="button" className="btn-icon danger" onClick={() => setDraft((value) => value ? { ...value, models: value.models.filter((_, modelIndex) => modelIndex !== index) } : value)} disabled={draft.models.length <= 1} aria-label={`移除 ${model.id || "模型"}`} title="移除模型"><Icon name="trash" size={12} /></button>
                   </div>
@@ -1000,7 +1096,7 @@ export default function 模型设置页({
   );
   const defaultProviderId = String(defaultModel || "").split("/")[0];
   const lastProbeText = diagState.result
-    ? `${diagState.result.provider} ${diagState.result.ok ? "✅" : "⚠"} ${diagState.result.totalMs}ms`
+    ? `${diagState.result.provider} ${diagState.result.ok ? "通过" : "异常"} ${diagState.result.totalMs}ms`
     : (probeMsg || "尚未体检");
 
   // 线框图 Board B：左侧供应商 master 列表（复用既有 .model-page-nav / .model-nav-item 样式）。
@@ -1074,7 +1170,7 @@ export default function 模型设置页({
             <div className="model-wire-timeline">
               {diagState.result.steps.map((step) => (
                 <div key={step.id} className={`model-wire-step ${step.ok ? "ok" : "warn"}`}>
-                  <span>{step.ok ? "✅" : "❌"}</span>
+                  <span>{step.ok ? <Icon name="check" size={12} /> : <Icon name="close" size={12} />}</span>
                   <strong>{step.label}</strong>
                   <small>{typeof step.ms === "number" ? `${step.ms}ms` : ""}</small>
                   <span>{step.detail}</span>
@@ -1110,6 +1206,8 @@ export default function 模型设置页({
             </>
           )}
           <button type="button" className="btn-sm" onClick={refreshModelCatalog}><Icon name="refresh" size={12} /> 刷新模型</button>
+          {/* 2026-12-10（审计 SUB-P1-4）：本地 Pi 导入/凭据管理此前没有任何 UI 入口。 */}
+          <button type="button" className="btn-sm" onClick={openMaintenance}><Icon name="lock" size={12} /> 配置导入与凭据</button>
         </div>
       </div>
       {message && <div className="model-page-message" role="status">{message}</div>}
@@ -1129,6 +1227,49 @@ export default function 模型设置页({
                 </div>
               )}
         </section>
+      </div>
+
+      {/* 2026-12-19 角色模型与顾问（Beta）：默认全部跟随主模型；顾问默认关闭，手动打开并选模型后生效。 */}
+      <div className="model-role-cards">
+        <section className="model-detail-card" id="settings-model-roles">
+          <div className="model-detail-card-head"><strong>角色模型</strong><span>默认全部跟随主模型</span></div>
+          <div className="model-detail-hint">为子代理、顾问与记忆抽取分别选择模型；未选择即跟随主模型。修改在下次派发/抽取/审阅时生效。</div>
+          <div className="model-role-grid">
+            {[
+              ["subagent", "子代理"],
+              ["advisor", "顾问"],
+              ["memory", "记忆抽取"],
+            ].map(([key, label]) => (
+              <label key={key} className="model-role-field">
+                <span>{label}</span>
+                <select className="sp-select" value={roleDraft[key] || ""} onChange={(event) => setRoleDraft((value) => ({ ...value, [key]: event.target.value }))}>
+                  <option value="">跟随主模型</option>
+                  {roleModelOptions.map((keyName) => <option key={keyName} value={keyName}>{keyName}</option>)}
+                </select>
+              </label>
+            ))}
+            <button type="button" className="btn-sm primary" onClick={saveRoleConfig} disabled={roleSaving}>{roleSaving ? "保存中…" : "保存角色模型"}</button>
+          </div>
+        </section>
+        <section className="model-detail-card" id="settings-advisor-beta">
+          <div className="model-detail-card-head"><strong>顾问（Beta）</strong><span>{advisorFlag ? "已开启" : "默认关闭"}</span></div>
+          <div className="model-detail-hint">跨模型顾问：写入类工具执行前、连续失败卡住、终稿前由顾问模型审阅并给出建议。每 Run 最多 2 次，失败/超时不影响主流程；未开启或未选模型时不会发起任何外部调用。</div>
+          <div className="model-role-grid">
+            <label className="model-role-field model-role-switch">
+              <span>启用顾问（Beta）</span>
+              <input type="checkbox" checked={advisorFlag} disabled={advisorFlagBusy} onChange={(event) => toggleAdvisorFlag(event.target.checked)} />
+            </label>
+            <label className="model-role-field">
+              <span>顾问模型</span>
+              <select className="sp-select" value={roleDraft.advisor || ""} onChange={(event) => setRoleDraft((value) => ({ ...value, advisor: event.target.value }))}>
+                <option value="">未选择（不启用）</option>
+                {roleModelOptions.map((keyName) => <option key={keyName} value={keyName}>{keyName}</option>)}
+              </select>
+            </label>
+          </div>
+          <div className="model-detail-hint warn">选择顾问模型并保存后，完整对话（含工具结果文本）会发给该模型；不含图片。建议只作参考，最终仍由主模型交付。</div>
+        </section>
+        {roleMsg && <div className="model-page-message" role="status">{roleMsg}</div>}
       </div>
 
       {fetchOpen && (

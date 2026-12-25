@@ -73,7 +73,7 @@ Office 文档、AI Agent 协作、对话流、知识库、地图/GIS、模板库
 - PPT 预览性能：原始流走 ETag/Last-Modified 条件请求，重复打开同一文件命中浏览器缓存；同一 revision 的原始字节在内存 LRU 中复用；首屏渲染缓存为封面图，重新打开先显示缓存图；加载超过 8 秒提示“可切换高保真”。
 - Excel：多 sheet 查看、单元格编辑并保存，保存后刷新预览。
 - Markdown/HTML/文本：GFM、KaTeX、代码高亮、目录浮窗、标题锚点。
-- 源码只读预览：`.js/.ts/.py/.json/.css/.yml/.sh` 等打开为带行号、语法高亮、搜索与复制的只读视图；HTML/Markdown 支持“预览 / 源码”切换；源码视图 2MB 截断；Markdown/HTML 预览保留完整内容（10MB 安全上限），超限可系统应用打开；UTF-16/GBK 文本可读；不执行代码。
+- 源码只读预览：`.js/.ts/.py/.json/.css/.yml/.sh` 等打开为带行号、语法高亮、搜索与复制的只读视图；语法高亮仅内置核心语言（JavaScript/TypeScript/JSX/TSX、Python、JSON、CSS、HTML、XML、YAML、SQL、Shell、Markdown），其余代码文件仍可只读打开（行号/搜索/复制可用）并按纯文本显示；HTML/Markdown 支持“预览 / 源码”切换；源码视图 2MB 截断；Markdown/HTML 预览保留完整内容（10MB 安全上限），超限可系统应用打开；UTF-16/GBK 文本可读；不执行代码。
 - 视频预览：`.mp4/.webm/.ogv` 打开为内嵌视频播放器（进度条、音量、全屏），拖动进度条按 Range 分段加载；文件树、产物卡片与 Markdown 结论里的本地视频链接均可点开播放；不自动播放声音。
 - 聚焦预览（2026-11-29 P0）：当前激活的预览类标签以 `task.focusedPreview`（tabId/kind/title/工作区相对 path/可选 page、scroll、selection.text≤2000）随任务下发；无预览或非预览模块时为 `null`。
 - 只读预览读取（2026-11-29 P0）：Work 持有 `preview_read`，可读取当前聚焦预览的 HTML / Markdown / 文本正文；路径经工作区双重校验，拒绝运行时目录与工作区外路径；Chat / Review 不持有该工具。
@@ -86,7 +86,7 @@ Office 文档、AI Agent 协作、对话流、知识库、地图/GIS、模板库
 - Excel 修改保存后内容真实写回，刷新后仍存在。
 - 大文件/渲染失败有可理解回退，不静默失败。
 - 重复打开同一 PPT 不重复下载整包（命中 304 或内存缓存）；有首屏缓存图时先显示缓存图；Canvas 渲染超过 8 秒出现“可切换高保真”提示。
-- 代码文件可打开源码视图，行号/高亮/搜索可用，只读且不执行；HTML/Markdown 可切换源码；源码超 2MB 显示截断提示；Markdown/HTML 预览超 10MB 显示截断并提供系统打开；UTF-16/GBK 文本不乱码。
+- 代码文件可打开源码视图，行号/高亮/搜索可用，只读且不执行（核心语言语法高亮，其余语言纯文本回退）；HTML/Markdown 可切换源码；源码超 2MB 显示截断提示；Markdown/HTML 预览超 10MB 显示截断并提供系统打开；UTF-16/GBK 文本不乱码。
 - 打开 `.mp4/.webm/.ogv` 文件内嵌可播放（进度条可拖动），不白屏、不显示"无法内嵌预览"占位页；产物卡与结论链接打开视频同效。
 - 切到 HTML/Markdown/文本预览后发“看看当前预览”，任务信封带正确 path/title；`preview_read` 返回正文，有选区时优先返回选区；切换标签后下一次任务带新的 `focusedPreview`；路径穿越与运行时目录被拒绝。
 
@@ -101,7 +101,8 @@ Office 文档、AI Agent 协作、对话流、知识库、地图/GIS、模板库
 - 专家团队（Agent Teams）：Work / Review 可由 Agent 创建 Lead + 最多 2 名具名队友（总人数上限 3），共享任务板与消息；Chat 只能只读查看历史团队，不创建。团队绑定当前 Run，Run 结束即关闭；队友写文件仍走现有审批，Review 的 worker 自动降级为只读。
 - 团队按需触发：复杂任务可由能力计划给出“建议使用专家团队”（≥2 个正向信号，含原因与最少任务数）；建议不强制，模型可拒绝并说明理由；建议与创建写入事件，可计算采纳率。
 - 团队显式入口：Work/Review 输入区支持 `/team`，本轮 `teamIntent=required`；Chat 使用 `/team` 时提示切换 Work。required 模式允许子代理做并行只读准备，但团队必须 ≥2 个可认领任务，不得用子代理替代。
-- 团队护栏与来源：非 required 模式下，无可认领任务时阻断 `team_spawn`；`team_started` 记录来源 `trigger=user|suggested|model`，团队面板显示来源徽标。
+- 团队护栏与来源：非 required 模式下，无可认领任务时阻断 `team_spawn`；`team_started` 记录来源 `trigger=user|suggested|model`，团队面板显示来源徽标。`/team`（required）必须 ≥2 个可认领任务，少于 2 个同样阻断。
+- 专家 Agent 派发（2026-12-07-006）：智能体广场的专家（审查/数据分析/可视化/报告编制）可被主 Agent 在一次对话中通过 `run_subagent({ agent })` 按需派发；专家声明 `role/prompt/skills`，`worker` 类专家仅 Work 可写、Chat 自动降级只读（Review 不暴露 `run_subagent`）。子代理获得只读项目记忆索引与技能摘要，但不共享主会话历史、不写长期记忆；专家定义仍存 `.oaw/agents.json`，不新增持久子会话。
 - 计划先行（`/plan`，2026-12-07-005）：输入区支持 `/plan <任务>`，本轮强制 Chat 只读工具集，只产出目标、步骤、涉及文件、风险、验收、待办；输入区显示计划条，可 `/plan run` 确认执行（自动切 Work）或 `/plan cancel` 取消。计划生成中/当前任务未结束时只提示等待，不排队、不降级成上下文注入；只读检索等 `forcedMode="chat"` 的嵌入式对话不执行计划；计划轮失败/中止/切会话后回收计划态。计划只存在当前会话上下文，不落计划文件。
 - 主动询问（ask_user）：任务不明确时弹窗提问，带快捷选项与超时回执。
 - 人机协作中枢：提问、确认、预览、审批统一为可追踪的交互；同一会话允许多个待处理交互按优先级展示；未决交互在消息流折叠体外常驻。
@@ -122,7 +123,9 @@ Office 文档、AI Agent 协作、对话流、知识库、地图/GIS、模板库
 - 中断后时间线完整、可恢复；不出现“假完成”。
 - 审批归属清晰，子代理写回带来源标签。
 - 团队：Work/Review 能创建最多 3 人（含 Lead）的团队；Chat 无创建入口但可查看历史团队；顶栏 chip 与画布“团队”标签同步显示成员/任务/失败状态；关闭标签不终止团队，Run 结束团队关闭；面板只读。
-- 团队触发：`/team` 后本轮必然出现团队与 ≥2 个任务，且 `team_started.trigger=user`；复杂任务在建议开启时出现 `team_suggested`，采纳后 `trigger=suggested`；单文件/单步任务不出现建议；无任务 `team_spawn` 被阻断并记 `team_spawn_blocked`；Run 收尾对“建议未采纳”给一句可操作提示。
+- 团队触发：`/team` 后本轮必然出现团队与 ≥2 个任务，且 `team_started.trigger=user`；复杂任务在建议开启时出现 `team_suggested`，采纳后 `trigger=suggested`；单文件/单步任务不出现建议；无任务 `team_spawn` 被阻断并记 `team_spawn_blocked`；`/team` 仅 1 个任务时同样被阻断并提示补齐；Run 收尾对“建议未采纳”给一句可操作提示。
+- 专家派发：说“审查这份报告 / 做数据分析 / 生成图表 / 编制报告”时，主 Agent 可命中专家目录并派发；子代理卡片、右侧详情与输入区子 Agent 状态条显示专家名与专家自己的图标/颜色（缺省回落角色头像）；只读专家的子会话不持有 `chart_*/board_*/data_*` 写工具；worker 专家在 Chat 降级只读。
+- 子 Agent 运行可见性与时长：并发子 Agent 在输入框上方状态条逐个可见（头像/名称/当前动作/状态），点击可在右侧查看完整过程；子 Agent 默认不设硬超时，只有连续 10 分钟没有任何进展事件才中止并说明原因。
 - 计划先行：`/plan <任务>` 后本轮为 Chat 只读，计划完成后出现计划条；`/plan run` 自动切 Work 并发送执行；忙碌态只提示等待且不产生排队/上下文注入；失败、中止或切会话后计划条消失（请求在途切会话后的迟到失败也不得回填旧计划/旧文本）；`forcedMode="chat"` 的只读检索对话拒绝执行。
 - 切换会话时旧内容不残留；resume 慢/失败不阻塞历史阅读，失败后不能继续发送。
 
@@ -138,6 +141,7 @@ Office 文档、AI Agent 协作、对话流、知识库、地图/GIS、模板库
 - 一轮一个折叠单元：运行结束后过程折叠为一行折叠头（格式同「整轮折叠呈现」条），展开可见按 turn 分组的过程；**折叠的是过程，中间小节结论与本轮总结留在折叠体外常显**，不删除内容。
 - 运行状态（`completed / failed / cancelled / aborted`）与任务完成状态（`success / partial / blocked / failed / cancelled`）分开表达，如实呈现，警示色区分；折叠头不放大状态词，真实语义由验收徽标与总结承担。
 - 每轮显示用时与 token；任务结论事件可回放。
+- 用量口径（2026-12-07-006）：状态栏分开展示输入/输出/缓存命中；`total` 只作说明并注明“含缓存读/写，不等于生成量”；token/s 标注为整轮平均（含工具停顿）；每回合结束即累计，实时与历史回放一致；Goal 的 `usedTokens` 按真实 `stats.tokens` 形状聚合。
 - 运行失败、模型回退、重试、排队有明确状态与原因。
 
 **验收**
@@ -145,6 +149,7 @@ Office 文档、AI Agent 协作、对话流、知识库、地图/GIS、模板库
 - 一轮 Run 结束后，消息流 = 折叠头一行 + 本轮总结 + 本轮产物卡；展开时间流与真实事件顺序一致（`buildRunTimeline` 归约，实时与历史回放同构）。
 - `partial/blocked` 不得显示为成功色或“任务完成”。
 - 失败运行可看到错误原因与下一步；取消可恢复。
+- 用量：多轮工具 Run 中，运行中与刷新后的“本轮输入/输出/缓存命中”一致；token/s 带“整轮平均（含工具停顿）”说明；`total` 不出现在主显示位；Goal `usedTokens` 与真实 `stats` 事件一致。
 - 刷新/重连后运行状态与消息不丢失、不串轮；运行终态后迟到事件不得复活运行态。
 - 本轮产物按 Run 台账归属；疑似变更（run-window/unattributed）单列并标「待确认」，不计入本轮产物。
 - 一轮结束时主阅读流只有一个执行过程折叠行，行内含用时/步数；本轮总结可见，产物卡片使用统一扁平文件图标；纯问答轮不出现空结果卡。
@@ -292,7 +297,7 @@ Office 文档、AI Agent 协作、对话流、知识库、地图/GIS、模板库
 - **地图会话绑定**：会话 header 持久化 `mapProject` 与视口（center/zoom/bounds）；新建画布/切换项目后，对话提交的 `task.mapProject` 与 Agent 工具使用同一项目；重启后切回历史会话可恢复地图上下文。
 - **项目文件树**：地图面板提供文件树入口，分“项目文件 / 工作区文件”两页签；项目文件按文件夹分组、可搜索、可把 `maps/{project}/...` 路径 `@` 到对话；工作区文件复用既有目录导航与搜索。
 - **agent 生成内容归档**：新建项目自动创建 `agent/reports/`、`agent/exports/` 与 `agent/manifest.jsonl`；分析/导入写清单（数据仍在 `layers/`），地图报告落 `agent/reports/`。
-- 初始页/侧栏地图预览：选择带地图绑定的会话时，画布打开并激活“地图预览”标签（显式点击视为导航动作，不视为抢占），加载项目全部可见正式图层、该会话未固化草稿层（只读、虚线 + “未固化”标记）与上次视口；预览内不提供固化/编辑。画布已有其他标签时追加预览标签而非替换；无地图绑定的会话关闭预览。`+` 菜单提供“地图预览（当前会话）”手动入口。会话绑定地图项目时，主界面 Agent 也使用同一 `mapProject`；地图正式文件（`style.json` / `map.config.json` / `layers/`）与草稿（`agent/drafts/`）变更后预览刷新（事件驱动；不承诺时长）。归档会话“恢复会话”后自动选中该会话。
+- 初始页/侧栏地图预览：选择带地图绑定的会话时，画布打开并激活“地图预览”标签（显式点击视为导航动作，不视为抢占），加载项目全部可见正式图层、该会话未固化草稿层（只读、虚线 + “未固化”标记）与上次视口；预览内不提供固化/编辑。画布已有其他标签时追加预览标签而非替换；无地图绑定的会话不自动弹出过期预览，但只要工作区存在地图项目，`+` 菜单与开始页仍提供“地图预览”入口，按工作区最近项目**只读**预览并标注“会话未绑定”；绑定同项目后该标注消失，切会话时旧会话的只读预览先移除。`+` 菜单提供“地图预览（当前会话）”手动入口。会话绑定地图项目时，主界面 Agent 也使用同一 `mapProject`；地图正式文件（`style.json` / `map.config.json` / `layers/`）与草稿（`agent/drafts/`）变更后预览刷新（事件驱动；不承诺时长）。归档会话“恢复会话”后自动选中该会话。
 - M2 宏观交通分析：流量带宽、OD 期望线、区域交换、路网结构（演示数据不得写入默认项目；缺失时显示空态与准入引导）。
 - 地图报告、批量导出、项目打包、地图模板、视图书签；五项 GIS 交付能力默认开启，`OAW_MAP_*=0` 可关闭。
 - **地图审批边界**：读与草稿免审批；固化/导入/改样式/删除/替换/重置/项目生命周期需审批或用户显式确认；共享数据集禁止写入，锁定图层任何路径都拒绝；`auto` 自动批准模式不得自动放行固化与破坏性操作。
@@ -428,6 +433,9 @@ Office 文档、AI Agent 协作、对话流、知识库、地图/GIS、模板库
 
 - 内置浏览器：打开/截图/点击/输入/滚动/标签管理；外部网页内容不可信。
 - 浏览器体验 P0（2026-11-29）：Agent 写操作 / 导航期间面板四周蓝色呼吸光（1.2s 无动作自动熄灭，只读 snapshot/extract 不亮）；`window.open` / `target=_blank` 进入同一受管浏览器的新标签；Agent 操作结束后焦点在用户空闲时回到输入框；Ctrl/Cmd+滚轮或触控板捏合缩放 50–200% 且点击坐标准确、缩放按标签记忆、Ctrl/Cmd+0 重置；切标签不重载页面。
+- 内置浏览器视口适配（2026-12-10）：面板支持「自适应 / 桌面 / 平板 / 手机」四档视口，固定预设支持横竖屏；手机/平板预设启用移动布局与触控，桌面预设保留鼠标；面板在 390–1440px 宽度下工具栏、标签与操作记录不溢出；切换预设不重载页面并保留表单/滚动；桌面端优先原生渲染，失败自动回退系统浏览器帧流。
+- 内置浏览器操作入口与调试（2026-12-12）：工具条四项操作——在默认浏览器中打开、导出整页 PNG、导出整页 PDF、打开调试工具；外部打开仅限 http/https，`about:blank`、加载失败页与含脱敏 token 的导出视图禁用；导出与标签切换/关闭/新建互斥；网页形态调试工具在系统浏览器打开 DevTools 前端，桌面形态由壳原生打开（未升级的壳明确提示不支持）。
+- 浏览器页面页签与导航页（2026-12-13）：页面页签并入顶部画布页签行（仅浏览器视图激活时显示，画布页签保留拖拽/溢出/＋）；新标签与空地址默认打开本地导航页（百度默认 + 必应/Google/搜狗/360 搜索 + 快捷入口）；Agent 显式 URL 直达、`about:blank` 保持空白；地址栏继续支持网址/关键词跳转。
 - 联网搜索：失败分类（未配置/认证/配额/网络/超时/无结果），可重试。
 - 长连接预算：配额、去重、退避抖动，防切工作区/切会话卡死；同一浏览器的全局事件流由 leader 标签页持有，其余标签页通过 BroadcastChannel 接收；关闭流先释放本地连接再通知服务端。
 - 原生文件选择、文件夹选择、文件管理器定位（Windows）。
@@ -439,6 +447,9 @@ Office 文档、AI Agent 协作、对话流、知识库、地图/GIS、模板库
 - 浏览器/搜索失败有分类提示，不拖垮主流程。
 - 内置浏览器：会话流实时显示浏览步骤与站点；面板操作记录默认收起且只列数据，不写摘要。
 - 浏览器体验 P0：Agent 写操作/导航时蓝色呼吸光出现并于 1.2s 无动作后熄灭（动效档位 off 变静态描边）；`window.open`/`target=_blank` 出现在标签栏且不重复；用户输入时 Agent 操作不抢焦点、结束后焦点回输入框；150% 缩放下点击命中正确元素；多标签切换不重载、计数器/滚动/表单保留。
+- 内置浏览器视口：手机预设下 `window.innerWidth=390`、`navigator.maxTouchPoints>0` 且命中移动媒体查询；平板/桌面预设尺寸正确；切换预设前后 `performance.timeOrigin` 不变、表单值保留；触屏点按/拖动命中；390/768/1024/1440 宽面板无横向溢出；桌面端原生视图无帧流，异常回退 system 并给出可解释提示。
+- 内置浏览器四项操作：有活动页面时可用；导出 PNG 为 PNG 字节、PDF 为整页；导出期间切/关标签返回冲突提示，完成后恢复；调试工具在网页形态可打开且页面可操作，桌面旧壳显示明确不支持。
+- 浏览器页面页签与导航页：浏览器激活时顶部页签组可见、切到其他画布视图时隐藏；页面 `＋` 打开导航页，导航页搜索/引擎切换可用；Agent 显式 URL 不经过导航页；地址栏回填最终 URL。
 - 错误页（`chrome-error://`）与跨站重定向显示真实最终站点并标注，不冒充目标站点。
 - 长连接切换不卡死、不重复推送；断线可恢复。
 - 3 个标签页同时打开时每浏览器 SSE ≤4 条（1 条 leader 全局事件流 + 每标签页对话流），切换会话与控制面请求不超时。
@@ -548,6 +559,35 @@ Office 文档、AI Agent 协作、对话流、知识库、地图/GIS、模板库
 - `test:capability-contract`、`test:gis-flags`、`test:runtime-flags-file` 守护既有语义不回退。
 - `test:ui-actions`：动作白名单/禁止动作、目标标签过滤（client+tab+thread）、一次性消费与 409、超时与限流、默认关闭、工具元数据；手工验证开启后 Agent 能打开设置并高亮、双标签只有目标标签执行、审计文件可查。
 
+### R21 桌面端去 Proma 品牌与最新功能同步
+
+> 依据：[方案 2026-12-20-001（已确认）](docs/plans/2026-12-20-001-桌面端去Proma品牌与最新功能同步方案.md)、[ADR 0067](docs/决策记录/0067-桌面端去Proma品牌与最新功能同步.md)。
+
+- **去品牌**：本仓活跃代码/当前生效文档不再出现 Proma 品牌；皮肤「清晰」（id `clarity`，旧值 `proma` 自动迁移）；桌面壳用户可见界面/菜单/托盘/弹窗/启动页/资源名/当前说明统一为 Open Plan 规聚；自动更新与发布日志不再指向 Proma 仓库。
+- **保留**：内部兼容标识（`@proma/*` 包名、`%APPDATA%\@proma` 数据目录、`proma-file://`、`PROMA_*`、DB 列）、历史 ADR/审计/计划原文、AGPL LICENSE 与版权归属；桌面特色（多标签 WebContentsView、内置浏览器原生视图、窗口三键/尺寸、托盘、启动页、更新、原生文件对话框）。
+- **最新功能对齐**：office-agent-web 当前工作区（含 R20 Harness 补齐）同步到 `D:\GuiJu-Desktop\open-plan` 与 `D:\GuiJu-Portable\resources\open-plan`，保留 `server/desktop-sidecar-entry.mjs`；重建 `client/dist`；便携版 `app.asar` 补丁替换 `dist/main.cjs` 且保持 23418 条目 / 380 unpacked 不变。
+
+**验收**：本仓 `npm run verify`、`test:a11y`、`test:design-tokens`、`test:ui-guard`、`test:chat-flow`、`test:ui-smoke` 与 R20 测试；桌面端 `guiju-smoke.mjs --dir D:\GuiJu-Portable`、`app.asar` 条目/unpacked 校验、便携版启动检查、`bun run typecheck`（如可用）。
+
+### R20 Harness 能力补齐（Work 工具检索 / 角色模型 / 顾问 Beta / 终态决策卡）
+
+> 依据：[方案 2026-12-19-001（已确认）](docs/plans/2026-12-19-001-对标通用Harness能力补齐方案.md)、[ADR 0063](docs/决策记录/0063-工具按需检索采用Pi原生tool_search与白名单桥接.md)、[ADR 0064](docs/决策记录/0064-跨模型顾问采用默认关闭的Beta能力与同Run拦截点.md)、[ADR 0065](docs/决策记录/0065-模型角色分层默认跟随主模型且压缩模型不做.md)、[ADR 0066](docs/决策记录/0066-终态决策卡采用assistant_final可选nextActions与Run落盘.md)。
+
+**需求**
+
+- **工具按需检索（仅 Work）**：复用 Pi 原生 `tool_search` 扩展 + 白名单过滤桥接；候选集实时等于 `toolPolicyForMode(当前模式).tools` 中未激活的工具；Chat / Office / Review 白名单不含 `tool_search`；与 ADR 0061 按域激活两层并存；默认开启，`OAW_TOOL_SEARCH=0` 或在设置页关闭即回退；检索加载触发 `tool_search_loaded` 事件；策略重算与恢复会话保留「已加载 ∩ 当前模式白名单」，不把创建期全量激活带进正式集合；越权 `setActiveTools` 直接拒绝（`TOOL_SEARCH_ESCALATION`）。
+- **角色模型分层**：设置 › 模型 ›「角色模型」为子代理 / 顾问 / 记忆抽取各提供一个模型下拉，默认全部「跟随主模型」；`modelRoles` 默认开启；子代理创建使用解析后的模型（显式指定 → 角色配置 → 主模型）；记忆抽取读取 `memory` 角色；顾问读取 `advisor` 角色；用量按既有 `actorKind` 分账并追加 `advisor` / `memory`；压缩模型不做。
+- **顾问（Beta）**：`advisorReview` 开关**默认关闭**、需要时手动打开；设置 › 模型 ›「顾问（Beta）」提供开关与顾问模型下拉（默认未选择），并提示「完整对话（含工具结果文本）会发给该模型」；未开开关或未选模型时零外部调用；代码触发节点：写入类工具执行前、连续失败达阈值、终稿前；每 Run 最多 2 次、单次超时 60s、失败/超时放行主流程、终稿前有异议至多修正 1 次；事件 `advisor_started` / `advisor_advice` / `advisor_failed`；建议只作参考，最终仍由主模型交付。
+- **终态决策卡**：`assistant_final` 可选 `nextActions`（最多 3 条，`kind` 为 `reply` 或白名单 `app_action`：`open_artifacts` / `open_settings` / `continue_goal`；`reply.prompt` ≤ 200 字）；模型输出约定 JSON 尾块由 `server/终稿.mjs` 纯函数剥离并做元素级校验，解析失败/超限静默不显示；`runs.mjs` 落盘并在重复写入/文本修正/迟到事件时合并更新；前端终稿下方渲染 chips，`recommended` 置前高亮，点击等价发送或调用既有面板入口；无 `nextActions` 的旧事件不渲染；`nextActionCard` 默认开启。
+- **Agent 预设字段扩展**：复用既有 `/api/agents` CRUD 与 `智能体管理.mjs`，自定义智能体增加可选 `tools`（⊆ 角色白名单）与 `model`（存在且已启用的模型 key 或 null）；越权工具/不存在模型拒绝；内置专家不可删；派发子任务按 `model` 解析模型；`agentPresets` 默认开启。
+- **Goal 预算 80% 提示与用量视图**：不重写 `budgetTokens`/`runTokens` 累加；达 80% 时提示一次（GoalBar 展示 + 目标上下文提示）；设置 › 诊断与日志展示用量按角色/按模型视图（`/api/harness/usage` 已返回 `byActor`/`byModel`）。
+- **插件中心**：本轮不做（用户决定待本任务修复后再出完整方案），不新增 `pluginCenter` 开关与第三方下载执行能力。
+
+**验收**
+
+- `scripts/工具检索契约测试.mjs`（`test:tool-search`）、`scripts/模型角色测试.mjs`（`test:model-roles`）、`scripts/顾问审阅测试.mjs`（`test:advisor`）、`scripts/终态决策卡测试.mjs`（`test:next-action`）、`scripts/智能体预设测试.mjs`（`test:agent-presets`）。
+- 回归：`test:event-registry`、`test:event-emission`、`test:event-payload`、`test:tool-metadata`、`test:tool-presentation`、`test:harness-perf`、`test:capability-contract`、`test:token-usage`、`test:usage-ledger`、`test:run-payload`、`test:run-view`、`test:runtime-flags-file`、`npm run verify`；触及 `client/` 跑 `test:ui-smoke`。
+
 ## 5. 非功能需求
 
 | 编号 | 要求 | 验收方式 |
@@ -610,11 +650,15 @@ Office 文档、AI Agent 协作、对话流、知识库、地图/GIS、模板库
 | R16 系统集成 | `server/内置浏览器.mjs`、`联网搜索.mjs`、`client/src/长连接预算.js` | `test:browser`、`test:search`、`test:stream-budget` |
 | R17 创作画布 | `server/创作画布.mjs`、`server/创作画布导出.mjs`、`server/agent.mjs`、`server/task.mjs`、`client/src/components/创作画布.jsx`、`创作画布导出视图.jsx`、`画布状态.js`、`引用标记.js`、`server/context.mjs` | `test:canvas-model`、`test:canvas-export`、`test:canvas-ui`、`test:ref-parser`、`test:capability-contract`、`test:event-payload` |
 | R19 功能开关设置 | `server/运行开关.mjs`、`server/index.mjs`、`server/事件注册表.mjs`、`server/task.mjs`、`server/workspace.mjs`、`server/context.mjs`、`client/src/运行开关.js`、`client/src/api.js`、`client/src/components/SettingsPanel.jsx`、`client/src/App.jsx`、`client/src/components/ChatPanel.jsx` | `test:flags-e2e`、`scripts/运行开关热更测试.mjs`、`scripts/运行开关API契约测试.mjs`、`test:capability-contract`、`test:gis-flags`、`test:runtime-flags-file`、`test:event-registry`、`test:ui-smoke` |
+| R20 Harness 能力补齐 | `server/工具检索.mjs`、`server/模型角色.mjs`、`server/顾问.mjs`、`server/终稿.mjs`、`server/runs.mjs`、`server/agent.mjs`、`server/task.mjs`、`server/智能体管理.mjs`、`server/goal.mjs`、`server/事件注册表.mjs`、`server/工具元数据.mjs`、`server/运行开关.mjs`、`client/src/components/模型设置页.jsx`、`SettingsPanel.jsx`、`ChatPanel.jsx`、`AgentMarket.jsx`、`GoalBar.jsx` | `test:tool-search`、`test:model-roles`、`test:advisor`、`test:next-action`、`test:agent-presets`、`test:event-registry`、`test:event-emission`、`test:tool-metadata`、`test:harness-perf`、`test:run-payload`、`test:run-view`、`npm run verify`、`test:ui-smoke` |
+| R21 桌面端去 Proma 品牌与最新功能同步 | `client/src/theme.jsx`、`client/index.html`、`client/src/styles.css`、`client/src/平台/宿主.js`、`client/src/components/桌面标题栏.jsx`、当前生效文档、`D:\GuiJu-Desktop`、`D:\GuiJu-Portable` | `npm run verify`、`test:a11y`、`test:design-tokens`、`test:ui-guard`、`test:chat-flow`、`test:ui-smoke`、`guiju-smoke.mjs --dir D:\GuiJu-Portable`、asar 条目/unpacked 校验 |
 
 ## 10. 需求变更记录
 
 | 日期 | 变更 | 影响 |
 |---|---|---|
+| 2026-12-19 | 新增 R20 Harness 能力补齐（工具按需检索仅 Work、角色模型默认跟随主模型、顾问 Beta 默认关、终态决策卡、Agent 预设字段、Goal 80% 提示；插件中心延后）；依据方案 2026-12-19-001 与 ADR 0063–0066 | 新增需求编号与验收口径；追踪矩阵同步 |
+| 2026-12-20 | 新增 R21 桌面端去 Proma 品牌与最新功能同步（本仓活跃面去品牌、桌面壳去品牌、最新功能同步到桌面端与便携版、补丁 app.asar）；依据方案 2026-12-20-001 与 ADR 0067 | 新增需求编号与验收口径；追踪矩阵同步 |
 | 2026-10-26 | 重写为 PRD v2.0，基线 v0.11.55；保留 R1–R9，新增 R10–R16；明确三模式与 `office` 仅历史兼容 | 产品范围、验收与追踪矩阵同步更新 |
 | 2026-11-09 | R10 地图预览口径调整（点会话即带出、草稿只读回放、手动入口、归档恢复联动）；新增 R17 创作画布（Work、默认关、多画布多标签、兼容 `.dc.html`、SVG/PNG/PDF/PPTX 导出）；R13 补画布导出产物验收 | 产品范围（新增 R17）、验收口径（R10/R13）、追踪矩阵同步更新 |
 | 2026-11-09 | R17 补画板/页、画布切换器、板级增量实时、选中加入对话、画布级版本时间线；验收口径与追踪矩阵同步 | 画布交互与版本范围扩大；新增 ADR-0033/0034/0035 |
@@ -623,3 +667,7 @@ Office 文档、AI Agent 协作、对话流、知识库、地图/GIS、模板库
 | 2026-11-11 | R13 产物视图收敛（画布内部文件/deleted 不进产物与送检）；R10 map_export 越界校验改 outDir 基准；R17 地图模式画布活动 pill 与新建画布自动切换；模型选择器紧凑化与新会话默认模型（[计划 2026-11-11-010](docs/plans/2026-11-11-010-五项体验修复计划.md)） | 验收口径（R10/R13/R17）修订；`test:run-attribution`/`test:map-chat`/`test:map-export-executor` 补用例 |
 | 2026-11-11 | R10 补地图项目画布联动（面板自动切换 + 地图写工具活动 pill）；R17 活动 pill 修正为双态（地图项目态优先就地切项目/创作画布态退出开画布）（[计划 2026-11-11-012](docs/plans/2026-11-11-012-地图项目画布联动修正计划.md)，原编号 011 与工作区开始页计划冲突改号） | 验收口径（R10/R17）修订；`test:map-chat` 补 §4.6 七条断言；`test:motion` 误伤判定改按选择器 token 精确豁免 |
 | 2026-11-19 | 新增 R19 功能开关设置：设置页暴露用户可感知开关（USER_EDITABLE_FLAGS 白名单）+ 热更（GET/POST /api/runtime-flags）+ 来源冲突提示 + 护栏二次确认 + 跨标签页同步（[方案 2026-11-19-002](docs/plans/2026-11-19-002-运行开关设置页与热更方案.md)）；新增 ADR-0042 | 产品范围（新增 R19）；追踪矩阵新增 R19 行；新增 `test:flags-e2e`/热更测试/API 契约测试 |
+
+### 2026-12-21 双端工作恢复（R2、R3、R15、R16、R21）
+
+两端可恢复当前会话连接，保留输入和运行，不重复提交或影响其他会话。断网恢复或从后台唤醒后核对任务。桌面重载须确认，保留刷新进入新会话规则，窗口无响应可等待或重载，限制连续崩溃重试。首字按准备、供应商、正文与显示分段验证，不降低思考档位。

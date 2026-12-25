@@ -22,7 +22,7 @@ import path from "node:path";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { builtinProviderDetail, builtinProviderList, buildBuiltinImport, findBuiltinModel, loadBuiltinCatalog } from "../server/供应商目录.mjs";
+import { builtinProviderDetail, builtinProviderList, buildBuiltinImport, findBuiltinModel, findBuiltinProvider, loadBuiltinCatalog } from "../server/供应商目录.mjs";
 
 const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 // 统一换行符：Windows 工作区是 CRLF、CI（Linux）是 LF；
@@ -136,19 +136,23 @@ const builtinList = {
   assert.equal(findBuiltinModel("绝对不存在的模型-xyz"), null, "查不到时返回 null，不能瞎猜");
 });
 
-场景("一键导入配置：Base URL / 协议 / 能力全部带出，用户只需补 Key", () => {
+场景("一键导入配置：内置商只写凭据，模型定义由 Pi SDK 提供", () => {
   const built = buildBuiltinImport("deepseek", {});
   assert.equal(built.provider, "deepseek");
   assert.equal(built.api, "openai-completions");
   assert.match(built.baseUrl, /^https:\/\//);
-  assert.ok(built.models.length >= 2, "应带出全部内置模型");
-  const flash = built.models.find((model) => model.id === "deepseek-flash");
-  assert.equal(flash.contextWindow, 1_000_000, "导入配置要带上下文窗口");
-  assert.deepEqual(flash.input, ["text", "image"], "导入配置要带图片能力");
-  assert.equal(flash.enabled, true);
-  // 只导入指定模型
+  // 2026-12-10（审计 SUB-P0-1）：写 models[] 会让 Pi 整条替换内置定义，
+  // 多协议/compat/headers/thinkingLevelMap/maxTokens/cost 全部丢失。
+  assert.equal(built.builtin, true);
+  assert.equal(built.models.length, 0, "内置商不得写 models[]");
+  assert.ok(built.catalogModelCount >= 2, "应能读到内置模型数量");
+  const catalog = findBuiltinProvider("deepseek");
+  const flash = catalog.models.find((model) => model.id === "deepseek-flash");
+  assert.equal(flash.contextWindow, 1_000_000, "目录仍带上下文窗口");
+  assert.equal(flash.vision, true, "目录仍带图片能力");
+  // 内置商忽略 modelIds：Pi schema 无法禁用单个内置模型。
   const partial = buildBuiltinImport("deepseek", { modelIds: ["deepseek-flash"] });
-  assert.equal(partial.models.length, 1);
+  assert.equal(partial.models.length, 0);
   // 不可导入的供应商要抛错，且错误里带原因
   assert.throws(() => buildBuiltinImport("amazon-bedrock", {}), /云平台凭证|云凭证/, "Bedrock 应明确拒绝");
   assert.throws(() => buildBuiltinImport("不存在的供应商", {}), /不存在/);
@@ -211,7 +215,7 @@ const builtinList = {
   const page = read("client/src/components/模型设置页.jsx");
   assert.match(page, /账号登录（订阅制）/);
   assert.match(page, /loginMethods\?\.includes\("oauth"\)/);
-  assert.match(page, /pi auth login \{provider\.id\}/);
+  assert.match(page, /pi auth login \$\{provider\.id\}/);
   assert.match(page, /从本地 Pi 导入配置/);
 });
 
@@ -232,20 +236,26 @@ const builtinList = {
 场景("会话导航弹层（方案 A）：列表 + 键盘 + 跳转 + 顶部底部", () => {
   const timeline = read("client/src/components/ChatTimeline.jsx");
   assert.match(timeline, /timeline-popup/);
-  assert.match(timeline, /role="listbox"/);
-  assert.match(timeline, /aria-activedescendant/);
+  // 2026-12-15：弹层改用开源组件 cmdk（列表/键盘/无障碍由它负责）。
+  assert.match(timeline, /import \{ Command \} from "cmdk"/, "会话导航弹层应使用 cmdk");
+  assert.match(timeline, /<Command\.Input/, "搜索框应由 cmdk 提供");
+  assert.match(timeline, /<Command\.Item/, "列表项应由 cmdk 提供");
+  assert.match(timeline, /<Command\.Empty/, "空态应由 cmdk 提供");
+  assert.match(timeline, /shouldFilter=\{false\}/, "过滤由按轮目录自己完成");
   assert.match(timeline, /ArrowDown/);
   assert.match(timeline, /event\.key === "Enter"/);
   assert.match(timeline, /Escape/);
   assert.match(timeline, /↑ 顶部/);
   assert.match(timeline, /↓ 底部/);
-  assert.match(timeline, /timeline-popup-role/);
-  assert.match(timeline, /scrollToMsg\(entry\.idx\)/);
+  assert.match(timeline, /timeline-popup-q/, "每条应显示我的问题");
+  assert.match(timeline, /timeline-popup-a/, "每条应显示部分回答内容");
+  assert.match(timeline, /scrollToMsg\(turn\.idx\)/);
   assert.match(timeline, /退到最近的一条已挂载消息/, "历史渐进挂载时，跳转要退到最近的已挂载消息而不是静默失败");
   assert.doesNotMatch(timeline, /bead-tip/, "旧的单行提示应已被弹层取代");
   const styles = read("client/src/styles.css");
   assert.match(styles, /\.timeline-popup \{/);
   assert.match(styles, /\.timeline-popup-item\.cursor/);
+  assert.match(styles, /\.timeline-popup-item\[data-selected="true"\]/, "cmdk 选中态要有样式");
   assert.match(styles, /-webkit-line-clamp: 2/, "摘要要两行截断");
   assert.match(styles, /@media \(max-width: 720px\)[\s\S]{0,200}\.timeline-popup \{/, "窄屏要降级成贴底抽屉");
 });
@@ -374,7 +384,10 @@ try {
     });
     assert.equal(imported.status, 200, `导入应成功：${JSON.stringify(imported.body)}`);
     assert.equal(imported.body.ok, true);
-    assert.equal(imported.body.added, 2, "cerebras 有 2 个内置模型");
+    // 2026-12-10（审计 SUB-P0-1）：内置商导入不新增 models[]，added=0，total 为目录模型数。
+    assert.equal(imported.body.builtin, true);
+    assert.equal(imported.body.added, 0, "内置商只写凭据，不写 models[]");
+    assert.ok(imported.body.total >= 2, "total 仍应报告内置模型数量");
     assert.equal(imported.body.defaultModel, null, "没勾「设为默认」就不该改默认模型");
 
     const configs = await 请求("/api/agent/model-configs");

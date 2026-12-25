@@ -80,13 +80,19 @@ export default function FileChangesPanel({ runId, changes = [], detection = null
   const [diffs, setDiffs] = useState({});
   const [showInternal, setShowInternal] = useState(false);
 
-  const { visible, internalCount, suspectedCount, deletedCount } = useMemo(() => {
+  const { visible, internalCount, suspectedCount, deletedCount, addedCount, modifiedCount } = useMemo(() => {
     const list = Array.isArray(changes) ? changes : [];
+    // 审查 P2-10：顶部统计胶囊排除默认折叠的 internal 文件，避免数字与可见行不一致；
+    // renamed 归入「修改」口径（与 RunChangesCard 的新增/修改/删除三分一致，不另算新增）。
+    const counted = list.filter((change) => change.role !== "internal");
     return {
       visible: list.filter((change) => change.role !== "internal" || showInternal),
       internalCount: list.filter((change) => change.role === "internal").length,
       suspectedCount: list.filter((change) => change.confidence === "suspected").length,
-      deletedCount: list.filter((change) => change.changeType === "deleted").length,
+      deletedCount: counted.filter((change) => change.changeType === "deleted").length,
+      // 2026-12-15-006 阶段 2：顶部 +新增 / ~修改 / -删除 统计胶囊。
+      addedCount: counted.filter((change) => change.changeType === "added" || change.changeType === "created").length,
+      modifiedCount: counted.filter((change) => !["deleted", "added", "created"].includes(change.changeType)).length,
     };
   }, [changes, showInternal]);
 
@@ -121,7 +127,13 @@ export default function FileChangesPanel({ runId, changes = [], detection = null
     <div className={`file-changes-panel ${className}`}>
       <div className="file-changes-head">
         <span className="file-changes-title"><Icon name="edit" size={12} /> 本轮文件改动 {changes.length ? `（${changes.length}）` : ""}</span>
-        {deletedCount > 0 && <span className="file-changes-flag danger">删除 {deletedCount}</span>}
+        {changes.length > 0 && (
+          <span className="file-changes-counts" aria-label="改动统计">
+            <span className="change-count is-added">+{addedCount} 新增</span>
+            <span className="change-count is-modified">~{modifiedCount} 修改</span>
+            <span className="change-count is-deleted">-{deletedCount} 删除</span>
+          </span>
+        )}
         {suspectedCount > 0 && <span className="file-changes-flag warn">疑似 {suspectedCount}</span>}
         {internalCount > 0 && (
           <button type="button" className="btn-xs" onClick={() => setShowInternal((value) => !value)} title="内部文件（运行记录/缓存/临时）默认折叠">
@@ -160,7 +172,9 @@ export default function FileChangesPanel({ runId, changes = [], detection = null
                   {change.role === "deliverable" && <span className="file-change-role">交付</span>}
                   {change.confidence === "suspected" && <span className="file-change-role warn" title="由运行窗口的修改时间推测，未做内容比对">疑似</span>}
                 </button>
-                <span className="file-change-meta">{ROLE_LABEL[change.role] || ""}</span>
+                {change.role && change.role !== "deliverable" && change.role !== "unclassified" && (
+                  <span className="file-change-meta">{ROLE_LABEL[change.role] || ""}</span>
+                )}
                 <span className="file-change-actions">
                   <button type="button" className="btn-xs" onClick={() => handleOpen(change)} title="在应用内/系统应用打开"><Icon name="externalLink" size={12} /> 打开</button>
                   <button type="button" className="btn-xs" onClick={() => handleReveal(change)} title="在文件管理器中显示"><Icon name="folderOpen" size={12} /></button>

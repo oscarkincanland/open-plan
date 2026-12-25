@@ -28,7 +28,8 @@ const test = (name, fn) => {
 
 test("服务端按 thinkingLevelMap 计算可用档位", () => {
   assert.match(agent, /export function thinkingLevelsFor\(model\)/);
-  assert.match(agent, /THINKING_LEVEL_ORDER\.filter\(\(level\) => map\[level\] !== null/);
+  assert.match(agent, /\["off", "minimal", "low", "medium", "high"\]\.filter\(\(level\) => map\[level\] !== null\)/);
+  assert.match(agent, /for \(const level of \["xhigh", "max"\]\)/);
   assert.match(agent, /thinkingLevelsFor\(m\)\.length \? \{ thinkingLevels: thinkingLevelsFor\(m\) \}/);
 });
 

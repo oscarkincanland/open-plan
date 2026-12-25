@@ -20,6 +20,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { toolDiffOf } from "../client/src/工具变更.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, "..");
@@ -189,11 +190,11 @@ await test("历史轮用 runSummary / 消息起止时间兜底", () => {
   assert.match(traceSource, /Date\.parse\(message\?\.startedAt/);
 });
 
-await test("结束后用时进折叠头，不再单占一行、也不再进总结 cap", () => {
-  // 2026-11-07：运行中的用时并入消息头（固定高度），结算时不产生高度跳变；
-  // compact/嵌入式隐藏消息头时才回落到独立行。
-  assert.match(chatPanel, /isTaskLive && runElapsedText && !showTimelineSummary && \(\s*\n\s*<span className="msg-run-elapsed">/);
-  assert.match(chatPanel, /\{runElapsedText && hideHeader && !showTimelineSummary && <div className="tl-elapsed">/);
+await test("运行中不显示消息头/已运行行；结束后用时进折叠头", () => {
+  // 2026-12-08 用户口径：助手消息头（模型/时间/已运行·当前动作）整个去掉，
+  // 只保留失败/中断徽记；运行进度由 Run 级活动行与输入区圆环表达。
+  assert.doesNotMatch(chatPanel, /msg-run-elapsed/);
+  assert.doesNotMatch(chatPanel, /runElapsedText/);
   assert.match(chatPanel, /elapsedMs: runElapsedMs/);
   assert.match(projection, /`\$\{headText\} · 用时 \$\{formatDuration\(ms\)\}`/);
   assert.doesNotMatch(summaryBlock, /elapsedMs/, "总结块不再接收耗时");
@@ -269,17 +270,21 @@ await test("缓存容量扩到 24 并同步清理 meta/cursor", () => {
 await test("滚动位置按会话恢复", () => {
   assert.match(chatPanel, /scrollPositionsRef\.current\.set\(threadId, el\.scrollTop\)/);
   assert.match(chatPanel, /pendingScrollRestoreRef\.current = \(savedScroll != null && !hydratedIsLive\) \? savedScroll : null/);
-  assert.match(chatPanel, /el\.scrollTop = Math\.min\(target, Math\.max\(0, el\.scrollHeight - el\.clientHeight\)\)/);
+  assert.match(chatPanel, /scrollToInstant\(el, Math\.min\(target, Math\.max\(0, el\.scrollHeight - el\.clientHeight\)\)\)/);
 });
 
-await test("跟底滚动瞬时定位，不被 CSS smooth 拖成动画（2026-11-15-003）", () => {
+await test("跟底滚动瞬时定位，不被 CSS smooth 拖成动画（2026-11-15-003，2026-12-11 覆盖 v3）", () => {
   // `.chat-body` 的 scroll-behavior: smooth 保留：用户主动滚动/点回到底部仍有动效。
   assert.match(styles, /\.chat-body \{ scroll-behavior: smooth; \}/, "会话流应保留平滑滚动的设计基线");
   // 关键：CSSOM 里 scrollTo({behavior:"auto"}) 会解析成 CSS 计算值（= smooth），
-  // 跟底每 60ms 触发一次会互相打断，观感就是"一直在跳"——必须走瞬时定位。
-  assert.match(chatPanel, /const jumpScrollTo = \(el, top\) => \{/, "缺少瞬时定位辅助函数");
-  assert.match(chatPanel, /el\.style\.scrollBehavior = "auto";/, "瞬时定位需临时关闭 CSS 平滑");
-  assert.match(chatPanel, /jumpScrollTo\(el, el\.scrollHeight\);/, "自动跟随必须走瞬时定位");
+  // 自动跟底每帧写目标会被反复打断——必须走共享瞬时定位。
+  const locator = read("client/src/会话流/滚动定位.js");
+  assert.match(locator, /style\.scrollBehavior = "auto"/, "瞬时定位需临时关闭 CSS 平滑");
+  assert.match(locator, /finally \{\s*release\(\);\s*\}/, "瞬时定位异常也必须还原 inline 值");
+  assert.match(chatPanel, /import \{ scrollToInstant \} from "\.\.\/会话流\/滚动定位\.js";/, "ChatPanel 应复用共享瞬时定位");
+  assert.match(chatPanel, /scrollToInstant\(el, target\)/, "v3 流式跟底必须瞬时（原断言只覆盖非 v3，v3 裸写会假绿）");
+  assert.match(chatPanel, /scrollToInstant\(el, el\.scrollHeight\);/, "自动跟随必须走瞬时定位");
+  assert.doesNotMatch(chatPanel, /el\.scrollTop = target;/, "v3 跟底不得再裸写 scrollTop");
   assert.doesNotMatch(
     chatPanel,
     /el\.scrollTo\(\{ top: el\.scrollHeight, behavior: "auto" \}\)/,
@@ -314,7 +319,10 @@ await test("一次性系统提示到点淡出后移除，错误/需行动类常�
       `「${key}」必须 sticky（错误/需行动/用户主动索取）`,
     );
   }
-  assert.match(chatPanel, /地图分析已生成[^\n]{0,160}sticky: true/, "地图分析结果入口提示应常驻");
+  // 2026-11-24：地图分析结果属于信息性提示，按设计改为 6s 淡出并移除，不再 sticky 常驻
+  // （需常驻的只有错误/需用户行动的消息）；结果本身在地图面板/产物里可查。
+  assert.match(chatPanel, /pushSystem\(`地图分析已生成：/, "地图分析结果应作为信息性系统提示展示");
+  assert.doesNotMatch(chatPanel, /地图分析已生成[^\n]{0,160}sticky: true/, "地图分析结果入口提示不应常驻（信息性提示 6s 淡出）");
   // 样式：淡出过渡 + 减少动效下禁用
   assert.match(styles, /\.msg\.system\.transient \{ transition: opacity/, "缺少淡出过渡");
   assert.match(styles, /\.msg\.system\.transient\.is-leaving \{ opacity: 0;/, "缺少淡出终态");
@@ -362,8 +370,8 @@ await test("收起时把焦点交回折叠头，收起态移出 Tab 序列", () 
 });
 
 await test("运行中直铺时间流，终态才折叠", () => {
-  assert.match(chatPanel, /\{isTaskLive \? \(/);
-  assert.match(chatPanel, /<RunFoldBar state=\{runFold\.state\} label=\{runFold\.label\} steps=\{runTimeline\.length\}/);
+  assert.match(chatPanel, /\bisTaskLive \? \(/, "运行中应直铺时间流");
+  assert.match(chatPanel, /<RunFoldBar state=\{runFold\.state\} label=\{runFold\.label\} steps=\{runTimelineStepCount\}/);
   assert.match(chatPanel, /const runFold = describeRunFold\(\{/);
   // 规范 §2 / ADR 0014 §4.2：失败与取消也默认折叠，可执行动作靠折叠体外「需行动提示」承载。
   assert.match(chatPanel, /defaultOpen=\{Boolean\(executionFlow\?\.defaultExpanded\)\}/, "折叠默认开合由用户「活动显示」设置决定，不随终态变化");
@@ -376,16 +384,16 @@ await test("已决 ask / 已决审批折叠为时间流一行，可展开回看"
   assert.match(chatPanel, /verb=\{b\.answer \? "已回答" : "已过期"\}/);
   assert.match(chatPanel, /case "approval": \{/);
   assert.match(chatPanel, /if \(!b\.decision\) return null;/, "未决审批仍由折叠体外常驻渲染");
-  assert.match(chatPanel, /verb=\{b\.decision === "deny" \? "已拒绝" : "已允许"\}/);
+  assert.match(chatPanel, /b\.decision === "deny" \? "已拒绝" : b\.decision === "expired" \? "已失效" : "已允许"/);
   assert.ok(
     chatPanel.indexOf('case "ask":') > chatPanel.indexOf("const renderTimelineItem"),
     "已决交互行应渲染在时间流内部（折叠体里）",
   );
 });
 
-await test("运行中显示「当前：动作」，结束后在总结页脚显示用量", () => {
-  assert.match(chatPanel, /summarizeTimeline\(runTimeline\)\.runningLabel/);
-  assert.match(chatPanel, /· 当前：\$\{runningLabel\}/);
+await test("运行中不显示「当前：动作」，结束后在总结页脚显示用量（2026-12-08）", () => {
+  assert.doesNotMatch(chatPanel, /runningLabel/);
+  assert.doesNotMatch(chatPanel, /· 当前：/);
   assert.match(chatPanel, /className="tl-metrics"/);
   assert.match(styles, /\.tl-metrics \{[^}]*?font-size: 12px/);
 });
@@ -425,7 +433,7 @@ await test("多轮 Run 的过程按 turn 分组（只留间距、不显示轮次
   const rule = styles.match(/\.tl-turn-sep \{[^}]*\}/)?.[0] || "";
   assert.match(rule, /margin: 2px 0 1px/, "轮次之间只留极小间距（2026-11-07 二次压缩）");
   // 步数仍按未分组条目计算，分隔行不计入
-  assert.match(chatPanel, /steps=\{runTimeline\.length\}/);
+  assert.match(chatPanel, /steps=\{runTimelineStepCount\}/);
 });
 
 await test("折叠头 failed 判定有 runStatus 兜底（缺 runCardView 的历史失败轮）", () => {
@@ -438,8 +446,8 @@ await test("未决 ask / 审批渲染在折叠体之外", () => {
   assert.ok(foldStart > 0 && foldEnd > foldStart, "未找到 RunFoldBar 使用点");
   assert.doesNotMatch(chatPanel.slice(foldStart, foldEnd), /renderTimelineInteraction/, "ask/审批不得进折叠体");
   // 2026-11-17-001：v3 折叠体之后合法存在 lifted 小节与终稿渲染段（约 2.2k 字符），
-  // "紧跟折叠体"的实质是「折叠体外常显」，窗口按融合后结构放宽到 2400。
-  assert.match(chatPanel.slice(foldEnd, foldEnd + 2400), /renderTimelineInteraction/, "未决交互应紧跟折叠体之后常显");
+  // "紧跟折叠体"的实质是「折叠体外常显」，窗口按融合后结构放宽到 5000。
+  assert.match(chatPanel.slice(foldEnd, foldEnd + 5000), /renderTimelineInteraction/, "未决交互应紧跟折叠体之后常显");
 });
 
 await test("会话流 v3 渲染契约（2026-11-17-001 B/C/D 项）", () => {
@@ -461,25 +469,27 @@ await test("已完成轮次内缺终态的工具行中性显示（2026-11-17-001
   assert.match(styles, /\.tool-icon\.unknown \{ color: var\(--dim\); animation: none; \}/, "未结转图标不得跑动画");
 });
 
-await test("v3 折叠体内旁白与思考/工具明细正文同轴（2026-11-20-003 修订）", () => {
-  // 2026-11-19-001：旁白曾对齐组头标签轴（--tl-lead 44px）；2026-11-20-003 按用户截图口径
-  // 修订为「正文轴」——与思考/工具明细 .tl-detail（22px）同轴。
-  assert.match(styles, /\[data-transcript-v3="1"\] \.tl-list:not\(\.tl-list-replies\) \.textblock \{\s*padding: 2px 8px 4px 22px;\s*\}/, "v3 折叠体内旁白左内边距应为 22px（明细正文轴）");
+await test("v3 折叠体内旁白贴容器左缘（2026-12-21 用户口径：旁白左对齐）", () => {
+  // 2026-11-19-001：旁白曾对齐组头标签轴（--tl-lead 44px）；2026-11-20-003 改为 22px 正文轴；
+  // 2026-12-08 统一为 24px 网格；2026-12-21 用户口径改为旁白正文贴容器左缘（padding-left 0 左对齐），
+  // 摘要行 / 工具行 / 思考行仍保持 24px 文字网格（16px 图标列 + 8px 间隙）。
+  assert.match(styles, /\[data-transcript-v3="1"\] \.tl-list:not\(\.tl-list-replies\) \.textblock \{\s*padding: 2px 8px 4px 0;\s*\}/, "v3 折叠体内旁白左内边距应为 0（贴容器左缘，2026-12-21）");
+  assert.match(styles, /\[data-transcript-v3="1"\] \.tl-detail \{ margin-left: 24px; \}/, "明细正文与统一网格同轴 24px");
 });
 
-await test("过程行三层左缘网格（2026-11-19-001；--tl-lead 令牌已随 2026-11-20-003 移除）", () => {
+await test("过程行三层左缘网格（2026-11-19-001；2026-12-08 统一 24px）", () => {
   // 2026-11-20-003：旁白改对齐明细正文轴，--tl-lead（定义与引用）一并移除，防止死令牌回流。
   assert.doesNotMatch(styles, /--tl-lead:/, "--tl-lead 令牌定义应已移除");
   assert.doesNotMatch(styles, /var\(--tl-lead\)/, "--tl-lead 引用应已移除");
-  // 组头：12px chevron 占位 + 16px 圆点槽 + gap 8
+  // 组头：12px chevron 占位 + 16px 圆点槽 + gap 8（基线保留；v3 下 chevron 列不占位）
   assert.match(styles, /\[data-transcript-v3="1"\] \.tl-group-head \{[^}]*?gap: 8px;/, "组头 gap 应为 8px");
-  assert.match(styles, /\[data-transcript-v3="1"\] \.tl-group-chev-lead \{ flex: 0 0 12px; width: 12px; \}/, "组头需 12px chevron 占位");
   assert.match(styles, /\[data-transcript-v3="1"\] \.tl-group-dot-slot \{[^}]*?width: 16px;[^}]*?height: 16px;/, "圆点需包进 16px 居中槽");
   assert.match(styles, /\[data-transcript-v3="1"\] \.tl-group-dot \{[^}]*?margin-left: 0;/, "圆点不再自带 margin-left");
-  // 工具行：12px 占位 + 状态/语义并入 16px 图标列
-  assert.match(styles, /\.tool-chevron-lead \{ flex: 0 0 12px; width: 12px; \}/, "工具行需 12px chevron 占位");
+  // 工具行：v3 去掉 12px chevron 占位，图标列直接起于容器左缘（与轮计数行/思考行同一 24px 文字网格）
+  assert.match(styles, /\.tool-chevron-lead \{ flex: 0 0 12px; width: 12px; \}/, "基线工具行仍保留 12px chevron 占位");
+  assert.match(styles, /\[data-transcript-v3="1"\] \.tool-chevron-lead \{ display: none; \}/, "v3 工具行不占 chevron 列（全部左对齐）");
   assert.match(styles, /\[data-transcript-v3="1"\] \.tool-header \{[^}]*?gap: 8px;/, "工具行 gap 应为 8px");
-  assert.match(chatPanel, /\{v3 && <span className="tool-chevron-lead" aria-hidden="true" \/>\}/, "v3 工具行应渲染左侧占位");
+  assert.match(chatPanel, /\{v3 && <span className="tool-chevron-lead" aria-hidden="true" \/>\}/, "v3 工具行仍渲染占位节点（由 CSS 收起）");
   // 完成态/失败态语义图标与运行态 spinner 共用同一图标列
   assert.match(chatPanel, /tool-icon \$\{done \? \(isError \? "err" : ""\)/, "v3 图标列应同时承担状态与语义");
 });
@@ -531,11 +541,13 @@ await test("工具行完成态不显示对勾（2026-11-18 用户口径）", () 
 
 await test("结论区本地图片走文件服务地址（2026-11-17-002）", () => {
   const md = read("client/src/components/MarkdownBody.jsx");
-  // img 渲染必须经 resolveImgSrc 改写：本地文件 → /api/doc/<rel>/raw?cwd=...
-  assert.match(md, /function resolveImgSrc\(src, cwd\)/, "应有图片地址改写函数");
-  assert.match(md, /normalizeLocalFileHref\(value\)/, "本地文件判定走产物类型白名单");
-  assert.match(md, /buildDocUrls\(\{ cwd, relativePath: rel \}\)\.raw/, "改写目标为文件服务 raw 路由");
-  assert.match(md, /resolveImgSrc\(src, handlersRef\.current\.cwd\)/, "img 组件经 handlersRef 取 cwd");
+  const fileAddr = read("client/src/文件地址.js");
+  // 2026-12-15：地址解析抽到 文件地址.js（先 decodeURIComponent 再统一编码，修双重编码）。
+  assert.match(fileAddr, /export function resolveMarkdownImageSrc\(src, cwd\)/, "应有图片地址改写函数");
+  assert.match(fileAddr, /decodeURIComponent\(value\)/, "应还原 mdast 的 normalizeUri 编码再编码");
+  assert.match(fileAddr, /normalizeLocalFileHref\(value\)/, "本地文件判定走产物类型白名单");
+  assert.match(fileAddr, /buildDocUrls\(\{ cwd, relativePath: rel \}\)\.raw/, "改写目标为文件服务 raw 路由");
+  assert.match(md, /resolveMarkdownImageSrc\(src, handlersRef\.current\.cwd\)/, "img 组件经 handlersRef 取 cwd");
   // 会话流链路：ChatPanel → Message → SafeMarkdown → MarkdownBody 逐层传 cwd
   assert.match(chatPanel, /function SafeMarkdown\(\{ text, onOpenFile, artifacts, numberSections = false, docToc = false, cwd = "" \}\)/, "SafeMarkdown 应支持 cwd");
   assert.match(chatPanel, /<MarkdownBody onOpenFile=\{onOpenFile\} artifacts=\{artifacts\} numberSections=\{numberSections\} docToc=\{docToc\} copyable=\{docToc\} cwd=\{cwd\}>/, "SafeMarkdown 应把 cwd 透传给 MarkdownBody");
@@ -669,6 +681,58 @@ await test("行内代码回到正文色，绿色只留给图标与状态", () =>
   assert.ok(rule, "未找到 .markdown-body code 规则");
   assert.match(rule, /color: var\(--text\)/);
   assert.doesNotMatch(rule, /var\(--accent\)/);
+});
+
+console.log("\n▶ 工具行编辑统计与 diff 着色（2026-12-21）");
+
+await test("toolDiffOf：write 按内容行计新增，输入兼容对象与 JSON 字符串", () => {
+  const fromObject = toolDiffOf("write", { path: "outline.md", content: "第一行\n第二行\n" });
+  assert.equal(fromObject.added, 2, "写入两行应为 +2");
+  assert.equal(fromObject.removed, 0, "写入不应有删除行");
+  assert.equal(fromObject.path, "outline.md");
+  assert.ok(fromObject.lines.every((line) => line.type === "insert"), "写入内容应全部为新增行（绿）");
+  const fromString = toolDiffOf("write", JSON.stringify({ file_path: "outline.md", content: "x".repeat(2400) }));
+  assert.equal(fromString.added, 1, "单行写入应为 +1");
+  assert.equal(fromString.lines[0].type, "insert");
+});
+
+await test("toolDiffOf：edit 按 oldText/newText 行级 diff（+N -M 与红绿行）", () => {
+  const result = toolDiffOf("edit", JSON.stringify({ path: "src/a.js", edits: [{ oldText: "a\nb", newText: "a\nc\nd" }] }));
+  assert.equal(result.added, 2, "新增两行");
+  assert.equal(result.removed, 1, "删除一行");
+  assert.equal(result.path, "src/a.js");
+  assert.deepEqual(result.lines.map((line) => line.type), ["equal", "delete", "insert", "insert"]);
+  // 兼容旧字段旧名（old_string/new_string）
+  const legacy = toolDiffOf("edit", { file_path: "a.md", old_string: "old", new_string: "new\nline" });
+  assert.equal(legacy.removed, 1);
+  assert.equal(legacy.added, 2);
+});
+
+await test("toolDiffOf：截断入参/非写文件工具返回 null，不编造统计", () => {
+  assert.equal(toolDiffOf("write", "[已截断 52706 字节]"), null);
+  assert.equal(toolDiffOf("read", { file_path: "a.md" }), null);
+  assert.equal(toolDiffOf("write", { path: "a.md", content: "" }), null);
+});
+
+await test("工具卡：已编辑 +N -M 统计与着色 diff 渲染", () => {
+  const chat = fs.readFileSync(path.join(__dirname, "../client/src/components/ChatPanel.jsx"), "utf8");
+  assert.match(chat, /import \{ toolDiffOf \} from "\.\.\/工具变更\.js"/, "ChatPanel 应复用工具变更解析");
+  assert.match(chat, /function ToolDiffStat\(/, "缺少 +N -M 统计组件");
+  assert.match(chat, /editing \? "已编辑" : "已写入"/, "活动行完成态应显示已编辑/已写入");
+  assert.match(chat, /正在编辑/, "进行中应显示正在编辑");
+  assert.match(chat, /tool-diff-line \$\{line\.type\}/, "展开详情应渲染带类型 diff 行");
+  assert.match(chat, /className="tool-header-diff"/, "工具卡标题应显示 +N -M 统计");
+  assert.match(styles, /\.tool-diff-line\.insert \{ background: color-mix\(in srgb, var\(--success\) 16%, transparent\); box-shadow: inset 2px 0 0 var\(--success\); \}/, "工具 diff 新增行应为绿色");
+  assert.match(styles, /\.tool-diff-line\.delete \{ background: color-mix\(in srgb, var\(--error\) 16%, transparent\); box-shadow: inset 2px 0 0 var\(--error\); \}/, "工具 diff 删除行应为红色");
+  assert.match(styles, /\.tool-diff-stat \.diff-added \{ color: var\(--success\); \}/, "+N 统计应为绿色");
+  assert.match(styles, /\.tool-diff-stat \.diff-removed \{ color: var\(--error\); \}/, "-M 统计应为红色");
+});
+
+await test("改动面板 diff 行着色（ins/del 绿红字与底色）", () => {
+  assert.match(styles, /\.file-diff-line\.insert code \{ color: var\(--success\); \}/, "改动面板新增行代码应为绿色");
+  assert.match(styles, /\.file-diff-line\.delete code \{ color: var\(--error\); \}/, "改动面板删除行代码应为红色");
+  assert.match(styles, /\.file-diff-line\.insert \{ background: color-mix\(in srgb, var\(--success\) 16%, transparent\); box-shadow: inset 2px 0 0 var\(--success\); \}/, "改动面板新增行应有绿色底色与左条");
+  assert.match(styles, /\.file-diff-line\.delete \{ background: color-mix\(in srgb, var\(--error\) 16%, transparent\); box-shadow: inset 2px 0 0 var\(--error\); \}/, "改动面板删除行应有红色底色与左条");
 });
 
 console.log(failed ? "\n✗ 会话流排版回归存在失败项\n" : "\n✓ 会话流排版回归全部通过\n");

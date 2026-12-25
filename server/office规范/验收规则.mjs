@@ -18,7 +18,9 @@ export const QA_RULES = Object.freeze([
   { id: "heading_hierarchy", label: "标题层级", severity: "error" },
   { id: "placeholder", label: "占位符残留", severity: "error" },
   { id: "font_floor", label: "字号下限", severity: "error" },
-  { id: "template_coverage", label: "模板覆盖率", severity: "error" },
+  // 2026-12-14（方案 2026-12-14-002 §4.4）：模板"必须覆盖章节"不再阻断交付，一律告警；
+  // 改由文体必备要素（server/office规范/文体要素.mjs）与风格 lint 把关。
+  { id: "template_coverage", label: "模板覆盖率", severity: "warn" },
 ]);
 
 export function decodeXml(value) {
@@ -56,10 +58,21 @@ function hasNumbering(p) {
   return /<w:numPr\b/.test(p);
 }
 
-/** 1. 空白页：连续 3 个以上空段，或连续两个分页符。 */
+/** 图片/对象占位段：不含可读文本，但绝不构成空白页。 */
+function isImageParagraph(p) {
+  return /<w:drawing|<w:pict|<w:object|<v:imagedata/.test(p);
+}
+
+/** 取正文段（移除表格块后再抽取），避免空单元格被误判为空段。 */
+function bodyParagraphs(xml) {
+  const withoutTables = String(xml || "").replace(/<w:tbl\b[\s\S]*?<\/w:tbl>/g, "");
+  return paragraphs(withoutTables);
+}
+
+/** 1. 空白页：连续 3 个以上空段，或连续两个分页符（排除图片段与表格单元格）。 */
 export function checkBlankPages(xml) {
   const issues = [];
-  const list = paragraphs(xml);
+  const list = bodyParagraphs(xml).filter((p) => !isImageParagraph(p));
   let emptyRun = 0;
   let maxEmptyRun = 0;
   for (const p of list) {
@@ -103,14 +116,14 @@ export function checkCoverOverflow(xml) {
   return issues;
 }
 
-/** 3. 行距一致：正文行距取值不超过 2 种（标题/正文各一种）。 */
-export function checkLineSpacing(xml) {
+/** 3. 行距一致：正文行距取值不超过 maxVariants 种（默认 2：标题/正文各一种；Profile 可放宽）。 */
+export function checkLineSpacing(xml, maxVariants = 2) {
   const values = new Set();
   for (const match of String(xml).matchAll(/<w:spacing\b[^>]*w:line="(\d+)"/g)) {
     const value = Number(match[1]);
     if (value > 0 && value !== 240) values.add(value);
   }
-  if (values.size > 2) {
+  if (values.size > maxVariants) {
     return [{ rule: "line_spacing", severity: "warn", message: `行距取值过多（${[...values].join(", ")}），建议统一` }];
   }
   return [];
@@ -151,7 +164,7 @@ export function checkImageRatio(xml) {
   return issues;
 }
 
-/** 6. 中文首行缩进：正文段落（非标题、非列表）应设置 firstLine >= 420 twips。 */
+/** 6. 中文首行缩进：正文段落（非标题、非列表、非引文块、非右对齐落款）应设置 firstLine >= 420 twips。 */
 export function checkCjkIndent(xml) {
   const list = paragraphs(xml);
   let body = 0;
@@ -161,6 +174,9 @@ export function checkCjkIndent(xml) {
     if (text.replace(/\s/g, "").length < 10) continue;
     if (isHeading(p) || hasNumbering(p)) continue;
     if (/<w:tc\b/.test(p)) continue;
+    if (/<w:pBdr\b/.test(p)) continue; // 引文块左边框
+    if (/<w:ind\b[^>]*w:hanging=/.test(p)) continue; // 列表挂缩进
+    if (/<w:jc\b[^>]*w:val="right"/.test(p)) continue; // 公文右对齐落款
     body += 1;
     const indent = p.match(/<w:ind\b[^>]*w:firstLine="(\d+)"/);
     const chars = p.match(/<w:ind\b[^>]*w:firstLineChars="(\d+)"/);
@@ -173,11 +189,15 @@ export function checkCjkIndent(xml) {
   return [];
 }
 
-/** 7. 标题层级：不允许跳级（H1 → H3）。 */
+/** 7. 标题层级：按 `<w:p>` 物理顺序单趟扫描，不允许跳级（H1 → H3）。同一段落兼具 pStyle 与 outlineLvl 时只计一次（优先 pStyle）。 */
 export function checkHeadingHierarchy(xml) {
   const levels = [];
-  for (const match of String(xml).matchAll(/<w:pStyle\b[^>]*w:val="Heading(\d)"/g)) levels.push(Number(match[1]));
-  for (const match of String(xml).matchAll(/<w:outlineLvl\b[^>]*w:val="(\d)"/g)) levels.push(Number(match[1]) + 1);
+  for (const p of paragraphs(xml)) {
+    const pStyle = p.match(/<w:pStyle\b[^>]*w:val="Heading(\d)"/);
+    if (pStyle) { levels.push(Number(pStyle[1])); continue; }
+    const outline = p.match(/<w:outlineLvl\b[^>]*w:val="(\d)"/);
+    if (outline) levels.push(Number(outline[1]) + 1);
+  }
   let previous = 0;
   for (const level of levels) {
     if (previous && level > previous + 1) {
@@ -198,32 +218,85 @@ export function checkPlaceholders(text) {
   return issues;
 }
 
-/** 9. 字号下限：正文不小于 10.5pt（21 半磅）。 */
-export function checkFontFloor(xml) {
+/** 收集某段 OOXML 内小于 floorPt 的字号（半磅值 → pt）。 */
+function collectSmallSizes(xmlSource, floorPt) {
   const small = [];
-  for (const match of String(xml).matchAll(/<w:sz\b[^>]*w:val="(\d+)"/g)) {
+  for (const match of String(xmlSource || "").matchAll(/<w:sz\b[^>]*w:val="(\d+)"/g)) {
     const value = Number(match[1]);
-    if (value > 0 && value < 21) small.push(value / 2);
+    if (value > 0 && value < floorPt * 2) small.push(value / 2);
   }
+  return small;
+}
+
+/** 把 document.xml 拆成正文区（非表格）与表格区，供分层字号下限分别判定。 */
+function splitBodyAndTables(xml) {
+  const source = String(xml || "");
+  const tables = source.match(/<w:tbl\b[\s\S]*?<\/w:tbl>/g) || [];
+  let body = source;
+  for (const table of tables) body = body.replace(table, "");
+  return { body, tables: tables.join("") };
+}
+
+/**
+ * 9. 字号下限（分层）：正文不小于 bodyFloorPt（默认 10.5pt），
+ * 表格（密排表）不小于 tableFloorPt（默认同正文；Profile 可放宽到 9pt 等）。
+ */
+export function checkFontFloor(xml, { bodyFloorPt = 10.5, tableFloorPt = null } = {}) {
+  const tableFloor = tableFloorPt == null ? bodyFloorPt : tableFloorPt;
+  const { body, tables } = splitBodyAndTables(xml);
+  const issues = [];
+  const bodySmall = collectSmallSizes(body, bodyFloorPt);
+  if (bodySmall.length) {
+    issues.push({ rule: "font_floor", severity: "error", message: `正文存在小于 ${bodyFloorPt}pt 的字号：${[...new Set(bodySmall)].join(", ")}pt` });
+  }
+  const tableSmall = collectSmallSizes(tables, tableFloor);
+  if (tableSmall.length) {
+    issues.push({ rule: "font_floor", severity: "error", message: `表格存在小于 ${tableFloor}pt 的字号：${[...new Set(tableSmall)].join(", ")}pt` });
+  }
+  return issues;
+}
+
+/** 页眉/页脚字号下限：单独读取 headerN.xml / footerN.xml 判定（Profile 可放宽到 9pt）。 */
+export function checkHeaderFooterFontFloor(hfXml, floorPt = 10.5) {
+  const small = collectSmallSizes(hfXml, floorPt);
   if (small.length) {
-    return [{ rule: "font_floor", severity: "error", message: `存在小于 10.5pt 的字号：${[...new Set(small)].join(", ")}pt` }];
+    return [{ rule: "font_floor", severity: "error", message: `页眉/页脚存在小于 ${floorPt}pt 的字号：${[...new Set(small)].join(", ")}pt` }];
   }
   return [];
+}
+
+/** 从 ResolvedTemplateProfile.review.qaRules 解析有效 QA 配置（无 profile 时回退默认，向后兼容）。 */
+function resolveQaRules(profile) {
+  const qa = profile?.review?.qaRules || {};
+  const num = (value) => (Number(value) > 0 ? Number(value) : null);
+  const bodyFontFloorPt = num(qa.bodyFontFloorPt) ?? num(qa.fontFloorPt) ?? 10.5;
+  const headerFooterFontFloorPt = num(qa.headerFooterFontFloorPt) ?? bodyFontFloorPt;
+  return {
+    requireCjkIndent: qa.requireCjkIndent !== false,
+    checkCoverOverflow: qa.checkCoverOverflow !== false,
+    maxLineSpacingVariants: num(qa.maxLineSpacingVariants) ?? 2,
+    bodyFontFloorPt,
+    headerFooterFontFloorPt,
+  };
 }
 
 /**
  * 运行 docx 规则闸门。
  * @param {string} file docx 绝对路径
- * @param {{structure?:object}} [options] 模板结构（提供时追加覆盖率检查）
+ * @param {{structure?:object, profile?:object}} [options]
+ *   structure：模板结构（提供时追加覆盖率检查）
+ *   profile：已解析的 ResolvedTemplateProfile（消费 review.qaRules 分层字号/缩进/封面/行距开关）
  */
-export async function runDocxQa(file, { structure = null, coverageMode = "balanced" } = {}) {
+export async function runDocxQa(file, { structure = null, profile = null } = {}) {
   const checks = [];
   const issues = [];
+  const qaRules = resolveQaRules(profile);
   if (!fs.existsSync(file)) {
     return { passed: false, issues: [{ rule: "file", severity: "error", message: "产物文件不存在" }], checks, text: "" };
   }
   let zip;
   let xml = "";
+  const headerFooterXml = [];
   try {
     zip = await JSZip.loadAsync(await fs.promises.readFile(file));
     const entry = zip.file("word/document.xml");
@@ -231,6 +304,9 @@ export async function runDocxQa(file, { structure = null, coverageMode = "balanc
       return { passed: false, issues: [{ rule: "file", severity: "error", message: "缺少 word/document.xml（非有效 docx）" }], checks, text: "" };
     }
     xml = await entry.async("string");
+    for (const [name, zipEntry] of Object.entries(zip.files)) {
+      if (/^word\/(?:header|footer)\d*\.xml$/.test(name)) headerFooterXml.push(await zipEntry.async("string"));
+    }
     checks.push("document.xml 可读");
   } catch (error) {
     return { passed: false, issues: [{ rule: "file", severity: "error", message: `docx 解析失败：${String(error?.message || error).slice(0, 200)}` }], checks, text: "" };
@@ -241,27 +317,31 @@ export async function runDocxQa(file, { structure = null, coverageMode = "balanc
 
   const groups = [
     checkBlankPages(xml),
-    checkCoverOverflow(xml),
-    checkLineSpacing(xml),
+    qaRules.checkCoverOverflow ? checkCoverOverflow(xml) : [],
+    checkLineSpacing(xml, qaRules.maxLineSpacingVariants),
     checkTableMargins(xml),
     checkImageRatio(xml),
-    checkCjkIndent(xml),
+    qaRules.requireCjkIndent ? checkCjkIndent(xml) : [],
     checkHeadingHierarchy(xml),
     checkPlaceholders(text),
-    checkFontFloor(xml),
+    checkFontFloor(xml, { bodyFloorPt: qaRules.bodyFontFloorPt, tableFloorPt: qaRules.headerFooterFontFloorPt }),
   ];
+  if (headerFooterXml.length) {
+    for (const hf of headerFooterXml) groups.push(checkHeaderFooterFontFloor(hf, qaRules.headerFooterFontFloorPt));
+  }
+  if (!qaRules.checkCoverOverflow) checks.push("封面溢出检查跳过（无封面文体）");
+  if (!qaRules.requireCjkIndent) checks.push("首行缩进检查跳过（无缩进文体）");
   for (const group of groups) issues.push(...group);
 
   if (structure) {
     const coverage = assertCoverage(structure, text);
     checks.push(`模板覆盖率 ${(coverage.coverage * 100).toFixed(0)}%（${coverage.covered}/${coverage.total}）`);
-    const sectionSeverity = coverage.inferred || coverageMode === "advisory" ? "warn" : "error";
-    const assetSeverity = coverage.inferred || coverageMode !== "strict" ? "warn" : "error";
+    // 覆盖率只提示：章节骨架是建议，不是硬约束（方案 2026-12-14-002 §4.4）。
     for (const item of (coverage.missingSections || []).slice(0, 20)) {
-      issues.push({ rule: "template_coverage", severity: sectionSeverity, message: `模板必备章节缺失：${item}` });
+      issues.push({ rule: "template_coverage", severity: "warn", message: `模板建议章节未覆盖：${item}` });
     }
     for (const item of (coverage.missingAssets || []).slice(0, 20)) {
-      issues.push({ rule: "template_coverage", severity: assetSeverity, message: `模板必备图表缺失：${item}` });
+      issues.push({ rule: "template_coverage", severity: "warn", message: `模板建议图表未覆盖：${item}` });
     }
   }
 

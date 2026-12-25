@@ -1,0 +1,71 @@
+{
+  "schemaVersion": 1,
+  "id": "traffic-briefing-material",
+  "extends": "base-official-doc",
+  "identity": {
+    "title": "汇报材料",
+    "category": "sucaiku",
+    "targetFormats": ["docx"],
+    "defaultFormat": "docx",
+    "sourceDoc": "templates/traffic-material/08_汇报材料模板.md",
+    "keywords": ["汇报材料", "汇报稿", "汇报", "情况汇报", "工作汇报"],
+    "sceneCompat": "official-doc"
+  },
+  "structure": {
+    "chapterRange": [4, 4],
+    "headingScheme": { "levels": ["一、", "（一）", "1.", "（1）"], "maxDepth": 4 },
+    "frontMatter": {
+      "mode": "title-header",
+      "coverRecipe": null,
+      "coverFields": ["title", "subtitle", "speaker", "date"],
+      "toc": { "enabled": false },
+      "salutation": true,
+      "signatureBlock": false
+    },
+    "chapters": [
+      { "title": "一、前期工作进展", "required": true, "guidance": "编制历程时间线，关键节点与成果", "requiredTables": [], "requiredFigures": [] },
+      { "title": "二、规划主要内容", "required": true, "guidance": "核心成果：目标、指标、布局、重点任务", "requiredTables": ["指标对照表"], "requiredFigures": ["布局示意图"] },
+      { "title": "三、若干重点问题说明", "required": true, "guidance": "重点问题不回避，政策口径清晰", "requiredTables": [], "requiredFigures": [] },
+      { "title": "四、下步工作计划", "required": true, "guidance": "一是…二是…三是…，落到行动与节点", "requiredTables": [], "requiredFigures": [] }
+    ],
+    "specialTables": [
+      { "name": "指标对照表", "columns": ["指标", "现状", "目标", "备注"] }
+    ]
+  },
+  "writing": {
+    "persona": "面向领导汇报口吻，四段式结构，关键数字加粗，过渡词衔接自然",
+    "targetWords": [4000, 10000],
+    "preferredMode": "auto",
+    "styleCard": {
+      "tone": ["面向领导汇报体：口语化节奏，称谓「各位领导、同志们：」顶格", "称谓楷体 16pt 顶格；H1 黑体 16pt 顶格；正文仿宋 16pt，关键数字加粗"],
+      "syntax": ["四段式：一、前期进展 → 二、主要内容 → 三、重点问题 → 四、下步计划", "政策引用固定句式；关键数字加粗突出"],
+      "paragraph": ["固定 29 磅行距；每段 100–300 字；6–20 页", "章节字数占比：前期 20%、内容 50%、问题 15%、计划 15%"],
+      "punctuation": ["全角中文标点；关键数字加粗"],
+      "numbering": ["层级：一、→（一）→1.→（1）"],
+      "forbidden": ["禁止问题回避不报", "禁止关键数字不突出", "禁止用「近期」「有关部门」替代明确主体与时限"],
+      "examples": ["各位领导、同志们：\n现将××规划编制有关情况汇报如下。\n一、前期工作进展\n一是完成现状调研：累计走访乡镇 12 个，收集数据 **20 余万条**；二是开展专题论证……\n四、下步工作计划\n一是加快报批程序，二是完善配套政策，三是抓好规划实施。"]
+    }
+  },
+  "layout": {
+    "docx": {
+      "preset": "official-doc",
+      "margins": { "top": 2098, "bottom": 1984, "left": 1588, "right": 1474 },
+      "lineSpacing": { "line": 580, "rule": "exact" },
+      "firstLineTwips": 640,
+      "referenceDocx": null
+    }
+  },
+  "review": {
+    "styleLint": {
+      "enabledRules": ["pair_quotes", "six_angle_bracket"],
+      "disabledRules": ["date_cn"],
+      "overrides": { "para_length": { "maxChars": 300 } }
+    },
+    "qaRules": { "fontFloorPt": 10.5, "requireCjkIndent": false, "checkCoverOverflow": false, "maxLineSpacingVariants": 4 },
+    "essentials": [
+      { "id": "salutation", "label": "称谓顶格", "detect": "salutation" },
+      { "id": "four_sections", "label": "四段式结构", "detect": "regex_present", "pattern": "前期|主要内容|重点问题|下步" }
+    ],
+    "evaluatorRubric": ["核查称谓是否顶格", "核查四段式结构是否完整", "核查关键数字是否加粗突出"]
+  }
+}

@@ -348,6 +348,41 @@ export function readModelsConfig({ dir = AGENT_DIR } = {}) {
   return readJsonFile(getPiConfigPaths(dir).modelsPath, {});
 }
 
+/**
+ * 2026-12-10（审计 SUB-P0-4）：清理存量 `thinkingLevelMap: null`。
+ *
+ * Pi SDK 用 TypeBox 校验整份 models.json；任意模型带 `thinkingLevelMap: null`
+ * 会让整份配置被静默丢弃（所有套餐/自定义供应商瞬间消失）。
+ * 本函数只做一次性迁移：读到真实 JSON 才改写（解析失败保持原文件不动），
+ * 原子回写；返回 {migrated, changed, reason}。写入侧已禁止产生 null。
+ */
+export function migrateModelsConfigNullThinkingLevelMap({ dir = AGENT_DIR } = {}) {
+  const paths = getPiConfigPaths(dir);
+  let config = null;
+  try {
+    config = JSON.parse(fs.readFileSync(paths.modelsPath, "utf8"));
+  } catch (error) {
+    return { migrated: false, changed: 0, reason: error?.code === "ENOENT" ? "missing" : "unreadable" };
+  }
+  if (!config || typeof config !== "object" || Array.isArray(config)) {
+    return { migrated: false, changed: 0, reason: "invalid" };
+  }
+  let changed = 0;
+  const providers = config.providers && typeof config.providers === "object" ? config.providers : {};
+  for (const provider of Object.values(providers)) {
+    const models = Array.isArray(provider?.models) ? provider.models : [];
+    for (const model of models) {
+      if (model && typeof model === "object" && Object.prototype.hasOwnProperty.call(model, "thinkingLevelMap") && model.thinkingLevelMap === null) {
+        delete model.thinkingLevelMap;
+        changed += 1;
+      }
+    }
+  }
+  if (!changed) return { migrated: false, changed: 0, reason: "clean" };
+  atomicWriteJson(paths.modelsPath, config);
+  return { migrated: true, changed, reason: "cleaned" };
+}
+
 export function writeModelsConfig(value, { dir = AGENT_DIR } = {}) {
   const config = value && typeof value === "object" && !Array.isArray(value) ? value : {};
   ensureConfigDirectory(dir);

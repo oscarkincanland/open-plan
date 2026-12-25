@@ -65,6 +65,12 @@ function toPositiveInt(value) {
 function normalizeModel(modelId, raw) {
   if (!modelId || !raw || typeof raw !== "object") return null;
   const inputs = Array.isArray(raw?.modalities?.input) ? raw.modalities.input.filter(Boolean) : null;
+  const cost = raw?.cost && typeof raw.cost === "object" ? {
+    input: Number(raw.cost.input) || 0,
+    output: Number(raw.cost.output) || 0,
+    cacheRead: Number(raw.cost.cache_read) || 0,
+    cacheWrite: Number(raw.cost.cache_write) || 0,
+  } : null;
   return {
     id: String(modelId),
     name: String(raw.name || modelId),
@@ -72,6 +78,7 @@ function normalizeModel(modelId, raw) {
     maxTokens: toPositiveInt(raw?.limit?.output),
     vision: raw.attachment === true || Boolean(inputs && inputs.some((item) => item !== "text")),
     reasoning: raw.reasoning === true,
+    ...(cost ? { cost } : {}),
   };
 }
 
@@ -80,7 +87,12 @@ export function normalizeModelsDevProvider(id, raw) {
   const providerId = String(id || "").trim();
   if (!providerId || !raw || typeof raw !== "object") return null;
   const npm = String(raw.npm || "");
-  const baseUrl = String(raw.api || "").trim().replace(/\/+$/, "");
+  let baseUrl = String(raw.api || "").trim().replace(/\/+$/, "");
+  const api = NPM_API_MAP[npm] || DEFAULT_API;
+  // 2026-12-10（审计 SUB-P0-3）：models.dev 的 baseURL 面向 @ai-sdk/anthropic，
+  // 要求含 /v1；Pi 用官方 @anthropic-ai/sdk，请求路径自带 /v1/messages。
+  // 不剥离会拼出 /v1/v1/messages，7 家 anthropic-messages 订阅直报 404。
+  if (api === "anthropic-messages") baseUrl = baseUrl.replace(/\/v1$/i, "");
   const models = Object.entries(raw.models && typeof raw.models === "object" ? raw.models : {})
     .map(([modelId, model]) => normalizeModel(modelId, model))
     .filter(Boolean);
@@ -88,7 +100,7 @@ export function normalizeModelsDevProvider(id, raw) {
   return {
     id: providerId,
     name: String(raw.name || providerId),
-    api: NPM_API_MAP[npm] || DEFAULT_API,
+    api,
     baseUrl,
     auth: {
       apiKey: {
@@ -135,6 +147,9 @@ export async function fetchModelsDevCatalog({ timeoutMs = 30000 } = {}) {
     };
   } finally {
     clearTimeout(timer);
+    // 2026-12-10（审计 B1-P2）：拉目录是低频请求，但连接池不关会在反复刷新/
+    // 切换代理时累积 keep-alive socket。
+    try { adapter.close?.(); } catch {}
   }
 }
 

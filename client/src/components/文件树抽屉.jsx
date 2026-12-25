@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Icon from "./Icon.jsx";
 import 文件类型图标 from "./文件类型图标.jsx";
+import { isConflictCopyName, CONFLICT_COPY_HINT } from "../冲突副本.js";
 
 const CODE_EXT = /\.(js|mjs|cjs|ts|tsx|jsx|py|java|c|cc|cpp|h|hpp|cs|go|rs|rb|php|swift|kt|css|scss|less|json|yml|yaml|toml|sh|bat|ps1|sql|r|sas)$/i;
 const WEB_EXT = /\.(html?|htm|svg)$/i;
@@ -67,6 +68,7 @@ export default function 文件树抽屉({
     const filtered = files.filter((file) => {
       if (filter === "code") return CODE_EXT.test(file.name);
       if (filter === "web") return WEB_EXT.test(file.name);
+      if (filter === "conflict") return isConflictCopyName(file.name);
       return true;
     });
     return [...dirs, ...filtered];
@@ -95,7 +97,7 @@ export default function 文件树抽屉({
         </div>
       </div>
       <div className="canvas-filetree-toolbar" role="tablist" aria-label="文件过滤">
-        {[["all", "全部"], ["code", "代码"], ["web", "网页"]].map(([id, label]) => (
+        {[["all", "全部"], ["code", "代码"], ["web", "网页"], ["conflict", "冲突"]].map(([id, label]) => (
           <button
             key={id}
             type="button"
@@ -116,7 +118,7 @@ export default function 文件树抽屉({
         </div>
       ) : empty ? (
         <div className="canvas-filetree-empty">
-          {entries.length === 0 ? "当前目录为空" : `没有${filter === "code" ? "代码" : filter === "web" ? "网页" : ""}文件`}
+          {entries.length === 0 ? "当前目录为空" : `没有${filter === "code" ? "代码" : filter === "web" ? "网页" : filter === "conflict" ? "冲突副本" : ""}文件`}
         </div>
       ) : (
         <ul className="canvas-filetree-list" aria-label="工作区文件与目录">
@@ -137,6 +139,9 @@ export default function 文件树抽屉({
                   {/* 目录与文件统一走扁平类型图标（DESIGN §5.8）：目录为强调色字形，不再混用线框图标 */}
                   <文件类型图标 file={entry} size={15} />
                   <span className="canvas-filetree-name">{entry.name}</span>
+                  {!entry.isDir && isConflictCopyName(entry.name) && (
+                    <Icon name="warning" size={11} className="canvas-filetree-conflict" title={CONFLICT_COPY_HINT} aria-label={CONFLICT_COPY_HINT} />
+                  )}
                   {entry.isDir
                     ? <Icon name="chevronRight" size={11} className="canvas-filetree-chevron" />
                     : <span className="canvas-filetree-size">{entry.size >= 1024 ? `${Math.round(entry.size / 1024)}k` : `${entry.size || 0}b`}</span>}

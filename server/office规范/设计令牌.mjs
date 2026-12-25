@@ -26,12 +26,14 @@ export const FONT_SIZES = Object.freeze({
   六号: 7.5,
 });
 
-/** 行距四档：auto 用 line 倍数×240；exact 用固定 twips。 */
+/** 行距五档：auto 用 line 倍数×240；exact 用固定 twips。 */
 export const LINE_SPACING = Object.freeze({
   compact: Object.freeze({ line: 276, rule: "auto", label: "1.15 倍" }),
   normal: Object.freeze({ line: 312, rule: "auto", label: "1.3 倍" }),
   relaxed: Object.freeze({ line: 360, rule: "auto", label: "1.5 倍" }),
   fixed28: Object.freeze({ line: 560, rule: "exact", label: "固定 28pt" }),
+  // 公文档实测固定 29 磅（2026-12 Phase 2 基线扩充）：line 用 580 twips + exact。
+  fixed29: Object.freeze({ line: 580, rule: "exact", label: "固定 29pt" }),
 });
 
 /** 中文首行缩进两字符（twips）。 */
@@ -41,11 +43,13 @@ export const INDENT = Object.freeze({
   none: 0,
 });
 
-/** A4 页边距三套（twips）。 */
+/** A4 页边距四套（twips）。 */
 export const PAGE_MARGINS = Object.freeze({
   normal: Object.freeze({ top: 1440, bottom: 1440, left: 1800, right: 1800, label: "常规" }),
   official: Object.freeze({ top: 2098, bottom: 1984, left: 1588, right: 1474, label: "公文" }),
   narrow: Object.freeze({ top: 1134, bottom: 1134, left: 1134, right: 1134, label: "窄" }),
+  // 报告档 2.5/2.5/3.2/3.2cm（2026-12 Phase 2 基线扩充，交通规划报告专用）。
+  reportDoc: Object.freeze({ top: 1417, bottom: 1417, left: 1814, right: 1814, label: "报告" }),
 });
 
 /** A4 纸尺寸（twips）。 */
@@ -73,6 +77,17 @@ export const DEFAULT_FONTS = Object.freeze({
   heading: "SimHei",
   latin: "Times New Roman",
 });
+
+/**
+ * 按正文字号动态计算 2 字符首行缩进（twips）。
+ * 1 字符宽 = 正文字号 pt；2 字符 = 2 × pt；1pt = 20 twips。
+ * 实测：16pt→640、14pt→560、12pt→480。
+ */
+export function cjkFirstLineTwips(pt) {
+  const value = Number(pt);
+  if (!Number.isFinite(value) || value <= 0) return 0;
+  return Math.round(value * 2 * 20);
+}
 
 /**
  * 字号解析：支持中文名、"12pt"、数字。
@@ -131,10 +146,17 @@ export function assertTokenIntegrity() {
   if (new Set(sizes).size !== sizes.length) problems.push("字号档位存在重复值");
   const sorted = [...sizes].sort((a, b) => a - b);
   if (sizes.join(",") !== [...sorted].reverse().join(",")) problems.push("字号档位未按从大到小排列");
-  if (Object.keys(LINE_SPACING).length !== 4) problems.push("行距档位应为 4");
+  if (Object.keys(LINE_SPACING).length !== 5) problems.push("行距档位应为 5");
   if (LINE_SPACING.fixed28.rule !== "exact") problems.push("固定行距必须使用 exact");
+  if (LINE_SPACING.fixed29.rule !== "exact" || LINE_SPACING.fixed29.line !== 580) problems.push("固定 29pt 必须为 580 twips + exact");
   if (INDENT.simsun !== 480 || INDENT.yahei !== 420) problems.push("CJK 首行缩进取值不符");
-  if (Object.keys(PAGE_MARGINS).length !== 3) problems.push("页边距应为 3 套");
+  if (Object.keys(PAGE_MARGINS).length !== 4) problems.push("页边距应为 4 套");
+  if (PAGE_MARGINS.reportDoc.top !== 1417 || PAGE_MARGINS.reportDoc.bottom !== 1417 || PAGE_MARGINS.reportDoc.left !== 1814 || PAGE_MARGINS.reportDoc.right !== 1814) {
+    problems.push("报告档页边距应为 1417/1417/1814/1814");
+  }
+  if (cjkFirstLineTwips(16) !== 640 || cjkFirstLineTwips(14) !== 560 || cjkFirstLineTwips(12) !== 480) {
+    problems.push("2 字符首行缩进动态计算取值不符（16→640/14→560/12→480）");
+  }
   if (PALETTES.length !== 12) problems.push("配色应为 12 套");
   for (const palette of PALETTES) {
     for (const key of ["primary", "accent", "background", "text"]) {

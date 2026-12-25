@@ -18,7 +18,14 @@ export const PLAN_PRESETS = [
     vendor: "opencode.ai",
     description: "OpenCode 官方模型网关：按请求计费（$20 起充、零加价），模型经编码代理场景实测调优，支持设置月度上限。",
     api: "openai-completions",
-    baseUrl: "https://opencode.ai/zen/go/v1",
+    // 2026-12-10（审计 SUB-P1-5）：旧 zen/go/v1 已下线；与 Pi 内置 opencode-go
+    // 定义对齐：OpenAI 协议走 /inference/go/openai/v1，Anthropic 协议走 /inference/go/anthropic。
+    baseUrl: "https://opencode.ai/inference/go/openai/v1",
+    endpointBaseUrls: {
+      "/chat/completions": "https://opencode.ai/inference/go/openai/v1",
+      "/responses": "https://opencode.ai/inference/go/openai/v1",
+      "/messages": "https://opencode.ai/inference/go/anthropic",
+    },
     authType: "api_key",
     keyUrl: "https://opencode.ai/zen",
     modelsSource: "remote",
@@ -78,12 +85,17 @@ function catalogModel(preset, raw) {
   if (!id) return null;
   const route = routeForModel(preset, raw);
   const contextWindow = Number(raw?.context_length ?? raw?.contextWindow ?? raw?.context ?? 0);
+  const maxTokens = Number(raw?.max_tokens ?? raw?.maxTokens ?? raw?.limit?.output ?? 0);
+  const inputs = Array.isArray(raw?.modalities?.input) ? raw.modalities.input : (Array.isArray(raw?.input) ? raw.input : []);
   return {
     id,
     name: String(raw?.name || id),
     api: route.api,
     baseUrl: route.baseUrl,
+    reasoning: raw?.reasoning !== false,
+    vision: raw?.vision === true || inputs.some((item) => item && item !== "text"),
     ...(contextWindow > 0 ? { contextWindow: Math.floor(contextWindow) } : {}),
+    ...(maxTokens > 0 ? { maxTokens: Math.floor(maxTokens) } : {}),
   };
 }
 
@@ -111,12 +123,12 @@ export function listPlans() {
  * 拉取套餐的远程模型目录（OpenAI 兼容 /models）。
  * 公开目录无需鉴权；传入 apiKey 时一并携带，兼容需要鉴权的套餐。
  */
-export async function fetchPlanModels(planId, { apiKey = "" } = {}) {
+export async function fetchPlanModels(planId, { apiKey = "", fetchImpl = fetch } = {}) {
   const preset = presetOf(planId);
   if (!preset) throw new Error("未知套餐");
   const url = `${String(preset.baseUrl).replace(/\/+$/, "")}/models`;
   const key = String(apiKey || "").trim();
-  const res = await fetch(url, {
+  const res = await fetchImpl(url, {
     ...(key ? { headers: { Authorization: `Bearer ${key}` } } : {}),
     signal: AbortSignal.timeout(12000),
   });
@@ -127,7 +139,7 @@ export async function fetchPlanModels(planId, { apiKey = "" } = {}) {
 }
 
 /** 套餐接入：写标准 provider + 凭据（模型可指定，缺省拉全量目录）。 */
-export async function applyPlan({ planId, apiKey, modelIds } = {}) {
+export async function applyPlan({ planId, apiKey, modelIds, fetchImpl = fetch } = {}) {
   const preset = presetOf(planId);
   if (!preset) return { ok: false, error: "未知套餐" };
   const key = String(apiKey || "").trim();
@@ -143,7 +155,7 @@ export async function applyPlan({ planId, apiKey, modelIds } = {}) {
   // 无论是否显式勾选，都尽量拉一次目录：需要 name / api / baseUrl / contextWindow。
   let catalog = [];
   try {
-    catalog = await fetchPlanModels(planId, { apiKey: key });
+    catalog = await fetchPlanModels(planId, { apiKey: key, fetchImpl });
   } catch { /* 目录拉取失败：显式勾选的模型仍可用套餐默认协议接入 */ }
   const metaById = new Map(catalog.map((model) => [model.id, model]));
 
@@ -154,14 +166,18 @@ export async function applyPlan({ planId, apiKey, modelIds } = {}) {
   const models = ids.map((id) => {
     const meta = metaById.get(id) || {};
     const contextWindow = Number(meta.contextWindow) > 0 ? Math.floor(Number(meta.contextWindow)) : 128000;
+    const maxTokens = Number(meta.maxTokens) > 0 ? Math.floor(Number(meta.maxTokens)) : 0;
     return {
       id,
       name: String(meta.name || id),
       api: meta.api || preset.api,
       baseUrl: meta.baseUrl || preset.baseUrl,
       contextWindow,
-      reasoning: true,
-      input: ["text"],
+      // 2026-12-10（审计 SUB-P1-5）：保留目录给出的 maxTokens 与识图能力；
+      // 旧实现硬编码 reasoning:true + input:["text"]，所有套餐模型都被当成纯文本。
+      reasoning: meta.reasoning !== false,
+      input: meta.vision ? ["text", "image"] : ["text"],
+      ...(maxTokens > 0 ? { maxTokens } : {}),
       enabled: true,
     };
   });

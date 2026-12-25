@@ -45,7 +45,8 @@ test("会话模型 sessionStorage 缓存读写点齐备", () => {
   assert.match(chatSource, /function applyModelForSession[\s\S]{0,200}writeThreadModel\(threadId, id\)/s, "会话上报必须写缓存");
   assert.match(chatSource, /readThreadModelCache\(\)\[threadId\]/, "初始化 preferred 链必须读取缓存");
   // 缓存必须先于全局偏好：preferred 链中 storedThreadModel 出现在 saved 之前
-  const preferred = chatSource.match(/const preferred = ([^;]+);/)?.[1] || "";
+  // 2026-12-10：源码里另有同名前缀变量；只取带 cachedModel 的会话首选链。
+  const preferred = chatSource.match(/const preferred = (cachedModel[^;]+);/)?.[1] || "";
   assert.ok(preferred.indexOf("storedThreadModel") < preferred.indexOf("saved"), "会话缓存优先级必须高于全局偏好");
 });
 
@@ -64,7 +65,9 @@ test("回退/失败提示持久显示（不自动消失）", () => {
   assert.match(chatSource, /模型切换失败：\$.*（仍在用原模型）/, "model_switched failed 提示不得自动消失（无 setTimeout 清除）");
   const failedBranch = chatSource.slice(chatSource.indexOf('data.effective === "failed"'), chatSource.indexOf('data.effective === "failed"') + 400);
   assert.ok(!failedBranch.includes("setTimeout"), "failed 分支不得自动清除提示");
-  assert.match(chatSource, /\{modelMsg \|\| `\$\{selectedProviderMeta\.label\}/, "模型触发器副标题应优先显示 modelMsg");
+  // 2026-12-15-003：modelMsg 收敛为输入卡顶部 .chat-input-notices .model-msg 单处展示，副标题恒定显示供应商/思考深度。
+  assert.match(chatSource, /<small>\{`\$\{selectedProviderMeta\.label\} · \$\{selectedEffort\.shortLabel\}`\}<\/small>/, "模型触发器副标题应单行显示供应商与思考深度");
+  assert.match(chatSource, /className=\{`model-msg\$\{pendingModel \? " pending" : ""\}`\}[\s\S]{0,120}?\}>?\{modelMsg\}/, "modelMsg 应在输入卡顶部 .chat-input-notices .model-msg 单处展示");
 });
 
 console.log("\n▶ B. 服务端契约（隔离实例端到端）");

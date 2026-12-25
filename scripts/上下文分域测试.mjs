@@ -81,7 +81,8 @@ test("document 域复用既有写作筛选（PPT/报告类技能被保留）", (
 test("agent.mjs 接线：按域选择 + 4KB 预算 + 事件带 domain", () => {
   const agent = read("server/agent.mjs");
   assert.match(agent, /resolveContextDomain\(\{ route: routeForCatalog/);
-  assert.match(agent, /selectSkillsForDomain\(catalogSkills, contextDomain\)/);
+  assert.match(agent, /selectSkillsForDomain\(catalogSkills, contextDomain, \{ usage: catalogUsage, preferred: preferredSkills \}\)/);
+  assert.match(agent, /preferred: preferredSkills/);
   assert.match(agent, /budgetBytes: 4 \* 1024/);
   assert.match(agent, /domain: contextDomain/);
   assert.match(agent, /catalog-domain-\$\{contextDomain\}/);

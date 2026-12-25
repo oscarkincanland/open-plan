@@ -21,7 +21,7 @@ const 成果管理 = read("../server/成果管理.mjs");
 
 // 1. 不再承诺“所有操作都可回滚”
 assert.doesNotMatch(面板, /所有操作都可回滚/, "不应宣称所有操作都可回滚");
-assert.match(面板, /首个版本没有历史版本，需手动恢复/, "应说明首个版本不可回滚");
+assert.match(面板, /首个版本 · 无历史版本可回滚/, "应说明首个版本不可回滚");
 
 // 2. 回滚能力按真实条件生成
 assert.match(面板, /const rollbackableCount = published\.filter\(\(item\) => item\.status !== "rolled_back" && item\.rollbackTarget\)\.length/, "可回滚数量应按真实条件统计");

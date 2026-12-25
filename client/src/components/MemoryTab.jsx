@@ -249,7 +249,7 @@ export default function MemoryTab({ workspace = "", projectId = "" }) {
 
   return (
     <div className="memory-tab">
-      {/* 记忆变更 Dock（Proma MemoryChangeDock 风格） */}
+      {/* 记忆变更 Dock */}
       {changes.length > 0 && (
         <div className="memory-dock">
           <div className="memory-dock-head"><Icon name="info" size={12} /> 记忆已更新</div>

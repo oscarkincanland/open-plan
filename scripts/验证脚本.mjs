@@ -264,6 +264,17 @@ async function smokeTest() {
     fail(`任务控制接口检查: ${e.message}`);
   }
 
+  // 方案 2026-12-08-002 改动 3：缺失地图瓦片必须走 404 JSON 兜底，
+  // 不得再落入 Express 默认错误通道（那会在 stderr 打一行 ENOENT，日志刷屏）。
+  try {
+    const missing = await fetch(`http://localhost:${PORT}/api/map/data/zhejiang-map/tiles/highways/99/0/0.pbf`);
+    const missingBody = await missing.json().catch(() => ({}));
+    if (missing.status === 404 && missingBody?.error === "map data not found") ok("缺失地图瓦片返回 404 JSON（不落 Express 错误通道）");
+    else fail(`缺失地图瓦片应返回 404 JSON，实际 ${missing.status}`);
+  } catch (e) {
+    fail(`缺失地图瓦片 404 检查: ${e.message}`);
+  }
+
   try {
     const res = await fetch(`http://localhost:${PORT}/api/agent/events/read`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ client: "verify", seq: Number.MAX_SAFE_INTEGER }) });
     const body = await res.json().catch(() => ({}));

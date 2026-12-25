@@ -134,12 +134,18 @@ for (const 名称 of 全部关键帧) {
   if (动画声明.some((d) => /infinite/.test(d) && 命中.test(d.replace(/^animation\s*:/, " ")))) 无限动画.add(名称);
 }
 const 期望持续动画 = [
+  // 2026-12-10（审计 B4）：持续动画从 31 种收敛到 21 种。
+  // 启动层 3 种、浏览器 2 种、头像 3 种（保留眨眼/视线）、跑马灯 1 种、
+  // 柔和状态 1 种改为有限次数（只播 1–3 次），不再计入持续动画。
+  // 2026-12-15（用户拍板）：头像那 3 种（sa-face-breathe / sa-antenna-sway / sa-blush-flush）
+  // 改回持续循环 —— 角色签名动作与配件动效都依赖它们；预算 21 → 24。
+  // 其余被 B4 收敛的（启动层 / 浏览器 / 跑马灯 / 柔和状态）仍保持有限次数，不动。
   "activity-marquee-sweep", "blink", "brain-pulse", "dot-breathe-soft",
-  "marquee-neon", "marquee-scroll", "marquee-shine",
+  "marquee-scroll", "marquee-shine",
   "mp-spin", "oaw-agent-glow", "oaw-agent-pulse", "oaw-agent-tab-glow", "oaw-strip-shimmer",
-  "oaw-boot-flow", "oaw-boot-glow", "oaw-boot-orbit",
-  "oaw-browser-breathe", "oaw-browser-dot",
-  "pulse", "pulse-status", "pulse-status-soft", "session-pulse", "spin", "streaming-label-breathe", "thinking-caret-blink", "task-orb-spin", "tl-shimmer-flow",
+  "pulse", "pulse-status",
+  "sa-antenna-sway", "sa-blush-flush", "sa-eye-blink", "sa-face-breathe", "sa-gaze-shift",
+  "session-pulse", "spin", "thinking-caret-blink", "task-orb-spin", "tl-shimmer-flow",
 ];
 assert.deepEqual(
   [...无限动画].sort(),
@@ -151,30 +157,27 @@ assert.deepEqual(
 const 持续动画宿主 = {
   spin: [".loading-spinner", ".icon-loading"],
   blink: [".typing", ".run-summary-dot.running"],
-  "dot-breathe-soft": [".efp-pulse", ".tl-state.run", ".streaming-dot"],
+  "dot-breathe-soft": [".tl-state.run", ".chart-agent-dot"],
   pulse: [".tool-icon.run"],
   "brain-pulse": [".brain-core.running .brain-core-dot", ".browser-status.loading i"],
-  "pulse-status": [".conversation-status.working i", ".browser-connection.offline i", ".execution-flow-live i"],
-  "pulse-status-soft": [".execution-flow-live i", ".streaming-dot .open-plan-logo-petal"],
-  "streaming-label-breathe": [".msg-streaming-label"],
+  "pulse-status": [".conversation-status.working i", ".browser-connection.offline i"],
   "session-pulse": [".session-item .session-indicator", ".project-session-open > i"],
   "marquee-scroll": [".marquee-inner"],
   "marquee-shine": [".marquee-text"],
-  "marquee-neon": [".marquee-text"],
-  "activity-marquee-sweep": [".message-process-fold.run-activity-fold.is-live > summary::after"],
+  "activity-marquee-sweep": [".message-process-fold.run-activity-fold.is-live > summary::after", ".tl-live-row"],
   "thinking-caret-blink": [".thinking-process-inline.is-streaming .thinking-text::after"],
   "mp-spin": [".mp-spin"],
   "oaw-agent-pulse": [".canvas-tab-agent", ".oaw-canvas-deck-agent", ".map-canvas-activity-dot"],
   "oaw-agent-glow": [".oaw-canvas-board.agent-editing .oaw-canvas-board-scale", ".oaw-canvas-status.agent-live"],
   "oaw-agent-tab-glow": [".canvas-tab.agent-editing"],
   "oaw-strip-shimmer": [".oaw-canvas-strip-skeleton"],
-  "oaw-boot-orbit": [".oaw-boot-ring"],
-  "oaw-browser-breathe": [".browser-panel.agent-active"],
-  "oaw-browser-dot": [".browser-agent-pill i"],
-  "oaw-boot-glow": [".oaw-boot-glow"],
-  "oaw-boot-flow": [".oaw-boot-bar-flow"],
   "task-orb-spin": [".task-orb.running .task-orb-ring"],
   "tl-shimmer-flow": [".tl-shimmer"],
+  "sa-face-breathe": [".subagent-avatar .sa-head", ".subagent-avatar .sa-antenna", ".subagent-avatar .sa-prop-r1"],
+  "sa-antenna-sway": [".subagent-avatar .sa-antenna", ".subagent-avatar .sa-prop-bar1"],
+  "sa-blush-flush": [".subagent-avatar .sa-blush", ".subagent-avatar .sa-prop-dot2", ".subagent-avatar .sa-prop-r1", ".subagent-avatar .sa-prop-r2", ".subagent-avatar .sa-prop-r3"],
+  "sa-gaze-shift": [".subagent-avatar .sa-gaze"],
+  "sa-eye-blink": [".subagent-avatar .sa-eye"],
 };
 const 宿主清单 = new Set();
 for (const 宿主们 of Object.values(持续动画宿主)) for (const 宿主 of 宿主们) 宿主清单.add(宿主);
@@ -246,7 +249,7 @@ assert.match(闸门块, /\.summary-product\.fresh:nth-child\(n\+7\) \{ animation
 // ============================ 4. 立即落定（连续事件/重连/回放） ============================
 // 流式揭示：闸门命中时一帧落定，不逐字重打
 assert.match(对话面板, /instant: isMotionReduced\(\)/, "文本揭示应读取统一闸门");
-assert.match(对话面板, /if \(!active\.instant && elapsedMs < 32 && active\.pending\.length < 24\)/, "闸门命中时应跳过节流");
+assert.match(对话面板, /if \(!active\.instant && !revealNow && elapsedMs < 16 && active\.pending\.length < 24\)/, "闸门命中时应跳过节流");
 assert.match(对话面板, /reducedMotion: active\.instant === true/, "闸门命中时应一次揭示完剩余文本");
 assert.doesNotMatch(对话面板, /const reducedMotion = typeof window !== "undefined" && window\.matchMedia/, "不应每帧重新读 matchMedia");
 assert.match(对话面板, /state\.instant = isMotionReduced\(\)/, "补齐权威全文时应刷新闸门标记");

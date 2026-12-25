@@ -174,9 +174,17 @@ test("按 toolCallId 跨消息去重（历史已有则只更新那一块）", ()
 });
 
 test("hydrate 保留尚未落盘的实时气泡（思考栏/跑马灯不消失）", () => {
-  assert.match(chat, /const liveStreaming = \(messagesRef\.current \|\| \[\]\)\.find\(\(item\) => item\?\.role === "assistant" && item\?\.status === "streaming"\)/);
+  // 2026-12-14：现行实现带 threadId 归属过滤（多行写法），断言按实际结构匹配。
+  assert.match(chat, /const liveStreaming = \(messagesRef\.current \|\| \[\]\)\.find\(\(item\) => \(\s*item\?\.role === "assistant"\s*&& item\?\.status === "streaming"\s*&& String\(item\?\.threadId \|\| ""\) === String\(threadId \|\| ""\)\s*\)\)/);
   assert.match(chat, /mergedHistory = \[\.\.\.normalizedHistory, \{ \.\.\.liveStreaming, blocks: keptBlocks \}\]/);
-  assert.match(chat, /assistantIdRef\.current = keptLiveId \|\| \(isLiveRun/);
+  assert.match(chat, /assistantIdRef\.current = keepAnchorId \|\| \(isLiveRun/);
+});
+
+test("运行中的 Run 不生成孤儿卡（否则 cancelled 卡会覆盖 running，终止按钮消失）", () => {
+  // 2026-12-08：running Run 没有 finishedAt，旧实现拿 startedAt 当本轮结束，
+  // 本轮已落盘消息全被判成孤儿 → 生成 cancelled 卡 → 水合 latestRun 变成 cancelled。
+  assert.match(app, /const hasLiveRun = \(Array\.isArray\(runCards\) \? runCards : \[\]\)\.some/);
+  assert.match(app, /const lastEnd = hasLiveRun \? Infinity/);
 });
 
 test("中断后的孤儿消息归到一张「运行记录缺失」卡", () => {
@@ -243,7 +251,10 @@ test("单行条目用 1.35 行高，不继承正文 1.75", () => {
 });
 
 test("工具行与工具卡间距收敛（header 3px / card 2px）", () => {
-  const headerRule = (css.match(/\.tool-header \{[^}]*\}/g) || []).pop() || "";
+  // 2026-12-14：样式表里存在多条 .tool-header；按“同时含 padding 与 line-height 的规则”
+  // 选取目标，不能取最后一条（最后一条是 v3 的 color 覆盖，实测导致基线红）。
+  const headerRules = css.match(/\.tool-header \{[^}]*\}/g) || [];
+  const headerRule = headerRules.find((rule) => /padding: 3px 8px;/.test(rule) && /line-height: 1\.35;/.test(rule)) || "";
   assert.match(headerRule, /padding: 3px 8px;/);
   assert.match(headerRule, /line-height: 1\.35;/);
   assert.match(css, /\.tool-card \{[\s\S]{0,300}?margin-bottom: 2px;/);
@@ -279,10 +290,11 @@ test("时间流小结正文首尾段落外边距归零（消除\"空格很大\"�
   assert.match(css, /\.tl-list \.textblock \.markdown-body > :last-child \{ margin-bottom: 0; \}/);
 });
 
-test("运行中用时并入消息头（结算时不产生高度跳变）", () => {
-  assert.match(chat, /isTaskLive && runElapsedText && !showTimelineSummary && \(\s*\n\s*<span className="msg-run-elapsed">/);
-  assert.match(chat, /runElapsedText && hideHeader && !showTimelineSummary && <div className="tl-elapsed">/);
-  assert.match(css, /\.msg-run-elapsed \{ margin-left: auto; color: var\(--muted\); font-variant-numeric: tabular-nums; \}/);
+test("运行中不显示消息头与「已运行 · 当前动作」", () => {
+  // 2026-12-08 用户口径：助手消息头整个去掉，只保留失败/中断徽记。
+  assert.doesNotMatch(chat, /msg-run-elapsed/);
+  assert.doesNotMatch(chat, /runElapsedText/);
+  assert.doesNotMatch(css, /\.msg-run-elapsed \{/);
 });
 
 test("思考正文高度随视口收缩（不再固定 220px）", () => {

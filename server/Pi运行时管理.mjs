@@ -10,6 +10,7 @@ import {
   createLocalBashOperations,
   createLsToolDefinition,
   createReadToolDefinition,
+  createToolSearchExtension,
   createWriteToolDefinition,
   DefaultResourceLoader,
   createAgentSession,
@@ -20,7 +21,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { AGENT_DIR, PROJECT_DIR } from "./workspace.mjs";
 import { RUNTIME_FLAGS } from "./运行开关.mjs";
-import { getPiConfigPaths, loadNetworkSettings, readCredentials as readConfigCredentials, writeCredentials as writeConfigCredentials } from "./Pi配置管理.mjs";
+import { getPiConfigPaths, loadNetworkSettings, migrateModelsConfigNullThinkingLevelMap } from "./Pi配置管理.mjs";
 import { atomicWriteJson, ensureDirectory, readJsonFile } from "./持久化工具.mjs";
 import {
   classifyPiError,
@@ -66,32 +67,20 @@ function positiveInteger(value, fallback) {
   return Number.isFinite(number) && number > 0 ? number : fallback;
 }
 
-function readCredentials() {
-  return readCredentialsFromConfig();
-}
+// 2026-12-10（审计 SUB-P1-2）：删除手写 credential store。
+// Pi 的 ModelRuntime.create 默认使用带 proper-lockfile 的 AuthStorage，
+// 支持 $ENV / !command 解析与并发刷新；手写 store 会覆盖它，导致
+// 并发 OAuth 刷新双写被吊销、跨供应商凭据覆写丢失。现有 凭据.json 格式与
+// AuthStorage 兼容（{provider:{type:"api_key"|"oauth",...}}），无需迁移。
 
-function readCredentialsFromConfig() {
-  return readConfigCredentials({ dir: AGENT_DIR });
-}
-
-function localCredentialStore() {
-  return {
-    read: async (provider) => readCredentials()[provider],
-    list: async () => Object.entries(readCredentials()).map(([providerId, value]) => ({ providerId, type: value?.type })),
-    modify: async (provider, fn) => {
-      const auth = readCredentials();
-      const next = await fn(auth[provider]);
-      if (next === undefined) return auth[provider];
-      auth[provider] = next;
-      writeConfigCredentials(auth, { dir: AGENT_DIR });
-      return next;
-    },
-    delete: async (provider) => {
-      const auth = readCredentials();
-      delete auth[provider];
-      writeConfigCredentials(auth, { dir: AGENT_DIR });
-    },
-  };
+/**
+ * 2026-12-15-005 H1：模型是否支持「对话中途 system 消息补丁」。
+ * 只有显式声明 compat.supportsMidConvoSystemMessages === true 的模型才把动态记忆写进
+ * systemPromptOptions.sections.memory；其余模型一律下沉到本轮 User Message 尾部，
+ * 避免每轮改写第 0 条 System Prompt 击穿头部 KV Cache。
+ */
+export function supportsMidConvoSystemMessages(model) {
+  return model?.compat?.supportsMidConvoSystemMessages === true;
 }
 
 function modelSnapshot(model) {
@@ -196,6 +185,14 @@ export const runtimeCapabilities = Object.freeze({
 export function contextTokensFromUsage(usage) {
   try {
     if (!usage || typeof usage !== "object") return null;
+    // 2026-12-16 F-II-2：Pi SDK getContextUsage() 的真实形状是 { tokens, contextWindow, percent }，
+    // 没有 input/cacheRead，旧的 calculateContextTokens(usage) 恒算出 NaN。
+    // tokens 为 null 表示“压缩后尚无下一轮实测”，必须透传 null 而不是 0。
+    if (Object.prototype.hasOwnProperty.call(usage, "tokens") && !Array.isArray(usage.tokens)) {
+      if (usage.tokens === null || usage.tokens === undefined) return null;
+      const direct = Number(usage.tokens);
+      return Number.isFinite(direct) && direct >= 0 ? direct : null;
+    }
     const tokens = calculateContextTokens(usage);
     return Number.isFinite(tokens) && tokens >= 0 ? tokens : null;
   } catch {
@@ -207,15 +204,39 @@ export function contextTokensFromUsage(usage) {
  * Pi 的唯一生命周期入口。业务层只通过本类创建、恢复、停止、压缩和调用会话，
  * Pi SDK 的依赖、凭据目录以及能力降级都集中在这里，后续可以替换为 Pi 原生 runtime。
  */
+// 2026-12-15-005 H7：运行时记录防抖落盘（300ms 合并写）+ 退出前同步刷盘钩子。
+// 审查 P2-4：WeakRef 避免短生命周期 manager 被模块级 Set 永久持有；
+// 仅挂同步刷盘钩子（exit + beforeExit），不直接监听 SIGINT/SIGTERM，避免非 index 脚本首次 Ctrl+C 不退出。
+const persistHookManagers = new Set();
+let persistHooksRegistered = false;
+function registerPersistHooks(manager) {
+  persistHookManagers.add(new WeakRef(manager));
+  if (persistHooksRegistered) return;
+  persistHooksRegistered = true;
+  const flushAll = () => {
+    for (const ref of [...persistHookManagers]) {
+      const item = ref?.deref?.() ?? ref;
+      if (!item) { persistHookManagers.delete(ref); continue; }
+      try { item.flushPersist?.(); } catch {}
+    }
+  };
+  process.once("beforeExit", flushAll);
+  process.once("exit", flushAll);
+}
+
 export class PiRuntimeManager {
   constructor({ recordFile = RUNTIME_RECORD_FILE, agentConcurrency = process.env.OAW_MAX_AGENT_RUNS, officeConcurrency = process.env.OAW_MAX_OFFICECLI, network = {} } = {}) {
     this.recordFile = recordFile;
     this.networkSettings = resolvePiNetworkSettings(Object.keys(network || {}).length ? network : loadNetworkSettings());
     this.networkAdapterInstance = null;
     this.modelRuntimePromise = null;
+    this.modelRuntimeError = "";
+    this.persistTimer = null;
+    this.persistDirty = false;
     this.records = loadRuntimeRecordsFrom(recordFile);
     this.agentLimiter = new AsyncLimiter(positiveInteger(agentConcurrency, DEFAULT_AGENT_CONCURRENCY), "agent");
     this.officeLimiter = new AsyncLimiter(positiveInteger(officeConcurrency, DEFAULT_OFFICE_CONCURRENCY), "officecli");
+    registerPersistHooks(this);
     this.markPersistedRuntimesRecovering();
   }
 
@@ -247,21 +268,59 @@ export class PiRuntimeManager {
   modelRuntime() {
     if (!this.modelRuntimePromise) {
       const paths = getPiConfigPaths(AGENT_DIR);
+      // 2026-12-10（审计 SUB-P0-4）：Pi 会整份拒绝含 thinkingLevelMap:null 的配置。
+      // 首次创建运行时前做一次存量迁移；迁移失败不阻断启动（保留原文件）。
+      try {
+        const migration = migrateModelsConfigNullThinkingLevelMap({ dir: AGENT_DIR });
+        if (migration.migrated) {
+          console.warn(`[Pi运行时] 已清理 ${migration.changed} 条 thinkingLevelMap:null，避免整份模型配置被丢弃`);
+        }
+      } catch (error) {
+        console.warn("[Pi运行时] 模型配置迁移失败：", error?.message || error);
+      }
       this.modelRuntimePromise = ModelRuntime.create({
         authPath: paths.authPath,
         modelsPath: paths.modelsPath,
         modelsStorePath: paths.modelsStorePath,
-        credentials: localCredentialStore(),
+      }).then((runtime) => {
+        // 2026-12-10（审计 SUB-P0-4）：之前从未检查配置校验错误，
+        // 整份 models.json 被丢弃时界面只表现为“模型全消失”。这里记录并透出。
+        const configError = typeof runtime?.getError === "function" ? runtime.getError() : null;
+        this.modelRuntimeError = configError ? String(configError?.message || configError) : "";
+        if (this.modelRuntimeError) console.error(`[Pi运行时] 模型配置未生效：${this.modelRuntimeError}`);
+        return runtime;
       }).catch((error) => {
         this.modelRuntimePromise = null;
+        this.modelRuntimeError = String(error?.message || error);
         throw error;
       });
     }
     return this.modelRuntimePromise;
   }
 
+  /** 模型配置校验诊断（/api/status 透出，便于定位“模型全消失”）。 */
+  modelRuntimeDiagnostics() {
+    return { error: this.modelRuntimeError || null, loaded: Boolean(this.modelRuntimePromise) };
+  }
+
   resetModelRuntime() {
-    this.modelRuntimePromise = null;
+    const current = this.modelRuntimePromise;
+    if (!current) return;
+    // 2026-12-10（审计 SUB-P0-5）：不再把 promise 置 null。
+    // 已打开的 AgentSession 永久持有旧 _modelRuntime；换实例会让热接入/换 Key/
+    // 改模型参数在旧会话里永远不生效。这里在同一实例上 refresh 重读配置与凭据。
+    this.modelRuntimePromise = current
+      .then(async (runtime) => {
+        try {
+          await runtime.refresh({ allowNetwork: false });
+        } catch (error) {
+          console.warn("[Pi运行时] 模型配置刷新失败：", error?.message || error);
+        }
+        const configError = typeof runtime?.getError === "function" ? runtime.getError() : null;
+        this.modelRuntimeError = configError ? String(configError?.message || configError) : "";
+        return runtime;
+      })
+      .catch(() => current);
   }
 
   async createSession({ cwd, sessionPath = null, sessionStore = null, ...options } = {}) {
@@ -504,9 +563,10 @@ export class PiRuntimeManager {
         timeoutMs: limit,
         maxRetries: 0,
         maxRetryDelayMs: 1000,
-        // Anthropic Messages 传输在 reasoning="off" 时算不出思考预算（budget 未定义），
-        // max_tokens 会变成 null 而被网关判为非法参数，把真实错误（如套餐不含该模型）掩盖掉。
-        reasoning: model?.api === "anthropic-messages" ? "low" : "off",
+        // 2026-12-10（审计 SUB-P1-7）：关闭思考应传 undefined。
+        // 旧实现在 Anthropic 上传 "low"、其它传 "off"，会让不兼容思考的模型
+        // 仍收到 thinking:{type:"enabled"}，测试连接误报 400。
+        reasoning: undefined,
         maxTokens: 16,
         fetch: this.networkAdapter().fetch,
         // OpenCode Go 要求 x-opencode-session；Pi Agent 本身会自动传递
@@ -541,6 +601,74 @@ export class PiRuntimeManager {
       throw error;
     } finally {
       clearTimeout(timer);
+    }
+  }
+
+  /**
+   * 2026-12-15-005 H7：轻量单次文本补全封装（无工具、不创建会话、不落垃圾 .jsonl）。
+   * 供后台记忆抽取等轻量场景使用（AGENTS §5.1：Pi SDK 调用统一经本模块封装）。
+   */
+  async completeText({ model = null, system = "", prompt = "", timeoutMs = 60000, maxTokens = 512, signal = undefined } = {}) {
+    const runtime = await this.modelRuntime();
+    let resolved = model;
+    if (typeof model === "string") {
+      const spec = model.trim();
+      const separator = spec.indexOf("/");
+      if (separator > 0 && separator < spec.length - 1) {
+        resolved = runtime.getModel?.(spec.slice(0, separator), spec.slice(separator + 1)) || null;
+      } else {
+        resolved = null;
+      }
+    }
+    if (!resolved) throw new Error("completeText 缺少可用模型");
+    const limit = Math.max(3000, Math.min(120000, Number(timeoutMs) || 60000));
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), limit);
+    // 2026-12-19（ADR 0064）：外部取消信号（如 Run 取消）联动中止补全请求。
+    const onExternalAbort = () => controller.abort();
+    if (signal) {
+      if (signal.aborted) controller.abort();
+      else signal.addEventListener?.("abort", onExternalAbort, { once: true });
+    }
+    const startedAt = Date.now();
+    const sessionId = `complete-${crypto.randomUUID()}`;
+    const isOpencodeGateway = (() => {
+      const provider = String(resolved?.provider || "");
+      if (provider === "opencode" || provider === "opencode-go") return true;
+      if (/^PLAN_OPENCODE/i.test(provider)) return true;
+      try { return new URL(resolved?.baseUrl).hostname === "opencode.ai"; } catch { return false; }
+    })();
+    const messages = [];
+    if (String(system || "").trim()) messages.push({ role: "system", content: String(system), timestamp: Date.now() });
+    messages.push({ role: "user", content: String(prompt || ""), timestamp: Date.now() });
+    try {
+      const response = await runtime.completeSimple(resolved, { messages }, {
+        signal: controller.signal,
+        timeoutMs: limit,
+        maxRetries: 0,
+        maxRetryDelayMs: 1000,
+        reasoning: undefined,
+        maxTokens: Math.max(16, Number(maxTokens) || 512),
+        fetch: this.networkAdapter().fetch,
+        sessionId,
+        ...(isOpencodeGateway ? { headers: { "x-opencode-session": sessionId, "x-opencode-client": "pi" } } : {}),
+      });
+      if (response?.stopReason === "error" || response?.errorMessage) {
+        const error = new Error(response.errorMessage || "模型返回错误");
+        error.code = "PI_SETTLED_ERROR";
+        error.provider = resolved?.provider || null;
+        error.model = resolved?.id || null;
+        throw error;
+      }
+      const text = Array.isArray(response?.content)
+        ? response.content.filter((item) => item?.type === "text").map((item) => String(item.text || "")).join("").trim()
+        : String(response?.text || response?.content || "").trim();
+      return { text, response, latencyMs: Date.now() - startedAt };
+    } finally {
+      clearTimeout(timer);
+      if (signal) {
+        try { signal.removeEventListener?.("abort", onExternalAbort); } catch {}
+      }
     }
   }
 
@@ -670,8 +798,32 @@ export class PiRuntimeManager {
 
   trimAndPersist() {
     this.records = this.records.slice(-RUNTIME_RECORD_LIMIT);
-    ensureDirectory(path.dirname(this.recordFile));
-    try { atomicWriteJson(this.recordFile, this.records.map((record) => safeRuntimeRecord(record))); } catch {}
+    this.persistDirty = true;
+    // 2026-12-15-005 H7：300ms debounce 合并写盘，避免每次状态更新都同步序列化整份记录。
+    if (this.persistTimer) return;
+    this.persistTimer = setTimeout(() => {
+      this.persistTimer = null;
+      this.flushPersist();
+    }, 300);
+    this.persistTimer.unref?.();
+  }
+
+  flushPersist() {
+    if (this.persistTimer) {
+      clearTimeout(this.persistTimer);
+      this.persistTimer = null;
+    }
+    // 审查 P2-4：无脏不写（只读脚本退出不覆写记录），写后清脏（beforeExit+exit 不双写）。
+    if (!this.persistDirty) return false;
+    this.records = (this.records || []).slice(-RUNTIME_RECORD_LIMIT);
+    try {
+      ensureDirectory(path.dirname(this.recordFile));
+      atomicWriteJson(this.recordFile, this.records.map((record) => safeRuntimeRecord(record)));
+      this.persistDirty = false;
+      return true;
+    } catch {
+      return false;
+    }
   }
 }
 
@@ -692,6 +844,7 @@ export {
   createLocalBashOperations,
   createLsToolDefinition,
   createReadToolDefinition,
+  createToolSearchExtension,
   createWriteToolDefinition,
   DefaultResourceLoader,
   defineTool,

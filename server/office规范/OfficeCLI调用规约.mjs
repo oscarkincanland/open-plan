@@ -28,6 +28,15 @@ export function isContentWriteOfficecli(args) {
   return CONTENT_WRITE_OFFICECLI.has(command);
 }
 
+/** 已知子命令全集（只读 ∪ 写 ∪ 内容写）；之外的按写处理，并回可用命令清单（方案 2026-12-14-002 §4.5 f）。 */
+const KNOWN_OFFICECLI = new Set([...READONLY_OFFICECLI, ...MUTATING_OFFICECLI, ...CONTENT_WRITE_OFFICECLI]);
+
+export function unknownCommandAdvisory(command) {
+  const cmd = String(command || "").trim().toLowerCase();
+  if (!cmd || KNOWN_OFFICECLI.has(cmd)) return "";
+  return `未知子命令「${cmd}」按写处理并放行；可用命令：只读 ${[...READONLY_OFFICECLI].join("/")}；写 ${[...KNOWN_OFFICECLI].filter((item) => !READONLY_OFFICECLI.has(item)).join("/")}。`;
+}
+
 export function officecliCommand(args) {
   const text = String(args || "").trim();
   if (!text) return "";
@@ -45,7 +54,7 @@ export function isMarkdownImport(args) {
   return /\badd\b[\s\S]*--type\s+markdown\b/i.test(String(args || ""));
 }
 
-function decision({ visible = true, preflight = "none", command = "", allowed = true, code = null, reason = "", suggestion = "", writeUnlock = false } = {}) {
+function decision({ visible = true, preflight = "none", command = "", allowed = true, code = null, reason = "", suggestion = "", writeUnlock = false, advisory = "" } = {}) {
   const readOnly = Boolean(command) && READONLY_OFFICECLI.has(command);
   const mutating = Boolean(command) && !readOnly;
   return {
@@ -60,6 +69,8 @@ function decision({ visible = true, preflight = "none", command = "", allowed = 
     suggestion,
     // 2026-11-29（B）：本次放行是否来自用户授予的写入解锁（便于诊断/测试）。
     writeUnlock: Boolean(writeUnlock),
+    // 软引导（方案 2026-12-14-002 §4.5）：放行但提示优先路径；不阻断，模型自行判断。
+    advisory: [advisory, allowed ? unknownCommandAdvisory(command) : ""].filter(Boolean).join(" "),
   };
 }
 
@@ -73,17 +84,15 @@ function block(code, reason, suggestion = "", extra = {}) {
  * @param {string} input.route read / edit / template / generate
  * @param {string} [input.command] officecli 子命令（view/get/set/...）
  * @param {string} [input.args] 完整参数（用于识别 add --type markdown）
- * @param {boolean} [input.pipelineProduced]
  * @param {object|null} [input.clarificationPending]
  * @param {boolean} [input.manualAllowed] 用户明确要求脚本/手工生成
- * @returns {{visible:boolean,preflight:"blocking"|"lazy"|"none",command:string,readOnly:boolean,mutating:boolean,allowed:boolean,code:string|null,reason:string,suggestion:string}}
+ * @returns {{visible:boolean,preflight:"blocking"|"lazy"|"none",command:string,readOnly:boolean,mutating:boolean,allowed:boolean,code:string|null,reason:string,suggestion:string,advisory:string}}
  */
 export function officeCliPolicy({
   mode = "agent",
   route = "read",
   command = "",
   args = "",
-  pipelineProduced = false,
   clarificationPending = null,
   manualAllowed = false,
   writeUnlock = false,
@@ -129,21 +138,12 @@ export function officeCliPolicy({
         command: cmd,
       });
     }
-    if (isMarkdownImport(args)) {
-      return block("OFFICE_PIPELINE_REQUIRED", "写作路由下禁止用 officecli add --type markdown 转换后手工调样式。", "已有 Markdown 时请用 editorial_pipeline 的 sourceMarkdown，让管线统一排版与验收。", {
-        visible: true,
-        preflight,
-        command: cmd,
-      });
-    }
-    if (!pipelineProduced) {
-      return block("OFFICE_PIPELINE_REQUIRED", "文档尚未由编辑流水线生成，禁止直接用 officecli 创建或改样式。", "先调用 editorial_pipeline 生成初稿；生成后再用 officecli 做精修。", {
-        visible: true,
-        preflight,
-        command: cmd,
-      });
-    }
-    return decision({ visible: true, preflight, command: cmd });
+    // 能力层交给 agent（方案 2026-12-14-002 §4.5 a）：不再按"管线是否产出"或"是否 markdown 转换"硬拦，
+    // 改为软引导；写后由质量层（validate + view issues + 风格 lint）兜底。澄清前置与安全层保持不变。
+    const advisory = isMarkdownImport(args)
+      ? "已有 Markdown 时优先用 editorial_pipeline 的 sourceMarkdown 统一排版与验收；本次已按你的判断放行 officecli 转换，写后会自动跑 validate + issues + 风格 lint。"
+      : "新建或改写文档优先用 editorial_pipeline（模板 + 版式 + 验收）；本次已按你的判断放行 officecli 写操作，写后会自动跑 validate + issues + 风格 lint。";
+    return decision({ visible: true, preflight, command: cmd, advisory });
   }
 
   // read / 未知路由：只读放行，写拒绝。未知路由按 read 处理，避免无约束写入。

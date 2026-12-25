@@ -16,22 +16,10 @@
  * 「每个工作区对应自己的图层管理」通过 listLayers 的过滤实现（只返回共享 + 本人所有）。
  */
 import path from "node:path";
-import { LAYER_DEFS } from "../scripts/lib/tiler.mjs";
-import { getProject, saveConfig } from "./map.mjs";
+import { getProject, saveConfig, isSharedLayerId, BUILTIN_LAYER_IDS } from "./map.mjs";
 
-/** 内置图层 id 集合（tiler 定义的基线路网与区划）。 */
-const BUILTIN_LAYER_IDS = new Set(LAYER_DEFS.map((d) => String(d.id)));
-
-/**
- * 项目可自行声明的共享图层（map.config.json 的 sharedLayers 数组）。
- * 用途：把 LAYER_DEFS 之外的"公用底图数据"也归入共享集合（例如省道、OSM 路网），
- * 避免它们被当成某个工作区的私有图层。内置图层永远是共享，不依赖此配置。
- */
-function declaredSharedIds(config) {
-  const list = Array.isArray(config?.sharedLayers) ? config.sharedLayers : [];
-  return new Set(list.map((v) => String(v || "").trim()).filter(Boolean));
-}
-
+// 兼容既有导入：共享图层判定单一事实源在 map.mjs（基于 LAYER_DEFS）。
+export { isSharedLayerId, BUILTIN_LAYER_IDS };
 export const ORIGIN = Object.freeze({ SHARED: "shared", WORKSPACE: "workspace" });
 
 /** 路径比较：Windows 上大小写与分隔符都会变，统一归一化后再比。 */
@@ -40,14 +28,6 @@ function samePath(a, b) {
   const left = norm(a);
   const right = norm(b);
   return Boolean(left) && left === right;
-}
-
-/** 是否共享数据集：内置图层，或项目声明的共享图层。 */
-export function isSharedLayerId(layerId, config = null) {
-  const id = String(layerId || "");
-  if (!id) return false;
-  if (BUILTIN_LAYER_IDS.has(id)) return true;
-  return declaredSharedIds(config).has(id);
 }
 
 /**

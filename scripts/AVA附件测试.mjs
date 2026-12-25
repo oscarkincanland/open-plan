@@ -49,10 +49,42 @@ test("行为：媒体类型判定与大小格式化", () => {
 });
 
 test("附件通道：白名单引用媒体工具，超限与不支持类型有提示", () => {
-  assert.match(chatPanel, /import \{ ATTACHMENT_SIZE_LIMIT, ATTACHMENT_ALLOWED_EXT, mediaKindFor, formatBytes \} from "\.\/媒体工具\.js";/);
+  assert.match(chatPanel, /import \{ ATTACHMENT_SIZE_LIMIT, ATTACHMENT_ALLOWED_EXT, clipboardFiles, mediaKindFor, formatBytes \} from "\.\/媒体工具\.js";/);
   assert.match(chatPanel, /f\.size > ATTACHMENT_SIZE_LIMIT/, "超限文件跳过");
   assert.match(chatPanel, /已跳过 \$\{skipped\.length\} 个：/, "跳过提示文案");
   assert.match(chatPanel, /mediaKind: mediaKindFor\(f\.name\)/, "附件记录媒体分类");
+});
+
+test("行为：粘贴事件提取全部文件，items 优先、files 回退、纯文本为空", () => {
+  const fromItems = media.clipboardFiles({
+    clipboardData: {
+      items: [
+        { kind: "string" },
+        { kind: "file", getAsFile: () => ({ name: "方案.docx" }) },
+        { kind: "file", getAsFile: () => ({ name: "汇报.pptx" }) },
+      ],
+      files: [{ name: "旧值.xlsx" }],
+    },
+  });
+  assert.deepEqual(fromItems.map((file) => file.name), ["方案.docx", "汇报.pptx"], "file 项优先且忽略字符串项");
+  const fromFiles = media.clipboardFiles({ clipboardData: { items: [], files: [{ name: "数据.xlsx" }] } });
+  assert.deepEqual(fromFiles.map((file) => file.name), ["数据.xlsx"], "无 items 时回退 files");
+  assert.deepEqual(media.clipboardFiles({ clipboardData: { items: [{ kind: "string" }], files: [] } }), [], "纯文本粘贴不拦截");
+  assert.deepEqual(media.clipboardFiles({}), []);
+});
+
+test("粘贴文件：Ctrl+V 的 Word/PPT/Excel 进入附件通道", () => {
+  assert.match(chatPanel, /const files = clipboardFiles\(e\);/, "粘贴提取全部 file 项");
+  assert.match(chatPanel, /if \(!files\.length\) return;/, "纯文本保持默认行为");
+  assert.match(chatPanel, /e\.preventDefault\(\);\s*\n\s*handleFiles\(files\);/, "文件粘贴交给统一分流");
+});
+
+test("拖拽去重：拖放只由外层容器处理一次，textarea 不再重复接收", () => {
+  // textarea 自己再挂 onDrop 会与外层冒泡各处理一次，非图片附件会重复出现；
+  // 只保留 .chat-compose 的 onDrop（上一例已断言），并确保 textarea 不再挂载。
+  const textareaBlock = chatPanel.slice(chatPanel.indexOf("<textarea"));
+  assert.ok(textareaBlock.length > 0, "输入框存在");
+  assert.ok(!/onDrop=/.test(textareaBlock.slice(0, textareaBlock.indexOf("</textarea>"))), "textarea 不重复处理 drop");
 });
 
 test("全区域拖拽：输入区容器整体接受拖入并显示高亮遮罩", () => {

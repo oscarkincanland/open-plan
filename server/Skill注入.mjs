@@ -4,6 +4,7 @@
  */
 import crypto from "node:crypto";
 import { previewText } from "./工具结果外置.mjs";
+import { normalizePreferredSkillNames } from "./技能排序.mjs";
 
 export const DEFAULT_SKILL_MAX_BYTES = 20 * 1024;
 
@@ -51,16 +52,31 @@ export function buildSkillCatalog({
   usage = {},
   budgetBytes = DEFAULT_SKILL_CATALOG_BUDGET,
   maxDescription = 120,
+  preferred = [],
 } = {}) {
   const counts = normalizeSkillUsage(usage);
   const scopeRank = { workspace: 0, project: 1, user: 2 };
-  const ranked = [...(skills || [])].sort((left, right) => {
+  const preferredNames = normalizePreferredSkillNames(preferred);
+  const preferredRank = new Map(preferredNames.map((name, index) => [name, index]));
+  // 批次四 F-VI-2：显式点名技能排在 workspace 之前，且同名去重保留高优先级作用域版本。
+  const rankedAll = [...(skills || [])].sort((left, right) => {
+    const explicit = (preferredRank.get(String(left?.name || "").trim().toLowerCase()) ?? Number.POSITIVE_INFINITY)
+      - (preferredRank.get(String(right?.name || "").trim().toLowerCase()) ?? Number.POSITIVE_INFINITY);
+    if (explicit) return explicit;
     const scope = (scopeRank[left?.sourceScope] ?? 3) - (scopeRank[right?.sourceScope] ?? 3);
     if (scope) return scope;
     const frequent = (counts[right?.name] || 0) - (counts[left?.name] || 0);
     if (frequent) return frequent;
     return String(left?.name || "").localeCompare(String(right?.name || ""));
   });
+  const seenNames = new Set();
+  const ranked = [];
+  for (const skill of rankedAll) {
+    const key = String(skill?.name || "").trim().toLowerCase();
+    if (!key || seenNames.has(key)) continue;
+    seenNames.add(key);
+    ranked.push(skill);
+  }
   const limit = Math.max(256, Number(budgetBytes) || DEFAULT_SKILL_CATALOG_BUDGET);
   const header = [
     "<available_skills>",

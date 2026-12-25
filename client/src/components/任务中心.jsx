@@ -2,6 +2,7 @@ import React, { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo
 import { createPortal } from "react-dom";
 import { cancelRun, getRun, getRunAcceptance, listRuns, resumeRun, retryRun } from "../api.js";
 import { verificationLabel } from "../运行轨迹.js";
+import { todoEmptyStateLabel } from "../待办同步.js";
 import Icon from "./Icon.jsx";
 import 提示气泡 from "./提示气泡.jsx";
 import 跑马灯文本 from "./跑马灯文本.jsx";
@@ -102,7 +103,7 @@ function TaskCard({ run, selected, onSelect, projectName = "" }) {
   );
 }
 
-function TaskCenterInternal({ sessions = [], projects = [], currentProjectId = "", currentWorkspace = "", currentThreadId = "", currentSessionId = "", eventVersion = 0, unreadCount = 0, onSelectSession, onFocusRun, onOpenRun, fullPage = false, onClose, anchorRef = null, hideTrigger = false }, ref) {
+function TaskCenterInternal({ sessions = [], projects = [], currentProjectId = "", currentWorkspace = "", currentThreadId = "", currentSessionId = "", eventVersion = 0, unreadCount = 0, onSelectSession, onFocusRun, onOpenRun, fullPage = false, onClose, onOpenChange, anchorRef = null, hideTrigger = false }, ref) {
   const [open, setOpen] = useState(false);
   const [runs, setRuns] = useState([]);
   const [selectedId, setSelectedId] = useState(null);
@@ -151,11 +152,24 @@ function TaskCenterInternal({ sessions = [], projects = [], currentProjectId = "
     if (returnFocus) requestAnimationFrame(() => { const anchor = (anchorRef && anchorRef.current) || triggerRef.current; anchor?.focus?.(); });
   }, []);
 
+  // 审查 P1-8：顶栏「运行记录」按钮需要二次点击收起与 aria-expanded 同步，因此暴露 toggle/isOpen 并上报打开状态。
+  useEffect(() => {
+    onOpenChange?.(open);
+  }, [open, onOpenChange]);
+
   // 顶栏入口整合后触发钮不再常驻：外部菜单通过 ref 直接开合任务中心
   useImperativeHandle(ref, () => ({
     open: () => { setOpen(true); setSelectedId(null); setDetail(null); },
     close: () => closePanel({ returnFocus: false }),
-  }), [closePanel]);
+    toggle: () => {
+      setOpen((value) => {
+        const next = !value;
+        if (next) { setSelectedId(null); setDetail(null); }
+        return next;
+      });
+    },
+    isOpen: () => open,
+  }), [closePanel, open]);
 
   useEffect(() => {
     if (!open || fullPage) return undefined;
@@ -393,19 +407,21 @@ function TaskCenterInternal({ sessions = [], projects = [], currentProjectId = "
                 {detail.actions?.canRetry && <button className="btn-xs" onClick={() => runAction("retry")} disabled={!!action}>{action === "retry" ? "重试中…" : "重试任务"}</button>}
               </div>
               {detail.error && <div className="task-center-detail-error">失败原因：{detail.error}</div>}
-              {detail.todoVersion === 1 && <div className="task-center-todos">
+              <div className="task-center-todos">
                 <div className="task-center-section-title">
                   <span>任务清单</span>
-                  <small>{detail.todoProgress?.completed || 0}/{detail.todoProgress?.total || 0} 完成</small>
+                  <small>{todoEmptyStateLabel({ todos: detail.todos, todoSeq: detail.todoSeq }) === "has-plan" ? `${detail.todoProgress?.completed || 0}/${detail.todoProgress?.total || 0} 完成` : (todoEmptyStateLabel({ todos: detail.todos, todoSeq: detail.todoSeq }) === "cleared" ? "计划已清空" : "暂无计划")}</small>
                 </div>
-                {(detail.todos || []).map((todo) => (
-                  <div className={`task-center-todo ${todo.status}`} key={todo.id}>
-                    <span>{["completed", "skipped"].includes(todo.status) ? "✓" : todo.status === "failed" ? "!" : todo.status === "blocked" ? "×" : todo.status === "in_progress" ? "•" : "○"}</span>
-                    <span>{todo.title}</span>
-                    {todo.note && <small title={todo.note}>{todo.note}</small>}
-                  </div>
-                ))}
-              </div>}
+                {todoEmptyStateLabel({ todos: detail.todos, todoSeq: detail.todoSeq }) === "has-plan"
+                  ? (detail.todos || []).map((todo) => (
+                      <div className={`task-center-todo ${todo.status}`} key={todo.id}>
+                        <span>{["completed", "skipped"].includes(todo.status) ? "✓" : todo.status === "failed" ? "!" : todo.status === "blocked" ? "×" : todo.status === "in_progress" ? "•" : "○"}</span>
+                        <span>{todo.title}</span>
+                        {todo.note && <small title={todo.note}>{todo.note}</small>}
+                      </div>
+                    ))
+                  : <div className="task-center-todo planned"><span>○</span><span>{todoEmptyStateLabel({ todos: detail.todos, todoSeq: detail.todoSeq }) === "cleared" ? "计划已清空（曾创建结构化待办，现已清空）" : "暂无计划（本任务未创建结构化待办）"}</span></div>}
+              </div>
               <div className="task-center-steps">
                 <div className="task-center-section-title"><span>执行步骤</span><small>{detail.steps?.length || 0} 项</small></div>
                 {(detail.steps || []).map((step) => (

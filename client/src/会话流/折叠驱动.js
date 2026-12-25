@@ -11,6 +11,8 @@
  * 长会话下表现为掉帧（demo v2 实测）。这里把读集中在 `measureFold()`，写集中在帧内。
  */
 
+import { holdInstantScroll } from "./滚动定位.js";
+
 /** 折叠时序（与 DSH 同参）：延迟 50ms、收高 110ms、淡出 70ms。 */
 export const FOLD_TIMING = Object.freeze({ delay: 50, duration: 110, fade: 70 });
 
@@ -112,6 +114,9 @@ export async function runFoldBatch({
   const startedAt = Date.now();
   const geometry = measureFold(bodyEl, { scroller });
   const { height, top0 } = geometry;
+  // 一次性收起超过半屏时只补一半（DSH `cap = height / 2`）：轮级折叠体量远大于组级，
+  // 无上限补偿会把视口整屏吸走。计划 2026-12-07-007 批次 A.4 接入。
+  const shiftHeight = capOneShotShift(height, geometry.viewportHeight);
   const frames = [];
 
   const apply = (progress) => {
@@ -120,48 +125,56 @@ export async function runFoldBatch({
       bodyEl.style.opacity = String(1 - progress);
     }
     if (scroller) {
-      const { scrollTop } = planScrollTop({ top0, height, progress });
+      const { scrollTop } = planScrollTop({ top0, height: shiftHeight, progress });
       scroller.scrollTop = scrollTop;
     }
   };
 
-  if (!bodyEl) return { height: 0, drift: null, frames, durationMs: 0 };
+  // 2026-12-11：补偿是程序化滚动，批次内把滚动容器临时切到瞬时（帧内仍只写
+  // height/opacity/scrollTop，不逐帧改 style）；否则 `.chat-body` 的 smooth 会把
+  // 每帧补偿变成互相打断的动画，折叠结束后落点与解析式目标对不上。
+  const releaseInstant = holdInstantScroll(scroller);
+  try {
+    if (!bodyEl) return { height: 0, drift: null, frames, durationMs: 0 };
 
-  if (reducedMotion || typeof requestAnimationFrame !== "function") {
-    apply(1);
-    if (bodyEl) {
-      bodyEl.style.height = "0px";
-      bodyEl.style.opacity = "0";
-    }
-    return { height, drift: 0, frames, durationMs: Date.now() - startedAt };
-  }
-
-  await new Promise((resolve) => {
-    const t0 = performance.now();
-    let last = 0;
-    const step = (now) => {
-      const elapsed = now - t0;
-      if (last) frames.push(Math.round(now - last));
-      last = now;
-      const progress = foldProgress(elapsed, timing);
-      apply(progress);
-      if (onFrame) onFrame({ elapsed, progress });
-      if (progress >= 1 || elapsed > FOLD_TIMEOUT_MS) {
-        apply(1);
-        resolve();
-        return;
+    if (reducedMotion || typeof requestAnimationFrame !== "function") {
+      apply(1);
+      if (bodyEl) {
+        bodyEl.style.height = "0px";
+        bodyEl.style.opacity = "0";
       }
-      requestAnimationFrame(step);
-    };
-    requestAnimationFrame(step);
-  });
+      return { height, drift: 0, frames, durationMs: Date.now() - startedAt };
+    }
 
-  return {
-    height,
-    drift: 0,
-    frames,
-    durationMs: Date.now() - startedAt,
-  };
+    await new Promise((resolve) => {
+      const t0 = performance.now();
+      let last = 0;
+      const step = (now) => {
+        const elapsed = now - t0;
+        if (last) frames.push(Math.round(now - last));
+        last = now;
+        const progress = foldProgress(elapsed, timing);
+        apply(progress);
+        if (onFrame) onFrame({ elapsed, progress });
+        if (progress >= 1 || elapsed > FOLD_TIMEOUT_MS) {
+          apply(1);
+          resolve();
+          return;
+        }
+        requestAnimationFrame(step);
+      };
+      requestAnimationFrame(step);
+    });
+
+    return {
+      height,
+      drift: 0,
+      frames,
+      durationMs: Date.now() - startedAt,
+    };
+  } finally {
+    releaseInstant();
+  }
 }
 
 /**
@@ -199,10 +212,51 @@ export async function runUnfoldBatch({ bodyEl, scroller = null, reducedMotion = 
   return { height: target, durationMs: Date.now() - startedAt };
 }
 
+/**
+ * 组级/轮级收起串行队列（计划 2026-12-07-001 D9①，2026-12-07-007 批次 A.4 提取为共享）。
+ *
+ * runFoldBatch 按单个 bodyEl 测一次几何再写 scrollTop，并发执行会互相覆盖补偿、视口跳变
+ * （001 复审 P0-C），因此同一时刻只允许一个折叠体播动画；排队深度超过上限的直接落定
+ * （信息不丢，只是不播动画）。组级与轮级共用同一条队列，避免整轮收尾时两层同时抢帧钟。
+ */
+export const FOLD_QUEUE_MAX_ANIMATED = 3;
+
+let foldChain = Promise.resolve();
+let foldQueueDepth = 0;
+
+/**
+ * 排队执行一次收起动画。
+ * @param {(options:{animated:boolean})=>void} job
+ */
+export function enqueueFold(job) {
+  if (foldQueueDepth >= FOLD_QUEUE_MAX_ANIMATED) {
+    job({ animated: false });
+    return;
+  }
+  foldQueueDepth += 1;
+  const turn = foldChain.then(() => job({ animated: true }));
+  foldChain = turn.catch(() => {});
+  const release = () => { foldQueueDepth = Math.max(0, foldQueueDepth - 1); };
+  turn.then(release, release);
+}
+
 /** 帧间隔分位数（测试与诊断用）。 */
 export function framePercentile(frames = [], percentile = 0.95) {
   const list = (Array.isArray(frames) ? frames : []).filter((n) => Number.isFinite(n)).sort((a, b) => a - b);
   if (!list.length) return 0;
   const index = Math.min(list.length - 1, Math.max(0, Math.ceil(list.length * percentile) - 1));
   return list[index];
+}
+
+/**
+ * 组级折叠的视口保护（计划 2026-12-07-001 批次 1a）：待折叠组**完全在视口下方**时
+ * （组顶距滚动容器可视区顶 ≥ 视口高度），折叠只影响视口下方内容，不需要 scrollTop
+ * 补偿——无条件补偿会让视口凭空上跳（复审 P0-C 缺口①）。组在视口内或上方时补偿，
+ * 保持阅读位置稳定。非法输入按"可见"处理（宁可多补，不跳过）。
+ */
+export function foldVisibleInViewport({ anchorTop, viewportHeight } = {}) {
+  const top = Number(anchorTop);
+  const vh = Number(viewportHeight);
+  if (!Number.isFinite(top) || !Number.isFinite(vh)) return true;
+  return top < vh;
 }

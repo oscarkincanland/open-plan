@@ -64,7 +64,7 @@ test("行为：发送注入角色指令与技能，@@ 转义不注入", () => {
 });
 
 test("服务端：/api/agent/new 接受 agentId 并校验存在性", () => {
-  assert.match(index, /const \{ client, thread, cwd, projectId, label, agentId \} = req\.body \|\| \{\};/);
+  assert.match(index, /const \{ client, thread, cwd, projectId, label, agentId, mode, activeModule \} = req\.body \|\| \{\};/);
   assert.match(index, /listAgents\(\)\.some\(\(item\) => item\?\.id === inheritedAgentId\)/);
   assert.match(index, /agentExists \? \{ agentId: inheritedAgentId \} : \{\}/);
 });
@@ -96,7 +96,8 @@ test("前端：提及菜单接线（触发 / 键盘可达 / 渲染）", () => {
 test("前端：@ 提及与文件引用共存", () => {
   // 标记族在 2026-11 扩到知识库目录/技能/插件/会话/画布，断言按当前白名单。
   // 守卫意图不变：这些标记一律不被兜底文件扫描重复当成文件引用。
-  assert.match(chatPanel, /\/\^\(\?\:文件\|知识库\|知识库目录\|模板\|模板目录\|技能\|插件\|会话\|智能体\|画布\)\\\[/);
+  const markers = read("client/src/引用标记.js");
+  assert.match(markers, /const KNOWN_MARKER_TYPES = \["知识库目录", "模板目录", "知识库", "模板", "文件", "技能", "插件", "会话", "智能体", "画布", "图表"\]/);
   assert.match(mention, /const MENTION_MARKER = "智能体"/);
 });
 

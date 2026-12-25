@@ -252,8 +252,8 @@ console.log("\n▶ 对比度（按主题变量实际计算）");
   const 主题 = [
     ["默认暗色", 主题变量合并(":root {", 收敛起点)],
     ["默认亮色", 主题变量合并('[data-theme="light"] {', 收敛起点)],
-    ["proma 暗色", 主题变量(':root[data-skin="proma"] {')],
-    ["proma 亮色", 主题变量(':root[data-skin="proma"][data-theme="light"] {')],
+    ["clarity 暗色", 主题变量(':root[data-skin="clarity"] {')],
+    ["clarity 亮色", 主题变量(':root[data-skin="clarity"][data-theme="light"] {')],
     ["glass 暗色", 主题变量(':root[data-skin="glass"] {')],
     ["glass 亮色", 主题变量(':root[data-skin="glass"][data-theme="light"] {')],
   ];
@@ -338,7 +338,9 @@ console.log("\n▶ 最小点击目标与窄屏");
   assert.match(样式, /\.cmd-panel \{[^}]*overflow: hidden/, "命令面板应约束溢出");
   assert.match(样式, /@media \(max-width: 720px\), \(max-height: 560px\) \{\s*\.cmd-overlay \{ padding-top: 4vh; \}/, "小窗口应调整命令面板留白");
   // 顶栏已收敛为控制按钮；极窄屏隐藏冗余文字，避免内容挤出视口。
-  assert.match(样式, /@container \(max-width: 520px\) \{[\s\S]{0,260}\.context-ring-label \{ display: none; \}/, "极窄窗口隐藏上下文环标签");
+  // 2026-12-16 F-II-3：窄栏保留紧凑百分比（只收 token/状态小字），避免占用圈视觉“消失”。
+  assert.match(样式, /@container \(max-width: 520px\) \{[\s\S]{0,320}\.context-ring-label \{ display: flex; min-width: 0; \}/, "极窄窗口保留紧凑上下文环标签");
+  assert.match(样式, /@container \(max-width: 520px\) \{[\s\S]{0,420}\.context-ring-label small \{ display: none; \}/, "极窄窗口只隐藏上下文环 token 小字");
   assert.match(样式, /@container \(max-width: 520px\) \{[\s\S]{0,400}\.composer-status-bar \.csb-cache,[\s\S]{0,120}\.composer-status-bar \.csb-turn \{ display: none; \}/, "较窄输入栏先收起状态栏次要指标");
   assert.match(样式, /@container \(max-width: 600px\) \{[\s\S]{0,320}\.approval-mode-control span \{ display: none; \}/, "窄输入栏隐藏审批按钮文字");
 });
@@ -357,7 +359,8 @@ console.log("\n▶ 最小点击目标与窄屏");
   assert.match(样式, /\.task-center-filters \{ flex-wrap: wrap; \}/, "任务中心筛选应换行");
   assert.match(样式, /\.task-center-events > div \{ overflow-wrap: anywhere; \}/, "任务中心事件不应横向溢出");
   // 地图：画布最小宽度 + 工具栏进入文档流不遮盖
-  assert.match(样式, /\.map-canvas \{ min-width: 480px; \}/, "地图画布应有合理最小宽度");
+  // 2026-12-10：2026-12-08 窄窗方案后地图画布随中栏收缩，不再强制 480px 最小宽。
+  assert.match(样式, /\.map-canvas \{ min-width: 0; \}/, "窄屏地图画布应随中栏收缩");
   assert.match(样式, /\.map-toolbar \{\n?\s*position: static;/, "窄屏地图工具栏应进入文档流，不遮盖图面");
   assert.match(样式, /\.map-toolbar \{ flex-wrap: wrap;/, "地图工具栏应可换行");
   // App 层自动折叠：窄屏或打开浏览器栏时收起预览

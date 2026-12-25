@@ -398,29 +398,59 @@ function applyDraft(settings, draft) {
 }
 
 /**
+ * 选中后端未配置时按固定顺序回退的免 Key 后端（批次 3，方案 2026-12-12-002）。
+ * 只在调用期生效：不改 DEFAULTS、不改用户配置、不改设置页状态口径。
+ */
+export const KEYLESS_FALLBACK_ORDER = Object.freeze(["jina"]);
+
+/**
+ * 决定本次搜索实际使用的后端。
+ * @returns {{ effective: string, fallbackFrom: string, fallbackReason: string }}
+ *   选中后端已配置时原样返回；未配置且有可用的免 Key 后端时回退；
+ *   都没有时 effective 为空，由调用方抛 SEARCH_NOT_CONFIGURED。
+ */
+export function resolveSearchBackend(settings = {}, selected = "") {
+  const id = String(selected || settings.backend || "tavily");
+  if (backendReady(settings, id)) return { effective: id, fallbackFrom: "", fallbackReason: "" };
+  const fallback = KEYLESS_FALLBACK_ORDER.find((item) => item !== id && BACKENDS[item] && backendReady(settings, item)) || "";
+  if (!fallback) return { effective: "", fallbackFrom: "", fallbackReason: notReadyMessage(id) };
+  return { effective: fallback, fallbackFrom: id, fallbackReason: notReadyMessage(id) };
+}
+
+/**
  * 执行一次联网搜索。
  * @returns {{ backend: string, query: string, answer: string, results: Array }}
+ *   backend 是**实际使用**的后端；发生回退时另带 fallbackFrom / fallbackReason。
  */
 export async function webSearch(query, { maxResults = null, backend = "" } = {}) {
   const text = String(query || "").trim();
   if (!text) throw new Error("搜索关键词不能为空");
   const settings = readSearchSettings();
   const selected = String(backend || settings.backend || "tavily");
-  const handler = BACKENDS[selected];
-  if (!handler) throw new Error(`不支持的搜索后端：${selected}`);
-  if (!backendReady(settings, selected)) {
-    const error = new Error(notReadyMessage(selected));
+  if (!BACKENDS[selected]) throw new Error(`不支持的搜索后端：${selected}`);
+  const decision = resolveSearchBackend(settings, selected);
+  if (!decision.effective) {
+    const error = new Error(decision.fallbackReason || notReadyMessage(selected));
     error.code = "SEARCH_NOT_CONFIGURED";
     error.category = "unconfigured";
     throw error;
   }
   const limit = Math.min(10, Math.max(1, Number(maxResults) || Number(settings.maxResults) || 6));
+  const fallbackNote = decision.fallbackFrom ? `（${decision.fallbackReason}，已回退到 ${decision.effective}）` : "";
   try {
-    const outcome = await handler(text, settings, limit);
-    return { backend: selected, query: text, answer: outcome.answer || "", results: outcome.results };
+    const outcome = await BACKENDS[decision.effective](text, settings, limit);
+    return {
+      backend: decision.effective,
+      requestedBackend: selected,
+      fallbackFrom: decision.fallbackFrom,
+      fallbackReason: decision.fallbackReason,
+      query: text,
+      answer: outcome.answer || "",
+      results: outcome.results,
+    };
   } catch (error) {
-    const classified = classifySearchError(error, selected);
-    const wrapped = new Error(redactSecrets(classified.message, settings));
+    const classified = classifySearchError(error, decision.effective);
+    const wrapped = new Error(redactSecrets(`${classified.message}${fallbackNote}`, settings));
     wrapped.code = "SEARCH_FAILED";
     wrapped.category = classified.category;
     wrapped.original = redactSecrets(String(error?.message || error), settings);

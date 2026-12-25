@@ -62,11 +62,11 @@ test("DeferredModule 使用局部错误边界，加载失败不再整页白屏",
   assert.match(app, /componentDidCatch\(error, info\)[\s\S]{0,400}?isStaleChunkError\(error\)/);
 });
 
-test("构建保留上一版 hash 资源并清理 48 小时前的旧文件", () => {
+test("构建保留上一版 hash 资源并清理 2 小时前的旧文件", () => {
   const vite = read("client/vite.config.js");
   assert.match(vite, /emptyOutDir: false/);
   assert.match(vite, /pruneOldAssets/);
-  assert.match(vite, /ASSET_MAX_AGE_MS = 48 \* 60 \* 60_000/);
+  assert.match(vite, /ASSET_MAX_AGE_MS = 2 \* 60 \* 60_000/);
 });
 
 console.log(failed ? "\n✗ 前端分包恢复测试存在失败" : "\n✓ 前端分包恢复测试全部通过");

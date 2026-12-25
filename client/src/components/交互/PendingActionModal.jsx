@@ -55,6 +55,7 @@ export default function PendingActionModal({
   const [confirmLeave, setConfirmLeave] = useState(false);
   const [sending, setSending] = useState(false);
   const [batchDraft, setBatchDraft] = useState({});
+  const dialogRef = useRef(null);
   const inputRef = useRef(null);
 
   // hub 交互：优先按批次/单问渲染；审批仍走独立安全语义。
@@ -76,21 +77,26 @@ export default function PendingActionModal({
     try { await fn?.(); } finally { setSending(false); }
   }, [sending]);
 
-  // 换了一条待处理动作就重置本地输入与二次确认态。
+  // 换了一条待处理动作就重置本地输入、批次草稿与二次确认态，避免跨批次答案串台。
   useEffect(() => {
     setAnswer("");
     setConfirmLeave(false);
+    setBatchDraft({});
   }, [id]);
 
-  // 打开后聚焦输入框（提问）或首个按钮（审批），键盘用户不迷路。
+  // 打开后聚焦输入框（提问/批次题）或首个按钮（审批），键盘用户不迷路。
   useEffect(() => {
     if (!visible) return undefined;
     const timer = window.setTimeout(() => {
-      if (isApproval) inputRef.current?.querySelector("button")?.focus?.();
-      else inputRef.current?.focus?.();
+      const root = dialogRef.current;
+      if (!root) return;
+      if (isApproval) { root.querySelector(".pending-modal-actions button, button")?.focus?.(); return; }
+      const target = inputRef.current
+        || root.querySelector("textarea, input:not([type='hidden']):not([type='radio']):not([type='checkbox']), .interaction-pager button, button");
+      target?.focus?.();
     }, 30);
     return () => window.clearTimeout(timer);
-  }, [visible, isApproval]);
+  }, [visible, isApproval, id]);
 
   // Esc：先确认再放弃，避免误触把阻塞动作当成已处理。
   useEffect(() => {
@@ -161,7 +167,7 @@ export default function PendingActionModal({
         aria-modal="true"
         aria-label={title}
         aria-describedby="pending-modal-body"
-        ref={inputRef}
+        ref={dialogRef}
       >
         <div className="pending-modal-head">
           <Icon name={isApproval ? "shield" : "comment"} size={14} />
@@ -186,6 +192,7 @@ export default function PendingActionModal({
               )}
               {hubQuestions.length > 1 ? (
                 <问题分页器
+                  key={String(id)}
                   questions={hubQuestions}
                   draft={batchDraft}
                   onChange={(qid, entry) => setBatchDraft((previous) => ({ ...previous, [qid]: entry }))}
@@ -217,6 +224,7 @@ export default function PendingActionModal({
                     </div>
                   )}
                   <textarea
+                    ref={inputRef}
                     className="pending-modal-input"
                     rows={3}
                     value={answer}
@@ -261,6 +269,7 @@ export default function PendingActionModal({
                 </div>
               )}
               <textarea
+                ref={inputRef}
                 className="pending-modal-input"
                 rows={3}
                 value={answer}

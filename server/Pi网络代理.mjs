@@ -20,10 +20,6 @@ const DEFAULT_HEADERS_TIMEOUT_MS = 30_000;
 // 模型响应是长 SSE 流，bodyTimeout 会把“暂时没有 token”误判成断流。
 // 长流的空闲保护由 Agent 层按 Pi 事件单独处理，避免 Undici 在 5 分钟处硬中断。
 const DEFAULT_BODY_TIMEOUT_MS = 0;
-const MANUAL_PROXY_PROBE_URL = "https://api.openai.com/v1/models";
-const MANUAL_PROXY_PROBE_TIMEOUT_MS = 3_000;
-// 代理可能在系统启动后稍晚才就绪；回退直连只能是短暂降级，不能污染整个服务生命周期。
-const MANUAL_PROXY_RETRY_INTERVAL_MS = 10_000;
 const SECRET_PATTERN = /(api[_-]?key|authorization|bearer|access[_-]?token|refresh[_-]?token|password)([\s=:]+)[^\s,;]+/gi;
 const NETWORK_ERROR_CODES = new Set([
   "EACCES",
@@ -174,7 +170,9 @@ function createSystemDispatcher(settings) {
 function createManualDispatchers(settings) {
   const direct = createDirectDispatcher(settings);
   if (!settings.proxyUrl) return { direct, proxy: null };
-  return { direct, proxy: new ProxyAgent(settings.proxyUrl) };
+  // 2026-12-10（审计 SUB-P1-3）：ProxyAgent 也必须带上 dispatcherOptions，
+  // 否则 bodyTimeout:0 / headersTimeout / keepAlive 全部丢失，长 SSE 在 300s 处硬断。
+  return { direct, proxy: new ProxyAgent({ ...dispatcherOptions(settings), uri: settings.proxyUrl }) };
 }
 
 export function createPiNetworkAdapter(options = {}) {
@@ -183,67 +181,31 @@ export function createPiNetworkAdapter(options = {}) {
   let dispatcher;
   let directDispatcher;
   let proxyDispatcher;
-  let proxyProbePromise = null;
-  let proxyFallback = null;
 
   if (settings.mode === "direct") dispatcher = createDirectDispatcher(settings);
   if (settings.mode === "system") dispatcher = createSystemDispatcher(settings);
   if (settings.mode === "manual") ({ direct: directDispatcher, proxy: proxyDispatcher } = createManualDispatchers(settings));
 
-  const precheckManualProxy = () => {
-    if (settings.mode !== "manual" || !proxyDispatcher) return Promise.resolve();
-    const retryAt = Number(proxyFallback?.retryAt || 0);
-    // 正常请求直接使用用户配置的代理；只有发生过传输失败后，才做恢复探测。
-    // 这样不会因为探测地址不可用而误判一个实际可工作的本地代理。
-    if (!proxyFallback?.active || proxyProbePromise || retryAt > Date.now()) return Promise.resolve();
-    proxyProbePromise = (async () => {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), MANUAL_PROXY_PROBE_TIMEOUT_MS);
-      try {
-        // 只要拿到 HTTP 响应就说明代理的 CONNECT/TLS 链路可用；401/404 也属于有效探测结果。
-        const response = await undiciFetch(MANUAL_PROXY_PROBE_URL, { method: "GET", signal: controller.signal, dispatcher: proxyDispatcher });
-        try { await response.body?.cancel?.(); } catch {}
-        proxyFallback = null;
-      } catch (error) {
-        proxyFallback = {
-          active: true,
-          at: new Date().toISOString(),
-          retryAt: Date.now() + MANUAL_PROXY_RETRY_INTERVAL_MS,
-          message: "代理暂时不可达，已临时回退直连，稍后自动重试代理",
-          error: sanitizeMessage(error?.message || error),
-        };
-      } finally {
-        clearTimeout(timer);
-        proxyProbePromise = null;
-      }
-    })();
-    return proxyProbePromise;
-  };
-
+  // 2026-12-10（审计 SUB-P1-3）：删除“静默回退直连”机制。
+  // 旧实现把超时/用户取消等任意 retryable 错误都算作代理故障，一旦回退，
+  // 国内代理不放行 OpenAI 时就会永久卡在直连；是否直连必须由用户显式切换。
   const selectDispatcher = (input) => {
     if (settings.mode !== "manual") return dispatcher;
-    if (proxyFallback?.active) return directDispatcher;
     return proxyDispatcher && !noProxyMatches(input, settings.noProxy) ? proxyDispatcher : directDispatcher;
   };
 
   const fetch = async (input, init = {}) => {
     if (closed) throw new Error("Pi 网络适配器已关闭");
-    if (settings.mode === "manual" && proxyDispatcher && proxyFallback?.active) await precheckManualProxy();
     const selectedDispatcher = init?.dispatcher || selectDispatcher(input);
     try {
       const requestInit = { ...init, dispatcher: selectedDispatcher };
       return await undiciFetch(input, requestInit);
     } catch (error) {
       const classification = classifyPiError(error, { mode: settings.mode, url: hostnameFromInput(input) });
-      if (settings.mode === "manual" && selectedDispatcher === proxyDispatcher && classification.retryable) {
-        proxyFallback = {
-          active: true,
-          at: new Date().toISOString(),
-          retryAt: Date.now() + MANUAL_PROXY_RETRY_INTERVAL_MS,
-          message: "代理请求失败，已临时回退直连，稍后自动重试代理",
-          error: sanitizeMessage(error?.message || error),
-        };
-      }
+      // 2026-12-10（审计 SUB-P1-3）：不再静默回退直连。
+      // 旧实现把超时/用户取消等任意 retryable 错误都当成代理故障，切到直连后
+      // 国内代理不放行 OpenAI 时会永久卡在直连。代理错误原样上抛，
+      // 由界面提示用户检查代理；是否回退直连交给用户显式切换。
       const wrapped = new Error(classification.message, { cause: error });
       wrapped.name = "PiNetworkError";
       wrapped.code = classification.code;
@@ -261,11 +223,8 @@ export function createPiNetworkAdapter(options = {}) {
         noProxy: settings.noProxy,
         proxy: redactProxyUrl(settings.mode === "manual" ? settings.proxyUrl : settings.httpsProxy || settings.httpProxy),
         hasProxy: Boolean(settings.mode === "manual" ? settings.proxyUrl : settings.httpsProxy || settings.httpProxy),
-        proxyFallback: proxyFallback && proxyFallback.active ? {
-          at: proxyFallback.at,
-          retryAt: proxyFallback.retryAt || null,
-          message: proxyFallback.message,
-        } : null,
+        // 2026-12-10：不再有隐式回退；字段保留给旧诊断消费者，恒为 null。
+        proxyFallback: null,
         closed,
       };
     },

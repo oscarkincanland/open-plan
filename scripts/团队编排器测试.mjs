@@ -198,6 +198,63 @@ await testAsync("消息大小限制与目标校验", async () => {
   service.close("test");
 });
 
+await testAsync("批次四 F-V-3：续跑 prompt 注入上一轮结果，不重建空白上下文", async () => {
+  const { service, calls } = makeHarness();
+  service.spawn({ name: "甲", role: "scout", task: "初稿" });
+  await tick();
+  await resolveCall(calls[0], "上一轮关键结果：人口 120 万 <<PREV-TAIL>>");
+  service.send({ target: "甲", message: "补一段结论" });
+  await tick();
+  assert.equal(calls.length, 2);
+  assert.match(calls[1].prompt, /上一轮关键结果：人口 120 万/);
+  assert.match(calls[1].prompt, /<<PREV-TAIL>>/);
+  await resolveCall(calls[1], "补完");
+  service.close("test");
+});
+
+await testAsync("批次四 F-V-3：失败后单独续跑，prompt 注入上轮失败原因与新消息", async () => {
+  const { service, calls } = makeHarness();
+  service.spawn({ name: "甲", role: "scout", task: "初稿" });
+  await tick();
+  calls[0].reject(new Error("上一轮失败原因-X"));
+  await tick();
+  assert.equal(service.snapshot().members.find((item) => item.id === "member-1").status, "failed");
+  const sent = service.send({ target: "甲", message: "重新执行补充" });
+  assert.equal(sent.queued, false, "失败后的队友应可被新消息重新唤醒");
+  await tick();
+  assert.equal(calls.length, 2);
+  assert.match(calls[1].prompt, /上一轮失败原因-X/);
+  assert.match(calls[1].prompt, /重新执行补充/);
+  await resolveCall(calls[1], "补齐");
+  assert.equal(service.snapshot().members.find((item) => item.id === "member-1").status, "completed");
+  assert.equal(calls.length, 2, "立即唤醒的消息不得被 inbox 重复消费（无第三次执行）");
+  service.close("test");
+});
+
+await testAsync("批次四 F-V-3：队友抛错后任务置 failed、释放归属、丢弃排队消息并唤醒等待者", async () => {
+  const { service, calls, events } = makeHarness();
+  service.spawn({ name: "甲", role: "worker", task: "执行" });
+  await tick();
+  const task = service.task({ action: "create", title: "会崩的任务" }, { actorId: "lead" }).task;
+  service.task({ action: "claim", taskId: task.id, expectedRevision: 1 }, { actorId: "member-1" });
+  const queued = service.send({ target: "甲", message: "排队中的补充要求" });
+  assert.equal(queued.queued, true);
+  const waiter = service.waitForChange({ timeoutMs: 1000 });
+  calls[0].reject(new Error("member boom"));
+  await tick();
+  const waited = await waiter;
+  assert.equal(waited.changed, true, "失败也必须唤醒 team_wait，不能死等");
+  const failedTask = service.task({ action: "get", taskId: task.id }, { actorId: "lead" }).task;
+  assert.equal(failedTask.status, "failed", "进行中的任务必须从 claimed 释放为 failed");
+  assert.match(failedTask.result, /member boom/);
+  const member = service.snapshot().members.find((item) => item.id === "member-1");
+  assert.equal(member.status, "failed");
+  assert.equal(member.currentTaskId, null, "失败后应释放 currentTaskId");
+  assert.equal(member.inboxCount, 0, "未执行的排队消息应被丢弃，不能永久滞留");
+  assert.ok(events.some((event) => event.type === "team_task_updated" && event.data.action === "failed"));
+  service.close("test");
+});
+
 await testAsync("close 取消在飞队友并广播 team_closed", async () => {
   const { service, events } = makeHarness();
   service.spawn({ name: "甲", role: "scout", task: "慢任务" });

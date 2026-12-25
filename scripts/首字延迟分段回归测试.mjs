@@ -68,4 +68,16 @@ assert.ok(summary.stages.firstEventAt.count >= 1);
 const fresh = await import("../server/首字延迟.mjs");
 assert.equal(fresh.percentile([], 95), null, "空样本的 P95 必须是 null");
 
+const { isProviderOutput } = await import("../server/首字延迟.mjs");
+for (const type of ["agent_start", "turn_start", "message_start", "tool_execution_start"]) {
+  assert.equal(isProviderOutput({ type }), false);
+}
+assert.equal(isProviderOutput({ type: "message_end", message: { role: "user" } }), false);
+for (const type of ["thinking_delta", "text_delta", "toolcall_delta"]) {
+  const event = { type: "message_update", assistantMessageEvent: { type, delta: "" } };
+  assert.equal(isProviderOutput(event), false);
+  event.assistantMessageEvent.delta = "x";
+  assert.equal(isProviderOutput(event), true);
+}
+
 console.log("首字延迟分段计时回归：通过");

@@ -104,8 +104,8 @@ export const searchFiles = (query, limit = 200, workspace = "") => {
 export const uploadFile = (name, base64, workspace = "") => api("/api/files/upload", { method: "POST", body: JSON.stringify(workspace ? { name, base64, workspace } : { name, base64 }) });
 export const deleteFile = (name, workspace = "") => api("/api/files/delete", { method: "POST", body: JSON.stringify(workspace ? { name, workspace } : { name }) });
 export const openDoc = (name) => api(`/api/doc/${encodeURIComponent(name)}`);
-export const saveCells = (name, sheet, cells) =>
-  api(`/api/doc/${encodeURIComponent(name)}/cells`, { method: "POST", body: JSON.stringify({ sheet, cells }) });
+export const saveCells = (name, sheet, cells, workspace = "") =>
+  api(`/api/doc/${encodeURIComponent(name)}/cells`, { method: "POST", body: JSON.stringify({ sheet, cells, ...(workspace ? { workspace } : {}) }) });
 
 export const agentAuth = () => api("/api/agent/auth");
 export const agentAuthSave = (provider, key) =>
@@ -159,6 +159,9 @@ export const browserFullpage = (payload = {}) =>
   api("/api/browser/fullpage", { method: "POST", body: JSON.stringify(payload) });
 export const browserPdf = (payload = {}) =>
   api("/api/browser/pdf", { method: "POST", body: JSON.stringify(payload) });
+/** 打开当前标签的调试工具（web 返回 DevTools 前端 URL；桌面 embedded 由壳原生打开）。 */
+export const browserDevtools = (payload = {}) =>
+  api("/api/browser/devtools", { method: "POST", body: JSON.stringify(payload) });
 export const mapReport = (payload = {}) =>
   api("/api/map/report", { method: "POST", body: JSON.stringify(payload) });
 // G7：批量导出（flag OAW_MAP_EXPORT，默认关）
@@ -270,10 +273,26 @@ export const createWorkspaceFolder = (path) =>
 // 本机原生能力（macOS Finder / Windows 资源管理器）
 export const pickNativeFiles = (options = {}) =>
   api("/api/system/pick-files", { method: "POST", body: JSON.stringify(options) });
-export const openInSystem = (path) =>
-  api("/api/system/open", { method: "POST", body: JSON.stringify({ path }) });
-export const revealInSystem = (path) =>
-  api("/api/system/reveal", { method: "POST", body: JSON.stringify({ path }) });
+export const openInSystem = (path, cwd = "") =>
+  api("/api/system/open", { method: "POST", body: JSON.stringify({ path, cwd }) });
+export const revealInSystem = (path, cwd = "") =>
+  api("/api/system/reveal", { method: "POST", body: JSON.stringify({ path, cwd }) });
+// 打开方式（2026-12-11-001 阶段 B）：检测到的应用只读列表、指定应用打开、另存为
+export const listSystemOpeners = () => api("/api/system/openers");
+export const openWithApp = (path, appId, cwd = "") =>
+  api("/api/system/open-with", { method: "POST", body: JSON.stringify({ path, appId, cwd }) });
+export const saveArtifactAs = (path, suggestedName = "", cwd = "") =>
+  api("/api/system/save-as", { method: "POST", body: JSON.stringify({ path, suggestedName, cwd }) });
+/** 下载二进制（另存为回退链用）：组件不得直接 fetch，二进制请求同样走 api.js。 */
+export async function fetchBlob(url) {
+  const res = await fetch(url, { cache: "no-store" });
+  if (!res.ok) {
+    const error = new Error(`HTTP ${res.status}`);
+    error.status = res.status;
+    throw error;
+  }
+  return res.blob();
+}
 
 // 本轮文件改动的内容差异（W3/C02，只读；changeId 由服务端 Run 记录解析）
 export const getRunChangeDiff = (runId, changeId, page = 0) =>
@@ -286,7 +305,8 @@ export const removeFileRoot = (id) => api(`/api/file-roots/${encodeURIComponent(
 export const resolveContext = (references, text) => api("/api/context/resolve", { method: "POST", body: JSON.stringify({ references, text }) });
 export const readContext = (reference, query, range) => api("/api/context/read", { method: "POST", body: JSON.stringify({ reference, query, range }) });
 
-export const listSkills = () => api("/api/skills");
+export const listSkills = (workspace = "") =>
+  api(`/api/skills${workspace ? `?workspace=${encodeURIComponent(workspace)}` : ""}`);
 // 2026-11-24 计划 2026-11-24-003：技能依赖设备优先（只读探测 + 设置）。
 export const skillDeps = (name, workspace = "") =>
   api(`/api/skills/${encodeURIComponent(name)}/deps${workspace ? `?workspace=${encodeURIComponent(workspace)}` : ""}`);
@@ -383,7 +403,12 @@ export const listRuns = (thread = "", limit = 50, options = {}) => {
   params.set("limit", String(limit));
   return api(`/api/runs?${params.toString()}`, options.signal ? { signal: options.signal } : {});
 };
-export const getRun = (id, options = {}) => api(`/api/runs/${encodeURIComponent(id)}`, options.signal ? { signal: options.signal } : {});
+export const getRun = (id, options = {}) => {
+  const params = new URLSearchParams();
+  if (options.fields) params.set("fields", String(options.fields));
+  const qs = params.toString();
+  return api(`/api/runs/${encodeURIComponent(id)}${qs ? `?${qs}` : ""}`, options.signal ? { signal: options.signal } : {});
+};
 export const cancelRun = (id, reason = "用户请求取消") => api(`/api/runs/${encodeURIComponent(id)}/cancel`, { method: "POST", body: JSON.stringify({ reason }) });
 export const resumeRun = (id) => api(`/api/runs/${encodeURIComponent(id)}/resume`, { method: "POST", body: JSON.stringify({}) });
 export const retryRun = (id) => api(`/api/runs/${encodeURIComponent(id)}/retry`, { method: "POST", body: JSON.stringify({}) });
@@ -525,7 +550,14 @@ export const mapUpdateLayerMeta = (name, layerId, patch) =>
 export const mapLayerExport = (name, layerId) =>
   api(`/api/map/project/${encodeURIComponent(name)}/layer/${encodeURIComponent(layerId)}/export`);
 // 地图草稿层（2026-11-07）：Agent 生成、等待用户确认固化的点/线/面图层。
-export const mapDrafts = (name) => api(`/api/map/project/${encodeURIComponent(name)}/drafts`);
+export const mapDrafts = (name, options = {}) => {
+  const params = new URLSearchParams();
+  // F-III-3：默认批量带上 GeoJSON（≤20 条/4MB，由服务端限流），预览消除 N+1 详情请求。
+  if (options.includeGeojson !== false) params.set("includeGeojson", "1");
+  if (options.limit) params.set("limit", String(options.limit));
+  const qs = params.toString();
+  return api(`/api/map/project/${encodeURIComponent(name)}/drafts${qs ? `?${qs}` : ""}`);
+};
 export const mapDraft = (name, id) => api(`/api/map/project/${encodeURIComponent(name)}/drafts/${encodeURIComponent(id)}`);
 export const mapDraftConfirm = (name, id, payload = {}) =>
   api(`/api/map/project/${encodeURIComponent(name)}/drafts/${encodeURIComponent(id)}/confirm`, {
@@ -676,6 +708,12 @@ export const mapSettingsSave = (basemaps) =>
 export const runtimeFlagsGet = () => api("/api/runtime-flags");
 export const runtimeFlagsSave = (flags, client) =>
   api("/api/runtime-flags", { method: "POST", body: JSON.stringify({ flags, client }) });
+// 2026-12-19 角色模型分层（ADR 0065）：GET 当前角色配置与可用模型；POST 保存（模型不存在/越权由服务端拒绝）。
+export const modelRolesGet = () => api("/api/model-roles");
+export const modelRolesSave = (roles) =>
+  api("/api/model-roles", { method: "POST", body: JSON.stringify({ roles }) });
+// 2026-12-19 用量按角色/按模型视图（R20）：/api/harness/usage 已返回 byActor / byModel。
+export const harnessUsage = () => api("/api/harness/usage");
 // UI 自操作（2026-11-29 P0，ADR 0049）：目标标签轮询 pending，执行后回传结果。
 export const getUiPending = ({ client, tab, thread = "" } = {}) => {
   const query = new URLSearchParams({ client: String(client || ""), tab: String(tab || ""), thread: String(thread || "") });

@@ -33,6 +33,13 @@ function pickNumber(source, keys) {
 
 export function normalizeUsageRecord(input = {}) {
   const usage = input.usage && typeof input.usage === "object" ? input.usage : {};
+  // 2026-12-10（审计 B1-P2）：Pi 的 usage.cost 是对象 { total, input, output, ... }；
+  // 直接 Number(object) 得 NaN，导致费用统计恒为 0/null。
+  const costValue = input.cost ?? usage.cost;
+  const cost = costValue && typeof costValue === "object"
+    ? numberOrNull(costValue.total ?? costValue.cost
+      ?? (Number(costValue.input || 0) + Number(costValue.output || 0) + Number(costValue.cacheRead || 0) + Number(costValue.cacheWrite || 0)))
+    : numberOrNull(costValue);
   return {
     runId: input.runId ? String(input.runId) : null,
     turnId: input.turnId ?? null,
@@ -47,7 +54,7 @@ export function normalizeUsageRecord(input = {}) {
     cacheWriteTokens: pickNumber(usage, ["cacheWriteTokens", "cacheWrite", "cache_write", "cache_creation_input_tokens"]),
     contextTokens: pickNumber(usage, ["contextTokens", "context", "context_tokens"]),
     totalTokens: pickNumber(usage, ["totalTokens", "total", "total_tokens"]),
-    cost: numberOrNull(input.cost),
+    cost,
     durationMs: numberOrNull(input.durationMs),
     ttftMs: numberOrNull(input.ttftMs),
     toolCallCount: numberOrNull(input.toolCallCount),

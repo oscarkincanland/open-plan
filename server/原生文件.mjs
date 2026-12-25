@@ -1,6 +1,8 @@
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { needsServerDialog } from "./平台/系统对话框.mjs";
+import { resolvePath } from "./workspace.mjs";
 
 /**
  * 本机原生能力（macOS / Windows / Linux）：
@@ -144,7 +146,7 @@ export function buildWindowsPickFilesScript({ prompt = "选择要打开的文件
     "$dialog = New-Object System.Windows.Forms.OpenFileDialog",
     `$dialog.Title = ${JSON.stringify(prompt)}`,
     `$dialog.Filter = ${JSON.stringify(filter)}`,
-    `$dialog.Multiselect = $(${multiple ? "true" : "false"})`,
+    `$dialog.Multiselect = ${multiple ? "$true" : "$false"}`,
     "$result = $dialog.ShowDialog($owner)",
     "$owner.Close()",
     "if ($result -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8; $dialog.FileNames | ForEach-Object { Write-Output $_ } }",
@@ -236,7 +238,8 @@ function isSpawnFailure(error) {
 
 function run(file, args, { timeout = ACTION_TIMEOUT_MS, tolerateNonZeroExit = false } = {}) {
   return new Promise((resolve, reject) => {
-    execFile(resolveWindowsBinary(file), args, { timeout, maxBuffer: 1024 * 1024, encoding: "utf8" }, (error, stdout, stderr) => {
+    // windowsHide：PowerShell / explorer 子进程不闪控制台窗口。
+    execFile(resolveWindowsBinary(file), args, { timeout, maxBuffer: 1024 * 1024, encoding: "utf8", windowsHide: true }, (error, stdout, stderr) => {
       if (error) {
         error.stderr = stderr;
         // tolerateNonZeroExit：explorer 这类 shell 进程成功时也会返回非零退出码，
@@ -249,6 +252,22 @@ function run(file, args, { timeout = ACTION_TIMEOUT_MS, tolerateNonZeroExit = fa
       resolve({ stdout: String(stdout || ""), stderr: String(stderr || "") });
     });
   });
+}
+
+/**
+ * 相对路径按候选根依次解析，返回第一个命中项；全部未命中返回 null（2026-12-17）。
+ * 调用方给的 cwd（历史会话当时的工作区）排在最前，缺失时再尝试当前工作区 / 文件根 / 项目根。
+ */
+export function resolveAgainstRoots(raw, roots, { resolve = resolvePath } = {}) {
+  const seen = new Set();
+  for (const root of Array.isArray(roots) ? roots : []) {
+    const key = String(root || "").trim();
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    const hit = resolve(raw, key);
+    if (hit) return hit;
+  }
+  return null;
 }
 
 /** 原生文件选择器；返回绝对路径数组。用户取消时 canceled=true。 */
@@ -307,36 +326,370 @@ export async function pickFolder({ prompt = "选择文件夹" } = {}) {
   }
 }
 
+/* ------------------------------ 默认打开 / 文件管理器定位（2026-12-17 修复） ------------------------------ */
+
+/** PowerShell 单引号字符串转义（路径中的 ' 翻倍）。 */
+function psSingleQuote(value) {
+  return `'${String(value ?? "").replace(/'/g, "''")}'`;
+}
+
+/** 把 PowerShell 脚本编码为 -EncodedCommand 需要的 UTF-16LE Base64。 */
+export function encodePowerShellScript(script) {
+  return Buffer.from(String(script || ""), "utf16le").toString("base64");
+}
+
+/**
+ * 用 Start-Process 打开文件（纯函数，可单测）。
+ * 为什么不用 `cmd /c start`：没有默认关联时 cmd 仍返回 0，界面静默失败；
+ * Start-Process 在无关联时会抛终止错误，服务端才能回退或给出明确提示。
+ */
+export function buildWindowsOpenScript(absPath) {
+  return [
+    "$ErrorActionPreference = 'Stop'",
+    `$target = ${psSingleQuote(absPath)}`,
+    // 关联损坏时 Windows 会弹「选取应用」（OpenWith.exe）而不是抛错：
+    // 记录打开前的 OpenWith 进程，打开后若多出来，说明默认关联不可用。
+    "$before = @(Get-Process -Name OpenWith -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Id)",
+    "Start-Process -FilePath $target -ErrorAction Stop",
+    "Start-Sleep -Milliseconds 2000",
+    "$new = @(Get-Process -Name OpenWith -ErrorAction SilentlyContinue | Where-Object { $before -notcontains $_.Id })",
+    "if ($new.Count -gt 0) { $new | Stop-Process -Force -ErrorAction SilentlyContinue; exit 4 }",
+  ].join("; ");
+}
+
+/**
+ * 打开资源管理器并定位文件，然后尝试把窗口置前（纯函数，可单测）。
+ * 置前失败不抛错：Windows 前台锁可能拒绝，能定位到文件即算成功。
+ */
+export function buildWindowsRevealScript(absPath) {
+  return [
+    "$ErrorActionPreference = 'Stop'",
+    `$target = ${psSingleQuote(absPath)}`,
+    "Start-Process -FilePath explorer.exe -ArgumentList ('/select,\"' + $target + '\"') -ErrorAction Stop",
+    "Start-Sleep -Milliseconds 700",
+    "try { $shell = New-Object -ComObject WScript.Shell; $folder = Split-Path -Parent $target; [void]$shell.AppActivate((Split-Path -Leaf $folder)) } catch {}",
+  ].join("; ");
+}
+
+/** 系统“没有默认关联应用”的错误文本（中英文）。 */
+export function isNoAssociationError(text) {
+  return /no associated app|not associated|no application is associated|未找到.{0,8}关联|没有.{0,8}关联|找不到.{0,8}关联|没有.{0,8}应用程序|找不到.{0,8}应用|无法找到.{0,8}应用/i.test(String(text || ""));
+}
+
+/** 按扩展名选择回退应用（纯函数）：先按首选顺序，再取第一个支持该扩展名的应用。 */
+export function pickOpenerForExtension(apps, ext) {
+  const extension = String(ext || "").replace(/^\./, "").toLowerCase();
+  if (!extension) return null;
+  const list = Array.isArray(apps) ? apps : [];
+  const supports = (app) => Array.isArray(app?.extensions)
+    && app.extensions.some((item) => String(item || "").toLowerCase() === extension);
+  for (const id of PREFERRED_OPENER_IDS[extension] || []) {
+    const hit = list.find((app) => app?.id === id && supports(app));
+    if (hit) return hit;
+  }
+  return list.find(supports) || null;
+}
+
 /** 用系统默认应用打开文件（只接受绝对路径）。 */
-export async function openWithDefaultApp(absPath) {
+export async function openWithDefaultApp(absPath, deps = {}) {
   const target = String(absPath || "");
   if (!path.isAbsolute(target)) throw nativeError("需要绝对路径", "PATH_NOT_ABSOLUTE");
+  const platform = deps.platform || process.platform;
+  const runCommand = deps.run || run;
+  const detect = deps.detectOpeners || detectOpeners;
+  const openWith = deps.openWithApp || openWithApp;
   try {
     // 放在 try 内，让外层统一包装成「打开失败：…」保持既有错误契约。
     if (!fs.existsSync(target)) throw new Error("文件不存在");
-    if (process.platform === "darwin") await run("open", [target]);
-    else if (process.platform === "win32") await run("cmd", ["/c", "start", "", target]);
-    else await run("xdg-open", [target]);
+    if (platform === "darwin") {
+      await runCommand("open", [target]);
+    } else if (platform === "win32") {
+      try {
+        const encoded = encodePowerShellScript(buildWindowsOpenScript(target));
+        await runCommand("powershell.exe", ["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded]);
+      } catch (error) {
+        const detail = `${error?.stderr || ""} ${error?.message || ""}`;
+        // exit 4 = 打开后多出 OpenWith 进程（默认关联损坏，弹了「选取应用」）。
+        if (error?.code === 4 || isNoAssociationError(detail)) {
+          // 没有默认关联：回退到检测到的应用（Office / WPS / 编辑器 / 记事本）。
+          const ext = path.extname(target).slice(1).toLowerCase();
+          const apps = await detect();
+          const fallback = pickOpenerForExtension(apps, ext);
+          if (fallback) {
+            await openWith(target, fallback.id);
+            return { ok: true, path: target, opened: "fallback-app", appId: fallback.id, label: fallback.label };
+          }
+          throw nativeError("该文件类型没有默认打开方式，请使用「更多打开方式」选择应用", "OPEN_NO_ASSOCIATION");
+        }
+        // PowerShell 被策略拦截/不可用：退回历史 start 命令，至少保持关联文件可打开。
+        await runCommand("cmd", ["/c", "start", "", target]);
+      }
+    } else {
+      await runCommand("xdg-open", [target]);
+    }
     return { ok: true, path: target };
   } catch (error) {
+    if (error?.code === "OPEN_NO_ASSOCIATION") throw error;
     throw nativeError(`打开失败：${error?.message || error}`, "OPEN_FAILED");
   }
 }
 
 /** 在文件管理器中显示（macOS 选中该文件）。 */
-export async function revealInFileManager(absPath) {
+export async function revealInFileManager(absPath, deps = {}) {
   const target = String(absPath || "");
   if (!path.isAbsolute(target)) throw nativeError("需要绝对路径", "PATH_NOT_ABSOLUTE");
+  const platform = deps.platform || process.platform;
+  const runCommand = deps.run || run;
   // explorer 成功时也会返回非零退出码，所以「路径不存在」必须在这里显式挡掉，
   // 不能指望退出码——否则不存在的路径会被当成成功，白白弹一次资源管理器。
   // 放在 try 内，让外层统一包装成「在文件管理器中显示失败：…」。
   try {
     if (!fs.existsSync(target)) throw new Error("文件不存在");
-    if (process.platform === "darwin") await run("open", ["-R", target]);
-    else if (process.platform === "win32") await run("explorer", [`/select,${target}`], { tolerateNonZeroExit: true });
-    else await run("xdg-open", [path.dirname(target)]);
+    if (platform === "darwin") {
+      await runCommand("open", ["-R", target]);
+    } else if (platform === "win32") {
+      try {
+        const encoded = encodePowerShellScript(buildWindowsRevealScript(target));
+        await runCommand("powershell.exe", ["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded]);
+      } catch {
+        // PowerShell 不可用：回退到历史 explorer /select（可能仍在后台打开）。
+        await runCommand("explorer", [`/select,${target}`], { tolerateNonZeroExit: true });
+      }
+    } else {
+      await runCommand("xdg-open", [path.dirname(target)]);
+    }
     return { ok: true, path: target };
   } catch (error) {
     throw nativeError(`在文件管理器中显示失败：${error?.message || error}`, "REVEAL_FAILED");
   }
+}
+
+/* ------------------------------ 打开方式 / 另存为（2026-12-11-001 阶段 B） ------------------------------ */
+
+/**
+ * 候选应用白名单：只探测固定安装位置与 PATH，**不接受客户端传入可执行路径**。
+ * 路径一律由环境变量拼装，禁止写死用户目录（scripts/平台边界检查.mjs R4）。
+ */
+const CODE_EXTENSIONS = ["md", "markdown", "txt", "json", "js", "mjs", "cjs", "ts", "tsx", "jsx", "py", "go", "html", "htm", "css", "yml", "yaml", "xml", "sh", "sql", "csv"];
+const OPENER_CANDIDATES = [
+  {
+    id: "trae",
+    label: "Trae CN",
+    extensions: CODE_EXTENSIONS,
+    command: "trae.cmd",
+    paths: (env) => [
+      env.LOCALAPPDATA && path.join(env.LOCALAPPDATA, "Programs", "Trae CN", "Trae CN.exe"),
+      env.LOCALAPPDATA && path.join(env.LOCALAPPDATA, "Programs", "Trae", "Trae.exe"),
+      env.PROGRAMFILES && path.join(env.PROGRAMFILES, "Trae CN", "Trae CN.exe"),
+    ],
+  },
+  {
+    id: "vscode",
+    label: "Visual Studio Code",
+    extensions: CODE_EXTENSIONS,
+    command: "code.cmd",
+    paths: (env) => [
+      env.LOCALAPPDATA && path.join(env.LOCALAPPDATA, "Programs", "Microsoft VS Code", "Code.exe"),
+      env.PROGRAMFILES && path.join(env.PROGRAMFILES, "Microsoft VS Code", "Code.exe"),
+      env["PROGRAMFILES(X86)"] && path.join(env["PROGRAMFILES(X86)"], "Microsoft VS Code", "Code.exe"),
+    ],
+  },
+  {
+    id: "word",
+    label: "Word",
+    extensions: ["docx", "doc", "docm", "dotx"],
+    command: "winword.exe",
+    paths: (env) => [
+      env.PROGRAMFILES && path.join(env.PROGRAMFILES, "Microsoft Office", "root", "Office16", "WINWORD.EXE"),
+      env["PROGRAMFILES(X86)"] && path.join(env["PROGRAMFILES(X86)"], "Microsoft Office", "root", "Office16", "WINWORD.EXE"),
+    ],
+  },
+  {
+    id: "excel",
+    label: "Excel",
+    extensions: ["xlsx", "xls", "xlsm", "csv"],
+    command: "excel.exe",
+    paths: (env) => [
+      env.PROGRAMFILES && path.join(env.PROGRAMFILES, "Microsoft Office", "root", "Office16", "EXCEL.EXE"),
+      env["PROGRAMFILES(X86)"] && path.join(env["PROGRAMFILES(X86)"], "Microsoft Office", "root", "Office16", "EXCEL.EXE"),
+    ],
+  },
+  {
+    id: "powerpoint",
+    label: "PowerPoint",
+    extensions: ["pptx", "ppt", "pptm"],
+    command: "powerpnt.exe",
+    paths: (env) => [
+      env.PROGRAMFILES && path.join(env.PROGRAMFILES, "Microsoft Office", "root", "Office16", "POWERPNT.EXE"),
+      env["PROGRAMFILES(X86)"] && path.join(env["PROGRAMFILES(X86)"], "Microsoft Office", "root", "Office16", "POWERPNT.EXE"),
+    ],
+  },
+  {
+    id: "wps",
+    label: "WPS",
+    extensions: ["docx", "doc", "xlsx", "xls", "pptx", "ppt"],
+    command: "wps.exe",
+    paths: (env) => [
+      env.PROGRAMFILES && path.join(env.PROGRAMFILES, "WPS Office", "office6", "wps.exe"),
+      env["PROGRAMFILES(X86)"] && path.join(env["PROGRAMFILES(X86)"], "WPS Office", "office6", "wps.exe"),
+    ],
+  },
+  {
+    // 文本兜底：无默认关联时至少能打开，不再静默失败（2026-12-17）。
+    id: "notepad",
+    label: "记事本",
+    extensions: ["txt", "md", "markdown", "log"],
+    command: "notepad.exe",
+    paths: (env) => {
+      const root = env.SystemRoot || env.windir || "C:\\Windows";
+      return [path.join(root, "System32", "notepad.exe"), path.join(root, "notepad.exe")];
+    },
+  },
+];
+
+/**
+ * 扩展名 → 首选应用 id（2026-12-17）。
+ * 默认关联缺失时按此顺序回退，避免“有 Excel 却用代码编辑器打开 csv”这类错配。
+ */
+const PREFERRED_OPENER_IDS = Object.freeze({
+  csv: ["excel", "wps", "trae", "vscode", "notepad"],
+  xlsx: ["excel", "wps"],
+  xls: ["excel", "wps"],
+  docx: ["word", "wps"],
+  doc: ["word", "wps"],
+  pptx: ["powerpoint", "wps"],
+  ppt: ["powerpoint", "wps"],
+  md: ["trae", "vscode", "notepad"],
+  markdown: ["trae", "vscode", "notepad"],
+  txt: ["notepad", "trae", "vscode"],
+  json: ["trae", "vscode", "notepad"],
+});
+
+const OPENERS_TTL_MS = 60_000;
+let openersCache = { at: 0, apps: [] };
+
+function resolveCandidateExecutable(candidate, env = process.env) {
+  for (const candidatePath of candidate.paths(env).filter(Boolean)) {
+    try { if (fs.existsSync(candidatePath)) return candidatePath; } catch {}
+  }
+  return "";
+}
+
+/** PATH 兜底：where（Windows）/ which（POSIX），仍走 execFile + 参数数组。 */
+async function findOnPath(command) {
+  if (!command) return "";
+  const finder = process.platform === "win32" ? "where" : "which";
+  try {
+    const { stdout } = await run(finder, [command], { timeout: 5000 });
+    return String(stdout || "").split(/\r?\n/).map((line) => line.trim()).filter(Boolean)[0] || "";
+  } catch {
+    return "";
+  }
+}
+
+async function resolveOpener(candidate) {
+  return resolveCandidateExecutable(candidate) || await findOnPath(candidate.command);
+}
+
+/**
+ * 检测可用的"打开方式"（只读，60s 缓存）。
+ * @returns {Promise<Array<{id:string, label:string, extensions:string[]}>>} 不返回可执行路径。
+ */
+export async function detectOpeners() {
+  if (Date.now() - openersCache.at < OPENERS_TTL_MS) return openersCache.apps;
+  const apps = [];
+  for (const candidate of OPENER_CANDIDATES) {
+    if (!(await resolveOpener(candidate))) continue;
+    apps.push({ id: candidate.id, label: candidate.label, extensions: [...candidate.extensions] });
+  }
+  openersCache = { at: Date.now(), apps };
+  return apps;
+}
+
+/** 用白名单内的指定应用打开文件（只接受绝对路径与检测列表中的 id）。 */
+export async function openWithApp(absPath, appId) {
+  const target = String(absPath || "");
+  if (!path.isAbsolute(target)) throw nativeError("需要绝对路径", "PATH_NOT_ABSOLUTE");
+  if (process.platform !== "win32") throw nativeError("当前平台不支持指定应用打开", "OPEN_WITH_UNSUPPORTED");
+  const candidate = OPENER_CANDIDATES.find((item) => item.id === String(appId || "").trim());
+  if (!candidate) throw nativeError(`未识别的应用：${appId || "（空）"}`, "OPEN_WITH_UNKNOWN_APP");
+  const executable = await resolveOpener(candidate);
+  if (!executable) throw nativeError(`未检测到应用：${candidate.label}`, "OPEN_WITH_APP_MISSING");
+  if (!fs.existsSync(target)) throw nativeError("文件不存在", "OPEN_WITH_FAILED");
+  try {
+    const child = spawn(executable, [target], { detached: true, stdio: "ignore", windowsHide: true });
+    child.on("error", () => {}); // detached + unref 后仍要挂监听，避免未捕获的 error 事件
+    child.unref();
+    return { ok: true, path: target, appId: candidate.id, label: candidate.label };
+  } catch (error) {
+    throw nativeError(`打开失败：${error?.message || error}`, "OPEN_WITH_FAILED");
+  }
+}
+
+/** Windows 另存为对话框脚本（纯函数，可单测）。 */
+export function buildWindowsSaveFileScript({ suggestedName = "" } = {}) {
+  return [
+    "Add-Type -AssemblyName System.Windows.Forms",
+    "$owner = New-Object System.Windows.Forms.Form",
+    "$owner.TopMost = $true",
+    "$owner.ShowInTaskbar = $false",
+    "$owner.WindowState = [System.Windows.Forms.FormWindowState]::Minimized",
+    "$owner.Show()",
+    "$dialog = New-Object System.Windows.Forms.SaveFileDialog",
+    "$dialog.Title = '另存为'",
+    `$dialog.FileName = ${JSON.stringify(String(suggestedName || ""))}`,
+    "$dialog.OverwritePrompt = $true",
+    "$result = $dialog.ShowDialog($owner)",
+    "$owner.Close()",
+    "if ($result -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8; Write-Output $dialog.FileName }",
+  ].join("; ");
+}
+
+/** macOS 另存为脚本（纯函数，可单测）。 */
+export function buildAppleScriptSaveFile({ suggestedName = "" } = {}) {
+  return [
+    "-e", `set theChoice to choose file name with prompt ${appleScriptString("另存为")} default name ${appleScriptString(String(suggestedName || ""))}`,
+    "-e", "return POSIX path of theChoice",
+  ];
+}
+
+/**
+ * 另存为：系统对话框选目标 → 复制源文件。
+ * 桌面宿主不弹服务端对话框（由渲染进程直接调原生对话框），返回 DIALOG_UNAVAILABLE。
+ */
+export async function saveFileAs(absPath, suggestedName = "") {
+  const target = String(absPath || "");
+  if (!path.isAbsolute(target)) throw nativeError("需要绝对路径", "PATH_NOT_ABSOLUTE");
+  if (!fs.existsSync(target)) throw nativeError("文件不存在", "SAVE_AS_FAILED");
+  if (!needsServerDialog()) throw nativeError("桌面端由宿主提供保存对话框", "DIALOG_UNAVAILABLE");
+  const suggested = String(suggestedName || "").trim() || path.basename(target);
+  const capability = nativeCapabilities();
+  let destination = "";
+  try {
+    if (capability.pickerKind === "osascript") {
+      const { stdout } = await runPicker("osascript", buildAppleScriptSaveFile({ suggestedName: suggested }), { kind: "save" });
+      destination = parseAppleScriptOutput(stdout)[0] || "";
+    } else if (capability.pickerKind === "powershell") {
+      const { stdout } = await runPicker("powershell.exe", ["-NoProfile", "-STA", "-Command", buildWindowsSaveFileScript({ suggestedName: suggested })], { kind: "save" });
+      destination = String(stdout || "").replace(/^\uFEFF/, "").split(/\r?\n/).map((line) => line.trim()).filter(Boolean)[0] || "";
+    } else if (capability.pickerKind === "zenity") {
+      const { stdout } = await runPicker("zenity", ["--file-selection", "--save", "--confirm-overwrite", "--title=另存为", `--filename=${suggested}`], { kind: "save" });
+      destination = String(stdout || "").trim();
+    } else {
+      throw nativeError("当前平台没有可用的保存对话框", "DIALOG_UNAVAILABLE");
+    }
+  } catch (error) {
+    if (error?.code === "PICKER_CANCELLED" || isAppleScriptCancel(error)) return { ok: false, canceled: true, path: target };
+    if (error?.code === "ENOENT") throw nativeError("未找到系统保存对话框", "DIALOG_UNAVAILABLE");
+    if (error?.code === "DIALOG_UNAVAILABLE") throw error;
+    if (error?.code === "PICKER_TIMEOUT") throw error;
+    throw nativeError(`保存对话框执行失败：${error?.message || error}`, "SAVE_AS_FAILED");
+  }
+  if (!destination) return { ok: false, canceled: true, path: target };
+  try {
+    fs.copyFileSync(target, destination);
+  } catch (error) {
+    throw nativeError(`另存失败：${error?.message || error}`, "SAVE_AS_FAILED");
+  }
+  return { ok: true, canceled: false, path: target, savedTo: destination };
 }
