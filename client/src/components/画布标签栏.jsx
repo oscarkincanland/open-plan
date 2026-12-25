@@ -283,7 +283,7 @@ export default function 画布标签栏({
           aria-label="收起画布"
           title="收起画布（保留标签）"
         >
-          <Icon name="chevronRight" size={15} className="canvas-collapse-icon" />
+          <Icon name="chevronRight" size={14} className="canvas-collapse-icon" />
         </button>
       </div>
     </div>

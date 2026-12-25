@@ -20,6 +20,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { toolDiffOf } from "../client/src/工具变更.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, "..");
@@ -468,11 +469,11 @@ await test("已完成轮次内缺终态的工具行中性显示（2026-11-17-001
   assert.match(styles, /\.tool-icon\.unknown \{ color: var\(--dim\); animation: none; \}/, "未结转图标不得跑动画");
 });
 
-await test("v3 折叠体内旁白与工具/思考行文字同轴（2026-12-08 统一 24px 网格）", () => {
+await test("v3 折叠体内旁白贴容器左缘（2026-12-21 用户口径：旁白左对齐）", () => {
   // 2026-11-19-001：旁白曾对齐组头标签轴（--tl-lead 44px）；2026-11-20-003 改为 22px 正文轴；
-  // 2026-12-08（计划 010 跟进）按用户口径统一为 24px 网格：16px 图标列 + 8px 间隙，
-  // 旁白 / 轮计数行 / 轮摘要行 / 工具行 / 思考行的文字全部左对齐。
-  assert.match(styles, /\[data-transcript-v3="1"\] \.tl-list:not\(\.tl-list-replies\) \.textblock \{\s*padding: 2px 8px 4px 24px;\s*\}/, "v3 折叠体内旁白左内边距应为 24px（统一网格）");
+  // 2026-12-08 统一为 24px 网格；2026-12-21 用户口径改为旁白正文贴容器左缘（padding-left 0 左对齐），
+  // 摘要行 / 工具行 / 思考行仍保持 24px 文字网格（16px 图标列 + 8px 间隙）。
+  assert.match(styles, /\[data-transcript-v3="1"\] \.tl-list:not\(\.tl-list-replies\) \.textblock \{\s*padding: 2px 8px 4px 0;\s*\}/, "v3 折叠体内旁白左内边距应为 0（贴容器左缘，2026-12-21）");
   assert.match(styles, /\[data-transcript-v3="1"\] \.tl-detail \{ margin-left: 24px; \}/, "明细正文与统一网格同轴 24px");
 });
 
@@ -680,6 +681,58 @@ await test("行内代码回到正文色，绿色只留给图标与状态", () =>
   assert.ok(rule, "未找到 .markdown-body code 规则");
   assert.match(rule, /color: var\(--text\)/);
   assert.doesNotMatch(rule, /var\(--accent\)/);
+});
+
+console.log("\n▶ 工具行编辑统计与 diff 着色（2026-12-21）");
+
+await test("toolDiffOf：write 按内容行计新增，输入兼容对象与 JSON 字符串", () => {
+  const fromObject = toolDiffOf("write", { path: "outline.md", content: "第一行\n第二行\n" });
+  assert.equal(fromObject.added, 2, "写入两行应为 +2");
+  assert.equal(fromObject.removed, 0, "写入不应有删除行");
+  assert.equal(fromObject.path, "outline.md");
+  assert.ok(fromObject.lines.every((line) => line.type === "insert"), "写入内容应全部为新增行（绿）");
+  const fromString = toolDiffOf("write", JSON.stringify({ file_path: "outline.md", content: "x".repeat(2400) }));
+  assert.equal(fromString.added, 1, "单行写入应为 +1");
+  assert.equal(fromString.lines[0].type, "insert");
+});
+
+await test("toolDiffOf：edit 按 oldText/newText 行级 diff（+N -M 与红绿行）", () => {
+  const result = toolDiffOf("edit", JSON.stringify({ path: "src/a.js", edits: [{ oldText: "a\nb", newText: "a\nc\nd" }] }));
+  assert.equal(result.added, 2, "新增两行");
+  assert.equal(result.removed, 1, "删除一行");
+  assert.equal(result.path, "src/a.js");
+  assert.deepEqual(result.lines.map((line) => line.type), ["equal", "delete", "insert", "insert"]);
+  // 兼容旧字段旧名（old_string/new_string）
+  const legacy = toolDiffOf("edit", { file_path: "a.md", old_string: "old", new_string: "new\nline" });
+  assert.equal(legacy.removed, 1);
+  assert.equal(legacy.added, 2);
+});
+
+await test("toolDiffOf：截断入参/非写文件工具返回 null，不编造统计", () => {
+  assert.equal(toolDiffOf("write", "[已截断 52706 字节]"), null);
+  assert.equal(toolDiffOf("read", { file_path: "a.md" }), null);
+  assert.equal(toolDiffOf("write", { path: "a.md", content: "" }), null);
+});
+
+await test("工具卡：已编辑 +N -M 统计与着色 diff 渲染", () => {
+  const chat = fs.readFileSync(path.join(__dirname, "../client/src/components/ChatPanel.jsx"), "utf8");
+  assert.match(chat, /import \{ toolDiffOf \} from "\.\.\/工具变更\.js"/, "ChatPanel 应复用工具变更解析");
+  assert.match(chat, /function ToolDiffStat\(/, "缺少 +N -M 统计组件");
+  assert.match(chat, /editing \? "已编辑" : "已写入"/, "活动行完成态应显示已编辑/已写入");
+  assert.match(chat, /正在编辑/, "进行中应显示正在编辑");
+  assert.match(chat, /tool-diff-line \$\{line\.type\}/, "展开详情应渲染带类型 diff 行");
+  assert.match(chat, /className="tool-header-diff"/, "工具卡标题应显示 +N -M 统计");
+  assert.match(styles, /\.tool-diff-line\.insert \{ background: color-mix\(in srgb, var\(--success\) 16%, transparent\); box-shadow: inset 2px 0 0 var\(--success\); \}/, "工具 diff 新增行应为绿色");
+  assert.match(styles, /\.tool-diff-line\.delete \{ background: color-mix\(in srgb, var\(--error\) 16%, transparent\); box-shadow: inset 2px 0 0 var\(--error\); \}/, "工具 diff 删除行应为红色");
+  assert.match(styles, /\.tool-diff-stat \.diff-added \{ color: var\(--success\); \}/, "+N 统计应为绿色");
+  assert.match(styles, /\.tool-diff-stat \.diff-removed \{ color: var\(--error\); \}/, "-M 统计应为红色");
+});
+
+await test("改动面板 diff 行着色（ins/del 绿红字与底色）", () => {
+  assert.match(styles, /\.file-diff-line\.insert code \{ color: var\(--success\); \}/, "改动面板新增行代码应为绿色");
+  assert.match(styles, /\.file-diff-line\.delete code \{ color: var\(--error\); \}/, "改动面板删除行代码应为红色");
+  assert.match(styles, /\.file-diff-line\.insert \{ background: color-mix\(in srgb, var\(--success\) 16%, transparent\); box-shadow: inset 2px 0 0 var\(--success\); \}/, "改动面板新增行应有绿色底色与左条");
+  assert.match(styles, /\.file-diff-line\.delete \{ background: color-mix\(in srgb, var\(--error\) 16%, transparent\); box-shadow: inset 2px 0 0 var\(--error\); \}/, "改动面板删除行应有红色底色与左条");
 });
 
 console.log(failed ? "\n✗ 会话流排版回归存在失败项\n" : "\n✓ 会话流排版回归全部通过\n");

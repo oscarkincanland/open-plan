@@ -528,11 +528,11 @@ test("E03：进度文本只来自结构化事件，不再正则猜正文", () =>
   const panel = fs.readFileSync(path.join(ROOT, "client/src/components/ChatPanel.jsx"), "utf8");
   assert.doesNotMatch(panel, /PROGRESS_WORDS/, "不得再用进度词正则从模型正文里猜进度");
   assert.doesNotMatch(panel, /const recentNarration = useMemo\(\(\) => \{\s*\n\s*const PROGRESS_WORDS/, "应移除旧的正文猜测实现");
-  assert.match(panel, /find\(\(item\) => \["in_progress", "running"\]\.includes\(String\(item\?\.status \|\| ""\)\)\)/, "进度优先取进行中的待办（结构化）");
-  assert.match(panel, /flowEventLabel\(event\)/, "退化为最近一条结构化事件的文案");
+  assert.match(panel, /return \[\.\.\.todoItems, \.\.\.teamTasks\]/, "进度按结构化待办与团队任务汇总");
+  assert.match(panel, /case "model_request_started":[\s\S]{0,100}setAgentPhase\("正在请求模型"\)/, "等待阶段来自模型请求事件");
   const view = projectRunView({ id: "run_e03" }, [{ type: "tool_start", data: { name: "read", toolCallId: "t1" } }]);
   assert.ok(view.progress.timeline, "投影应带结构化时间线");
-  assert.equal(typeof view.progress.workPhase, "string", "投影应带工作阶段");
+  assert.equal(view.progress.workPhase, "executing", "工具开始事件须进入执行阶段");
 });
 
 test("相邻助手片段不合成（回退：避免跨轮次错乱）", () => {

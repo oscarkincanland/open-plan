@@ -4236,22 +4236,10 @@ app.post("/api/agent/events/read", (req, res) => {
 });
 
 app.get("/api/runs/:id", (req, res) => {
-  const run = getRun(req.params.id);
+  const todoOnly = String(req.query.fields || "") === "todo";
+  const run = getRun(req.params.id, { fields: todoOnly ? "todo" : "" });
   if (!run) return res.status(404).json({ error: "run not found" });
-  // F-IV-2：运行中对账只需要状态与待办，避免每 900ms 拉取完整事件/快照（长 Run 可达数百 KB）。
-  if (String(req.query.fields || "") === "todo") {
-    return res.json({ run: {
-      id: run.id,
-      status: run.status,
-      todoVersion: run.todoVersion,
-      todos: run.todos || [],
-      steps: Array.isArray(run.steps) ? run.steps.map((step) => ({ id: step.id, title: step.title, status: step.status })) : [],
-      startedAt: run.startedAt || null,
-      updatedAt: run.updatedAt || null,
-      finishedAt: run.finishedAt || null,
-      error: run.error || "",
-    } });
-  }
+  if (todoOnly) return res.json({ run });
   // 计划 007 块 B：详情也带“未落盘文件”，历史回放时才提示得到（原始事件仍保留在 run.events）。
   // 2026-12-15：详情与服务端列表视图同口径回填已发布产物（浅拷贝，不写回内存 Run）。
   const artifacts = mergePublishedArtifacts((run.artifacts || []).map((item) => ({ ...item })), run.staging?.files);

@@ -181,6 +181,12 @@ try {
     localStorage.setItem("oaw_last_session", session);
   }, { session: sessionId, thread: threadId });
 
+  // 仅在本测试的浏览器上下文启用运行中刷新探测，不依赖本机开关。
+  await context.route("**/api/status", async (route) => {
+    const response = await route.fetch();
+    const payload = await response.json();
+    await route.fulfill({ response, json: { ...payload, runtimeFlags: { ...payload.runtimeFlags, replayRecover: true } } });
+  });
   const page = await context.newPage();
   const pageErrors = [];
   page.on("pageerror", (error) => pageErrors.push(String(error?.message || error)));

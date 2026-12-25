@@ -53,7 +53,7 @@ import {
 import { importLocalPiSessionFile, readCredentials, readModelsConfig, readModelsStore, readRuntimeSettings, writeCredentials, APP_DATA_DIR } from "./Pi配置管理.mjs";
 import { resolveReferences, readReference, contextSummary } from "./context.mjs";
 import { recordRunEvent, updateRunTodo, getRun, isRunTerminal } from "./runs.mjs";
-import { markRunTiming, attachRunTimingSpans } from "./首字延迟.mjs";
+import { markRunTiming, attachRunTimingSpans, isProviderOutput } from "./首字延迟.mjs";
 import { modeDescription, modeLabel, normalizeTaskMode, taskSummary, toolPolicyForMode, routeTaskIntent, allModeToolNames, resolveActiveAgentTools, resolveWritingThinkingLevel, isWritingRoute } from "./task.mjs";
 // 2026-12-19 工具按需检索（ADR 0063 / 方案 2026-12-19-001）：Pi 原生 tool_search + 白名单过滤桥接。
 import { createToolSearchBridge, replayActiveToolsFromBranch, computeActiveToolsAfterPolicy } from "./工具检索.mjs";
@@ -7795,6 +7795,24 @@ execute: async (_toolCallId, params, signal) => {
     // entry.activeRunId，如果收尾事件（turn_ended/message_end）此时才到达，就会被
     // 记到新 Run 名下，造成两个 Run 的 start/end 配对断裂。这里按回合记录归属：
     // 只在 Pi 回调内生效，工作台自身的事件（model_request_started/steer 等）仍用 activeRunId。
+    // 2026-12-21：部分供应商的 toolcall_delta 只带 deltaLength、不带 toolName，
+    // 这里按 toolCallId/contentIndex 记住 toolcall_start 的工具名，后续进度事件回填，
+    // 活动行才能显示「正在写入文件 / 正在编辑文件」而不是一直「正在准备工具」。
+    const pendingToolNames = new Map();
+    const rememberPendingToolName = (id, contentIndex, toolName) => {
+      const name = String(toolName || "").trim();
+      if (!name) return;
+      if (id) pendingToolNames.set(String(id), name);
+      if (contentIndex != null) pendingToolNames.set(`idx:${contentIndex}`, name);
+      if (pendingToolNames.size > 128) pendingToolNames.clear();
+    };
+    const resolvePendingToolName = (id, contentIndex, toolName) => {
+      const own = String(toolName || "").trim();
+      if (own) return own;
+      if (id && pendingToolNames.has(String(id))) return pendingToolNames.get(String(id));
+      if (contentIndex != null && pendingToolNames.has(`idx:${contentIndex}`)) return pendingToolNames.get(`idx:${contentIndex}`);
+      return null;
+    };
     let piEventDepth = 0;
     const runPiEvent = (handler) => (ev) => {
       piEventDepth += 1;
@@ -7908,7 +7926,7 @@ execute: async (_toolCallId, params, signal) => {
       // 抢先打点，导致 firstProviderEventAt 早于 sdkRequestDispatchedAt（负耗时）。
       // 这里按 Run 幂等：只有本轮还没记过、且已经派发过请求时才落点。
       const providerRunId = entry?.activeRunId;
-      if (providerRunId && entry.firstProviderEventRunId !== providerRunId && entry.sdkDispatchedRunId === providerRunId) {
+      if (providerRunId && entry.firstProviderEventRunId !== providerRunId && entry.sdkDispatchedRunId === providerRunId && isProviderOutput(ev)) {
         entry.firstProviderEventRunId = providerRunId;
         markRunTiming(providerRunId, "firstProviderEventAt");
       }
@@ -7990,7 +8008,7 @@ execute: async (_toolCallId, params, signal) => {
             const update = ev.assistantMessageEvent || {};
             if (update.type === "text_delta") {
               if (entry && update.delta) entry.firstResponseReceived = true;
-              markRunTiming(entry?.activeRunId, "firstTextDeltaAt");
+              if (update.delta) markRunTiming(entry?.activeRunId, "firstTextDeltaAt");
               emit("token", { text: update.delta, contentIndex: update.contentIndex ?? null });
             } else if (update.type === "thinking_delta") {
               if (entry && update.delta) entry.firstResponseReceived = true;
@@ -8004,10 +8022,13 @@ execute: async (_toolCallId, params, signal) => {
               } else if (update.type === "thinking_start") {
                 emit("thinking_boundary", { phase: "start", contentIndex: update.contentIndex ?? null });
               } else {
+                const startToolId = update.id || update.toolCall?.id || null;
+                const startToolName = resolvePendingToolName(startToolId, update.contentIndex ?? null, update.toolName || update.toolCall?.name || null);
+                rememberPendingToolName(startToolId, update.contentIndex ?? null, startToolName);
                 emit("tool_call_progress", {
                   phase: "start",
-                  toolCallId: update.id || update.toolCall?.id || null,
-                  name: update.toolName || update.toolCall?.name || null,
+                  toolCallId: startToolId,
+                  name: startToolName,
                   contentIndex: update.contentIndex ?? null,
                   deltaLength: 0,
                 });
@@ -8017,10 +8038,12 @@ execute: async (_toolCallId, params, signal) => {
             } else if (update.type === "thinking_end") {
               emit("thinking_boundary", { phase: "end", contentIndex: update.contentIndex ?? null });
             } else if (["toolcall_start", "toolcall_delta", "toolcall_end"].includes(update.type)) {
+              const progressToolId = update.id || update.toolCall?.id || null;
+              const progressToolName = resolvePendingToolName(progressToolId, update.contentIndex ?? null, update.toolName || update.toolCall?.name || null);
               emit("tool_call_progress", {
                 phase: update.type.replace("toolcall_", ""),
-                toolCallId: update.id || update.toolCall?.id || null,
-                name: update.toolName || update.toolCall?.name || null,
+                toolCallId: progressToolId,
+                name: progressToolName,
                 contentIndex: update.contentIndex ?? null,
                 deltaLength: String(update.delta || "").length,
               });

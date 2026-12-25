@@ -2233,9 +2233,21 @@ function lastRunEventAt(run) {
   return run?.cancelRequestedAt || run?.startedAt || new Date().toISOString();
 }
 
-export function getRun(id) {
+export function getRun(id, { fields = "" } = {}) {
   const run = loadRun(id);
   if (!run) return null;
+  // 高频对账无需遍历快照、重算产物归属或合并暂存文件。与详情共用同一内存/落盘读取。
+  if (fields === "todo") return {
+    id: run.id,
+    status: run.status,
+    todoVersion: run.todoVersion,
+    todos: run.todos || [],
+    steps: Array.isArray(run.steps) ? run.steps.map((step) => ({ id: step.id, title: step.title, status: step.status })) : [],
+    startedAt: run.startedAt || null,
+    updatedAt: run.updatedAt || null,
+    finishedAt: run.finishedAt || null,
+    error: run.error || "",
+  };
   return publicRunView(run);
 }
 

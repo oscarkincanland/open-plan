@@ -1227,8 +1227,8 @@ export default function SettingsPanel({ onReset, onClose, project = null, projec
   const renderAboutPage = () => (
     <div className="sp-section">
       <div className="sp-section-title"><Icon name="info" size={12} /> 版本</div>
-      <div className="sp-row"><span className="sp-label">规聚</span><strong className="approval-mode-now">{version || "v0.13.29"}</strong></div>
-      <div className="sp-row"><span className="sp-label">本次更新</span><span className="sp-note-inline">写入落盘状态 · 浏览器控制台读取 · 搜索后端回退 · 子代理尝试时间线</span></div>
+      <div className="sp-row"><span className="sp-label">规聚</span><strong className="approval-mode-now">{version || "v0.13.31"}</strong></div>
+      <div className="sp-row"><span className="sp-label">本次更新</span><span className="sp-note-inline">双端恢复与刷新续接 · 结论区打字机节奏 · 代码块高亮/横向滚动 · 工具 diff 着色</span></div>
       <div className="sp-row"><span className="sp-label">Pi 内核</span><strong className="approval-mode-now">{integration?.piPackageVersion || "已加载"}</strong></div>
       <div className="sp-row"><span className="sp-label">OfficeCLI</span><strong className="approval-mode-now">{integration?.officecli || "未检测到"}</strong></div>
       <div className="sp-note">字体：OPPO Sans 4.0（版权归 Guangdong OPPO Mobile Telecommunications Corp., Ltd. 所有），依据 OPPO Sans Fonts License Agreement 随软件内嵌。</div>
@@ -1284,7 +1284,7 @@ export default function SettingsPanel({ onReset, onClose, project = null, projec
           ))}
           {!visibleNavGroups.length && <div className="settings-nav-empty">{t("nav.empty", "没有匹配的设置页")}</div>}
           <div className="settings-nav-foot">
-            <span>运行宪法 L0 {integration?.constitutionVersion ? `v${integration.constitutionVersion}` : ""} · 只读</span>
+            <span className="settings-constitution-note">运行宪法 L0 {integration?.constitutionVersion ? `v${integration.constitutionVersion}` : ""} · 内置只读（不提供编辑）</span>
             <span>Pi {integration?.piPackageVersion || "已加载"}</span>
           </div>
         </aside>

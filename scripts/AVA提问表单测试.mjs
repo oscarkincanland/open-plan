@@ -62,7 +62,7 @@ test("前端渲染表单并按字段回填", () => {
 test("表单样式与待处理条提示存在", () => {
   assert.match(styles, /\.ask-form \{/);
   assert.match(styles, /\.ask-field-input \{/);
-  assert.match(chatPanel, /pending-action-form-hint/);
+  assert.match(chatPanel, /pending-action-bar/);
 });
 
 console.log(failed ? "\nAVA Schema 提问表单测试：存在失败项" : "\nAVA Schema 提问表单测试：全部通过（5 例）");

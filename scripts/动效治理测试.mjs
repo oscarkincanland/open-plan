@@ -145,7 +145,7 @@ const 期望持续动画 = [
   "mp-spin", "oaw-agent-glow", "oaw-agent-pulse", "oaw-agent-tab-glow", "oaw-strip-shimmer",
   "pulse", "pulse-status",
   "sa-antenna-sway", "sa-blush-flush", "sa-eye-blink", "sa-face-breathe", "sa-gaze-shift",
-  "session-pulse", "spin", "streaming-label-breathe", "thinking-caret-blink", "task-orb-spin", "tl-shimmer-flow",
+  "session-pulse", "spin", "thinking-caret-blink", "task-orb-spin", "tl-shimmer-flow",
 ];
 assert.deepEqual(
   [...无限动画].sort(),
@@ -157,11 +157,10 @@ assert.deepEqual(
 const 持续动画宿主 = {
   spin: [".loading-spinner", ".icon-loading"],
   blink: [".typing", ".run-summary-dot.running"],
-  "dot-breathe-soft": [".efp-pulse", ".tl-state.run", ".streaming-dot", ".chart-agent-dot"],
+  "dot-breathe-soft": [".tl-state.run", ".chart-agent-dot"],
   pulse: [".tool-icon.run"],
   "brain-pulse": [".brain-core.running .brain-core-dot", ".browser-status.loading i"],
-  "pulse-status": [".conversation-status.working i", ".browser-connection.offline i", ".execution-flow-live i"],
-  "streaming-label-breathe": [".msg-streaming-label"],
+  "pulse-status": [".conversation-status.working i", ".browser-connection.offline i"],
   "session-pulse": [".session-item .session-indicator", ".project-session-open > i"],
   "marquee-scroll": [".marquee-inner"],
   "marquee-shine": [".marquee-text"],
@@ -250,7 +249,7 @@ assert.match(闸门块, /\.summary-product\.fresh:nth-child\(n\+7\) \{ animation
 // ============================ 4. 立即落定（连续事件/重连/回放） ============================
 // 流式揭示：闸门命中时一帧落定，不逐字重打
 assert.match(对话面板, /instant: isMotionReduced\(\)/, "文本揭示应读取统一闸门");
-assert.match(对话面板, /if \(!active\.instant && elapsedMs < 16 && active\.pending\.length < 24\)/, "闸门命中时应跳过节流");
+assert.match(对话面板, /if \(!active\.instant && !revealNow && elapsedMs < 16 && active\.pending\.length < 24\)/, "闸门命中时应跳过节流");
 assert.match(对话面板, /reducedMotion: active\.instant === true/, "闸门命中时应一次揭示完剩余文本");
 assert.doesNotMatch(对话面板, /const reducedMotion = typeof window !== "undefined" && window\.matchMedia/, "不应每帧重新读 matchMedia");
 assert.match(对话面板, /state\.instant = isMotionReduced\(\)/, "补齐权威全文时应刷新闸门标记");

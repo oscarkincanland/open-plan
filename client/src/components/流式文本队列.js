@@ -26,15 +26,31 @@ const RHYTHM_SOFT_STOP = /[，,、；;：:]/u;
  */
 export const TYPEWRITER_NORMAL_PER_SECOND = 180;
 export const TYPEWRITER_CATCH_UP_WINDOW_SECONDS = 0.15;
+// 2026-12-21（方案 2026-12-21-003 / ADR 0071）：结论区恢复可感知的打字机节奏。
+// 流式正文仍紧跟 token（180 字/秒 + 0.15s 追赶）；终稿结论槽按 60 字/秒常速 + 2.0s 追赶窗口：
+// 短结论约 1–1.5 秒逐字出现，长结论最多约 2 秒内打完，不再 0.15s 整段弹出，也不回到 12 秒匀速拖满。
+export const TYPEWRITER_CONCLUSION_NORMAL_PER_SECOND = 60;
+export const TYPEWRITER_CONCLUSION_CATCH_UP_WINDOW_SECONDS = 2.0;
 
-export function 计算展示字符数({ remaining = 0, elapsedMs = 16, reducedMotion = false, pending = "", state = null } = {}) {
+export function 计算展示字符数({
+  remaining = 0,
+  elapsedMs = 16,
+  reducedMotion = false,
+  pending = "",
+  state = null,
+  normalPerSecond = TYPEWRITER_NORMAL_PER_SECOND,
+  catchUpWindowSeconds = TYPEWRITER_CATCH_UP_WINDOW_SECONDS,
+} = {}) {
   const total = Math.max(0, Number(remaining) || 0);
   if (!total) return 0;
   if (reducedMotion) return total;
-  const normalPerSecond = TYPEWRITER_NORMAL_PER_SECOND;
-  const catchUpPerSecond = Math.ceil(total / TYPEWRITER_CATCH_UP_WINDOW_SECONDS);
-  const rate = Math.max(normalPerSecond, catchUpPerSecond);
-  const catchingUp = catchUpPerSecond > normalPerSecond;
+  const normalRate = Number(normalPerSecond) > 0 ? Number(normalPerSecond) : TYPEWRITER_NORMAL_PER_SECOND;
+  const windowSeconds = Number(catchUpWindowSeconds) > 0 ? Number(catchUpWindowSeconds) : TYPEWRITER_CATCH_UP_WINDOW_SECONDS;
+  const catchUpPerSecond = Math.ceil(total / windowSeconds);
+  // 每一批积压维持首次测得的追赶速度，避免剩余量逐帧变小导致指数减速。
+  if (state) state.catchUpRate = Math.max(state.catchUpRate || 0, catchUpPerSecond);
+  const rate = Math.max(normalRate, catchUpPerSecond, state?.catchUpRate || 0);
+  const catchingUp = catchUpPerSecond > normalRate;
   let budgetMs = Math.max(1, elapsedMs);
   if (state && !catchingUp) {
     const debt = Math.max(0, Number(state.pauseDebtMs) || 0);
@@ -45,8 +61,25 @@ export function 计算展示字符数({ remaining = 0, elapsedMs = 16, reducedMo
     }
     budgetMs -= debt;
   }
-  const count = Math.min(total, Math.max(1, Math.ceil(rate * budgetMs / 1000)));
+  let count;
   if (state) {
+    // 2026-12-21（ADR 0071）：带 state 时按时间累计、余数进位求 floor。
+    // 逐帧 ceil 会把 60 字/秒 × 16.67ms=1.0002 抬成 2 字/帧，且随刷新率抖动（120Hz 翻倍）。
+    // 子字帧允许 0 字并继续调度下一帧，因此不设 Math.max(1,…) 保底。
+    const raw = Math.max(0, rate * budgetMs / 1000);
+    const carry = (Number(state.charCarry) || 0) + raw;
+    count = Math.floor(carry + 1e-9);
+    state.charCarry = count >= total ? 0 : Math.max(0, carry - count);
+  } else {
+    // 不传 state 的既有调用保持原 ceil 行为（契约测试不受影响）。
+    count = Math.max(1, Math.ceil(rate * budgetMs / 1000));
+  }
+  count = Math.min(total, count);
+  if (state) {
+    if (count === total) {
+      state.catchUpRate = 0;
+      state.charCarry = 0;
+    }
     if (catchingUp) {
       state.pauseDebtMs = 0;
     } else {
@@ -70,6 +103,35 @@ export function 提取消息展示文本(message) {
     .map((block) => String(block?.text || ""))
     .join("");
   return blockText || String(message?.text || "");
+}
+
+/**
+ * 已揭示终稿前缀长度（2026-12-21，方案 2026-12-21-003 / ADR 0071）：结论槽续播起点。
+ * 流式阶段已把终稿前缀逐字写进末个 text 块；结论槽接管终稿时从该前缀长度继续，
+ * 不从 0 重播。终稿在渲染层经过 trim（可能还有工具标记清洗），因此按
+ * 「原样前缀 → trim 后前缀 → 空白归一化完全相等」依次匹配；失配返回 0（由结论槽
+ * 从 0 按结论节奏揭示），结果始终 clamp 到 [0, finalText.length]。
+ */
+export function 已揭示终稿前缀长度(blocks = [], finalText = "") {
+  const final = String(finalText || "");
+  if (!final) return 0;
+  const list = Array.isArray(blocks) ? blocks : [];
+  let lastText = "";
+  for (let index = list.length - 1; index >= 0; index -= 1) {
+    const block = list[index];
+    if (block?.type === "text") {
+      lastText = String(block.text || "");
+      break;
+    }
+  }
+  if (!lastText) return 0;
+  const clamp = (value) => Math.max(0, Math.min(final.length, Math.floor(Number(value) || 0)));
+  if (lastText.length <= final.length && final.startsWith(lastText)) return clamp(lastText.length);
+  const trimmed = lastText.trim();
+  if (trimmed && trimmed.length <= final.length && final.startsWith(trimmed)) return clamp(trimmed.length);
+  const normalize = (value) => String(value || "").replace(/\s+/g, " ").trim();
+  if (normalize(lastText) && normalize(lastText) === normalize(final)) return final.length;
+  return 0;
 }
 
 /**
@@ -234,4 +296,24 @@ export function 构建流式块序列(blocks = [], events = []) {
   }
   if (pending) current = 追加流式文本块(current, pending);
   return current;
+}
+
+// Electron 窗口遮挡或最小化时 rAF 可能降到 1Hz。超时只补当前帧，空闲时不轮询。
+// 返回统一取消函数，保证超时与帧回调至多一次，切会话后不再写旧消息。
+export function 调度流式帧(callback) {
+  let pending = true;
+  const cancel = () => {
+    if (!pending) return;
+    pending = false;
+    cancelAnimationFrame(frame);
+    clearTimeout(timer);
+  };
+  const deliver = (now) => {
+    if (!pending) return;
+    cancel();
+    callback(now);
+  };
+  const frame = requestAnimationFrame(deliver);
+  const timer = setTimeout(() => deliver(performance.now()), 80);
+  return cancel;
 }

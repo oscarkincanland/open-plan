@@ -176,8 +176,10 @@ try {
       };
     });
     check(
-      "运行中：活动行命令行与轮摘要左对齐",
-      Math.abs(align.liveIcon - align.summaryIcon) <= 1 && Math.abs(align.liveText - align.narration) <= 1,
+      "运行中：轮旁白贴容器左缘，活动行与轮摘要文字同轴（2026-12-21 左对齐口径）",
+      Math.abs(align.narration - align.summaryIcon) <= 1
+        && Math.abs(align.liveIcon - align.summaryIcon) <= 1
+        && Math.abs(align.liveText - align.summaryText) <= 1,
       JSON.stringify(align),
     );
     const activeSummary = await page.evaluate(() => {
@@ -266,7 +268,41 @@ try {
       text: String(document.querySelector(".tl-live-activity")?.innerText || "").replace(/\s+/g, " ").trim(),
       size: String(document.querySelector(".tl-live-activity-size")?.innerText || "").trim(),
     }));
-    check("写入工具开始后：活动行显示路径与内容长度", /正在写入/.test(writeRow.text) && /outline\.md/.test(writeRow.text) && /\+2,400/.test(writeRow.text), JSON.stringify(writeRow));
+    check("写入工具开始后：活动行显示路径与行级统计 +N -M", /正在写入/.test(writeRow.text) && /outline\.md/.test(writeRow.text) && /\+1\b/.test(writeRow.text) && /-0\b/.test(writeRow.text), JSON.stringify(writeRow));
+    // 2026-12-21：展开写入工具卡 → 标题 +N -M 与着色 diff 视图（绿色新增行）
+    await page.evaluate(() => {
+      const blocks = [...document.querySelectorAll(".tl-turn-block")];
+      blocks[blocks.length - 1]?.querySelector(".tl-turn-summary")?.click();
+    });
+    await page.waitForTimeout(350);
+    await page.evaluate(() => {
+      const blocks = [...document.querySelectorAll(".tl-turn-block")];
+      const last = blocks[blocks.length - 1];
+      const cards = [...(last?.querySelectorAll(".tool-card") || [])];
+      const writeCard = [...cards].reverse().find((card) => /正在写入|已写入/.test(card.querySelector(".tool-phrase")?.textContent || ""));
+      writeCard?.querySelector(".tool-header")?.click();
+    });
+    await page.waitForTimeout(300);
+    const writeDiff = await page.evaluate(() => {
+      const blocks = [...document.querySelectorAll(".tl-turn-block")];
+      const last = blocks[blocks.length - 1];
+      const statEl = last?.querySelector(".tool-header-diff");
+      const lineEl = last?.querySelector(".tool-diff-line.insert");
+      const codeEl = lineEl?.querySelector("code");
+      return {
+        stat: String(statEl?.textContent || "").replace(/\s+/g, " ").trim(),
+        insertLines: last?.querySelectorAll(".tool-diff-line.insert").length || 0,
+        deleteLines: last?.querySelectorAll(".tool-diff-line.delete").length || 0,
+        text: String(last?.querySelector(".tool-diff")?.innerText || "").replace(/\s+/g, " ").trim().slice(0, 60),
+        codeColor: codeEl ? getComputedStyle(codeEl).color : "",
+      };
+    });
+    check("展开写入工具卡：显示 +N -M 与绿色着色 diff 行", /\+1\s*-0/.test(writeDiff.stat) && writeDiff.insertLines >= 1 && writeDiff.deleteLines === 0 && /\+/.test(writeDiff.text) && writeDiff.codeColor !== "", JSON.stringify(writeDiff));
+    await page.evaluate(() => {
+      const blocks = [...document.querySelectorAll(".tl-turn-block")];
+      blocks[blocks.length - 1]?.querySelector(".tl-turn-summary")?.click();
+    });
+    await page.waitForTimeout(250);
     const writeShot = SHOT.replace(/\.png$/i, "-write-progress.png");
     await page.screenshot({ path: writeShot });
     console.log(`  [截图] ${writeShot}`);

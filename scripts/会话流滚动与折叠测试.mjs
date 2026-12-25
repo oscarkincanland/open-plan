@@ -506,7 +506,7 @@ test("ChatPanel 按轮渲染接线 + 两行结构 + 思考行耗时文案（007 
   assert.match(styles, /\[data-transcript-v3="1"\] \.tl-turn-stat-icon \{[\s\S]{0,160}?width: 16px;/, "摘要行图标列 16px");
   assert.match(styles, /\[data-transcript-v3="1"\] \.tool-chevron-lead \{ display: none; \}/, "v3 工具行不占 chevron 列（全部左对齐）");
   assert.match(styles, /\.tl-live-row\.is-running::after \{[\s\S]{0,320}?activity-marquee-sweep/, "只有运行中的活动行挂左右光影");
-  assert.match(styles, /\[data-transcript-v3="1"\] \.tl-list:not\(\.tl-list-replies\) \.tl-turn-narration \.textblock \{\s*padding: 0 8px 6px 24px;\s*margin: 0;\s*\}/, "轮旁白顶部不留空隙、底部留 6px（2026-12-15 结论段落呼吸感）");
+  assert.match(styles, /\[data-transcript-v3="1"\] \.tl-list:not\(\.tl-list-replies\) \.tl-turn-narration \.textblock \{\s*padding: 0 8px 6px 0;\s*margin: 0;\s*\}/, "轮旁白左对齐容器左缘（padding-left 0，2026-12-21 口径），底部留 6px");
   assert.match(styles, /\[data-transcript-v3="1"\] \.tl-turn-block:not\(:first-child\) \{ margin-top: 6px; \}/, "轮块之间留 6px 间距（2026-12-11 收紧：摘要行与下一轮旁白不空一行）");
   assert.match(styles, /\[data-transcript-v3="1"\] \.tl-turn-block\.has-narration \+ \.tl-turn-block \{ margin-top: 12px; \}/, "含旁白的轮块之后留 12px（2026-12-15 修复结论段落挤在一起）");
   assert.match(styles, /\.tl-turn-body\.is-folding \{ transform: translateY\(-6px\); \}/, "上一轮明细向上滑出");
@@ -518,7 +518,7 @@ test("审计 D0：未提交缺陷收口（SSE-P0-3/4/5、P1-3/5/6）", () => {
   // SSE-P0-3：权威终稿后缀必须累加，不能覆盖未揭示缓冲。
   assert.match(chat, /state\.pending \+= gap\.missing;/, "权威后缀累加（不丢未揭示正文）");
   // SSE-P0-4：Markdown 低频重解析 + 用户上滑立即停止跟随。
-  assert.match(chat, /setRenderShown\(current\)/, "揭示期独立低频渲染进度");
+  assert.match(chat, /setRenderShown\((?:current|next)\)/, "揭示期独立低频渲染进度");
   assert.match(chat, /now - lastParseAtRef\.current >= 90/, "Markdown 约 90ms 才重解析一次");
   assert.match(chat, /if \(top \+ 2 < lastTop\) stopped = true;/, "用户上滑即停止强制跟底");
   assert.doesNotMatch(chat, /frames < 60/, "移除每帧重建的 60 帧贴底循环");

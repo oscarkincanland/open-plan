@@ -240,7 +240,9 @@ test("/plan Plan-first：只读 Chat + 计划条 + run/cancel", () => {
   assert.match(chat, /send\("\/plan run"\)/, "计划条缺少执行入口");
   assert.match(chat, /send\("\/plan cancel"\)/, "计划条缺少取消入口");
   assert.match(chat, /attachPrefix \+ planPrefix \+ expandedText/, "计划前缀未进入发给模型的文本");
-  assert.match(chat, /if \(previous === threadId\) return;\s*\n\s*\/\/ 计划只属于当前会话上下文[\s\S]{0,80}setPlanPending\(false\)/, "切会话未清除待执行计划");
+  const switchStart = chat.indexOf("if (previous === threadId) return;");
+  assert.ok(switchStart >= 0);
+  assert.match(chat.slice(switchStart, chat.indexOf("threadCacheRef.current.set(previous", switchStart)), /planGeneratingRef\.current = false;\s*setPlanPending\(false\)/, "切会话未清除待执行计划");
 });
 
 test("chip 三态映射：已解析 / 待解析 / 缺失，状态不只靠颜色（附图标）", () => {
@@ -259,7 +261,7 @@ test("气泡 chip 扩展 skill/plugin/session/agent，并剥离原始标记文�
   assert.match(chat, /parseAgentMentions\(m\.text \|\| ""\)/, "气泡未补 @智能体 chip");
   const chipsStart = chat.indexOf("function ReferenceChips({ references = [], onOpenFile, unified = false })");
   assert.ok(chipsStart > 0, "ReferenceChips 缺少 unified 参数");
-  const chipsBlock = chat.slice(chipsStart, chat.indexOf("const STREAMING_ACTIVITY_LABELS", chipsStart));
+  const chipsBlock = chat.slice(chipsStart, chat.indexOf("// ========== 思考过程块", chipsStart));
   assert.match(chipsBlock, /REFERENCE_KIND_META\[r\.kind\]/, "气泡 chip 未按类型渲染");
   assert.match(chipsBlock, /referenceStatusTone\(r\)/, "气泡 chip 未显示服务端解析状态");
   assert.match(chipsBlock, /unified\) \{/, "ReferenceChips 缺少统一分支");

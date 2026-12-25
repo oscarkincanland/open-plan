@@ -12,10 +12,9 @@ import {
   rectangularSelection,
   keymap,
 } from "@codemirror/view";
-import { HighlightStyle, syntaxHighlighting } from "@codemirror/language";
+import { HighlightStyle, LanguageDescription, LanguageSupport, StreamLanguage, syntaxHighlighting } from "@codemirror/language";
 import { defaultKeymap } from "@codemirror/commands";
 import { search, searchKeymap, highlightSelectionMatches } from "@codemirror/search";
-import { languages } from "@codemirror/language-data";
 import { tags } from "@lezer/highlight";
 import Icon from "./Icon.jsx";
 
@@ -24,9 +23,32 @@ import Icon from "./Icon.jsx";
  *
  * - CodeMirror 6：行号、语法高亮、搜索（Ctrl/Cmd+F）、选区、复制；
  * - 只读：不执行、不保存，不提供终端；
- * - 语言按需加载（@codemirror/language-data），未知语言回退纯文本；
+ * - 语言按需加载：仅内置核心语言集（见下方 languages），其余代码文件回退纯文本；
+ *   收窄语言清单是为通过 JS 体积门禁（@codemirror/language-data 全量引入约 1.2MB 懒加载分片）；
  * - 颜色全部走 --code-* 令牌，跟随明暗主题。
  */
+function legacy(parser) {
+  return new LanguageSupport(StreamLanguage.define(parser));
+}
+function sql(dialectName) {
+  return import("@codemirror/lang-sql").then((m) => m.sql({ dialect: m[dialectName] }));
+}
+// 核心语言集（PRD 源码预览验收口径）：js/ts/jsx/tsx、python、json、css、html、xml、yaml、sql、shell、markdown
+const languages = [
+  LanguageDescription.of({ name: "JavaScript", alias: ["ecmascript", "js", "node"], extensions: ["js", "mjs", "cjs"], load() { return import("@codemirror/lang-javascript").then((m) => m.javascript()); } }),
+  LanguageDescription.of({ name: "JSX", extensions: ["jsx"], load() { return import("@codemirror/lang-javascript").then((m) => m.javascript({ jsx: true })); } }),
+  LanguageDescription.of({ name: "TSX", extensions: ["tsx"], load() { return import("@codemirror/lang-javascript").then((m) => m.javascript({ jsx: true, typescript: true })); } }),
+  LanguageDescription.of({ name: "TypeScript", alias: ["ts"], extensions: ["ts", "mts", "cts"], load() { return import("@codemirror/lang-javascript").then((m) => m.javascript({ typescript: true })); } }),
+  LanguageDescription.of({ name: "Python", alias: ["py"], extensions: ["py", "pyw"], load() { return import("@codemirror/lang-python").then((m) => m.python()); } }),
+  LanguageDescription.of({ name: "JSON", alias: ["json5"], extensions: ["json", "map"], load() { return import("@codemirror/lang-json").then((m) => m.json()); } }),
+  LanguageDescription.of({ name: "CSS", extensions: ["css"], load() { return import("@codemirror/lang-css").then((m) => m.css()); } }),
+  LanguageDescription.of({ name: "HTML", alias: ["xhtml"], extensions: ["html", "htm"], load() { return import("@codemirror/lang-html").then((m) => m.html()); } }),
+  LanguageDescription.of({ name: "XML", alias: ["rss", "wsdl", "xsd"], extensions: ["xml", "xsl", "xsd", "svg"], load() { return import("@codemirror/lang-xml").then((m) => m.xml()); } }),
+  LanguageDescription.of({ name: "YAML", alias: ["yml"], extensions: ["yaml", "yml"], load() { return import("@codemirror/lang-yaml").then((m) => m.yaml()); } }),
+  LanguageDescription.of({ name: "SQL", extensions: ["sql"], load() { return sql("StandardSQL"); } }),
+  LanguageDescription.of({ name: "Markdown", extensions: ["md", "markdown"], load() { return import("@codemirror/lang-markdown").then((m) => m.markdown()); } }),
+  LanguageDescription.of({ name: "Shell", alias: ["bash", "sh", "zsh"], extensions: ["sh", "bash"], load() { return import("@codemirror/legacy-modes/mode/shell").then((m) => legacy(m.shell)); } }),
+];
 const appHighlight = HighlightStyle.define([
   { tag: [tags.keyword, tags.modifier, tags.controlKeyword], color: "var(--code-keyword)" },
   { tag: [tags.string, tags.special(tags.string), tags.regexp], color: "var(--code-string)" },

@@ -246,8 +246,11 @@ await test("H2 finishTextReveal 立即 flush 剩余 pending；useTypewriter tota
   assert.doesNotMatch(slice, /setTimeout\(/, "finishTextReveal 不得等待定时器慢慢揭示");
   assert.doesNotMatch(chat, /TYPEWRITER_NORMAL_PER_SECOND/, "ChatPanel 不应再引用旧的匀速常量");
   const settledStart = chat.indexOf("function SettledAnswerSlot");
-  const settled = chat.slice(settledStart, settledStart + 4000);
-  assert.match(settled, /计算展示字符数\(\{ remaining, elapsedMs, pending: currentText\.slice\(current\), state: rhythm \}\)/, "结论区应复用新节奏追赶");
+  const settledEnd = chat.indexOf("function Message(", settledStart);
+  const settled = chat.slice(settledStart, settledEnd > settledStart ? settledEnd : settledStart + 9000);
+  assert.match(settled, /normalPerSecond: TYPEWRITER_CONCLUSION_NORMAL_PER_SECOND/, "结论区应使用独立的结论节奏常速（60 字/秒）");
+  assert.match(settled, /catchUpWindowSeconds: TYPEWRITER_CONCLUSION_CATCH_UP_WINDOW_SECONDS/, "结论区应使用独立的结论追赶窗口（2.0s）");
+  assert.match(settled, /initialShown/, "结论槽应从流式已揭示前缀续播（ADR 0071）");
 
   const hook = read("client/src/components/会话流/useTypewriter.jsx");
   assert.match(hook, /const totalRef = useRef\(total\);/, "total 应存入 ref");
@@ -608,5 +611,45 @@ await test("H7 extractMemory 使用 completeText 轻量补全，不再调用 _cr
 try {
   fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
 } catch {}
+await test("流式帧：窗口停帧时补刷，迟到 rAF 和取消不能二次写入", async () => {
+  const saved = [globalThis.requestAnimationFrame, globalThis.cancelAnimationFrame];
+  let frame;
+  globalThis.requestAnimationFrame = (cb) => { frame = cb; return 1; };
+  globalThis.cancelAnimationFrame = () => {};
+  try {
+    let count = 0;
+    queue.调度流式帧(() => count++);
+    await new Promise(resolve => setTimeout(resolve, 110));
+    assert.equal(count, 1);
+    frame(120);
+    const cancel = queue.调度流式帧(() => count++);
+    cancel();
+    frame(125);
+    assert.equal(count, 1);
+    queue.调度流式帧(() => count++);
+    frame(130);
+    await new Promise(resolve => setTimeout(resolve, 110));
+    assert.equal(count, 2);
+  } finally {
+    [globalThis.requestAnimationFrame, globalThis.cancelAnimationFrame] = saved;
+  }
+});
+
+for (const size of [500, 5000]) {
+  const state = {};
+  let rest = size;
+  let elapsed = 0;
+  while (rest && elapsed < 1000) {
+    rest -= queue.计算展示字符数({ remaining: rest, elapsedMs: 16, state });
+    elapsed += 16;
+  }
+  assert.equal(rest, 0);
+  assert.ok(elapsed <= 166, "突发积压须在追赶窗口加一帧内追平");
+  // 2026-12-21（ADR 0071）：带 state 的揭示改为按时间累计余数进位求 floor，
+  // 不再逐帧 ceil：180 字/秒 × 16ms = 2.88 → 2 字；余数 0.88 进入下一帧累计。
+  assert.equal(queue.计算展示字符数({ remaining: 10, elapsedMs: 16, state }), 2, "追平后恢复普通速度（时间累计求 floor）");
+  assert.equal(queue.计算展示字符数({ remaining: 10, elapsedMs: 16, state }), 3, "余数累计：下一帧 0.88+2.88=3.76 → 3 字");
+}
+
 console.log(failed ? "\n✗ Harness 提速与缓存稳定性回归存在失败" : "\n✓ Harness 提速与缓存稳定性回归全部通过");
 process.exit(failed ? 1 : 0);

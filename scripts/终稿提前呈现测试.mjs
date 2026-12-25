@@ -275,7 +275,10 @@ try {
           { type: "assistant_final", data: { text } },
         ]) window.__oawChatEvents.handle(event);
       }, { text: revealText });
-      await page.waitForTimeout(300);
+      // 2026-12-21（ADR 0071）：agent_end(settledFinal) 当刻冻结流式揭示；真实 Run 的
+      // assistant_final→agent_end 间隔 3–33ms，这里对齐为 30ms（原 300ms 会让流式 0.15s
+      // 追赶在冻结前就把终稿显示完，再也测不到结论槽续播）。
+      await page.waitForTimeout(30);
       await page.evaluate(({ text }) => {
         window.__oawChatEvents.handle({ type: "agent_end", data: { settledFinal: true, finalText: text } });
       }, { text: revealText });
@@ -288,9 +291,10 @@ try {
         const el = document.querySelector("[data-final-answer-slot] [data-final-revealing]");
         return el ? (el.textContent || "").length : -1;
       });
-      // 55 字/秒 → 800ms 约 44 字；给出宽松上界（<300）防止退回「一次性铺满」。
+      // 2026-12-21（ADR 0071）：结论槽 60 字/秒 + 2.0s 追赶；约 550 字在 800ms 时约 250–320 字，
+      // 上界放宽到全文的 85% 以吸收冻结前 30ms 已揭示的前缀差异，仍能拦住「一次性铺满」。
       check(`${name}：揭示中途可见字数在增长`, midway > 0, `可见 ${midway} 字`);
-      check(`${name}：揭示是逐字推进而非一次性铺满`, midway < 300, `可见 ${midway} 字`);
+      check(`${name}：揭示是逐字推进而非一次性铺满`, midway > 0 && midway < Math.floor(revealText.length * 0.85), `可见 ${midway} 字 / 全文 ${revealText.length} 字`);
       // 2026-12-08（用户要求）：揭示期就走 Markdown，标题/粗体应逐字出现而不是先裸文本再跳版。
       const midwayStructure = await page.evaluate(() => {
         const el = document.querySelector("[data-final-answer-slot] [data-final-revealing]");
@@ -314,6 +318,58 @@ try {
       check(`${name}：揭示完成后切回 Markdown 渲染`, settledState.hasMarkdown);
       check(`${name}：揭示完成后标题正常渲染`, settledState.hasHeading);
       check(`${name}：终稿全文完整（无截断）`, settledState.textLength >= 400, `长度 ${settledState.textLength}`);
+      check(`${name}：无 pageerror`, pageErrors.length === 0, pageErrors.slice(0, 3).join(" | "));
+    } finally {
+      try { await context.close(); } catch {}
+      try { await fetch(`${BASE}/api/sessions/${encodeURIComponent(sessionId)}`, { method: "DELETE" }); } catch {}
+    }
+  }
+
+  // 场景 7（2026-12-21，ADR 0071）：流式阶段已完整显示终稿 → 结论槽直接静态，不重播、不重复。
+  {
+    const name = "settled-static-no-replay";
+    const sessionId = await createSession(name);
+    if (!sessionId) throw new Error(`${name}: 无法测试会话`);
+    const context = await browser.newContext({ viewport: { width: 1500, height: 950 } });
+    await context.addInitScript(({ id }) => {
+      localStorage.setItem("oaw_client_id", "answer-slot-test");
+      localStorage.setItem("oaw_thread_id", id);
+    }, { id: sessionId });
+    const page = await context.newPage();
+    const pageErrors = [];
+    page.on("pageerror", (err) => pageErrors.push(String(err?.message || err)));
+    try {
+      await page.goto(BASE, { waitUntil: "domcontentloaded" });
+      await page.waitForTimeout(7000);
+      await page.waitForFunction(() => Boolean(window.__oawChatEvents?.handle), { timeout: 15000 });
+      const finalText = `STATIC_SLOT_MARKER ${"流式阶段已完整显示的终稿，结论槽不应再从头重播。".repeat(2)}`;
+      await page.evaluate(({ text }) => {
+        for (const event of [
+          { type: "run_admitted", data: { runId: "run_static_slot" } },
+          { type: "agent_retry", data: { attempt: 1, maxAttempts: 1, category: "network" } },
+          { type: "token", data: { text: "先有一段过程文本。\n\n" } },
+          { type: "assistant_final", data: { text } },
+        ]) window.__oawChatEvents.handle(event);
+      }, { text: finalText });
+      // 等待流式揭示（0.15s 追赶）把终稿完整写入 blocks。
+      await page.waitForTimeout(600);
+      await page.evaluate(() => {
+        window.__oawChatEvents.handle({ type: "agent_end", data: { settledFinal: true } });
+      });
+      await page.waitForSelector("[data-final-answer-slot]", { timeout: 3000 });
+      await page.waitForTimeout(120);
+      const state = await page.evaluate(() => {
+        const slot = document.querySelector("[data-final-answer-slot]");
+        const bodyText = document.body.textContent || "";
+        return {
+          revealing: Boolean(slot?.querySelector("[data-final-revealing]")),
+          slotLength: (slot?.textContent || "").trim().length,
+          copies: bodyText.split("STATIC_SLOT_MARKER").length - 1,
+        };
+      });
+      check(`${name}：结论槽不重播（无 revealing）`, !state.revealing);
+      check(`${name}：结论槽直接完整`, state.slotLength >= finalText.length - 2, `槽内 ${state.slotLength} 字 / 终稿 ${finalText.length} 字`);
+      check(`${name}：终稿只出现一份`, state.copies === 1, `copies=${state.copies}`);
       check(`${name}：无 pageerror`, pageErrors.length === 0, pageErrors.slice(0, 3).join(" | "));
     } finally {
       try { await context.close(); } catch {}

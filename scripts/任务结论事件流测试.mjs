@@ -123,11 +123,17 @@ test("内置工具清单全部映射到确定图标（无遗漏、无异常）",
     team_list: "flow", team_spawn: "flow", team_send: "flow", team_wait: "flow", team_task: "flow",
     // P2-A：编辑流水线与子代理同属编排类
     editorial_pipeline: "flow",
-    // 2026-11-11 地图导出与创作画布：前端回落表暂无 map_export/canvas_* 规则，
-    // 确定类别为通用 tool（服务端 presentation 亦未配置语义图标；若要补
-    // 读写/删除/导入/导出语义图标，需改 server/工具元数据.mjs 与前端回落表，见报告）。
-    map_export: "tool", canvas_read: "tool", canvas_write: "tool",
+    // 2026-11-11 地图导出与创作画布：map_export 归 map 域（上方已声明 map_export: "map"），
+    // canvas_* 暂无专用语义归通用 tool；删除重复的 map_export: "tool" 覆盖项。
+    canvas_read: "tool", canvas_write: "tool",
     canvas_delete: "tool", canvas_import: "tool", canvas_export: "tool",
+    // 2026-12 新增工具（环境探测 / CAD / 预览 / UI / 图表 / 画板 / 数据 / 工具检索）暂无专属语义图标：
+    // 统一归通用 tool，避免遗漏类别。
+    env_probe: "tool", cad_read: "tool", cad_edit: "tool", preview_read: "tool",
+    ui_state: "tool", ui_action: "tool", tool_search: "tool",
+    chart_read: "tool", chart_write: "tool", chart_set_data: "tool", chart_export: "tool", chart_delete: "tool",
+    board_read: "tool", board_write: "tool", board_export: "tool", board_delete: "tool",
+    data_read: "tool", data_write: "tool", data_delete: "tool",
   };
   const unmapped = [];
   for (const name of names) {
@@ -402,9 +408,10 @@ test("中断看门狗：静默超时后按用户意图收尾，不再永远停�
   assert.match(runs源, /const pendingCancellations = new Map\(\)/, "应记录待收尾的取消");
   assert.match(runs源, /export function listPendingCancellations\(\)/, "应导出待收尾列表供看门狗消费");
   assert.match(index源, /const cancelWatchdogTimer = setInterval/, "服务端应定时检查中断是否卡住");
-  assert.match(index源, /now - cancelAt < CANCEL_STALL_MS\) continue/, "未超时不动");
-  assert.match(index源, /if \(lastEventAt && now - lastEventAt < CANCEL_STALL_MS\) continue/, "仍在产出事件时不强制收尾");
-  assert.match(index源, /\[runs\] 中断后静默超时，已按中断收尾/, "强制收尾要留日志");
+  const watchdog源 = fs.readFileSync(new URL("../server/取消看门狗.mjs", import.meta.url), "utf8");
+  assert.match(watchdog源, /currentNow - cancelAt < CANCEL_STALL_MS\) continue/, "未超时不动");
+  assert.match(watchdog源, /if \(lastEventAt && currentNow - lastEventAt < CANCEL_STALL_MS\) continue/, "仍在产出事件时不强制收尾");
+  assert.match(watchdog源, /中断后静默超时，已按中断收尾/, "强制收尾要留日志");
 });
 
 test("客户端：中断后的 agent_error 按中断处理，且不残留错误文案", () => {

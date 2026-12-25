@@ -405,7 +405,7 @@ await test("预留位形状：gps-trajectory 保留；G2 两适配器已落地�
   const indexSrc = read("server/index.mjs");
   assert.match(indexSrc, /OAW_DATA_ADAPTERS/, "适配器注册应挂 OAW_DATA_ADAPTERS 开关");
   const flagsSrc = read("server/运行开关.mjs");
-  assert.match(flagsSrc, /dataAdapters: readFlag\("OAW_DATA_ADAPTERS"\)/, "运行开关应有 dataAdapters 位");
+  assert.match(flagsSrc, /dataAdapters: readFlagDefault\("OAW_DATA_ADAPTERS", true\)/, "运行开关应有 dataAdapters 位");
 });
 
 console.log("\n▶ 接入点：端点与文档");

@@ -241,7 +241,8 @@ await test("ChatPanel 对账轻量字段 + 待办浅比较 + 900ms 条件轮询�
   assert.match(api, /if \(options\.fields\) params\.set\("fields"/);
   const index = read("server/index.mjs");
   assert.match(index, /fields \|\| ""\) === "todo"/);
-  assert.match(index, /todoVersion: run\.todoVersion/);
+  assert.match(index, /getRun\(req\.params\.id, \{ fields: todoOnly \? "todo" : "" \}\)/);
+  assert.match(read("server/runs.mjs"), /todoVersion: run\.todoVersion/);
 });
 
 // 行为回归：直接执行 ChatPanel.jsx 的真实对账 effect，mock refs/getRun/计时器。

@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
+import { 调度流式帧 } from "../流式文本队列.js";
 import { isMotionReduced } from "../../界面外观.js";
 import { advanceTypewriter, resolveTypewriterShown } from "../../会话流投影.js";
 
@@ -40,18 +41,18 @@ export default function useTypewriter(fullText, { enabled = false } = {}) {
         shownRef.current = next;
         setShown(next);
       }
-      if (next < text.length) raf = requestAnimationFrame(tick);
+      if (next < text.length) raf = 调度流式帧(tick);
     };
     startRef.current = () => {
       if (!active || raf) return;
       last = performance.now();
-      raf = requestAnimationFrame(tick);
+      raf = 调度流式帧(tick);
     };
     startRef.current();
     return () => {
       active = false;
       startRef.current = null;
-      if (raf) cancelAnimationFrame(raf);
+      if (raf) raf();
       raf = 0;
     };
   }, [enabled]);

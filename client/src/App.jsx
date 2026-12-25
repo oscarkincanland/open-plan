@@ -3873,6 +3873,18 @@ export default function App() {
               active={activeCanvasTab?.kind === "team" && canvasOpen}
               onOpen={openTeamTab}
             />
+            <提示气泡 label="恢复连接（保留当前任务）">
+              <button type="button" className="btn-sm topbar-search-btn" aria-label="恢复连接"
+                disabled={!agentReady && !sessionResumeError && !conversationPhase}
+                onClick={() => {
+                  if (sessionResumeError) return void retrySessionResume();
+                  window.dispatchEvent(new CustomEvent("oaw:force-reconnect", {
+                    detail: { clientId, threadId, workspace: currentWorkspace, manual: true },
+                  }));
+                }}>
+                <Icon name="refresh" size={14} />
+              </button>
+            </提示气泡>
             {/* v0.13.8：顶栏搜索入口——聚焦既有命令面板（Ctrl/Cmd+K 同源），不新建搜索后端 */}
             <提示气泡 label="搜索（命令面板）">
               <button

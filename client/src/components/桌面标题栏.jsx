@@ -1,6 +1,8 @@
 import React, { useEffect, useState } from "react";
+import Icon from "./Icon.jsx";
+import { askConfirm } from "./Feedback.jsx";
 import Logo from "./Logo.jsx";
-import { isDesktopHost, 桌面窗口控制 } from "../平台/宿主.js";
+import { 桌面窗口控制 } from "../平台/宿主.js";
 
 /**
  * 桌面标题栏（ADR 0044 P5）。
@@ -39,23 +41,19 @@ export default function 桌面标题栏() {
         <Logo size={16} />
       </span>
       <span className="titlebar-spacer" />
+      <button type="button" className="titlebar-btn" aria-label="重新加载窗口" title="重新加载窗口（返回新会话）" onClick={async () => {
+        if (await askConfirm("重新加载窗口？未保存的输入或编辑可能丢失。刷新后将进入新会话，可从历史记录返回原任务。")) window.location.reload();
+      }}>
+        <Icon name="refresh" size={14} />
+      </button>
       <button type="button" className="titlebar-btn" onClick={minimize} aria-label="最小化" title="最小化">
-        <svg viewBox="0 0 12 12" width="12" height="12"><path d="M1 6h10" stroke="currentColor" strokeWidth="1.1" /></svg>
+        <Icon name="minus" size={12} />
       </button>
       <button type="button" className="titlebar-btn" onClick={toggleMaximize} aria-label={maximized ? "还原" : "最大化"} title={maximized ? "还原" : "最大化"}>
-        {maximized ? (
-          <svg viewBox="0 0 12 12" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="1.1">
-            <rect x="1.5" y="3.5" width="7" height="7" />
-            <path d="M3.5 3.5v-2h7v7h-2" />
-          </svg>
-        ) : (
-          <svg viewBox="0 0 12 12" width="12" height="12" fill="none" stroke="currentColor" strokeWidth="1.1">
-            <rect x="1.5" y="1.5" width="9" height="9" />
-          </svg>
-        )}
+        <Icon name={maximized ? "minimize" : "maximize"} size={12} />
       </button>
       <button type="button" className="titlebar-btn close" onClick={close} aria-label="关闭" title="关闭">
-        <svg viewBox="0 0 12 12" width="12" height="12"><path d="M1.5 1.5l9 9M10.5 1.5l-9 9" stroke="currentColor" strokeWidth="1.1" /></svg>
+        <Icon name="close" size={12} />
       </button>
     </div>
   );

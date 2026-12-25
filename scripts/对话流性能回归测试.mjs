@@ -157,9 +157,9 @@ try {
   assert.match(serverSource, /requireWorkspaceWriteForTask\(initialWritePlan, requestedWorkspace\)/, "工作区产物任务必须在创建 Runtime 和模型初始化前探测写权限");
   assert.match(serverSource, /publishableStagedValidations/, "暂存产物校验失败时应跳过失败文件并继续发布其他文件");
   assert.match(runProjectionSource, /previous\?\.products \|\| \[\]/, "空的终结事件不能覆盖已有产物列表");
-  // 握手等待从 3 秒收到 600ms：早先每轮发送都要先等 SSE 握手，用户要多等最多 3 秒
+  // 握手等待从 3 秒收到 100ms：早先每轮发送都要先等 SSE 握手，用户要多等最多 3 秒
   // 才看到模型动；服务端 channel.history 会按游标补齐 admission 事件，不需要等这么久。
-  assert.match(chatPanelSource, /window\.setTimeout\(resolve, 600\)/, "发送只给 SSE 握手很短的窗口，超时后靠服务端回放补齐 admission 事件");
+  assert.match(chatPanelSource, /window\.setTimeout\(resolve, 100\)/, "发送只给 SSE 握手很短的窗口，超时后靠服务端回放补齐 admission 事件");
   assert.match(chatPanelSource, /setAgentPhase\("思考中"\)/, "提交后必须立刻显示「思考中」，不能先显示一串「准备…」");
   assert.match(chatPanelSource, /streamIdsRef/, "SSE 游标必须按通道代际隔离，避免 Runtime 重建后事件被旧游标过滤");
   assert.match(chatPanelSource, /streamGenerationRef/, "切换会话后必须隔离旧 EventSource 的迟到回调");

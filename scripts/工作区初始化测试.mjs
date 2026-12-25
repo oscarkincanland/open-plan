@@ -105,7 +105,7 @@ test("两个初始化接口共用 initializeWorkspace", () => {
   assert.match(index, /import \{ initializeWorkspace \} from "\.\/工作区初始化\.mjs"/);
   assert.match(index, /app\.post\("\/api\/memory\/init", workspaceInitHandler\)/);
   assert.match(index, /app\.post\("\/api\/workspace\/init", workspaceInitHandler\)/);
-  assert.match(index, /initializeWorkspace\(getWorkspace\(\), \{ create: false \}\)/);
+  assert.match(index, /initializeWorkspace\(root, \{ create: false \}\)/);
 });
 
 test("workspace_initialized 事件已登记", () => {

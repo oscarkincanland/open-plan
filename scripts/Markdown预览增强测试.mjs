@@ -43,6 +43,34 @@ test("复制失败有可读反馈，不静默", () => {
   assert.match(md, /复制失败/);
 });
 
+test("代码块保留内层 pre（换行与横向滚动语义）", () => {
+  assert.match(md, /className="md-code-bar"[\s\S]{0,400}<pre>\{children\}<\/pre>/, "MdCodeBlock 必须用 pre 包裹代码，否则 code 退化为行内折行");
+});
+
+test("代码块高亮令牌配色完整（不回归为单色）", () => {
+  const start = css.indexOf(".markdown-body pre code.hljs");
+  const end = css.indexOf(".hljs-strong", start);
+  assert.ok(start > 0 && end > start, "未找到 highlight.js 令牌样式块");
+  const block = css.slice(start, end);
+  for (const token of ["--code-comment", "--code-keyword", "--code-string", "--code-number", "--code-function", "--code-type", "--code-attr", "--code-tag"]) {
+    assert.match(block, new RegExp(`var\\(${token}\\)`), `缺少 ${token} 映射`);
+  }
+  assert.match(block, /\.hljs-comment[^{]*\{[^}]*color:\s*var\(--code-comment\)/);
+  assert.match(block, /\.hljs-keyword[^{]*\{[^}]*color:\s*var\(--code-keyword\)/);
+  assert.match(block, /\.hljs-string[^{]*\{[^}]*color:\s*var\(--code-string\)/);
+  assert.doesNotMatch(block, /#[0-9a-fA-F]{3,8}\b/, "高亮配色不得写死 hex");
+});
+
+test("代码块内层 pre 负责横向滚动，不强制折行", () => {
+  assert.match(css, /\.markdown-body pre \{[^}]*overflow-x: auto/);
+  const start = css.indexOf(".md-code-wrap pre {");
+  const end = css.indexOf(".md-code-wrap .md-code-bar", start);
+  assert.ok(start > 0 && end > start, "未找到 .md-code-wrap pre 规则");
+  const block = css.slice(start, end);
+  assert.match(block, /background: transparent/);
+  assert.doesNotMatch(block, /white-space:\s*(?:pre-wrap|pre-line)/, "内层 pre 不应改为折行");
+});
+
 console.log("▶ 图片灯箱");
 
 test("图片渲染为可点击按钮并打开灯箱", () => {

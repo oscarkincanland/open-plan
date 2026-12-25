@@ -256,11 +256,6 @@ try {
     .map((node) => node.innerText || "")
     .join("\n")
     .replace(/\s+/g, " "));
-  const waitCursor = (count, timeoutMs = 10000) => page.waitForFunction(
-    (target) => Number(window.__oawChatEvents?.cursor?.() || 0) >= target,
-    count,
-    { timeout: timeoutMs },
-  );
   const waitAssistantText = async (predicate, timeoutMs, label) => {
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
@@ -304,19 +299,18 @@ try {
   // 4) 连续续写（2026-12-14）：游标已推进到 30、打字机尚未显示完时切走再切回，
   //    正文必须从第 1 段连续，而不是从游标之后重新开始。
   await openSession(TITLE_C);
-  await waitFor((s) => s.streaming > 0, 15000, "C 的 streaming 气泡未出现");
-  await waitCursor(TOKEN_COUNT, 10000);
-  await waitAssistantText((text) => text.includes(tokenText(1)), 8000, "C 打字机未显示首段");
-  const beforeSwitchText = await assistantText();
-  if (!beforeSwitchText.includes(tokenText(1))) {
-    throw new Error(`切换门闩无效：打字机尚未显示首段：${beforeSwitchText.slice(0, 160)}`);
-  }
-  if (beforeSwitchText.includes(tokenText(TOKEN_COUNT))) {
-    throw new Error("切换门闩无效：打字机已显示完最后一段，无法验证游标已推进但未显示");
-  }
-  console.log(`  ✓ C 达到门闩（cursor=${TOKEN_COUNT}，正文尚未显示末段）`);
-
-  await openSession(TITLE_B);
+  // 追赶窗口只有 150ms。直接在浏览器帧内捕获门闩并切换，不能等 400ms 的通用轮询。
+  await page.waitForFunction(({ first, last, count, title }) => {
+    const text = [...document.querySelectorAll(".msg.assistant.streaming")].map(el => el.innerText).join(" ");
+    if (!text.includes(first) || Number(window.__oawChatEvents?.cursor?.() || 0) < count) return false;
+    if (text.includes(last)) throw new Error("切换门闩无效：末段已显示");
+    const target = [...document.querySelectorAll("button, [role=button], .project-session-open, .session-item, a")]
+      .filter(el => (el.textContent || "").includes(title)).at(-1);
+    if (!target) return false;
+    target.click();
+    return true;
+  }, { first: tokenText(1), last: tokenText(TOKEN_COUNT), count: TOKEN_COUNT, title: TITLE_B }, { timeout: 15000 });
+  console.log("  ✓ C 游标推进且正文尚未显示末段时切至 B");
   await waitFor((s) => s.first.includes("B 会话的用户消息") && s.count === 2, 15000, "C→B 未水合");
   await page.waitForTimeout(600);
   await openSession(TITLE_C);

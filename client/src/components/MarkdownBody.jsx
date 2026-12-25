@@ -134,7 +134,7 @@ function MdCodeBlock({ lang, text, children }) {
         <span className="md-code-lang">{lang || "text"}</span>
         <button type="button" className="md-code-copy" onClick={copy}>{copied || "复制"}</button>
       </div>
-      {children}
+      <pre>{children}</pre>
     </div>
   );
 }

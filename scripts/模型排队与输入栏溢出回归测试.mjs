@@ -179,7 +179,9 @@ const BASE = process.env.OAW_QUEUE_BASE || "http://127.0.0.1:3002";
 const WORKSPACE = process.env.OAW_QUEUE_WORKSPACE || path.join(PROJECT_DIR, "office-workspace");
 const CLIENT = "mq-ui-client";
 const THREAD = "thread-mq-ui";
+let activeThread = "";
 const OLD_MODEL = "deepseek/mq-old-model";
+let serverModel = OLD_MODEL;
 const NEW_MODEL = "deepseek/mq-new-model-with-a-very-long-name";
 const OLD_NAME = "MQ Old Chat";
 const NEW_NAME = "MQ New Reasoning Model With Very Long Name";
@@ -261,6 +263,7 @@ try {
       }
       if (p === "/api/agent/stream") {
         const thread = url.searchParams.get("thread") || THREAD;
+        activeThread = thread;
         const body = `data: ${JSON.stringify({
           type: "connected",
           at: new Date().toISOString(),
@@ -269,7 +272,7 @@ try {
             thread,
             streamId: "mq-gen1",
             sessionId: "mq-session-1",
-            model: OLD_MODEL,
+            model: serverModel,
             modelFallbackFrom: null,
             cursor: 0,
             earliest: 0,
@@ -390,6 +393,7 @@ try {
   const elapsed = Date.now() - pendingCapturedAt;
   const remaining = 8400 - elapsed;
   if (remaining > 0) await page.waitForTimeout(remaining);
+  serverModel = NEW_MODEL;
   await page.evaluate(({ oldModel, newModel }) => {
     window.__oawChatEvents?.handle?.({
       type: "model_switched",
@@ -404,7 +408,9 @@ try {
   assert.equal(await page.evaluate(() => localStorage.getItem("oaw_model")), NEW_MODEL, "排队切换真正生效后才写入 oaw_model");
   const threadCache = await page.evaluate((thread) => {
     try { return JSON.parse(sessionStorage.getItem("oaw_thread_model_v1") || "{}")[thread] || ""; } catch { return ""; }
-  }, THREAD);
+  }, activeThread);
+  assert.ok(activeThread && activeThread !== THREAD, "新会话需使用新线程");
+  assert.equal(await page.evaluate((id) => JSON.parse(sessionStorage.getItem("oaw_thread_model_v1"))[id], THREAD), OLD_MODEL, "旧会话模型不受影响");
   assert.equal(threadCache, NEW_MODEL, "生效后应写入会话模型缓存");
   console.log("  ✓ >8s 排队切换生效：不误报 external、按钮切到新模型、oaw_model 与会话缓存持久化");
 

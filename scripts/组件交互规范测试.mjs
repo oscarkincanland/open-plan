@@ -35,7 +35,9 @@ const 闸门起 = 样式.indexOf(闸门标记);
 assert.ok(段起 > 0, "styles.css 缺少 §3.3 组件交互规范段落");
 assert.ok(闸门起 > 段起, "§3.3 段落必须排在统一动效闸门之前（否则闸门无法用 !important 覆盖其动效）");
 
-const 段 = 样式.slice(段起, 闸门起);
+const 启动页起 = 样式.indexOf("/* ================= 启动页", 段起);
+assert.ok(启动页起 > 段起 && 启动页起 < 闸门起, "启动页是独立全局样式，不能计入 Qoder 选择器");
+const 段 = 样式.slice(段起, 启动页起);
 const 段去注释 = 段
   .replace(/\/\*[\s\S]*?\*\//g, "")
   // @keyframes 的 from/to/百分比步进不是选择器，不参与作用域纪律（由动效治理测试校验）；
