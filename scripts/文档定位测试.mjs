@@ -45,7 +45,7 @@ function fakeEl({ top, height = 20 } = {}) {
   };
 }
 
-const { readZoomFactor, scrollToElementInContainer } = await import("../client/src/components/文档定位.js");
+const { readZoomFactor, scrollToElementInContainer, buildSelectorFromChain, formatElementContext, elementContextLabel } = await import("../client/src/components/文档定位.js");
 
 console.log("\n▶ zoom 因子读取");
 await test("未设置 zoom → 1", () => {
@@ -138,6 +138,102 @@ await test("服务端批注回传 id 与 anchoredTo", async () => {
   assert.match(src, /id: String\(c\.format\?\.id \?\? c\.id \?\? ""\)/, "批注应回传 commentId");
   assert.match(src, /anchoredTo: String\(c\.format\?\.anchoredTo/, "批注应回传锚点段落");
   assert.match(src, /function cleanQuoted/, "应有引号清洗（officecli --json 会二次包裹引号）");
+});
+
+console.log("\n▶ 元素拾取定位符（2026-12-11-001 阶段 A）");
+await test("id 优先并截断祖先链", () => {
+  assert.equal(buildSelectorFromChain([{ tag: "div", id: "kpi-1" }, { tag: "section", id: "s1" }]), "#kpi-1");
+});
+await test("语义属性优先于 nth-of-type", () => {
+  const selector = buildSelectorFromChain([
+    { tag: "div", attrs: { "data-screen-label": "07" }, index: 2, total: 3 },
+    { tag: "section", index: 1, total: 1 },
+  ]);
+  assert.equal(selector, 'section > div[data-screen-label="07"]');
+});
+await test("无 id / 语义属性时用 nth-of-type（同标签唯一时不加序号）", () => {
+  assert.equal(buildSelectorFromChain([{ tag: "p", index: 2, total: 3 }, { tag: "div", index: 1, total: 1 }]), "div > p:nth-of-type(2)");
+  assert.equal(buildSelectorFromChain([{ tag: "main", index: 1, total: 1 }]), "main");
+});
+await test("非法 id 退化为属性选择器并转义引号", () => {
+  assert.equal(buildSelectorFromChain([{ tag: "div", id: 'a"b' }]), 'div[id="a\\"b"]');
+});
+await test("限深：超过 maxDepth 的祖先被丢弃", () => {
+  const chain = [1, 2, 3, 4].map((index) => ({ tag: "div", index, total: 4 }));
+  assert.equal(buildSelectorFromChain(chain, { maxDepth: 2 }).split(" > ").length, 2);
+});
+await test("空链与非法输入返回空串", () => {
+  assert.equal(buildSelectorFromChain([]), "");
+  assert.equal(buildSelectorFromChain(null), "");
+  assert.equal(buildSelectorFromChain([{ tag: "" }]), "");
+});
+await test("文本块：字段齐全，且不带包裹（包裹由 insertContext 统一加）", () => {
+  const body = formatElementContext({
+    fileName: "汇报.html",
+    locator: {
+      selector: "section > div:nth-of-type(2)",
+      tag: "DIV",
+      text: "  客运量  42  ",
+      anchor: { before: "前文", after: "后文", occurrence: 1 },
+      outerHTML: "<div>客运量 42</div>",
+    },
+  });
+  assert.match(body, /^文件：汇报\.html$/m);
+  assert.match(body, /^选择器：section > div:nth-of-type\(2\)$/m);
+  assert.match(body, /^标签：<div>$/m, "tag 应小写");
+  assert.match(body, /^文本：客运量 42$/m, "文本应折叠空白");
+  assert.match(body, /^上下文：前「前文」后「后文」第 2 处$/m, "occurrence 应从 1 起显示");
+  assert.match(body, /^HTML：<div>客运量 42<\/div>$/m);
+  assert.doesNotMatch(body, /\[元素上下文\]/, "不应自带包裹，避免两层包裹");
+});
+await test("文本块：长文本与长 HTML 被截断", () => {
+  const body = formatElementContext({ locator: { selector: "p", text: "字".repeat(300), outerHTML: "x".repeat(900) } });
+  const textLine = body.split("\n").find((line) => line.startsWith("文本："));
+  const htmlLine = body.split("\n").find((line) => line.startsWith("HTML："));
+  assert.equal(textLine.length, "文本：".length + 120);
+  assert.equal(htmlLine.length, "HTML：".length + 400);
+});
+await test("文本块：无有效定位信息返回空串；无锚点时不出上下文行", () => {
+  assert.equal(formatElementContext({}), "");
+  assert.equal(formatElementContext({ locator: { selector: "", text: "  ", outerHTML: "" } }), "");
+  const body = formatElementContext({ locator: { selector: "img", outerHTML: '<img src="a.png">' } });
+  assert.doesNotMatch(body, /上下文：/, "无锚点不应输出上下文行");
+});
+await test("chip 短标签：文件名 + 末段选择器", () => {
+  assert.equal(
+    elementContextLabel({ fileName: "鹈鹕骑单车.html", locator: { selector: "#pelican > path:nth-of-type(3)", tag: "path" } }),
+    "鹈鹕骑单车.html · path:nth-of-type(3)",
+  );
+});
+await test("chip 短标签：无 selector 时回退标签，再回退文件名与「元素」", () => {
+  assert.equal(elementContextLabel({ fileName: "a.html", locator: { tag: "IMG" } }), "a.html · <img>");
+  assert.equal(elementContextLabel({ fileName: "a.html", locator: {} }), "a.html");
+  assert.equal(elementContextLabel({}), "元素");
+});
+
+console.log("\n▶ 拾取器接线（静态检查）");
+await test("DocViewer 复用定位符纯函数与既有锚点，不新增第二套实现", async () => {
+  const fs = await import("node:fs");
+  const path = await import("node:path");
+  const src = fs.readFileSync(path.join(process.cwd(), "client/src/components/DocViewer.jsx"), "utf8");
+  assert.match(src, /buildSelectorFromChain, formatElementContext, elementContextLabel \} from "\.\/文档定位\.js"/, "应复用文档定位纯函数");
+  assert.match(src, /buildAnnotationAnchor\(innerDoc\.body, range\)/, "文本锚点应复用既有实现");
+  assert.match(src, /onInsertContext\(body, "element", \{ label: elementContextLabel\(/, "拾取结果应带 chip 短标签走 insertContext");
+  assert.match(src, /const canPick = isHtmlKind && !isOfficePreview && !watchUrl && !sourceMode/, "入口条件应排除实时预览与源码模式");
+  assert.match(src, /stopImmediatePropagation\(\)/, "拾取期间应屏蔽页面自身行为");
+  assert.match(src, /setFrameSeq\(\(value\) => value \+ 1\)/, "iframe 重载应重装监听");
+});
+await test("元素上下文以卡内 chip 呈现，发送时展开成文本块", async () => {
+  const fs = await import("node:fs");
+  const path = await import("node:path");
+  const src = fs.readFileSync(path.join(process.cwd(), "client/src/components/ChatPanel.jsx"), "utf8");
+  assert.match(src, /const \[elementContexts, setElementContexts\] = useState\(\[\]\)/, "应有元素上下文状态");
+  assert.match(src, /if \(kind === "element"\) \{/, "insertContext 应按 kind 分流");
+  assert.match(src, /elementContexts\.forEach\(\(item\) => \{/, "chip 应进 composerTokens");
+  assert.match(src, /\[元素上下文\]\\n\$\{item\.body\}\\n\[\/元素上下文\]/, "发送时应展开成文本块");
+  assert.match(src, /const expandedText = expandReferenceMarkers\(text, sendReferences\)/, "展开后的文本要进 fullText");
+  assert.match(src, /setElementContexts\(\[\]\)/, "发送 / 排队 / 注入后应清空 chip");
+  assert.match(src, /if \(sentElementContexts\.length\) setElementContexts\(sentElementContexts\)/, "请求失败回填草稿时应恢复 chip");
 });
 
 console.log(failed ? "\n文档定位测试：失败" : "\n文档定位测试：全部通过");

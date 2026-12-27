@@ -8,6 +8,7 @@ import { appendEvent } from "./事件存储.mjs";
 import { recordRunFinished as recordGoalRunFinished } from "./goal.mjs";
 import { atomicWriteFile, atomicWriteJson, ensureDirectory } from "./持久化工具.mjs";
 import { attachRunTimingSpans } from "./首字延迟.mjs";
+import { sumUsageBreakdown } from "./token口径.mjs";
 import { RUNTIME_FLAGS } from "./运行开关.mjs";
 // 2026-12-01：未勾待办是否降级 completion（终稿已交付且校验通过时不降级，只记提示）
 import { shouldDowngradeCompletionForTodos } from "./运行收尾判定.mjs";
@@ -180,7 +181,9 @@ const RECENT_SCAN_LIMIT = Math.max(200, Number(process.env.OAW_RUN_RECENT_LIMIT)
 const RECENT_SCAN_TIME_BUDGET_MS = Math.max(500, Number(process.env.OAW_RUN_RECENT_SCAN_MS) || 4000);
 const MAX_BLOB_BYTES = 4 * 1024 * 1024;
 const MAX_BLOB_TOTAL = 80 * 1024 * 1024;
-const ACTIVE_RUN_STATUSES = new Set(["running", "queued", "waiting_user", "recovering", "cancel_requested"]);
+// 2026-12-15-004 B2："finishing" 也是真实存在的非终态（收尾中），必须纳入活跃集合，
+// 否则重启恢复/取消判定都会把它当终态跳过，永久卡在活跃态。
+const ACTIVE_RUN_STATUSES = new Set(["running", "queued", "waiting_user", "recovering", "cancel_requested", "finishing"]);
 const TERMINAL_RUN_STATUSES = new Set(["completed", "failed", "cancelled", "aborted"]);
 // Run 终态缓存：id → 是否已终态（true/false）。token/thinking 等高频事件需要一个
 // 常数级判断，不能每条都读一次 Run JSON；finishRun 会把状态置 true。
@@ -315,8 +318,22 @@ function hashCacheFor(root, rel) {
 
 function rememberHash(root, rel, size, mtime, hash) {
   let bucket = snapshotHashCache.get(root);
-  if (!bucket) { bucket = new Map(); snapshotHashCache.set(root, bucket); }
+  if (!bucket) {
+    bucket = new Map();
+    snapshotHashCache.set(root, bucket);
+    // 2026-12-10（审计 B3）：根与条目都要封顶，避免长跑后按工作区/文件单调增长。
+    while (snapshotHashCache.size > 32) {
+      const oldest = snapshotHashCache.keys().next().value;
+      if (oldest === undefined) break;
+      snapshotHashCache.delete(oldest);
+    }
+  }
   bucket.set(rel, { size, mtime, hash });
+  while (bucket.size > 5000) {
+    const oldest = bucket.keys().next().value;
+    if (oldest === undefined) break;
+    bucket.delete(oldest);
+  }
 }
 
 export function clearSnapshotHashCache(root = null) {
@@ -363,6 +380,59 @@ export function snapshotWorkspace(root = getWorkspace()) {
   const out = { root: path.resolve(root), capturedAt: new Date().toISOString(), files: {}, size: 0, truncated: false };
   walk(out.root, out.root, out, { remaining: 120 * 1024 * 1024 });
   return out;
+}
+
+// 2026-12-15-005 H6：后台异步分批预热 snapshotHashCache（100% 保留 SHA1 语义）。
+// 启动/切换工作区后调用；每 batchSize 个文件 setImmediate 让出事件循环，避免阻塞首屏请求。
+const snapshotPrewarmInFlight = new Map();
+export function prewarmSnapshotHashCache(root = getWorkspace(), { batchSize = 16, budgetBytes = 120 * 1024 * 1024 } = {}) {
+  const resolvedSource = String(root || "");
+  if (!resolvedSource) return Promise.resolve({ root: "", hashed: 0, scanned: 0, truncated: false });
+  const resolved = path.resolve(resolvedSource);
+  if (snapshotPrewarmInFlight.has(resolved)) return snapshotPrewarmInFlight.get(resolved);
+  const task = (async () => {
+    const budget = { remaining: Math.max(0, Number(budgetBytes) || 120 * 1024 * 1024) };
+    let hashed = 0;
+    let scanned = 0;
+    let handled = 0;
+    let truncated = false;
+    const batch = Math.max(1, Number(batchSize) || 16);
+    const yieldBatch = async () => {
+      if (handled > 0 && handled % batch === 0) await new Promise((resolve) => setImmediate(resolve));
+    };
+    const walkAsync = async (dir) => {
+      if (scanned >= MAX_FILES) { truncated = true; return; }
+      let entries = [];
+      try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+      entries.sort((a, b) => a.name.localeCompare(b.name));
+      for (const entry of entries) {
+        if (scanned >= MAX_FILES) { truncated = true; break; }
+        if (entry.name.startsWith(".") || SNAPSHOT_SKIP_DIRS.has(entry.name)) continue;
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) { await walkAsync(full); continue; }
+        try {
+          const st = fs.statSync(full);
+          const rel = path.relative(resolved, full).replace(/\\/g, "/");
+          scanned += 1;
+          handled += 1;
+          const cached = hashCacheFor(resolved, rel);
+          const hit = cached && cached.size === st.size && cached.mtime === st.mtimeMs && cached.hash;
+          if (!hit && st.size <= 16 * 1024 * 1024 && budget.remaining >= st.size) {
+            const hash = hashFile(full);
+            rememberHash(resolved, rel, st.size, st.mtimeMs, hash);
+            budget.remaining -= st.size;
+            hashed += 1;
+          }
+          await yieldBatch();
+        } catch {}
+      }
+    };
+    try { await walkAsync(resolved); } catch {}
+    return { root: resolved, hashed, scanned, truncated };
+  })().catch((error) => ({ root: resolved, hashed: 0, scanned: 0, truncated: false, error: String(error?.message || error) }))
+    .finally(() => { snapshotPrewarmInFlight.delete(resolved); });
+  snapshotPrewarmInFlight.set(resolved, task);
+  return task;
 }
 
 async function copyBeforeBlobs(runId, snapshot) {
@@ -468,7 +538,50 @@ export async function awaitBeforeBlobs(runId) {
 // 会话列表、任务中心、线程切换都会高频遍历 400+ 个 Run 文件，
 // 无缓存时每次全量 JSON.parse（含 before/after 快照）需要数秒。
 const RUN_CACHE_LIMIT = 500;
+// 条目数上限远不足以封住内存：单个 Run 可达 2MB+（events + 前后快照），
+// 500 条 × 2MB ≈ 1GB —— 实测进程常驻 1.1GB 并最终被 Windows 以 0xC0000409 杀掉。
+// 这里再加一档**总字节**上限，并按字节淘汰最旧的。
+// 2026-12-10（审计 B3）：192MB 按 JSON 字符数估算，解析后对象常膨胀 3–5×；
+// 收紧到 64MB 字符量，给 V8 堆留足余量。
+const RUN_CACHE_BYTES_LIMIT = 64 * 1024 * 1024;
+let runCacheBytes = 0;
 const runCache = new Map();
+/** 估算单条 Run 的内存占用（按持久化 JSON 的字节量近似）。 */
+function estimateRunBytes(data) {
+  try { return JSON.stringify(data)?.length || 0; } catch { return 0; }
+}
+
+// 2026-12-10（审计 B3）：单个事件 data 的落盘上限（32KB）。
+// map_action 曾把 51.67MB GeoJSON 整条写入 Run，单文件膨胀到 53–100MB。
+const RUN_EVENT_DATA_MAX_BYTES = 32 * 1024;
+const RUN_EVENT_FIELD_MAX_BYTES = 4 * 1024;
+
+function compactRunEventData(type, data) {
+  if (!data || typeof data !== "object") return data;
+  let text = "";
+  try { text = JSON.stringify(data) || ""; } catch { return data; }
+  const totalBytes = Buffer.byteLength(text, "utf8");
+  if (totalBytes <= RUN_EVENT_DATA_MAX_BYTES) return data;
+  const next = { ...data };
+  for (const [key, value] of Object.entries(data)) {
+    let fieldText = "";
+    try { fieldText = JSON.stringify(value) ?? ""; } catch { continue; }
+    const fieldBytes = Buffer.byteLength(fieldText, "utf8");
+    if (fieldBytes > RUN_EVENT_FIELD_MAX_BYTES) next[key] = `[已截断 ${fieldBytes} 字节]`;
+  }
+  next.__truncated = true;
+  next.__originalBytes = totalBytes;
+  next.__eventType = String(type || "");
+  return next;
+}
+/** 统一删除入口：同步扣减字节计数，避免计数漂移后缓存永不淘汰。 */
+function dropRunCache(id) {
+  const entry = runCache.get(id);
+  if (!entry) return false;
+  runCacheBytes -= entry.bytes || 0;
+  if (runCacheBytes < 0) runCacheBytes = 0;
+  return runCache.delete(id);
+}
 
 // Run 列表元数据索引：列表/会话/项目只依赖少量字段，没必要每次都把
 // 全部 Run（含 events/steps/快照）重新 JSON.parse。索引按文件指纹增量维护，
@@ -597,7 +710,8 @@ export async function listRunStallCandidates({ limit = 200, olderThanMs = 0, chu
   return out;
 }
 
-const STALL_ACTIVE_STATUSES = new Set(["running", "queued", "recovering"]);
+// 2026-12-15-004 B2：取消中与收尾中同样可能静默停滞，纳入停滞候选集合。
+const STALL_ACTIVE_STATUSES = new Set(["running", "queued", "recovering", "cancel_requested", "finishing"]);
 
 /** 读 Run 文件头尾各一小段，取 status 与最后一个事件时间（不解析整份 JSON）。 */
 function peekRunFile(file, stat) {
@@ -658,7 +772,7 @@ function loadRun(id) {
   try {
     stat = fs.statSync(file);
   } catch {
-    runCache.delete(id);
+    dropRunCache(id);
     runIndex.delete(id);
     return null;
   }
@@ -666,18 +780,24 @@ function loadRun(id) {
   const cached = runCache.get(id);
   if (cached?.fingerprint === fingerprint) return cached.data;
   let data = null;
+  let raw = "";
   try {
-    data = JSON.parse(fs.readFileSync(file, "utf8"));
+    raw = fs.readFileSync(file, "utf8");
+    data = JSON.parse(raw);
   } catch {
     runIndex.delete(id);
     return null;
   }
-  runCache.set(id, { fingerprint, data });
+  // 2026-12-10（审计 B3）：字节数直接取刚读到的磁盘 JSON 长度，
+  // 不再对解析后对象做第二次全量 JSON.stringify（大 Run 上是数倍内存峰值）。
+  runCache.set(id, { fingerprint, data, bytes: Buffer.byteLength(raw, "utf8") });
+  runCacheBytes += runCache.get(id).bytes;
   runIndex.set(id, { fingerprint, meta: buildRunMeta(data) });
-  while (runCache.size > RUN_CACHE_LIMIT) {
+  // 双重淘汰：条目数 + 总字节。Map 保序，从最旧的开始丢。
+  while (runCache.size > 1 && (runCache.size > RUN_CACHE_LIMIT || runCacheBytes > RUN_CACHE_BYTES_LIMIT)) {
     const oldest = runCache.keys().next().value;
     if (oldest === undefined) break;
-    runCache.delete(oldest);
+    dropRunCache(oldest);
   }
   return data;
 }
@@ -688,7 +808,7 @@ function saveRun(run) {
   // 立即写已经覆盖内存状态，合并队列里的同一 Run 不再需要延迟写。
   pendingRunSaves.delete(run.id);
   // 写后失效缓存：下次读取以磁盘为准，避免缓存与持久化状态分叉
-  runCache.delete(run.id);
+  dropRunCache(run.id);
   // 列表索引直接用内存里的最新 Run 刷新，列表无需等到下次全量解析才更新。
   try {
     const st = fs.statSync(runFile(run.id));
@@ -773,26 +893,37 @@ function todoSignature(items = []) {
 }
 
 /**
- * 持久化 Agent 的结构化 Todo。Todo 是“计划事实”，和 steps 的底层工具执行事实分开。
- * 事件只在这里写入一次；调用方可以再通过会话 SSE 把同一快照推给前端。
+ * 持久化 Agent 的结构化 Todo 状态。Todo 是“计划事实”，和 steps 的底层工具执行事实分开。
+ *
+ * 兼容约定（2026-12-16 二修）：wire 上的 `todoVersion` 恒为 1（历史字段，旧客户端据此走 todos 分支，
+ * 不回退 steps 伪进度）；新增 `todoSeq`（初始 0，每次变更 +1）专用于新客户端排序/版本门闩/提醒判定，
+ * 以及“从未创建(0) vs 计划已清空(≥1)”的区分。
+ *
+ * 本函数只负责持久化 todo 状态，不写事件、不广播——事件由调用方经 emitChannelSafe(..., { persist:true })
+ * 统一走 recordRunEvent（run.events + 全局事件流）与通道实时送达，避免重复广播。
+ *
+ * 返回 `{ run, changed }`：changed=false 表示清单签名未变化（含「空 → 空」重复提交），
+ * 调用方应跳过广播与计划落盘，确保「空 → A → A → 清空 → 清空」只产生 2 条事件、todoSeq 0→1→2。
  */
 export function updateRunTodo(id, items = [], { source = "agent" } = {}) {
   const run = loadRun(id);
   if (!run) return null;
+  // 取消/取消中/终态 Run 禁止写入待办：直接返回 changed=false，不修改 todos/todoSeq、不保存、不广播。
+  // 防御取消后排队追加仍被派发并尝试写 todo 的场景（队列出队前已按 runId 跳过派发，此处双保险）。
+  const status = String(run.status || "");
+  if (status === "cancel_requested" || TERMINAL_RUN_STATUSES.has(status)) {
+    return { run: getRun(id), changed: false };
+  }
   const next = normalizeTodoItems(items);
-  if (todoSignature(run.todos || []) === todoSignature(next) && run.todoVersion === 1) return getRun(id);
+  // 去重：清单签名未变化时不重复持久化（含「初始空清单 → 空清单」，避免无意义空更新）。
+  if (todoSignature(run.todos || []) === todoSignature(next)) return { run: getRun(id), changed: false };
   const updatedAt = new Date().toISOString();
-  run.todoVersion = 1;
+  run.todoVersion = 1; // 兼容旧客户端：恒为 1，让旧客户端永远走 todos 分支（空清单显示为空，不回退 steps）
+  run.todoSeq = (Number(run.todoSeq) || 0) + 1; // 单调递增：0=从未建计划，≥1=已建立/更新过计划
   run.todos = next;
   run.todoUpdatedAt = updatedAt;
-  run.events = Array.isArray(run.events) ? run.events : [];
-  const data = { source: String(source || "agent"), todos: next };
-  const seq = Number(run.eventSeq || run.events[run.events.length - 1]?.seq || run.events.length || 0) + 1;
-  run.eventSeq = seq;
-  run.events.push({ seq, type: "todo_updated", data, at: updatedAt });
   const saved = saveRun(run);
-  appendEvent({ clientId: run.clientId, threadId: run.threadId, runId: run.id, type: "todo_updated", data });
-  return getRun(saved.id);
+  return { run: getRun(saved.id), changed: true };
 }
 
 function ensureStep(run, stepId, name, status = "pending") {
@@ -983,7 +1114,10 @@ export function beginRun({ clientId, threadId, sessionId = null, cwd = getWorksp
       updatedAt: new Date().toISOString(),
     },
     workflow: workflow ? { id: workflow.id, name: workflow.name, valid: workflow.valid, missing: workflow.missing || [] } : null,
+    // 兼容约定：todoVersion 恒为 1（旧客户端回退兼容）；todoSeq 单调递增（新客户端排序/版本门闩）。
+    // todoSeq=0 且 todos=[] 表示「从未创建计划」，不得被当作「已有计划」。
     todoVersion: 1,
+    todoSeq: 0,
     todos: [],
     steps: Array.isArray(workflow?.steps) ? workflow.steps.map((name, index) => ({ id: `${workflow.id}:step-${index + 1}`, index, name, status: index === 0 ? "ready" : "pending", attempts: 0, startedAt: null, finishedAt: null, error: null })) : [],
     references: references || [],
@@ -1056,15 +1190,27 @@ export function updateRunStep(id, stepId, patch = {}) {
  * - 文本被修正 → 更新同一条事件（保留 seq 与位置），version 递增，不新增气泡
  * 所有 assistant_final 写入都必须经过这里，实现“唯一归属”。
  */
-export function recordRunFinalText(id, text, { source = "agent", messageId = null } = {}) {
+export function recordRunFinalText(id, text, { source = "agent", messageId = null, nextActions = undefined } = {}) {
   const run = loadRun(id);
   if (!run) return null;
+  // 2026-12-19 终态决策卡（ADR 0066）：只接受纯数组字段，避免把任意对象写进 Run 快照。
+  const normalizedActions = Array.isArray(nextActions)
+    ? nextActions.filter((item) => item && typeof item === "object" && item.id && item.label).slice(0, 3)
+    : undefined;
+  const applyActions = (data) => {
+    if (normalizedActions === undefined) return data;
+    if (normalizedActions.length) data.nextActions = normalizedActions;
+    else delete data.nextActions;
+    return data;
+  };
   // 终态 Run 的最终文本不得再被迟到事件改写：否则前端会看到“任务结束后又冒出一段回答”。
   if (isTerminalRun(run)) {
     rememberTerminalRun(id, true);
     run.lateEvents = Array.isArray(run.lateEvents) ? run.lateEvents : [];
     if (run.lateEvents.length < 80) {
-      run.lateEvents.push({ type: "assistant_final", data: { text: String(text || "").slice(0, 4000), source, messageId }, at: new Date().toISOString() });
+      const lateData = { text: String(text || "").slice(0, 4000), source, messageId };
+      if (normalizedActions?.length) lateData.nextActions = normalizedActions;
+      run.lateEvents.push({ type: "assistant_final", data: lateData, at: new Date().toISOString() });
       saveRun(run);
     }
     return { changed: false, event: null, run };
@@ -1080,25 +1226,45 @@ export function recordRunFinalText(id, text, { source = "agent", messageId = nul
   const index = run.events.findIndex((item) => item?.type === "assistant_final");
   if (index >= 0) {
     const existing = run.events[index];
-    if (String(existing?.data?.text || "").trim() === value) return { changed: false, event: existing, run: getRun(id) };
+    if (String(existing?.data?.text || "").trim() === value) {
+      // 同文本重复写入：合并/更新 nextActions（仅在调用方显式传入时）。
+      if (normalizedActions === undefined) return { changed: false, event: existing, run: getRun(id) };
+      const before = JSON.stringify(existing?.data?.nextActions || []);
+      const after = JSON.stringify(normalizedActions);
+      if (before === after) return { changed: false, event: existing, run: getRun(id) };
+      const data = applyActions({ ...(existing.data || {}) });
+      existing.data = data;
+      if (normalizedActions.length) run.finalNextActions = normalizedActions;
+      else delete run.finalNextActions;
+      const saved = saveRun(run);
+      appendEvent({ clientId: run.clientId, threadId: run.threadId, runId: run.id, type: "assistant_final", data });
+      return { changed: true, event: existing, run: saved };
+    }
     const version = Number(existing?.data?.version || 1) + 1;
-    const data = { ...(existing.data || {}), text: value, source, messageId: stableMessageId, version, updatedAt: new Date().toISOString() };
+    // 文本修正：nextActions 同步替换（未传时清空旧值，避免旧选项与新终稿错配）。
+    const baseData = { ...(existing.data || {}), text: value, source, messageId: stableMessageId, version, updatedAt: new Date().toISOString() };
+    delete baseData.nextActions;
+    const data = applyActions(baseData);
     existing.data = data;
     run.finalText = value;
     run.finalMessageId = stableMessageId;
     run.finalTextVersion = version;
+    if (normalizedActions?.length) run.finalNextActions = normalizedActions;
+    else delete run.finalNextActions;
     const saved = saveRun(run);
     appendEvent({ clientId: run.clientId, threadId: run.threadId, runId: run.id, type: "assistant_final", data });
     return { changed: true, event: existing, run: saved };
   }
   const seq = Number(run.eventSeq || run.events[run.events.length - 1]?.seq || run.events.length || 0) + 1;
   run.eventSeq = seq;
-  const data = { text: value, source, messageId: stableMessageId, version: 1, at: new Date().toISOString() };
+  const data = applyActions({ text: value, source, messageId: stableMessageId, version: 1, at: new Date().toISOString() });
   const event = { seq, type: "assistant_final", data, at: data.at };
   pushRunEvent(run, event);
   run.finalText = value;
   run.finalMessageId = stableMessageId;
   run.finalTextVersion = 1;
+  if (normalizedActions?.length) run.finalNextActions = normalizedActions;
+  else delete run.finalNextActions;
   const saved = saveRun(run);
   appendEvent({ clientId: run.clientId, threadId: run.threadId, runId: run.id, type: "assistant_final", data });
   return { changed: true, event, run: saved };
@@ -1107,20 +1273,28 @@ export function recordRunFinalText(id, text, { source = "agent", messageId = nul
 export function recordRunEvent(id, type, data = {}) {
   const run = loadRun(id);
   if (!run) return null;
+  // 2026-12-10（审计 B3）：单事件硬上限。map_action 曾把 51.67MB GeoJSON
+  // 整条塞进 Run JSON，直接写出 53–100MB 文件。落盘/回放只保留可读摘要，
+  // 实时 SSE 仍带完整数据（展示不受影响）。
+  const recordedData = compactRunEventData(type, data);
   // 终态围栏：Run 收尾后到达的事件只做审计，不再进入 Run 事件流、全局事件流或
   // 会话通道。否则迟到的 agent_end/assistant_final 会把前端重新拉回运行中。
   if (isTerminalRun(run)) {
     rememberTerminalRun(id, true);
     run.lateEvents = Array.isArray(run.lateEvents) ? run.lateEvents : [];
     if (run.lateEvents.length < 80) {
-      run.lateEvents.push({ type, data, at: new Date().toISOString() });
+      run.lateEvents.push({ type, data: recordedData, at: new Date().toISOString() });
       saveRun(run);
     }
     return null;
   }
   // 终稿有唯一写入点：任何 assistant_final 都走幂等路径，避免同 Run 双终稿。
   if (type === "assistant_final") {
-    return recordRunFinalText(id, data?.text, { source: data?.source || "agent", messageId: data?.messageId || null })?.run || null;
+    return recordRunFinalText(id, data?.text, {
+      source: data?.source || "agent",
+      messageId: data?.messageId || null,
+      nextActions: data?.nextActions,
+    })?.run || null;
   }
   run.events = Array.isArray(run.events) ? run.events : [];
   if (["write_started", "artifact_staged", "artifact_materialized", "artifact_conflict"].includes(type) && data && typeof data === "object") {
@@ -1149,12 +1323,12 @@ export function recordRunEvent(id, type, data = {}) {
   }
   const seq = Number(run.eventSeq || run.events[run.events.length - 1]?.seq || run.events.length || 0) + 1;
   run.eventSeq = seq;
-  pushRunEvent(run, { seq, type, data, at: new Date().toISOString() });
+  pushRunEvent(run, { seq, type, data: recordedData, at: new Date().toISOString() });
   // P2：事件写盘合并到 200ms；getRun/listRuns 读合并队列里的最新对象，
   // beginRun/finishRun/step/todo/终稿等生命周期仍走 saveRun 立即落盘。
   installRunSaveExitHook();
   scheduleRunSave(run);
-  appendEvent({ clientId: run.clientId, threadId: run.threadId, runId: run.id, type, data });
+  appendEvent({ clientId: run.clientId, threadId: run.threadId, runId: run.id, type, data: recordedData });
   return run;
 }
 
@@ -1286,6 +1460,64 @@ function finalizeFileChanges(run, changes, after) {
   return out;
 }
 
+/**
+ * 把「已发布」的暂存产物并回产物清单（2026-12-15 缺陷修复：本轮产物出不来）。
+ *
+ * run.staging.files 是发布（staging → 工作区）的权威结果，但收尾时 run.artifacts 会被
+ * 快照 diff 的重算结果整体覆盖：工作区过大导致快照截断、或同工作区有并行 Run 使
+ * mtime 扫描被禁用时，重算结果为空，已经写进工作区的文件就从「本轮产物」里消失
+ *（文件在盘上，卡片是空的，用户也就没有可点的「在外部打开」入口）。
+ *
+ * 合并口径：按路径去重；快照已认出的条目保留它的 before/after 证据，只补发布事实；
+ * 快照没认出的以发布结果为准补一条交付条目（前端按 deliverable / publicationStatus
+ * 判为交付物，见 client/src/运行展示投影.js:94-97）。
+ */
+export function mergePublishedArtifacts(artifacts = [], stagedFiles = []) {
+  const list = Array.isArray(artifacts) ? artifacts : [];
+  const staged = Array.isArray(stagedFiles) ? stagedFiles : [];
+  const byPath = new Map();
+  for (const item of list) {
+    const key = String(item?.path || item?.relativePath || "").replace(/\\/g, "/");
+    if (key) byPath.set(key, item);
+  }
+  for (const entry of staged) {
+    const key = String(entry?.path || "").replace(/\\/g, "/");
+    if (!key) continue;
+    // 只认真正落地的发布结果：published（正常发布）与 conflict（目标被改过，保留冲突副本）。
+    // skipped / 临时文件跳过项不在 published 返回值里，这里也挡一次，避免把中间产物算成交付。
+    if (entry.status !== "published" && entry.status !== "conflict") continue;
+    const previous = byPath.get(key);
+    if (previous) {
+      previous.publishedAt = entry.publishedAt || previous.publishedAt || null;
+      previous.publicationStatus = entry.status;
+      if (entry.status === "conflict" && entry.conflictPath) previous.conflictPath = entry.conflictPath;
+      continue;
+    }
+    byPath.set(key, {
+      path: entry.path,
+      relativePath: key,
+      changeId: changeIdForPath(key),
+      changeType: entry.baseExisted ? "modified" : "added",
+      status: entry.status,
+      kind: entry.kind || "write",
+      // 发布已经由写入协调器落盘并加锁，属台账确认的交付，不再是「待确认线索」。
+      deliverable: true,
+      publicationStatus: entry.status,
+      source: "write-ledger",
+      confidence: "confirmed",
+      autoDeliverable: true,
+      attributed: true,
+      detectedBy: "artifact-publish",
+      detectable: true,
+      size: Number(entry.size) || 0,
+      publishedAt: entry.publishedAt || null,
+      conflictPath: entry.conflictPath || null,
+      blobs: { before: Boolean(entry.baseExisted), after: true },
+    });
+  }
+  return [...byPath.values()];
+}
+
 function changedFiles(before, after, { runId = "" } = {}) {
   const a = before?.files || {};
   const b = after?.files || {};
@@ -1327,9 +1559,10 @@ function changedFiles(before, after, { runId = "" } = {}) {
  * 内容没变"的文件也算成变更（Office/CLI 读取、外部同步、快照哈希预算耗尽都会触发），
  * 因此这里复用 Run 自己的 before 快照与 run.artifacts 完全相同的比较逻辑。
  */
-export function listRunArtifacts(run, root = "") {
+export function listRunArtifacts(run, root = "", afterSnapshot = null) {
   if (!run || run.snapshotMode === "none") return [];
-  const after = snapshotWorkspace(root || run.cwd);
+  // 2026-12-15-005 H4：可复用收尾阶段已拍的最新快照，避免重复全量拍快照。
+  const after = afterSnapshot || snapshotWorkspace(root || run.cwd);
   return filterRunChanges(run, changedFiles(run.before, after, { runId: run.id }));
 }
 
@@ -1339,8 +1572,8 @@ export function listRunArtifacts(run, root = "") {
  *    （否则"产物文件不存在"把整轮误降级为失败，实测 run_59da1789）；
  * ② 跳过画布内部文件（project/**、operations.jsonl）：非交付物，无需结构校验。
  */
-export function validatableRunArtifacts(run, root = "") {
-  return listRunArtifacts(run, root)
+export function validatableRunArtifacts(run, root = "", afterSnapshot = null) {
+  return listRunArtifacts(run, root, afterSnapshot)
     .filter((item) => item?.status !== "deleted" && !isCanvasInternalArtifactPath(item?.path) && !isChartInternalArtifactPath(item?.path))
     .map((item) => item.path);
 }
@@ -1423,16 +1656,18 @@ function copyAfterBlobs(run, artifacts, after) {
   }
 }
 
-export function finishRun(id, { status = "completed", error = null, summary = "", sessionId = null, validations = [], publishPaths = null, completion = null } = {}) {
+export function finishRun(id, { status = "completed", error = null, summary = "", sessionId = null, validations = [], publishPaths = null, completion = null, afterSnapshot = null } = {}) {
   const run = loadRun(id);
   if (!run) return null;
   // 并发收尾（例如 SSE 重放、后台异常兜底、取消请求同时到达）只能落一次终态。
   // 否则第二次会重复发布/丢失产物并再次追加 run_finished，前端恢复时就会出现两条结论。
   if (isTerminalRun(run)) {
-    // 终态早退也要释放本次 Run 可能残留的锁（重复收尾/并发收尾路径）。
+    // 终态早退也要释放本次 Run 可能残留的锁（重复收尾/并发收尾路径），并清理待取消表，
+    // 否则中断看门狗会每 5s 重复命中已终态 Run 的残留记录（2026-12-15-004 B5）。
     releaseRunLocks(run.id);
     rememberTerminalRun(id, true);
     activeRunIndex.delete(id);
+    pendingCancellations.delete(run.id);
     return run;
   }
   const persistWriteEvent = (type, data) => appendEvent({
@@ -1469,11 +1704,19 @@ export function finishRun(id, { status = "completed", error = null, summary = ""
     finalStatus = "failed";
     finalError ||= "产物校验失败，未发布临时产物";
   }
+  // 2026-12-15-004 B5：try 上移到产物发布之前，保证 publishStagedRun/discardStagedRun 抛错
+  // 也会走 catch 补写 failed 终态与 finally 清理，不会留下永远停在活跃态的 Run。
+  let publishedStagedCount = 0;
+  // 审查 P2-5：publishStagedRun 可能部分写盘后抛错，此时不得继续复用发布前 afterSnapshot。
+  let publishFailed = false;
+  try {
     if (finalStatus === "completed") {
       try {
         const staged = publishStagedRun(run.id, run.cwd, { threadId: run.threadId, onEvent: persistWriteEvent, paths: effectivePublishPaths });
+        publishedStagedCount = Array.isArray(staged) ? staged.length : 0;
         run.staging = { ...(run.staging || {}), status: "published", files: staged };
       } catch (publishError) {
+        publishFailed = true;
         const publishMessage = `临时产物发布失败：${publishError?.message || publishError}`;
         discardStagedRun(run.id, { reason: "publish_failed", onEvent: persistWriteEvent });
         run.staging = { ...(run.staging || {}), status: "discarded", files: [] };
@@ -1492,14 +1735,17 @@ export function finishRun(id, { status = "completed", error = null, summary = ""
     }
     // 收尾清理本轮自己造出来的中间文件：只删"运行前快照里没有 + 落在临时目录/备份后缀"的文件，
     // 有据可依，不碰用户原有内容。Agent 的自清理经常被别的步骤覆盖（实测：删了又被发布回来）。
+    let cleaned = [];
     try {
-      const cleaned = cleanupRunTempArtifacts(run, persistWriteEvent);
+      cleaned = cleanupRunTempArtifacts(run, persistWriteEvent);
       if (cleaned.length) run.tempCleaned = cleaned;
     } catch {}
-  try {
     const shouldTrackWorkspace = run.snapshotMode !== "none";
+    // 2026-12-15-005 H4：仅当本轮没有暂存发布、也没有清理临时文件时，才复用收尾前
+    // waitForFlush 拍到的 afterSnapshot；否则必须重拍，保证 after 快照 100% 真实。
+    const canReuseAfterSnapshot = Boolean(afterSnapshot && publishedStagedCount === 0 && !publishFailed && cleaned.length === 0);
     const after = shouldTrackWorkspace
-      ? snapshotWorkspace(run.cwd)
+      ? (canReuseAfterSnapshot ? afterSnapshot : snapshotWorkspace(run.cwd))
       : { root: path.resolve(run.cwd), capturedAt: new Date().toISOString(), files: {}, size: 0, truncated: false };
     // 变更来源①：前后快照 diff（带 before/after，可回滚）。工作区大于快照上限时会截断。
     const snapshotChanges = shouldTrackWorkspace ? changedFiles(run.before, after) : [];
@@ -1521,15 +1767,18 @@ export function finishRun(id, { status = "completed", error = null, summary = ""
     run.after = after;
     // C01：补全审计字段 + 剔除“没有内容差异”的疑似变更（必须在 after blob 复制之后判定）
     const recomputedArtifacts = shouldTrackWorkspace ? finalizeFileChanges(run, rawChanges, after) : [];
+    // 2026-12-15：已发布的暂存产物是交付的权威事实，必须并回清单——否则快照截断 /
+    // 并行 Run 禁用 mtime 扫描时，重算结果为空会把已落盘的文件从「本轮产物」里抹掉。
+    const artifactsWithPublished = mergePublishedArtifacts(recomputedArtifacts, run.staging?.files);
     // R1：失败/取消收尾不能清空已经落盘并通过校验的产物。
     // 恢复性完成（source=recovered）同样保留既有产物：重启后工作区可能已被继续修改，
     // 重算结果未必能覆盖原产物，不能因为“重新扫描”把成果抹掉。
     const previousArtifacts = Array.isArray(run.artifacts) ? run.artifacts : [];
     if (finalStatus === "completed" && completion?.source !== "recovered") {
-      run.artifacts = recomputedArtifacts;
+      run.artifacts = artifactsWithPublished;
     } else {
-      const seenArtifactPaths = new Set(recomputedArtifacts.map((item) => String(item?.path || "").replace(/\\/g, "/")));
-      run.artifacts = [...recomputedArtifacts];
+      const seenArtifactPaths = new Set(artifactsWithPublished.map((item) => String(item?.path || "").replace(/\\/g, "/")));
+      run.artifacts = [...artifactsWithPublished];
       for (const item of previousArtifacts) {
         const key = String(item?.path || "").replace(/\\/g, "/");
         if (!key || seenArtifactPaths.has(key)) continue;
@@ -1571,6 +1820,13 @@ export function finishRun(id, { status = "completed", error = null, summary = ""
     run.summary = summary || (artifacts.length
       ? `本轮处理 ${artifacts.length} 个文件${verificationNote}`
       : (run.snapshotTruncated ? "本轮未检测到文件变更（工作区过大，快照未覆盖全部文件）" : "本轮未产生文件变更"));
+    // 2026-12-07（方案 2026-12-07-006）：把本轮用量快照随 Run 落盘。
+    // 列表接口会按字节预算裁剪 events，若只靠 events 里的 stats，刷新后 token 会缺失/变少；
+    // 这份快照让历史状态栏与运行中累计使用同一口径（输入/输出/缓存读/缓存写/合计）。
+    try {
+      const usage = sumUsageBreakdown(run.events || []);
+      if (usage.statsEvents > 0) run.usage = usage;
+    } catch {}
     // 验收阶段事件：让前端执行流能显示"验证"阶段与结果（发布前预检 / 显式校验）
     if (run.validations.length) {
       const validatedAt = new Date().toISOString();
@@ -1671,6 +1927,8 @@ export function finishRun(id, { status = "completed", error = null, summary = ""
       completion: run.completion || null,
       finalText: run.finalText || null,
       finalMessageId: run.finalMessageId || null,
+      // 2026-12-19 终态决策卡（ADR 0066）：run_finished 兜底携带 nextActions，刷新后仍可渲染 chips。
+      finalNextActions: Array.isArray(run.finalNextActions) ? run.finalNextActions : null,
       snapshotTruncated: Boolean(run.snapshotTruncated),
       eventsTruncated: Boolean(run.eventsTruncated),
     };
@@ -1693,9 +1951,46 @@ export function finishRun(id, { status = "completed", error = null, summary = ""
       console.warn("[runs] Goal 统计失败：", error?.message || error);
     }
     return saved;
+  } catch (error) {
+    // 2026-12-15-004 B5：收尾链路任一步骤抛错时，若 Run 仍未落终态则补写 failed 终态，
+    // 避免磁盘上永远停在非终态（任务中心/恢复逻辑会一直把它当活跃 Run）。
+    try {
+      if (!isTerminalRun(run)) {
+        const fallbackAt = new Date().toISOString();
+        run.status = "failed";
+        run.error = run.error || `收尾流程失败：${String(error?.message || error).slice(0, 300)}`;
+        run.summary = run.summary || "任务收尾失败，已自动终止";
+        run.finishedAt = fallbackAt;
+        run.events = Array.isArray(run.events) ? run.events : [];
+        const seq = Number(run.eventSeq || run.events[run.events.length - 1]?.seq || run.events.length || 0) + 1;
+        run.eventSeq = seq;
+        const finishedData = {
+          status: "failed",
+          artifacts: [],
+          artifactCount: 0,
+          materializeSkipped: [],
+          verificationStatus: run.verificationStatus || "not_checked",
+          completion: run.completion || null,
+          finalText: run.finalText || null,
+          finalMessageId: run.finalMessageId || null,
+          finalNextActions: Array.isArray(run.finalNextActions) ? run.finalNextActions : null,
+          snapshotTruncated: Boolean(run.snapshotTruncated),
+          eventsTruncated: Boolean(run.eventsTruncated),
+        };
+        run.events.push({ seq, type: "run_finished", data: finishedData, at: fallbackAt });
+        saveRun(run);
+        appendEvent({ clientId: run.clientId, threadId: run.threadId, runId: run.id, type: "run_finished", data: finishedData });
+        rememberTerminalRun(run.id, true);
+      }
+    } catch (fallbackError) {
+      console.warn(`[runs] finishRun 异常兜底补写 failed 失败：${String(fallbackError?.message || fallbackError).slice(0, 200)}`);
+    }
+    throw error;
   } finally {
     releaseRunLocks(run.id);
     activeRunIndex.delete(run.id);
+    // 无论成功/失败/异常，已落终态的 Run 都不该继续留在待取消表里（否则中断看门狗每 5s 重复命中）。
+    pendingCancellations.delete(run.id);
     // Run 落终态：会话列表 runStatus 变化，失效 /api/sessions 缓存。
     notifyRunLifecycleChanged();
     if (isTerminalRun(run)) rememberTerminalRun(run.id, true);
@@ -1747,14 +2042,95 @@ function recoveredCompletion(run, evidence) {
   };
 }
 
+/**
+ * 服务重启后为「有 tool_start 无 tool_end」的孤儿工具补发终态
+ * （计划 2026-12-07-002 A1 / 2026-12-07-001 §4.2，与 agent.mjs 异常收尾补发同语义）。
+ *
+ * 为什么必须在 finishRun 之前：recordRunEvent 有终态围栏——Run 已终态时事件只进
+ * lateEvents（上限 80），不进 run.events / 全局事件流，而前端历史回放读的是 run.events；
+ * 三条收尾路径都在 finishRun 之前补发，围栏不会触发（复审 P1-D 已核实可行）。
+ *
+ * 只补事件历史里能重建的：RUN_EVENT_LIMIT=800 截断后 tool_start 可能已被滚掉，
+ * 补不齐的部分由前端「未结转」中性显示兜底，不阻塞收尾。
+ * payload 的 recovered / message 为多余字段，事件校验只查 required + types，不会被拒。
+ */
+function sealOrphanRunTools(runId, events) {
+  const list = Array.isArray(events) ? events : [];
+  const started = new Map();
+  const sealed = new Set();
+  for (const event of list) {
+    const id = String(event?.data?.toolCallId || "");
+    if (!id) continue;
+    if (event?.type === "tool_start") started.set(id, String(event?.data?.name || ""));
+    else if (event?.type === "tool_end") { sealed.add(id); started.delete(id); }
+  }
+  let sealedCount = 0;
+  for (const [toolCallId, name] of started) {
+    const updated = recordRunEvent(runId, "tool_end", {
+      toolCallId,
+      name: name || "",
+      isError: true,
+      recovered: true,
+      message: "服务重启导致中断，工具调用未正常收尾",
+    });
+    if (updated) {
+      // recordRunEvent 走 200ms 合并写；恢复收尾必须即刻持久（崩溃窗口不留空档），
+      // 这里同步落盘一次。updated 是含新事件的最新 run 对象。
+      try { saveRun(updated); } catch { /* 落盘失败交给合并写兜底 */ }
+      sealedCount += 1;
+    }
+  }
+  if (sealedCount) {
+    console.warn(`[runs] 恢复收尾：为 Run ${runId} 补发 ${sealedCount} 个孤儿工具的 tool_end（服务重启导致中断）。`);
+  }
+  return sealedCount;
+}
+
 export function recoverActiveRuns({ onlyIds = null } = {}) {
   ensureDir(RUNS_DIR);
   reclaimStaleWriteLocks();
   const allowList = Array.isArray(onlyIds) ? new Set(onlyIds.map(String)) : null;
   const recovered = [];
   const skipped = [];
+  // 性能/内存约束：目录里可能有 1500+ 个 Run（400MB+）。旧实现逐个 loadRun
+  // ——每个都 JSON.parse 并进 runCache，一次恢复就能把堆顶到 800MB+。
+  // 活动 Run 必然刚被写过：先用文件 mtime 粗筛，只对候选做完整解析。
+  const now = Date.now();
+  const CANDIDATE_MAX_AGE_MS = 2 * 60 * 60 * 1000;      // 2 小时内写过才算「可能仍活动」
+  const RECOVERING_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000; // recovering 放宽到 7 天
+  const candidates = [];
   for (const name of fs.readdirSync(RUNS_DIR).filter((item) => item.endsWith(".json"))) {
-    const run = loadRun(path.basename(name, ".json"));
+    const id = path.basename(name, ".json");
+    if (allowList && !allowList.has(id)) continue;
+    let mtimeMs = 0;
+    try { mtimeMs = fs.statSync(path.join(RUNS_DIR, name)).mtimeMs; } catch { continue; }
+    const age = now - mtimeMs;
+    if (age > RECOVERING_MAX_AGE_MS) continue;
+    candidates.push({ id, mtimeMs, age });
+  }
+  candidates.sort((a, b) => b.mtimeMs - a.mtimeMs);
+  for (const candidate of candidates) {
+    const { id, age } = candidate;
+    // 2 小时外的文件只可能在「上次已标记 recovering」时才需要处理。
+    // status 位于 Run JSON 的头部（前 ~150 字节），只读 4KB 判断，
+    // 不为判定去解析整份（含 events/快照）文件。
+    if (age > CANDIDATE_MAX_AGE_MS) {
+      let headStatus = "";
+      try {
+        const fd = fs.openSync(path.join(RUNS_DIR, `${id}.json`), "r");
+        try {
+          const buf = Buffer.alloc(4096);
+          const read = fs.readSync(fd, buf, 0, 4096, 0);
+          const m = buf.subarray(0, read).toString("utf8").match(/"status"\s*:\s*"([^"]+)"/);
+          headStatus = m?.[1] || "";
+        } finally { fs.closeSync(fd); }
+      } catch {}
+      // 2026-12-15-004 B2：2 小时外的文件不再只认 recovering——任何仍处于活跃状态
+      // （running/queued/waiting_user/recovering/cancel_requested/finishing）的 Run
+      // 都要进入下面的完成证据判定与超时收口，避免崩溃/休眠后僵尸 Run 永久卡死。
+      if (!ACTIVE_RUN_STATUSES.has(headStatus)) continue;
+    }
+    const run = loadRun(id);
     if (!run || !ACTIVE_RUN_STATUSES.has(run.status)) continue;
     // 归属检查：owner 实例仍存活且不是本进程 → 该 Run 由另一个实例正在执行，
     // 不能标记成 recovering（否则另一个实例的任务会被误判为"服务重启后需用户确认"）。
@@ -1764,14 +2140,21 @@ export function recoverActiveRuns({ onlyIds = null } = {}) {
       skipped.push(run.id);
       continue;
     }
-    // 上次重启已经标记为 recovering、这次重启仍然挂着：先看客观完成证据。
-    // 有终稿/agent_end → 按完成收尾；没有 → 才判失败（discard staging + 补 run_finished）。
-    if (run.status === "recovering") {
+    if (allowList && !allowList.has(run.id)) continue;
+    // 2026-12-15-004 B2：所有 >2h 文件（或启动已超阈值）的非终态 Run 统一走完成证据判定：
+    // 有终稿/agent_end → completed；无完成证据 → failed（error 保留含“未收口”的既有口径）。
+    // recovering 维持既有重启语义；其余状态按超时收口。
+    const startedAtMs = Date.parse(run.startedAt || "");
+    const longRunning = Number.isFinite(startedAtMs) && Date.now() - startedAtMs > RECOVER_MAX_RUNNING_MS;
+    if (run.status === "recovering" || age > CANDIDATE_MAX_AGE_MS || longRunning) {
       const evidence = runCompletionEvidence(run);
+      // A1：先补孤儿工具终态再收尾（终态围栏会吞掉收尾后的事件）。
+      sealOrphanRunTools(run.id, run.events);
+      const hours = Math.round(RECOVER_MAX_RUNNING_MS / 3600_000);
       if (evidence.finished) {
         const finished = finishRun(run.id, {
           status: "completed",
-          summary: run.summary || "服务重启后按已产出终稿自动收尾",
+          summary: run.summary || (run.status === "recovering" ? "服务重启后按已产出终稿自动收尾" : "运行超时后按已产出终稿自动收尾"),
           completion: recoveredCompletion(run, evidence),
         });
         if (finished) recovered.push(`${run.id}(按终稿收尾)`);
@@ -1779,23 +2162,12 @@ export function recoverActiveRuns({ onlyIds = null } = {}) {
       }
       const finished = finishRun(run.id, {
         status: "failed",
-        error: run.error || "服务重启两次后未被恢复，任务已终止",
-        summary: "任务在服务重启后未被继续，已自动收尾",
+        error: run.error || (run.status === "recovering"
+          ? "服务重启两次后未被恢复，任务已终止"
+          : `运行超过 ${hours} 小时未收口，已自动收尾`),
+        summary: run.status === "recovering" ? "任务在服务重启后未被继续，已自动收尾" : "任务长时间未收口，已自动收尾",
       });
-      if (finished) recovered.push(`${run.id}(收尾)`);
-      continue;
-    }
-    if (allowList && !allowList.has(run.id)) continue;
-    // 长期未收口：重启时已经没有旧进程，超过阈值不可能再继续。
-    // 有终稿按完成收尾，没有才判失败；避免“运行中”永久悬挂。
-    const startedAtMs = Date.parse(run.startedAt || "");
-    if (Number.isFinite(startedAtMs) && Date.now() - startedAtMs > RECOVER_MAX_RUNNING_MS) {
-      const evidence = runCompletionEvidence(run);
-      const hours = Math.round(RECOVER_MAX_RUNNING_MS / 3600_000);
-      const finished = evidence.finished
-        ? finishRun(run.id, { status: "completed", summary: run.summary || "运行超时后按已产出终稿自动收尾", completion: recoveredCompletion(run, evidence) })
-        : finishRun(run.id, { status: "failed", error: run.error || `运行超过 ${hours} 小时未收口，已自动收尾`, summary: "任务长时间未收口，已自动收尾" });
-      if (finished) recovered.push(`${run.id}(${evidence.finished ? "按终稿收尾" : "超时收尾"})`);
+      if (finished) recovered.push(`${run.id}(${run.status === "recovering" ? "收尾" : "超时收尾"})`);
       continue;
     }
     run.status = "recovering";
@@ -1806,6 +2178,9 @@ export function recoverActiveRuns({ onlyIds = null } = {}) {
     run.events.push({ seq, type: "run_recovered", data: { status: "recovering" }, at: run.recovery.detectedAt });
     saveRun(run);
     appendEvent({ clientId: run.clientId, threadId: run.threadId, runId: run.id, type: "run_recovered", data: { status: "recovering", reason: run.recovery.reason } });
+    // A1：recovering 也是中断态（在飞工具已随旧进程死亡），同样补发孤儿工具终态。
+    // 必须放在 saveRun 之后：recordRunEvent 会 loadRun 最新落盘态，避免被这里的内存对象覆盖。
+    sealOrphanRunTools(run.id, run.events);
     recovered.push(run.id);
   }
   if (skipped.length) {
@@ -1858,9 +2233,21 @@ function lastRunEventAt(run) {
   return run?.cancelRequestedAt || run?.startedAt || new Date().toISOString();
 }
 
-export function getRun(id) {
+export function getRun(id, { fields = "" } = {}) {
   const run = loadRun(id);
   if (!run) return null;
+  // 高频对账无需遍历快照、重算产物归属或合并暂存文件。与详情共用同一内存/落盘读取。
+  if (fields === "todo") return {
+    id: run.id,
+    status: run.status,
+    todoVersion: run.todoVersion,
+    todos: run.todos || [],
+    steps: Array.isArray(run.steps) ? run.steps.map((step) => ({ id: step.id, title: step.title, status: step.status })) : [],
+    startedAt: run.startedAt || null,
+    updatedAt: run.updatedAt || null,
+    finishedAt: run.finishedAt || null,
+    error: run.error || "",
+  };
   return publicRunView(run);
 }
 
@@ -1905,6 +2292,12 @@ function publicRunView(run, { includeEvents = true, eventByteBudget = 0 } = {}) 
   // 产物面板与会话总结里，无需改写 Run 记录。
   // 2026-11-11-010：画布内部文件（project/**、operations.jsonl）同样不进产物视图——
   // 交付物是导出文件与数据产物；画布本体经画布模块与版本时间线呈现。
+  if (Array.isArray(publicRun.artifacts) || Array.isArray(publicRun.staging?.files)) {
+    // 2026-12-15：读时回填已发布产物。发布结果只落在 run.staging.files，收尾时若快照重算为空，
+    // 已写进工作区的文件就不会出现在产物视图里；这里按同一口径补齐，历史 Run 也随之恢复。
+    // 传浅拷贝，避免读接口改动内存中的 Run 记录。
+    publicRun.artifacts = mergePublishedArtifacts((publicRun.artifacts || []).map((item) => ({ ...item })), publicRun.staging?.files);
+  }
   if (Array.isArray(publicRun.artifacts)) {
     publicRun.artifacts = publicRun.artifacts.filter((item) => !isNoiseArtifactPath(item?.path) && !isCanvasInternalArtifactPath(item?.path) && !isChartInternalArtifactPath(item?.path));
   }
@@ -2043,6 +2436,8 @@ export function runSummaryView(view) {
     // 失败卡需要真实错误（401/400/模型不兼容），不能只显示泛化的“任务执行失败”。
     error: view.error || "",
     finalText: view.finalText || "",
+    // 2026-12-19 终态决策卡（ADR 0066）：历史首屏摘要携带 nextActions，刷新后 chips 不消失。
+    finalNextActions: Array.isArray(view.finalNextActions) ? view.finalNextActions : null,
     summarySource: view.completion?.summary ? "completion" : view.summary ? "run" : view.finalText ? "final" : "none",
     completion: view.completion || null,
     interruption: classifyRunInterruption(view),
@@ -2053,6 +2448,8 @@ export function runSummaryView(view) {
     startedAt: view.startedAt || null,
     finishedAt: view.finishedAt || null,
     durationMs,
+    // 2026-12-07-006：历史状态栏的用量快照（摘要接口默认裁剪 events）。
+    usage: view.usage || null,
     stepCount: Array.isArray(view.steps) ? view.steps.length : 0,
     toolCount: Number(view.progress?.toolTotal) || 0,
     artifactCount: artifacts.length,

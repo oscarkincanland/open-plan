@@ -2,12 +2,12 @@ import React, { useEffect, useRef, useState } from "react";
 import Icon from "../Icon.jsx";
 
 /**
- * 输入区 token 行（计划 2026-11-11-005）。
+ * 输入区 token 行（计划 2026-11-11-005；2026-12-07-008 收敛）。
  *
  * 把「图片 / 附件 / 引用」三类在输入框之外的裸 chip 收进输入卡内部，
  * 统一渲染成只读小 tab：`[类型图标] 短名 [×]`，完整信息走 title。
- * 忙碌时同一行右侧再放「新输入投递方式」控件（立即执行 / 排队执行 / 注入上下文），
- * 替代原先常驻一整行的「当前任务中新输入：」三按钮条。
+ * 忙碌态「新输入投递方式」控件已移到工具条（`ChatPanel` 的 `.chat-toolbar`），
+ * 本组件不再因为 `busy` 单独占一整行；没有 token 时直接返回 null。
  *
  * 组件保持无状态：token 由 ChatPanel 归一后传入，删除/打开都通过回调交回 ChatPanel，
  * 不在这里解析引用标记，也不直接调用发送接口。
@@ -112,17 +112,12 @@ function ComposerToken({ token }) {
 
 export default function ComposerTokenBar({
   tokens = [],
-  busy = false,
-  busyMode = "queue",
-  onBusyModeChange,
   className = "",
 }) {
-  if (!tokens.length && !busy) return null;
+  if (!tokens.length) return null;
   return (
     <div className={`composer-token-bar ${className}`.trim()} role="group" aria-label="本轮随输入发送的材料">
       {tokens.map((token) => <ComposerToken key={token.key} token={token} />)}
-      <span className="composer-token-spacer" />
-      {busy ? <BusyDeliveryControl mode={busyMode} onChange={onBusyModeChange} /> : null}
     </div>
   );
 }

@@ -51,7 +51,8 @@ try {
   assert.equal(failed.events.at(-1).data.status, "failed");
 
   const agentSource = fs.readFileSync(path.join(repo, "server", "agent.mjs"), "utf8");
-  assert.match(agentSource, /if \(settledError\) throw createSettledAgentError\(settledError\)/);
+  // 2026-12-21（ADR 0069）：runPrompt 返回后的 settledError 先过 isTrailingFinalError 放行；未命中时仍抛 createSettledAgentError。
+  assert.match(agentSource, /if \(isTrailingFinalError\(\{ finalText: entry\.lastFinalText, retryable: settledInfo\.retryable \}\)\) \{[\s\S]{0,420}?throw createSettledAgentError\(settledError\)/);
   assert.match(agentSource, /async probeModel\(spec, options = \{\}\)/);
   const indexSource = fs.readFileSync(path.join(repo, "server", "index.mjs"), "utf8");
   assert.match(indexSource, /\/api\/agent\/model\/probe/);
@@ -60,7 +61,10 @@ try {
   assert.match(settingsSource, /<模型设置页/);
   assert.match(modelPageSource, /probeAgentModel/);
   assert.match(modelPageSource, /测试连接/);
-  assert.match(modelPageSource, /onModelChange/);
+  // 2026-12-10：设置页重构后不再通过 onModelChange 回调，改为调用
+  // agentSetDefaultModel 写默认模型并由 loadCore 回读。
+  assert.match(modelPageSource, /agentSetDefaultModel/);
+  assert.match(modelPageSource, /defaultModel/);
   const startupSource = fs.readFileSync(path.join(repo, "启动规聚服务.ps1"), "utf8");
   assert.match(startupSource, /LocalVersion/);
   assert.match(startupSource, /ExistingService\.version/);

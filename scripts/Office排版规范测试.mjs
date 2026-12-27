@@ -9,7 +9,7 @@
 import assert from "node:assert/strict";
 import {
   FONT_SIZES, LINE_SPACING, INDENT, PAGE_MARGINS, PALETTES,
-  resolveFontSize, resolveLineSpacing, resolvePageMargins, assertTokenIntegrity,
+  resolveFontSize, resolveLineSpacing, resolvePageMargins, assertTokenIntegrity, cjkFirstLineTwips,
 } from "../server/office规范/设计令牌.mjs";
 import { estimateTextWidthEm, splitTitleLines, calcTitleLayout, calcCoverSpacing } from "../server/office规范/封面布局.mjs";
 import { COVER_RECIPES, selectCoverRecipe, getCoverRecipe, assertRecipeInvariants } from "../server/office规范/封面配方.mjs";
@@ -27,11 +27,24 @@ test("令牌完整性自检无问题", () => assert.deepEqual(assertTokenIntegri
 test("三号 = 16pt / 32 半磅", () => assert.deepEqual(resolveFontSize("三号"), { pt: 16, halfPoints: 32, name: "三号" }));
 test("14pt 字符串可解析", () => assert.equal(resolveFontSize("14pt").halfPoints, 28));
 test("非法字号回退 12pt", () => assert.equal(resolveFontSize("巨大").pt, 12));
-test("行距四档", () => assert.equal(Object.keys(LINE_SPACING).length, 4));
+test("行距五档", () => assert.equal(Object.keys(LINE_SPACING).length, 5));
 test("固定 28pt 使用 exact", () => assert.equal(resolveLineSpacing("fixed28").rule, "exact"));
+test("固定 29pt = 580 twips exact", () => {
+  assert.equal(resolveLineSpacing("fixed29").rule, "exact");
+  assert.equal(resolveLineSpacing("fixed29").line, 580);
+});
 test("CJK 缩进 480/420", () => assert.deepEqual([INDENT.simsun, INDENT.yahei], [480, 420]));
-test("页边距三套 + 12 套配色", () => {
-  assert.equal(Object.keys(PAGE_MARGINS).length, 3);
+test("2 字符首行缩进动态计算（16→640/14→560/12→480）", () => {
+  assert.equal(cjkFirstLineTwips(16), 640);
+  assert.equal(cjkFirstLineTwips(14), 560);
+  assert.equal(cjkFirstLineTwips(12), 480);
+  assert.equal(cjkFirstLineTwips(0), 0);
+  assert.equal(cjkFirstLineTwips("10.5"), 420);
+});
+test("页边距四套 + 12 套配色", () => {
+  assert.equal(Object.keys(PAGE_MARGINS).length, 4);
+  assert.equal(PAGE_MARGINS.reportDoc.top, 1417);
+  assert.equal(PAGE_MARGINS.reportDoc.left, 1814);
   assert.equal(PALETTES.length, 12);
 });
 
@@ -77,6 +90,13 @@ test("official-doc → R1", () => assert.equal(selectCoverRecipe("official-doc")
 test("report → R2", () => assert.equal(selectCoverRecipe("report").id, "R2"));
 test("未知类型 → R2 兜底", () => assert.equal(selectCoverRecipe("unknown-type").id, "R2"));
 test("getCoverRecipe 大小写不敏感", () => assert.equal(getCoverRecipe("r3").id, "R3"));
+test("直接传配方 ID R1 命中 R1（不回落 R2）", () => assert.equal(selectCoverRecipe("R1").id, "R1"));
+test("直接传配方 ID 大小写不敏感（r3/R3/R7）", () => {
+  assert.equal(selectCoverRecipe("r3").id, "R3");
+  assert.equal(selectCoverRecipe("R3").id, "R3");
+  assert.equal(selectCoverRecipe("R7").id, "R7");
+});
+test("直接传配方 ID 不影响原有 docType 映射（report → R2）", () => assert.equal(selectCoverRecipe("report").id, "R2"));
 
 console.log("\n▶ 场景与选择器（20 例）");
 test("7 个场景", () => assert.equal(sceneIds().length, 7));
@@ -132,5 +152,32 @@ test("配方背景/标题色合法", () => {
     assert.match(recipe.titleColor, /^#[0-9a-f]{6}$/i);
   }
 });
+
+console.log("\n▶ P0-2 版式规范（封面分页符 + 表格 tblCellMar）");
+{
+  try {
+    const fs2 = await import("node:fs");
+    const os2 = await import("node:os");
+    const path2 = await import("node:path");
+    const JSZip2 = (await import("jszip")).default;
+    const { buildDocxFromBlocks } = await import("../server/文档引擎.mjs");
+    const tmp = fs2.mkdtempSync(path2.join(os2.tmpdir(), "oaw-layout-"));
+    const file = path2.join(tmp, "cover.docx");
+    await buildDocxFromBlocks(file, [
+      { type: "heading", text: "第一章 概述", level: 1 },
+      { type: "paragraph", text: "这是正文段落，用于验证中文首行缩进与行距设置是否生效。" },
+      { type: "table", rows: [["项目", "数值"], ["投资", "100"]] },
+    ], { scene: "report", cover: { title: "测试文档标题" } });
+    const zip = await JSZip2.loadAsync(fs2.readFileSync(file));
+    const xml = await zip.file("word/document.xml").async("string");
+    if (!/<w:br\b[^>]*w:type="page"/.test(xml)) throw new Error("封面后缺少分页符");
+    if (!/<w:tblCellMar\b/.test(xml)) throw new Error("表格缺少 tblCellMar");
+    try { fs2.rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); } catch {}
+    console.log("  ✓ 封面分页符与表格 tblCellMar 正确");
+  } catch (error) {
+    failed = 1;
+    console.error(`  ✗ 封面分页符与表格 tblCellMar: ${error.message}`);
+  }
+}
 
 process.exitCode = failed ? 1 : 0;

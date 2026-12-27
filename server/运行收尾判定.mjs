@@ -56,3 +56,20 @@ export function shouldDowngradeCompletionForTodos({ finalText = "", validations 
   if (failedValidation) return true;
   return !String(finalText || "").trim();
 }
+
+/**
+ * 3. `isTrailingFinalError`（2026-12-21，ADR 0069 / 方案 2026-12-21-001）：终稿已交付后的尾随连接错误是否忽略。
+ *
+ * 与 `shouldContinueAfterError` 同源口径（ADR 0052）：**已经产出终稿就不再续跑；终稿后的连接/超时错误属于收尾噪声**。
+ * 规则：终稿文本非空 + 错误可重试（classifyAgentError().retryable）→ true：
+ *   - 不判 failed、不写 runtime_error，按已交付（completed）收尾；
+ *   - 没有终稿或错误不可重试（鉴权/配置/参数/校验失败等）→ false，仍按原口径失败（真实失败不隐藏）。
+ *
+ * @param {object} input
+ * @param {string} input.finalText 本次 Run 已交付的权威终稿（entry.lastFinalText）
+ * @param {boolean} input.retryable 错误是否可重试（classifyAgentError）
+ * @returns {boolean}
+ */
+export function isTrailingFinalError({ finalText = "", retryable = false } = {}) {
+  return Boolean(String(finalText || "").trim()) && Boolean(retryable);
+}

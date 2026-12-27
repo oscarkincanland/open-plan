@@ -3,37 +3,53 @@
  *
  * 优先级：显式 `@模板[...]` > 文体关键词 > 无匹配。
  * 只读扫描 templates/traffic-material/，不修改任何模板文件。
+ *
+ * Phase 1（2026-12）：关键词匹配规则由 Profile 注册表自动生成（identity.keywords/title/sourceDoc），
+ * 移除硬编码 TEMPLATE_RULES；目录扫描缓存按 mtime+size 失效（不再永不失效）。
+ * 对外 API 兼容：templateCatalog / resolveTemplateTarget / templateTargets / matchTemplate /
+ * sceneTemplateMap / templateForScene 均保留原签名。
  */
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { resolveTemplateProfile } from "./模板契约.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname, "../..");
 export const TEMPLATE_DIR = path.join(REPO_ROOT, "templates", "traffic-material");
 
-/** 文体关键词 → 模板文件。匹配分数按命中关键词长度累加，长词优先。 */
-const TEMPLATE_RULES = Object.freeze([
-  { file: "04_工程可行性研究报告模板.md", keywords: ["工程可行性研究报告", "工程可行性", "工可", "可研", "可行性研究"] },
-  { file: "05_线位论证预可模板.md", keywords: ["线位论证", "预可", "线位"] },
-  { file: "06_选址和用地预审论证模板.md", keywords: ["选址和用地预审", "用地预审", "选址论证", "选址"] },
-  { file: "07_交通影响评价模板.md", keywords: ["交通影响评价", "交评"] },
-  { file: "01_年度工作报告模板.md", keywords: ["年度工作报告", "年度报告", "年度总结"] },
-  { file: "02_五年发展规划模板.md", keywords: ["五年发展规划", "五年规划", "发展规划"] },
-  { file: "03_规划文本条文式模板.md", keywords: ["条文式", "规划文本"] },
-  { file: "08_汇报材料模板.md", keywords: ["汇报材料", "汇报稿", "汇报"] },
-  { file: "09_物流园区规划模板.md", keywords: ["物流园区"] },
-  { file: "10_规划研究报告模板.md", keywords: ["规划研究报告", "专题研究", "评估研究", "规划研究"] },
-  { file: "11_PPT汇报模板.md", keywords: ["PPT汇报", "演示文稿", "ppt"] },
+/** 非报告类模板/素材库（00/12）未建 Profile，保留极简关键词兜底，避免既有测试回退。 */
+const AUX_RULES = Object.freeze([
   { file: "12_素材库深挖.md", keywords: ["素材库", "案例库"] },
   { file: "00_总览通用规范.md", keywords: ["通用规范", "写作规范", "格式规范"] },
 ]);
 
+function fileSignature(file) {
+  try {
+    const stat = fs.statSync(file);
+    return `${stat.mtimeMs}|${stat.size}`;
+  } catch {
+    return "missing";
+  }
+}
+
+/** 目录签名（文件名 + mtime+size）；目录不存在返回 "missing"。 */
+function catalogSignature() {
+  let names = [];
+  try {
+    names = fs.readdirSync(TEMPLATE_DIR).filter((name) => name.toLowerCase().endsWith(".md")).sort();
+  } catch {
+    return "missing";
+  }
+  return names.map((name) => `${name}:${fileSignature(path.join(TEMPLATE_DIR, name))}`).join(",");
+}
+
 let catalogCache = null;
 
-/** 扫描模板目录（只读）。 */
+/** 扫描模板目录（只读；缓存按 mtime+size 失效，新增/删除文件也能识别）。 */
 export function templateCatalog() {
-  if (catalogCache) return catalogCache;
+  const signature = catalogSignature();
+  if (catalogCache && catalogCache.signature === signature) return catalogCache.items;
   const items = [];
   try {
     for (const name of fs.readdirSync(TEMPLATE_DIR)) {
@@ -49,11 +65,12 @@ export function templateCatalog() {
       });
     }
   } catch {
-    catalogCache = [];
-    return catalogCache;
+    catalogCache = { signature, items: [] };
+    return catalogCache.items;
   }
-  catalogCache = items.sort((a, b) => a.file.localeCompare(b.file, "zh"));
-  return catalogCache;
+  const sorted = items.sort((a, b) => a.file.localeCompare(b.file, "zh"));
+  catalogCache = { signature, items: sorted };
+  return sorted;
 }
 
 function readTitle(absPath, fallback) {
@@ -100,14 +117,24 @@ function explicitTemplateTargets(text) {
   return out;
 }
 
+/** 把 ResolvedTemplateProfile 映射回旧 matchTemplate 返回形状（file/relPath/absPath/title）。 */
+function profileToTemplate(profile, source) {
+  const relPath = profile?.sourceDoc?.relPath;
+  if (!relPath) return null;
+  const item = findByTarget(relPath);
+  if (!item) return null;
+  return { ...item, matched: profile.matched || [], source, score: source === "explicit" ? 1000 : (profile.score || 100) };
+}
+
 /**
  * 匹配模板。
  * @param {object} input
  * @param {string} [input.text]
  * @param {Array<{kind?:string,target?:string}>} [input.references]
+ * @param {string} [input.workspace] 工作区根路径（可选自定义 Profile 目录）
  * @returns {null|{relPath:string, absPath:string, title:string, file:string, matched:string[], source:"explicit"|"keyword", score:number}}
  */
-export function matchTemplate({ text = "", references = [] } = {}) {
+export function matchTemplate({ text = "", references = [], workspace = "" } = {}) {
   // 1) 结构化引用（kind=template）优先
   for (const ref of Array.isArray(references) ? references : []) {
     if (String(ref?.kind || "") !== "template") continue;
@@ -121,17 +148,17 @@ export function matchTemplate({ text = "", references = [] } = {}) {
     if (hit) return { ...hit, matched: [target], source: "explicit", score: 1000 };
   }
 
-  // 3) 明确格式信号优先：PPT/演示/幻灯片 → 11_PPT汇报模板
-  const source = String(text || "").toLowerCase();
-  if (/\bppt\b|演示文稿|幻灯片|\bdeck\b/i.test(source)) {
-    const hit = findByFile("11_PPT汇报模板.md");
-    if (hit) return { ...hit, matched: ["PPT"], source: "keyword", score: 100 };
-  }
+  // 3) 文体关键词：由 Profile 注册表自动生成（不再硬编码 TEMPLATE_RULES）。
+  const source = String(text || "");
+  const profile = resolveTemplateProfile({ text, references, format: "", workspace });
+  const template = profileToTemplate(profile, profile?.matchedBy === "explicit" ? "explicit" : "keyword");
+  if (template) return template;
 
-  // 4) 文体关键词
+  // 4) 非报告类模板/素材库（00/12）关键词兜底。
+  const lower = source.toLowerCase();
   let best = null;
-  for (const rule of TEMPLATE_RULES) {
-    const matched = rule.keywords.filter((keyword) => source.includes(String(keyword).toLowerCase()));
+  for (const rule of AUX_RULES) {
+    const matched = rule.keywords.filter((keyword) => lower.includes(String(keyword).toLowerCase()));
     if (!matched.length) continue;
     const score = matched.reduce((sum, keyword) => sum + String(keyword).length, 0);
     if (!best || score > best.score) best = { rule, matched, score };

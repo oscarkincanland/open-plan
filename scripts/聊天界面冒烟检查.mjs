@@ -77,6 +77,9 @@ async function openSession(page, target) {
 
   // 1) 用会话标题在界面上找到入口（项目卡/最近会话/侧栏都可能命中）
   if (target.title) {
+    // 2026-12-10：侧栏标题会截断并加省略号，整串 includes 匹配不到；
+    // 用前 8 个字做前缀匹配，仍能命中目标入口。
+    const titleHint = target.title.slice(0, 8);
     const clicked = await page.evaluate((title) => {
       const nodes = [...document.querySelectorAll("button, [role=button], .project-session-open, .session-item, a")]
         .filter((el) => (el.textContent || "").includes(title));
@@ -84,9 +87,9 @@ async function openSession(page, target) {
       if (!target) return false;
       target.click();
       return true;
-    }, target.title);
+    }, titleHint);
     if (clicked) {
-      await page.waitForTimeout(6000);
+      await page.waitForTimeout(10000);
       if ((await msgCount()) > 0) return true;
     }
   }

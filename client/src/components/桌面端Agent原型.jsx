@@ -1,6 +1,5 @@
 import React, { useMemo, useState } from "react";
 import Icon from "./Icon.jsx";
-import "./桌面端Agent原型.css";
 
 const NAV_ITEMS = [
   { id: "workbench", label: "工作台", icon: "grid", hint: "当前任务" },

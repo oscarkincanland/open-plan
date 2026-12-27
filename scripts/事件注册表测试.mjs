@@ -58,7 +58,8 @@ test("事件存储的持久化清单与注册表一致", async () => {
 });
 
 test("server 代码里发出的事件类型都已登记", () => {
-  const allow = new Set(["event", "change", "error", "message"]);
+  // evicted 是会话通道内部 EventEmitter 事件（由 SSE 端点转写 stream_resync），不是 SSE 协议事件类型。
+  const allow = new Set(["event", "change", "error", "message", "evicted"]);
   const patterns = [
     /emit(?:ChannelSafe)?\(\s*"([a-z_]+)"/g,
     /recordRunEvent\([^,]+,\s*"([a-z_]+)"/g,

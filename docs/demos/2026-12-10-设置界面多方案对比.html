@@ -1,0 +1,469 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>设置界面 · 三个方向对比（2026-12-10）</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#e6e8ec;color:#1b1e23;font:12.5px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif}
+.wrap{max-width:1740px;margin:0 auto;padding:26px 28px 60px}
+.page-head h1{margin:0 0 6px;font-size:22px}
+.lead{margin:0 0 12px;color:#5b6470;max-width:1040px}
+.legend{display:flex;gap:8px;flex-wrap:wrap}
+.legend span{padding:3px 10px;border:1px solid #d3d7dd;border-radius:999px;background:#fff;color:#5b6470;font-size:11.5px}
+.board{margin:30px 0 46px}
+.board-head{display:flex;align-items:baseline;gap:12px;margin-bottom:12px}
+.board-head h2{margin:0;font-size:17px}
+.board-head p{margin:0;color:#5b6470}
+.wins{display:grid;grid-template-columns:1fr;gap:22px;align-items:start}
+.win{--bg:#f6f7f9;--panel:#fff;--line:#e3e6ea;--text:#1b1e23;--muted:#5b6470;--dim:#8d96a3;--accent:#2f6bff;--accent-ink:#fff;--ok:#12a06a;--warn:#c9781b;--danger:#d24b4b;--chip:#eef1f5;display:flex;flex-direction:column;height:780px;border-radius:14px;overflow:hidden;background:var(--bg);color:var(--text);box-shadow:0 12px 34px rgba(24,30,42,.14)}
+.win.tall{height:1180px}
+.win.dark{--bg:#14161a;--panel:#1b1e24;--line:#2a2f37;--text:#e7eaee;--muted:#9aa4b0;--dim:#6d7682;--accent:#5b8cff;--accent-ink:#0f1216;--chip:#232830;--ok:#2fbf87;--warn:#e0a24a;--danger:#ef6b6b}
+.tb{display:flex;align-items:center;gap:10px;height:46px;padding:0 14px;background:var(--panel);border-bottom:1px solid var(--line);flex:0 0 auto}
+.tb .ico{width:26px;height:26px;display:grid;place-items:center;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--muted)}
+.tb b{font-size:13px}
+.tb .search{flex:1;max-width:420px;margin-left:auto;display:flex;align-items:center;gap:8px;height:30px;padding:0 10px;border:1px solid var(--line);border-radius:9px;background:var(--bg);color:var(--dim)}
+.tb .search.wide{max-width:none}
+.tb .search input{flex:1;border:0;outline:0;background:transparent;color:var(--text);font:inherit}
+.tb kbd{font:11px/1 ui-monospace,Menlo,monospace;padding:3px 5px;border:1px solid var(--line);border-radius:5px;color:var(--dim)}
+svg{width:14px;height:14px;flex:0 0 auto}
+.btn{height:28px;padding:0 11px;border:1px solid var(--line);border-radius:8px;background:var(--panel);color:var(--text);font:inherit;display:inline-flex;align-items:center;gap:6px}
+.btn.pri{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}
+.btn.ico{width:28px;padding:0;justify-content:center;color:var(--muted)}
+.btn.danger{color:var(--danger)}
+.body{flex:1;min-height:0;display:grid}
+.nav{padding:12px 10px;border-right:1px solid var(--line);background:var(--panel);overflow:auto}
+.nav .g{margin-bottom:12px}
+.nav .t{padding:0 8px 5px;font-size:10.5px;letter-spacing:.04em;color:var(--dim)}
+.nav .i{display:flex;align-items:center;gap:8px;height:30px;padding:0 9px;border-radius:8px;color:var(--muted)}
+.nav .i.on{background:var(--chip);color:var(--text);font-weight:600}
+.content{padding:18px 22px;overflow:auto}
+.content h3{margin:0;font-size:17px}
+.content .desc{margin:4px 0 14px;color:var(--muted)}
+.card{border:1px solid var(--line);border-radius:12px;background:var(--panel);padding:13px 15px;margin-bottom:12px}
+.card>.h{display:flex;align-items:center;gap:7px;margin-bottom:9px;color:var(--muted);font-size:11.5px}
+.row{display:flex;align-items:center;gap:12px;min-height:36px;padding:6px 0;border-top:1px dashed var(--line)}
+.row:first-of-type{border-top:0}
+.row .k{flex:1;min-width:0}
+.row .k em{display:block;font-style:normal;color:var(--dim);font-size:11px;margin-top:1px}
+.seg{display:inline-flex;padding:2px;border:1px solid var(--line);border-radius:999px;background:var(--bg)}
+.seg span{padding:4px 12px;border-radius:999px;color:var(--muted)}
+.seg span.on{background:var(--accent);color:var(--accent-ink);font-weight:600}
+.sw{position:relative;width:32px;height:18px;border-radius:999px;background:var(--chip);border:1px solid var(--line);flex:0 0 auto}
+.sw::after{content:"";position:absolute;top:2px;left:2px;width:12px;height:12px;border-radius:50%;background:var(--dim)}
+.sw.on{background:var(--accent);border-color:var(--accent)}
+.sw.on::after{background:#fff;left:16px}
+.sel{height:30px;min-width:230px;padding:0 10px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--text);display:inline-flex;align-items:center;justify-content:space-between;gap:10px}
+.caps{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:12px}
+.cap{display:inline-flex;align-items:center;gap:6px;padding:3px 10px;border:1px solid var(--line);border-radius:999px;background:var(--panel);color:var(--muted);font-size:11.5px}
+.cap b{color:var(--text);font-weight:600}
+.dot{width:7px;height:7px;border-radius:50%;background:var(--dim);flex:0 0 auto}
+.dot.ok{background:var(--ok)}.dot.warn{background:var(--warn)}.dot.off{background:var(--dim)}
+.tag{display:inline-flex;align-items:center;padding:1px 7px;border-radius:999px;background:var(--chip);color:var(--muted);font-size:10.5px}
+.tag.warn{color:var(--warn)}.tag.ok{color:var(--ok)}.tag.todo{color:var(--accent)}
+.md{display:grid;grid-template-columns:236px minmax(0,1fr);gap:14px;align-items:start}
+.plist{display:flex;flex-direction:column;gap:6px}
+.pitem{display:flex;align-items:center;gap:10px;padding:9px 11px;border:1px solid var(--line);border-radius:10px;background:var(--panel);text-align:left}
+.pitem.on{border-color:var(--accent);box-shadow:0 0 0 2px color-mix(in srgb,var(--accent) 18%,transparent)}
+.pitem .mk{width:26px;height:26px;border-radius:8px;background:var(--chip);display:grid;place-items:center;color:var(--muted);flex:0 0 auto}
+.pitem .mn{flex:1;min-width:0}
+.pitem .mn b{display:flex;align-items:center;gap:6px;font-size:12.5px}
+.pitem .mn small{display:block;color:var(--dim);font-size:11px;margin-top:1px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dhead{display:flex;align-items:flex-start;gap:12px;margin-bottom:12px}
+.dhead .mn{flex:1;min-width:0}
+.dhead h4{margin:0;font-size:15px;display:flex;align-items:center;gap:8px}
+.dhead p{margin:3px 0 0;color:var(--dim);font-size:11.5px}
+.mrow{display:flex;align-items:center;gap:10px;min-height:34px;padding:5px 0;border-top:1px dashed var(--line)}
+.mrow code{font:11px/1.4 ui-monospace,Menlo,monospace;color:var(--dim)}
+.mrow .nm{flex:1;min-width:0}
+.mrow .nm b{font-weight:600}
+.probe{display:inline-flex;align-items:center;gap:5px;padding:2px 8px;border-radius:999px;background:var(--chip);color:var(--muted);font-size:11px}
+.probe.ok{color:var(--ok)}.probe.warn{color:var(--warn)}
+.rail{display:flex;flex-direction:column;align-items:center;gap:4px;padding:10px 6px;border-right:1px solid var(--line);background:var(--panel);overflow:auto}
+.rail .r{width:50px;padding:7px 0 5px;border-radius:10px;display:flex;flex-direction:column;align-items:center;gap:3px;color:var(--dim);font-size:10px}
+.rail .r.on{background:var(--chip);color:var(--text)}
+.stack .sh{position:sticky;top:0;z-index:1;display:flex;align-items:center;gap:8px;margin:18px 0 8px;padding:6px 0;background:var(--bg);color:var(--muted);font-size:11.5px}
+.stack .sh:first-child{margin-top:0}
+.acc{border:1px solid var(--line);border-radius:10px;background:var(--panel);margin-bottom:8px;overflow:hidden}
+.acc>.ah{display:flex;align-items:center;gap:10px;padding:10px 12px}
+.acc>.ah .mn{flex:1;min-width:0}
+.acc>.ab{padding:4px 12px 12px;border-top:1px dashed var(--line)}
+.tri{display:grid;grid-template-columns:188px 252px minmax(0,1fr);height:100%}
+.mid{border-right:1px solid var(--line);background:var(--panel);overflow:auto;padding:10px}
+.mid .t{padding:4px 8px 8px;font-size:10.5px;letter-spacing:.04em;color:var(--dim)}
+.mid .mi{display:flex;align-items:center;gap:8px;padding:8px 9px;border-radius:8px;color:var(--muted)}
+.mid .mi.on{background:var(--chip);color:var(--text);font-weight:600}
+.mid .mi small{display:block;color:var(--dim);font-weight:400;font-size:10.5px}
+table.t{width:100%;border-collapse:collapse}
+table.t th{text-align:left;font-weight:500;color:var(--dim);font-size:11px;padding:6px 8px;border-bottom:1px solid var(--line)}
+table.t td{padding:6px 8px;border-bottom:1px dashed var(--line);vertical-align:middle}
+.foot{margin-top:20px;color:#5b6470;font-size:12px}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
+<symbol id="i-back" viewBox="0 0 16 16"><path d="M10 3 5 8l5 5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+<symbol id="i-search" viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.2" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="m10.2 10.2 3 3" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></symbol>
+<symbol id="i-gear" viewBox="0 0 16 16"><circle cx="8" cy="8" r="2.3" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M8 2v2M8 12v2M2 8h2M12 8h2M3.8 3.8l1.4 1.4M10.8 10.8l1.4 1.4M3.8 12.2l1.4-1.4M10.8 5.2l1.4-1.4" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></symbol>
+<symbol id="i-sun" viewBox="0 0 16 16"><circle cx="8" cy="8" r="3" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M8 1.5v1.6M8 12.9v1.6M1.5 8h1.6M12.9 8h1.6M3.4 3.4l1.1 1.1M11.5 11.5l1.1 1.1M3.4 12.6l1.1-1.1M11.5 4.5l1.1-1.1" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></symbol>
+<symbol id="i-robot" viewBox="0 0 16 16"><rect x="3" y="5" width="10" height="7.5" rx="2.2" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M8 5V3M6.2 8.4h.1M9.7 8.4h.1M6.3 10.6h3.4" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></symbol>
+<symbol id="i-shield" viewBox="0 0 16 16"><path d="M8 2.2 3.2 4v4c0 3 2 5 4.8 5.8 2.8-.8 4.8-2.8 4.8-5.8V4z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></symbol>
+<symbol id="i-memory" viewBox="0 0 16 16"><rect x="2.5" y="4" width="11" height="8" rx="1.8" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M5.5 7v2M8 6.2v3.6M10.5 7v2" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></symbol>
+<symbol id="i-folder" viewBox="0 0 16 16"><path d="M2 4.2h4l1.3 1.6H14v6.6H2z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></symbol>
+<symbol id="i-history" viewBox="0 0 16 16"><path d="M3 8a5 5 0 1 0 1.6-3.7" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/><path d="M8 5v3.2l2.2 1.3" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/></symbol>
+<symbol id="i-globe" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.2" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M2.8 8h10.4M8 2.8c1.8 1.6 1.8 8.8 0 10.4M8 2.8c-1.8 1.6-1.8 8.8 0 10.4" fill="none" stroke="currentColor" stroke-width="1.3"/></symbol>
+<symbol id="i-map" viewBox="0 0 16 16"><path d="M2 4.2 6 3l4 1.4 4-1.2v8.6L10 13l-4-1.4L2 13z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/><path d="M6 3v8.6M10 4.4V13" stroke="currentColor" stroke-width="1.3"/></symbol>
+<symbol id="i-file" viewBox="0 0 16 16"><path d="M4 2.2h5l3 3v8.6H4z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/><path d="M9 2.2v3h3" fill="none" stroke="currentColor" stroke-width="1.3"/></symbol>
+<symbol id="i-flag" viewBox="0 0 16 16"><path d="M4 2.5v11M4 3.2h7.4l-1.5 2.6 1.5 2.6H4" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round" stroke-linecap="round"/></symbol>
+<symbol id="i-tool" viewBox="0 0 16 16"><path d="M9.6 2.6a3.2 3.2 0 0 0-3.9 4.1L2.4 10l3.6 3.6 3.3-3.3a3.2 3.2 0 0 0 4.1-3.9l-2 2-1.8-1.8z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/></symbol>
+<symbol id="i-info" viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.2" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M8 7.2v3.4M8 5.1v.1" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></symbol>
+<symbol id="i-plus" viewBox="0 0 16 16"><path d="M8 3.2v9.6M3.2 8h9.6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></symbol>
+<symbol id="i-refresh" viewBox="0 0 16 16"><path d="M12.6 8a4.6 4.6 0 1 1-1.5-3.4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/><path d="M12.8 2.6v2.6h-2.6" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+<symbol id="i-trash" viewBox="0 0 16 16"><path d="M3.4 4.4h9.2M6.2 4.4V3h3.6v1.4M4.6 4.4l.6 8.2h5.6l.6-8.2" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+<symbol id="i-flow" viewBox="0 0 16 16"><circle cx="3.6" cy="4" r="1.6" fill="none" stroke="currentColor" stroke-width="1.3"/><circle cx="12.4" cy="4" r="1.6" fill="none" stroke="currentColor" stroke-width="1.3"/><circle cx="8" cy="12" r="1.6" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M5.2 4h5.6M4.4 5.4 7.2 10.6M11.6 5.4 8.8 10.6" stroke="currentColor" stroke-width="1.3"/></symbol>
+<symbol id="i-check" viewBox="0 0 16 16"><path d="m3.4 8.4 3 3 6.2-6.6" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+</defs></svg>
+
+<div class="wrap">
+  <header class="page-head">
+    <h1>设置界面 · 三个方向对比</h1>
+    <p class="lead">同一套信息架构（竖向导航 + 模型 master-detail + 只放「要选择/要开关」的项），换三种视觉与交互骨架。带 <span class="tag todo">待接入</span> 的是当前后端还没有的控件，仅作设计占位。本文件是设计稿，不改动线上代码。</p>
+    <div class="legend">
+      <span>A 侧栏分组卡片 · 稳、清楚</span>
+      <span>B 图标导轨 + 单页长卷 · 快、少跳转</span>
+      <span>C 三栏检视 · 密、专业</span>
+      <span>三个方向都保留：返回键 / 设置搜索 / 完成 / 供应商行点击切换</span>
+    </div>
+  </header>
+
+  <!-- ============ A ============ -->
+  <section class="board" id="board-a">
+    <div class="board-head"><h2>A · 侧栏分组卡片</h2><p>最接近 macOS 系统设置的骨架：左侧分组导航，右侧卡片化分组，控件只在行尾出现。</p></div>
+    <div class="wins">
+      <!-- A 通用 -->
+      <div class="win" data-shot="a-general">
+        <div class="tb"><span class="ico"><svg><use href="#i-back"/></svg></span><b>设置</b><label class="search"><svg><use href="#i-search"/></svg><input placeholder="搜索设置项"><kbd>Ctrl K</kbd></label><span class="btn">完成</span></div>
+        <div class="body" style="grid-template-columns:212px minmax(0,1fr)">
+          <nav class="nav">
+            <div class="g"><div class="t">常用</div>
+              <div class="i on"><svg><use href="#i-gear"/></svg>通用</div>
+              <div class="i"><svg><use href="#i-sun"/></svg>外观与交互</div>
+              <div class="i"><svg><use href="#i-robot"/></svg>模型与推理</div></div>
+            <div class="g"><div class="t">Agent</div>
+              <div class="i"><svg><use href="#i-shield"/></svg>对话与权限</div>
+              <div class="i"><svg><use href="#i-memory"/></svg>记忆与上下文</div></div>
+            <div class="g"><div class="t">工作区</div>
+              <div class="i"><svg><use href="#i-folder"/></svg>项目与工作区</div>
+              <div class="i"><svg><use href="#i-history"/></svg>归档历史</div></div>
+            <div class="g"><div class="t">连接</div>
+              <div class="i"><svg><use href="#i-globe"/></svg>网络与搜索</div>
+              <div class="i"><svg><use href="#i-map"/></svg>地图与底图</div>
+              <div class="i"><svg><use href="#i-file"/></svg>Office 与运行环境</div></div>
+            <div class="g"><div class="t">系统</div>
+              <div class="i"><svg><use href="#i-flag"/></svg>功能开关</div>
+              <div class="i"><svg><use href="#i-tool"/></svg>诊断与日志</div>
+              <div class="i"><svg><use href="#i-info"/></svg>关于与更新</div></div>
+          </nav>
+          <main class="content">
+            <h3>通用</h3>
+            <p class="desc">只放需要你选择或开关的项；状态与版本在「关于与更新」。</p>
+            <div class="caps">
+              <span class="cap"><span class="dot ok"></span>运行正常</span>
+              <span class="cap">供应商 <b>6</b></span>
+              <span class="cap">可用模型 <b>59</b></span>
+              <span class="cap">最近体检 <b>320ms</b></span>
+            </div>
+            <div class="card">
+              <div class="h"><svg><use href="#i-robot"/></svg>默认模型</div>
+              <div class="row"><div class="k">新会话默认模型<em>只影响新会话；当前会话在输入栏切换</em></div><span class="sel">DeepSeek · Deepseek V4.1 Flash<span class="tag ok">已保存</span></span></div>
+            </div>
+            <div class="card">
+              <div class="h"><svg><use href="#i-sun"/></svg>外观</div>
+              <div class="row"><div class="k">主题</div><span class="seg"><span>浅色</span><span>深色</span><span class="on">跟随系统</span></span></div>
+              <div class="row"><div class="k">字号</div><span class="seg"><span>小</span><span class="on">标准</span><span>大</span></span></div>
+            </div>
+            <div class="card">
+              <div class="h"><svg><use href="#i-history"/></svg>会话</div>
+              <div class="row"><div class="k">恢复未发送草稿<em>刷新或重开窗口后保留输入框内容</em></div><span class="sw on"></span></div>
+              <div class="row"><div class="k">启动时打开<span class="tag todo">待接入</span></div><span class="seg"><span class="on">新会话</span><span>上次会话</span></span></div>
+            </div>
+          </main>
+        </div>
+      </div>
+      <!-- A 模型 -->
+      <div class="win" data-shot="a-model">
+        <div class="tb"><span class="ico"><svg><use href="#i-back"/></svg></span><b>设置</b><label class="search"><svg><use href="#i-search"/></svg><input placeholder="搜索设置项"><kbd>Ctrl K</kbd></label><span class="btn">完成</span></div>
+        <div class="body" style="grid-template-columns:212px minmax(0,1fr)">
+          <nav class="nav">
+            <div class="g"><div class="t">常用</div>
+              <div class="i"><svg><use href="#i-gear"/></svg>通用</div>
+              <div class="i"><svg><use href="#i-sun"/></svg>外观与交互</div>
+              <div class="i on"><svg><use href="#i-robot"/></svg>模型与推理</div></div>
+            <div class="g"><div class="t">Agent</div>
+              <div class="i"><svg><use href="#i-shield"/></svg>对话与权限</div>
+              <div class="i"><svg><use href="#i-memory"/></svg>记忆与上下文</div></div>
+            <div class="g"><div class="t">工作区</div>
+              <div class="i"><svg><use href="#i-folder"/></svg>项目与工作区</div>
+              <div class="i"><svg><use href="#i-history"/></svg>归档历史</div></div>
+            <div class="g"><div class="t">连接</div>
+              <div class="i"><svg><use href="#i-globe"/></svg>网络与搜索</div>
+              <div class="i"><svg><use href="#i-map"/></svg>地图与底图</div>
+              <div class="i"><svg><use href="#i-file"/></svg>Office 与运行环境</div></div>
+            <div class="g"><div class="t">系统</div>
+              <div class="i"><svg><use href="#i-flag"/></svg>功能开关</div>
+              <div class="i"><svg><use href="#i-tool"/></svg>诊断与日志</div>
+              <div class="i"><svg><use href="#i-info"/></svg>关于与更新</div></div>
+          </nav>
+          <main class="content">
+            <h3>模型与推理</h3>
+            <p class="desc">点左侧供应商即切换右侧详情；同一网关的套餐与普通供应商会标「同网关」。</p>
+            <div class="caps">
+              <span class="cap">已接入 <b>6</b></span>
+              <span class="cap">可用模型 <b>59</b></span>
+              <span class="cap">同网关 <b>1 组</b></span>
+              <span class="cap"><span class="dot ok"></span>不可用 <b>0</b></span>
+            </div>
+            <div class="md">
+              <div class="plist">
+                <div class="pitem"><span class="mk"><svg><use href="#i-robot"/></svg></span><span class="mn"><b>OpenCode Zen Go <span class="tag">默认</span><span class="tag warn">同网关</span></b><small>PLAN_OPENCODE_ZEN_GO · 38 模型</small></span><span class="dot ok"></span></div>
+                <div class="pitem"><span class="mk"><svg><use href="#i-robot"/></svg></span><span class="mn"><b>OpenCode Go <span class="tag warn">同网关</span></b><small>opencode-go · 30 模型</small></span><span class="dot ok"></span></div>
+                <div class="pitem on"><span class="mk"><svg><use href="#i-robot"/></svg></span><span class="mn"><b>DeepSeek</b><small>deepseek · 4 模型</small></span><span class="dot ok"></span></div>
+                <div class="pitem"><span class="mk"><svg><use href="#i-robot"/></svg></span><span class="mn"><b>Command Code</b><small>PLAN_COMMAND_CODE · 8 模型</small></span><span class="dot ok"></span></div>
+                <div class="pitem"><span class="mk"><svg><use href="#i-robot"/></svg></span><span class="mn"><b>zjicapi</b><small>认证失败 · 12 模型</small></span><span class="dot warn"></span></div>
+                <div class="pitem"><span class="mk"><svg><use href="#i-robot"/></svg></span><span class="mn"><b>MiniMax CN</b><small>未配置 Key · 0 模型</small></span><span class="dot off"></span></div>
+                <div class="pitem"><span class="mk"><svg><use href="#i-globe"/></svg></span><span class="mn"><b>Pi 内置供应商库</b><small>36 个可添加</small></span></div>
+                <div class="pitem"><span class="mk"><svg><use href="#i-flow"/></svg></span><span class="mn"><b>连接诊断</b><small>最近一次 320ms</small></span></div>
+                <div class="pitem"><span class="mk"><svg><use href="#i-plus"/></svg></span><span class="mn"><b>自定义供应商</b><small>Base URL / 协议 / Key</small></span></div>
+              </div>
+              <div>
+                <div class="dhead">
+                  <div class="mn"><h4>DeepSeek <span class="tag ok"><span class="dot ok"></span>已连通</span></h4><p>deepseek · OpenAI 兼容 · 4 模型 · 默认模型：deepseek-chat</p></div>
+                  <span class="btn">测试连接</span><span class="btn">设为默认</span><span class="btn ico danger"><svg><use href="#i-trash"/></svg></span>
+                </div>
+                <div class="card">
+                  <div class="h"><svg><use href="#i-globe"/></svg>连接配置</div>
+                  <div class="row"><div class="k">Base URL</div><span class="sel" style="min-width:260px">https://api.deepseek.com/v1</span></div>
+                  <div class="row"><div class="k">协议</div><span class="seg"><span class="on">OpenAI 兼容</span><span>Anthropic 协议</span></span></div>
+                </div>
+                <div class="card">
+                  <div class="h"><svg><use href="#i-robot"/></svg>模型清单</div>
+                  <div class="mrow"><span class="sw on"></span><span class="nm"><b>DeepSeek Chat</b> <code>deepseek-chat</code></span><span class="tag">128K</span><span class="tag">思考</span><span class="probe ok"><svg><use href="#i-check"/></svg>320ms</span><span class="btn">参数</span><span class="btn ico danger"><svg><use href="#i-trash"/></svg></span></div>
+                  <div class="mrow"><span class="sw on"></span><span class="nm"><b>DeepSeek Reasoner</b> <code>deepseek-reasoner</code></span><span class="tag">64K</span><span class="tag">思考</span><span class="probe ok"><svg><use href="#i-check"/></svg>412ms</span><span class="btn">参数</span><span class="btn ico danger"><svg><use href="#i-trash"/></svg></span></div>
+                  <div class="mrow"><span class="sw on"></span><span class="nm"><b>DeepSeek Flash</b> <code>deepseek-flash</code></span><span class="tag">128K</span><span class="probe warn">⚠ 失败</span><span class="btn">参数</span><span class="btn ico danger"><svg><use href="#i-trash"/></svg></span></div>
+                  <div class="mrow"><span class="sw"></span><span class="nm"><b>DeepSeek VL</b> <code>deepseek-vl</code></span><span class="tag">64K</span><span class="tag">图片</span><span class="probe">未测</span><span class="btn">参数</span><span class="btn ico danger"><svg><use href="#i-trash"/></svg></span></div>
+                </div>
+                <div class="card">
+                  <div class="h"><svg><use href="#i-shield"/></svg>凭据</div>
+                  <div class="row"><div class="k">API Key<em>sk-••••••••••••9f2a</em></div><span class="btn">更换</span><span class="btn ico danger"><svg><use href="#i-trash"/></svg></span></div>
+                </div>
+              </div>
+            </div>
+          </main>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ B ============ -->
+  <section class="board" id="board-b">
+    <div class="board-head"><h2>B · 图标导轨 + 单页长卷</h2><p>导航缩成左侧图标导轨，所有设置在一条长卷里按分组顺序排开；供应商就地展开，不再来回切页。</p></div>
+    <div class="wins">
+      <div class="win tall" data-shot="b-long">
+        <div class="tb"><span class="ico"><svg><use href="#i-back"/></svg></span><b>设置</b><label class="search wide"><svg><use href="#i-search"/></svg><input placeholder="搜索设置项：模型 / 代理 / 审批 / 字体"><kbd>Ctrl K</kbd></label><span class="btn">完成</span></div>
+        <div class="body" style="grid-template-columns:64px minmax(0,1fr)">
+          <nav class="rail">
+            <div class="r on"><svg><use href="#i-gear"/></svg>通用</div>
+            <div class="r"><svg><use href="#i-sun"/></svg>外观</div>
+            <div class="r"><svg><use href="#i-robot"/></svg>模型</div>
+            <div class="r"><svg><use href="#i-shield"/></svg>权限</div>
+            <div class="r"><svg><use href="#i-memory"/></svg>记忆</div>
+            <div class="r"><svg><use href="#i-folder"/></svg>项目</div>
+            <div class="r"><svg><use href="#i-history"/></svg>归档</div>
+            <div class="r"><svg><use href="#i-globe"/></svg>网络</div>
+            <div class="r"><svg><use href="#i-map"/></svg>地图</div>
+            <div class="r"><svg><use href="#i-file"/></svg>Office</div>
+            <div class="r"><svg><use href="#i-flag"/></svg>开关</div>
+            <div class="r"><svg><use href="#i-tool"/></svg>诊断</div>
+            <div class="r"><svg><use href="#i-info"/></svg>关于</div>
+          </nav>
+          <main class="content stack">
+            <div class="caps">
+              <span class="cap"><span class="dot ok"></span>运行正常</span>
+              <span class="cap">供应商 <b>6</b></span>
+              <span class="cap">可用模型 <b>59</b></span>
+              <span class="cap">同网关 <b>1 组</b></span>
+            </div>
+
+            <div class="sh"><svg><use href="#i-gear"/></svg>通用</div>
+            <div class="card">
+              <div class="row"><div class="k">新会话默认模型<em>只影响新会话</em></div><span class="sel">DeepSeek · Deepseek V4.1 Flash</span></div>
+              <div class="row"><div class="k">主题</div><span class="seg"><span>浅色</span><span>深色</span><span class="on">跟随系统</span></span></div>
+              <div class="row"><div class="k">恢复未发送草稿</div><span class="sw on"></span></div>
+            </div>
+
+            <div class="sh"><svg><use href="#i-robot"/></svg>模型与推理</div>
+            <div class="acc">
+              <div class="ah"><span class="mk pitem" style="padding:0;border:0;background:none"><span class="mk"><svg><use href="#i-robot"/></svg></span></span><span class="mn"><b>OpenCode Zen Go</b> <span class="tag">默认</span> <span class="tag warn">同网关</span><small style="display:block;color:var(--dim)">PLAN_OPENCODE_ZEN_GO · OpenAI 兼容 · 38 模型</small></span><span class="dot ok"></span><span class="btn">测试</span><span class="btn ico danger"><svg><use href="#i-trash"/></svg></span></div>
+              <div class="ab">
+                <div class="mrow"><span class="sw on"></span><span class="nm"><b>DeepSeek V4.1 Flash</b> <code>deepseek-v4.1-flash</code></span><span class="tag">128K</span><span class="probe ok"><svg><use href="#i-check"/></svg>289ms</span><span class="btn">参数</span></div>
+                <div class="mrow"><span class="sw on"></span><span class="nm"><b>GLM 5.1</b> <code>glm-5.1</code></span><span class="tag">200K</span><span class="tag">思考</span><span class="probe ok"><svg><use href="#i-check"/></svg>402ms</span><span class="btn">参数</span></div>
+                <div class="mrow"><span class="sw"></span><span class="nm"><b>Claude Haiku 5.5</b> <code>claude-haiku-5-5</code></span><span class="tag">200K</span><span class="probe warn">⚠ 协议不兼容</span><span class="btn">参数</span></div>
+              </div>
+            </div>
+            <div class="acc"><div class="ah"><span class="mk"><svg><use href="#i-robot"/></svg></span><span class="mn"><b>OpenCode Go</b> <span class="tag warn">同网关</span><small style="display:block;color:var(--dim)">opencode-go · Anthropic 协议 · 30 模型</small></span><span class="dot ok"></span><span class="btn">测试</span><span class="btn ico danger"><svg><use href="#i-trash"/></svg></span></div></div>
+            <div class="acc"><div class="ah"><span class="mk"><svg><use href="#i-robot"/></svg></span><span class="mn"><b>DeepSeek</b><small style="display:block;color:var(--dim)">deepseek · OpenAI 兼容 · 4 模型</small></span><span class="dot ok"></span><span class="btn">测试</span><span class="btn ico danger"><svg><use href="#i-trash"/></svg></span></div></div>
+            <div class="acc"><div class="ah"><span class="mk"><svg><use href="#i-robot"/></svg></span><span class="mn"><b>zjicapi</b><small style="display:block;color:var(--dim)">认证失败 · 12 模型</small></span><span class="dot warn"></span><span class="btn">补 Key</span><span class="btn ico danger"><svg><use href="#i-trash"/></svg></span></div></div>
+            <div class="row" style="border-top:0"><span class="btn"><svg><use href="#i-plus"/></svg>添加供应商</span><span class="btn"><svg><use href="#i-globe"/></svg>Pi 内置供应商库（36）</span><span class="btn"><svg><use href="#i-flow"/></svg>连接诊断</span><span class="btn"><svg><use href="#i-refresh"/></svg>刷新目录</span></div>
+
+            <div class="sh"><svg><use href="#i-shield"/></svg>对话与权限</div>
+            <div class="card">
+              <div class="row"><div class="k">officecli 写入<em>允许 Work 模式写 Office 文档</em></div><span class="btn">撤销</span></div>
+              <div class="row"><div class="k">canvas_delete<em>删除画布对象</em></div><span class="btn">撤销</span></div>
+            </div>
+
+            <div class="sh"><svg><use href="#i-globe"/></svg>网络与搜索</div>
+            <div class="card">
+              <div class="row"><div class="k">连接方式</div><span class="seg"><span class="on">系统直连</span><span>跟随系统代理</span><span>自定义代理</span></span></div>
+              <div class="row"><div class="k">例外清单<em>这些地址不走代理</em></div><span class="sel" style="min-width:260px">127.0.0.1, localhost</span></div>
+            </div>
+
+            <div class="sh"><svg><use href="#i-flag"/></svg>功能开关</div>
+            <div class="card">
+              <div class="row"><div class="k">创作画布</div><span class="sw on"></span></div>
+              <div class="row"><div class="k">内置浏览器</div><span class="sw on"></span></div>
+              <div class="row"><div class="k">地图批量导出</div><span class="sw"></span></div>
+            </div>
+
+            <div class="sh"><svg><use href="#i-info"/></svg>关于与更新</div>
+            <div class="card">
+              <div class="row"><div class="k">规聚</div><b>v0.13.27</b></div>
+              <div class="row"><div class="k">Pi 内核</div><b>1.7.0</b></div>
+              <div class="row"><div class="k">OfficeCLI</div><b>0.9.4</b></div>
+            </div>
+          </main>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============ C ============ -->
+  <section class="board" id="board-c">
+    <div class="board-head"><h2>C · 三栏检视（深色）</h2><p>导航 / 列表 / 详情三栏常驻：设置项本身也变成「列表 + 检视」，模型清单用密集表格，适合高频调参。</p></div>
+    <div class="wins">
+      <!-- C 通用 -->
+      <div class="win dark" data-shot="c-general">
+        <div class="tb"><span class="ico"><svg><use href="#i-back"/></svg></span><b>设置</b><label class="search"><svg><use href="#i-search"/></svg><input placeholder="搜索设置项"><kbd>⌘K</kbd></label><span class="btn">完成</span></div>
+        <div class="tri">
+          <nav class="nav" style="border-right:1px solid var(--line)">
+            <div class="g"><div class="t">常用</div>
+              <div class="i on"><svg><use href="#i-gear"/></svg>通用</div>
+              <div class="i"><svg><use href="#i-sun"/></svg>外观与交互</div>
+              <div class="i"><svg><use href="#i-robot"/></svg>模型与推理</div></div>
+            <div class="g"><div class="t">Agent</div>
+              <div class="i"><svg><use href="#i-shield"/></svg>对话与权限</div>
+              <div class="i"><svg><use href="#i-memory"/></svg>记忆与上下文</div></div>
+            <div class="g"><div class="t">工作区</div>
+              <div class="i"><svg><use href="#i-folder"/></svg>项目与工作区</div>
+              <div class="i"><svg><use href="#i-history"/></svg>归档历史</div></div>
+            <div class="g"><div class="t">连接</div>
+              <div class="i"><svg><use href="#i-globe"/></svg>网络与搜索</div>
+              <div class="i"><svg><use href="#i-map"/></svg>地图与底图</div>
+              <div class="i"><svg><use href="#i-file"/></svg>Office 与运行环境</div></div>
+            <div class="g"><div class="t">系统</div>
+              <div class="i"><svg><use href="#i-flag"/></svg>功能开关</div>
+              <div class="i"><svg><use href="#i-tool"/></svg>诊断与日志</div>
+              <div class="i"><svg><use href="#i-info"/></svg>关于与更新</div></div>
+          </nav>
+          <div class="mid">
+            <div class="t">通用</div>
+            <div class="mi on"><svg><use href="#i-robot"/></svg><span>默认模型<small>Deepseek V4.1 Flash</small></span></div>
+            <div class="mi"><svg><use href="#i-sun"/></svg><span>主题与字号<small>跟随系统 · 标准</small></span></div>
+            <div class="mi"><svg><use href="#i-history"/></svg><span>会话<small>草稿恢复已开启</small></span></div>
+            <div class="mi"><svg><use href="#i-flow"/></svg><span>启动时打开<small>新会话</small></span></div>
+            <div class="t" style="margin-top:14px">概览</div>
+            <div class="mi"><svg><use href="#i-check"/></svg><span>运行正常<small>6 供应商 · 59 模型</small></span></div>
+          </div>
+          <main class="content">
+            <h3>默认模型</h3>
+            <p class="desc">只影响新会话；当前会话在输入栏切换。</p>
+            <div class="card">
+              <div class="row"><div class="k">新会话默认模型</div><span class="sel">DeepSeek · Deepseek V4.1 Flash</span></div>
+              <div class="row"><div class="k">不可用模型<em>对话输入栏不会列出</em></div><span class="tag ok">已隐藏 0 个</span></div>
+            </div>
+            <div class="card">
+              <div class="h"><svg><use href="#i-info"/></svg>相关</div>
+              <div class="row"><div class="k">模型与推理<em>供应商、凭据、模型清单与诊断</em></div><span class="btn">前往</span></div>
+              <div class="row"><div class="k">关于与更新<em>规聚 / Pi / OfficeCLI 版本</em></div><span class="btn">前往</span></div>
+            </div>
+          </main>
+        </div>
+      </div>
+      <!-- C 模型 -->
+      <div class="win dark" data-shot="c-model">
+        <div class="tb"><span class="ico"><svg><use href="#i-back"/></svg></span><b>设置</b><label class="search"><svg><use href="#i-search"/></svg><input placeholder="搜索设置项"><kbd>⌘K</kbd></label><span class="btn">完成</span></div>
+        <div class="tri">
+          <nav class="nav" style="border-right:1px solid var(--line)">
+            <div class="g"><div class="t">常用</div>
+              <div class="i"><svg><use href="#i-gear"/></svg>通用</div>
+              <div class="i"><svg><use href="#i-sun"/></svg>外观与交互</div>
+              <div class="i on"><svg><use href="#i-robot"/></svg>模型与推理</div></div>
+            <div class="g"><div class="t">Agent</div>
+              <div class="i"><svg><use href="#i-shield"/></svg>对话与权限</div>
+              <div class="i"><svg><use href="#i-memory"/></svg>记忆与上下文</div></div>
+            <div class="g"><div class="t">工作区</div>
+              <div class="i"><svg><use href="#i-folder"/></svg>项目与工作区</div>
+              <div class="i"><svg><use href="#i-history"/></svg>归档历史</div></div>
+            <div class="g"><div class="t">连接</div>
+              <div class="i"><svg><use href="#i-globe"/></svg>网络与搜索</div>
+              <div class="i"><svg><use href="#i-map"/></svg>地图与底图</div>
+              <div class="i"><svg><use href="#i-file"/></svg>Office 与运行环境</div></div>
+            <div class="g"><div class="t">系统</div>
+              <div class="i"><svg><use href="#i-flag"/></svg>功能开关</div>
+              <div class="i"><svg><use href="#i-tool"/></svg>诊断与日志</div>
+              <div class="i"><svg><use href="#i-info"/></svg>关于与更新</div></div>
+          </nav>
+          <div class="mid">
+            <div class="t">已接入 6</div>
+            <div class="mi"><span class="dot ok"></span><span>OpenCode Zen Go<small>默认 · 同网关 · 38 模型</small></span></div>
+            <div class="mi"><span class="dot ok"></span><span>OpenCode Go<small>同网关 · 30 模型</small></span></div>
+            <div class="mi on"><span class="dot ok"></span><span>DeepSeek<small>4 模型</small></span></div>
+            <div class="mi"><span class="dot ok"></span><span>Command Code<small>8 模型</small></span></div>
+            <div class="mi"><span class="dot warn"></span><span>zjicapi<small>认证失败 · 12 模型</small></span></div>
+            <div class="mi"><span class="dot off"></span><span>MiniMax CN<small>未配置 Key</small></span></div>
+            <div class="t" style="margin-top:12px">目录</div>
+            <div class="mi"><svg><use href="#i-globe"/></svg><span>Pi 内置供应商库<small>36 个可添加</small></span></div>
+            <div class="mi"><svg><use href="#i-flow"/></svg><span>连接诊断<small>最近一次 320ms</small></span></div>
+            <div class="mi"><svg><use href="#i-plus"/></svg><span>自定义供应商<small>Base URL / 协议 / Key</small></span></div>
+          </div>
+          <main class="content">
+            <div class="dhead">
+              <div class="mn"><h4>DeepSeek <span class="tag ok"><span class="dot ok"></span>已连通</span></h4><p>deepseek · OpenAI 兼容 · 4 模型 · 默认 deepseek-chat</p></div>
+              <span class="btn">测试连接</span><span class="btn">设为默认</span><span class="btn ico danger"><svg><use href="#i-trash"/></svg></span>
+            </div>
+            <div class="caps">
+              <span class="cap">Base URL <b>api.deepseek.com/v1</b></span>
+              <span class="cap">协议 <b>OpenAI 兼容</b></span>
+              <span class="cap">Key <b>sk-••••9f2a</b></span>
+            </div>
+            <div class="card" style="padding:0 0 6px">
+              <table class="t">
+                <thead><tr><th style="width:44px">启用</th><th>模型</th><th>上下文</th><th>思考</th><th>图片</th><th>连通</th><th style="width:86px"></th></tr></thead>
+                <tbody>
+                  <tr><td><span class="sw on"></span></td><td><b>DeepSeek Chat</b><br><code style="font:11px ui-monospace,Menlo,monospace;color:var(--dim)">deepseek-chat</code></td><td>128K</td><td>是</td><td>—</td><td><span class="probe ok"><svg><use href="#i-check"/></svg>320ms</span></td><td><span class="btn">参数</span> <span class="btn ico danger"><svg><use href="#i-trash"/></svg></span></td></tr>
+                  <tr><td><span class="sw on"></span></td><td><b>DeepSeek Reasoner</b><br><code style="font:11px ui-monospace,Menlo,monospace;color:var(--dim)">deepseek-reasoner</code></td><td>64K</td><td>是</td><td>—</td><td><span class="probe ok"><svg><use href="#i-check"/></svg>412ms</span></td><td><span class="btn">参数</span> <span class="btn ico danger"><svg><use href="#i-trash"/></svg></span></td></tr>
+                  <tr><td><span class="sw on"></span></td><td><b>DeepSeek Flash</b><br><code style="font:11px ui-monospace,Menlo,monospace;color:var(--dim)">deepseek-flash</code></td><td>128K</td><td>—</td><td>—</td><td><span class="probe warn">⚠ 失败</span></td><td><span class="btn">参数</span> <span class="btn ico danger"><svg><use href="#i-trash"/></svg></span></td></tr>
+                  <tr><td><span class="sw"></span></td><td><b>DeepSeek VL</b><br><code style="font:11px ui-monospace,Menlo,monospace;color:var(--dim)">deepseek-vl</code></td><td>64K</td><td>—</td><td>是</td><td><span class="probe">未测</span></td><td><span class="btn">参数</span> <span class="btn ico danger"><svg><use href="#i-trash"/></svg></span></td></tr>
+                </tbody>
+              </table>
+            </div>
+          </main>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <p class="foot">说明：三套方案共用同一份信息架构（13 个设置页、模型 master-detail、只展示需要选择/开关的项、版本信息集中在「关于与更新」）。<span class="tag todo">待接入</span> 标记的控件目前后端还没有能力，仅作设计占位。选定方向后再进入实施计划与独立子代理评审。</p>
+</div>
+</body>
+</html>

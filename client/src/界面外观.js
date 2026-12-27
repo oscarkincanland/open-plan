@@ -51,9 +51,9 @@ export const ANSWER_DETAIL_OPTIONS = Object.freeze([
 ]);
 
 export const PREVIEW_AUTO_OPEN_OPTIONS = Object.freeze([
-  { id: "requested", label: "按需（默认）", hint: "本轮产生文件时自动打开右侧预览" },
+  { id: "requested", label: "按需", hint: "本轮产生文件时自动打开右侧预览" },
   { id: "deliverable", label: "仅交付产物", hint: "只有通过验收的交付文件才自动打开" },
-  { id: "never", label: "从不自动打开", hint: "始终由你手动打开预览" },
+  { id: "never", label: "从不自动打开（默认）", hint: "始终由你手动打开预览，右侧栏不会自己弹出" },
 ]);
 
 /** 旧版“隐藏执行流”开关：只用于一次性迁移 */
@@ -67,7 +67,9 @@ export const APPEARANCE_DEFAULTS = Object.freeze({
   motionLevel: "full",
   activityDisplay: "compact",
   answerDetail: "auto",
-  previewAutoOpen: "requested",
+  // 2026-12-15：默认不再自动打开右侧预览。原默认 requested 会在每轮有产物时
+  // 自动弹出右栏（地图/HTML 产物尤甚），用户反馈"老是自己显示地图"。
+  previewAutoOpen: "never",
 });
 
 const STYLE_IDS = new Set(MARQUEE_STYLES.map((item) => item.id));
@@ -77,7 +79,7 @@ const MOTION_IDS = new Set(MOTION_LEVELS.map((item) => item.id));
 const ACTIVITY_IDS = new Set(ACTIVITY_DISPLAY_OPTIONS.map((item) => item.id));
 const ANSWER_DETAIL_IDS = new Set(ANSWER_DETAIL_OPTIONS.map((item) => item.id));
 const PREVIEW_AUTO_OPEN_IDS = new Set(PREVIEW_AUTO_OPEN_OPTIONS.map((item) => item.id));
-const SETTINGS_VERSION = 3;
+const SETTINGS_VERSION = 4;
 
 function readSettings() {
   try {
@@ -99,6 +101,12 @@ export function migrateLegacyAppearance() {
     if (!ACTIVITY_IDS.has(raw.activityDisplay) || RETIRED_ACTIVITY_IDS.has(raw.activityDisplay)) {
       const legacyHidden = localStorage.getItem(LEGACY_EXECUTION_FLOW_HIDDEN_KEY) === "true";
       raw.activityDisplay = legacyHidden || raw.activityDisplay === "hidden" ? "hidden" : APPEARANCE_DEFAULTS.activityDisplay;
+      changed = true;
+    }
+    // v3 → v4（2026-12-15）：老默认值 requested 会在每次产物落地时自动弹出右栏（地图/HTML 尤甚），
+    // 与"默认不打开"冲突。只迁移旧默认与非法值，用户显式选的 deliverable 保留。
+    if (!PREVIEW_AUTO_OPEN_IDS.has(raw.previewAutoOpen) || raw.previewAutoOpen === "requested") {
+      raw.previewAutoOpen = APPEARANCE_DEFAULTS.previewAutoOpen;
       changed = true;
     }
     raw.settingsVersion = SETTINGS_VERSION;
@@ -136,6 +144,8 @@ function emit() {
 
 /** 写入外观配置（与设置面板共用 oaw_settings） */
 export function saveAppearance(patch = {}) {
+  // 用户主动改档位时优先于临时降级（下一次 applyAppearance 会用新用户值）
+  if (Object.prototype.hasOwnProperty.call(patch, "motionLevel")) transientMotionLevel = "";
   try {
     const settings = readSettings();
     const merged = { ...loadAppearance(), ...patch };
@@ -153,6 +163,32 @@ export function saveAppearance(patch = {}) {
   emit();
 }
 
+/**
+ * 运行期临时动效降级（批次 2 / C2）。
+ *
+ * 只影响 <html data-motion-level> 的 CSS 表现，**不写 localStorage、不改
+ * loadAppearance() 的返回值、不改 isMotionReduced()**：
+ *   - 不写盘 = 用户设置不被长任务污染，任务结束立即恢复；
+ *   - 不改 isMotionReduced = 文本揭示与滚动行为不跟着变（它们不是闪烁源）。
+ *
+ * 已知限制：useMotionGate() 返回的 motionLevel 仍是用户值，走 JS 分支的
+ * 组件不会降级；本期限只做 CSS 层降噪。
+ */
+let transientMotionLevel = "";
+
+/** 设置临时动效档位（"" = 清除）；非法值按清除处理。 */
+export function setTransientMotionLevel(level = "") {
+  const next = ["full", "calm", "off"].includes(String(level || "")) ? String(level) : "";
+  if (next === transientMotionLevel) return;
+  transientMotionLevel = next;
+  applyAppearance();
+}
+
+/** 清除临时降级，恢复用户设置。 */
+export function clearTransientMotionLevel() {
+  setTransientMotionLevel("");
+}
+
 /** 把外观配置写到 <html> 的 data-*，CSS 变体据此生效 */
 export function applyAppearance(appearance = loadAppearance()) {
   try {
@@ -161,7 +197,8 @@ export function applyAppearance(appearance = loadAppearance()) {
     root.dataset.marqueeColor = appearance.marqueeColor;
     root.dataset.marqueeSpeed = appearance.marqueeSpeed;
     root.dataset.activityMarquee = appearance.activityMarqueeEnabled ? "true" : "false";
-    root.dataset.motionLevel = appearance.motionLevel;
+    // 临时降级优先于用户档位，但不回写用户设置
+    root.dataset.motionLevel = transientMotionLevel || appearance.motionLevel;
     // 兜底再同步一次系统偏好：即使 index.html 的内联脚本被剥离，闸门依然生效
     root.dataset.reduceMotion = prefersReducedMotion() ? "1" : "";
   } catch {}

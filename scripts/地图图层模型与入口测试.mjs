@@ -286,7 +286,11 @@ test("工作区入口：文件页工具条有图层按钮（阶段 1 §1.4 第�
 
 test("命令面板可直达地图模块", () => {
   const appSrc = read("client/src/App.jsx");
-  assert.match(appSrc, /onMap=\{\(\) => openExternalModule\("map"\)\}/, "命令面板应能打开地图模块");
+  const paletteSrc = read("client/src/components/CommandPalette.jsx");
+  assert.match(appSrc, /onMap=\{openMapProject\}/, "命令面板应接 openMapProject");
+  assert.match(appSrc, /const openMapProject = useCallback/, "缺少 openMapProject 实现");
+  assert.match(appSrc, /openExternalModule\("map"\)/, "openMapProject 应打开地图模块");
+  assert.match(paletteSrc, /onMap\?\.\(p\.project \|\| p\.name\)/, "命令面板应把项目传给 onMap");
 });
 
 console.log("\n▶ 1.4c Agent 视角的归属隔离（E1 / D2）");

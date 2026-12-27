@@ -124,7 +124,8 @@ export async function buildMapReport(options = {}) {
   const reportsDir = projectExists ? path.join(projectRoot, "agent", "reports") : null;
   if (reportsDir) fs.mkdirSync(reportsDir, { recursive: true });
   const target = path.join(reportsDir || workspace, fileName);
-  const result = await buildDocxFromBlocks(target, blocks);
+  // 图片嵌入需显式传递 workspace（P1-1 安全边界：未传 workspace 时文档引擎默认拒绝读任何本地图片）。
+  const result = await buildDocxFromBlocks(target, blocks, { workspace });
   if (projectExists) {
     try {
       const { appendAgentManifest } = await import("./map.mjs");

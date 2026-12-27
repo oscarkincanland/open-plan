@@ -31,6 +31,14 @@ restoreNativeFileApis();
 window.setInterval(restoreNativeFileApis, 1000);
 
 const isDesktopPrototype = new URLSearchParams(window.location.search).get("prototype") === "desktop";
+// 2026-12-10（审计 B4）：桌面原型是 ?prototype=desktop 的演示视图，其 39KB 样式
+// 不应计入/下载到正常界面。样式移到 public/，仅演示页按需挂载。
+if (isDesktopPrototype && typeof document !== "undefined") {
+  const prototypeCss = document.createElement("link");
+  prototypeCss.rel = "stylesheet";
+  prototypeCss.href = "/prototype-desktop.css";
+  document.head.appendChild(prototypeCss);
+}
 const exportViewParam = new URLSearchParams(window.location.search).get("export");
 const isMapExportView = exportViewParam === "map";
 const isCanvasExportView = exportViewParam === "canvas";

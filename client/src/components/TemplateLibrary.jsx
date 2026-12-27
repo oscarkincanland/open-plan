@@ -1,16 +1,22 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import Icon from "./Icon.jsx";
 import MarkdownBody from "./MarkdownBody.jsx";
-import DocxViewer from "./DocxViewer.jsx";
 import { tplList, tplContent } from "../api.js";
+import { buildTemplateGeneratePrompt } from "../模板入口.js";
 
 /**
  * 模版库全屏模式（交通规划产出文件模板）
  *
  * 左栏：分类列表
  * 中栏：模板卡片网格/列表（支持搜索+排序）
- * 右栏：模板预览（Markdown/HTML/Word/Excel/PDF/PPT 渲染）
+ * 右栏：模板预览（Markdown/HTML 在线预览；Word/Excel/PPT 下载后用系统应用打开）
  */
+
+// 2026-12-10（审计 B0-9）：逐段编码、保留斜杠。整串 encodeURIComponent 会把 `/`
+// 变成 `%2F`，iframe 内相对资源（assets/...）会解析到错误路径导致 404。
+const templateUrl = (relPath, kind = "file") => (
+  `/api/templates/${kind}/${String(relPath || "").split("/").map(encodeURIComponent).join("/")}`
+);
 
 // 文件类型排序权重
 const TYPE_ORDER = { markdown: 0, html: 1, word: 2, pdf: 3, ppt: 4, xls: 5, other: 9 };
@@ -191,7 +197,7 @@ export default function TemplateLibrary({ onExit, onOpenFile, onAtMention }) {
     if (preview.type === "markdown" || preview.type === "text") {
       if (preview.ext === "html") {
         // HTML 模板：iframe 直接渲染首页效果（相对资源走 /api/templates/file）
-        const fileUrl = `/api/templates/file/${encodeURIComponent(preview.relPath)}`;
+        const fileUrl = templateUrl(preview.relPath, "file");
         return (
           <div className="tpl-preview-body tpl-docx-preview">
             <div className="tpl-html-note">HTML 模版（已渲染首页 · <a href={fileUrl} target="_blank" rel="noreferrer">新窗口打开 <Icon name="externalLink" size={11} /></a>）</div>
@@ -211,37 +217,28 @@ export default function TemplateLibrary({ onExit, onOpenFile, onAtMention }) {
       );
     }
 
-    // Word - 用 DocxViewer 渲染
-    if (preview.type === "word" || preview.ext === "docx" || preview.ext === "doc") {
+    // Word / PPT / Excel：模板库当前没有这些格式的内置样本，浏览器也无法直接渲染。
+    // 2026-12-10（审计 B0-9）：不伪装成在线预览（旧实现走工作区 DocxViewer 必 404），
+    // 给出明确的下载入口；PDF 仍走浏览器原生渲染。
+    if (preview.type === "word" || preview.type === "ppt" || preview.type === "xls"
+      || ["docx", "doc", "pptx", "ppt", "xlsx", "xls"].includes(preview.ext)) {
       return (
-        <div className="tpl-preview-body tpl-docx-preview">
-          <DocxViewer name={preview.relPath} />
+        <div className="tpl-preview-body tpl-binary-note">
+          <Icon name={extIcon(preview.ext)} size={48} />
+          <p><b>{String(preview.ext || "").toUpperCase()}</b> 模板暂不支持在线预览</p>
+          <p>模板库当前内置 HTML 与 Markdown 模板；该文件可下载后用系统应用打开。</p>
+          <a className="btn-sm primary" href={templateUrl(preview.relPath, "files")} download>下载模板</a>
         </div>
       );
     }
 
-    // PDF - 用 pdf.js 或 embed 渲染
+    // PDF - 用浏览器原生渲染
     if (preview.type === "pdf" || preview.ext === "pdf") {
       return (
         <div className="tpl-preview-body tpl-docx-preview">
           <iframe
             key={preview.relPath}
-            src={`/api/templates/files/${encodeURIComponent(preview.relPath)}`}
-            className="tpl-preview-iframe"
-            title={preview.title}
-          />
-        </div>
-      );
-    }
-
-    // PPT / Excel - iframe 渲染
-    if (preview.type === "ppt" || preview.ext === "pptx" || preview.ext === "ppt" ||
-        preview.type === "xls" || preview.ext === "xlsx" || preview.ext === "xls") {
-      return (
-        <div className="tpl-preview-body tpl-docx-preview">
-          <iframe
-            key={preview.relPath}
-            src={`/api/templates/files/${encodeURIComponent(preview.relPath)}`}
+            src={templateUrl(preview.relPath, "files")}
             className="tpl-preview-iframe"
             title={preview.title}
           />
@@ -264,11 +261,13 @@ export default function TemplateLibrary({ onExit, onOpenFile, onAtMention }) {
     );
   };
 
-  // 一键生成：携带主题指令返回对话（复用 @模板 标记机制）
+  // 一键生成：携带主题指令返回对话（复用 @模板 标记机制）。
+  // Phase 0（2026-12-16）：按模板类型分流——.md 报告模板生成 Word 报告（.docx），
+  // .html 模板生成 HTML PPT/网页，不再对所有模板写死“HTML PPT”。
   const confirmGenerate = () => {
     if (!genTopic.trim() || !preview) return;
-    const ref = preview.relPath || preview.name;
-    const prompt = `@模板[${ref}] 请参考该模板的风格与结构，生成主题为「${genTopic.trim()}」的 HTML PPT，保存到工作区后告诉我文件名`;
+    const prompt = buildTemplateGeneratePrompt(preview, genTopic.trim());
+    if (!prompt) return;
     if (onAtMention) {
       onAtMention(prompt);
       onExit?.();
@@ -394,6 +393,7 @@ export default function TemplateLibrary({ onExit, onOpenFile, onAtMention }) {
                   <div className="tpl-card-meta">
                     <span className="tpl-card-ext">{t.ext.toUpperCase()}</span>
                     <span className="tpl-card-size">{formatSize(t.size)}</span>
+                    {t.presetLabel && <span className="tpl-card-preset">{t.presetLabel}</span>}
                   </div>
                   <div className="tpl-card-cat">{categories.find((c) => c.id === t.category)?.name || t.category}</div>
                 </button>
@@ -406,6 +406,7 @@ export default function TemplateLibrary({ onExit, onOpenFile, onAtMention }) {
                   <Icon name={extIcon(t.ext)} size={16} />
                   <span className="tpl-list-title">{t.title}</span>
                   <span className="tpl-list-ext">{t.ext.toUpperCase()}</span>
+                  {t.presetLabel && <span className="tpl-list-preset">{t.presetLabel}</span>}
                   <span className="tpl-list-size">{formatSize(t.size)}</span>
                   <span className="tpl-list-cat"><Icon name={categories.find((c) => c.id === t.category)?.icon || "file"} size={12} /></span>
                 </button>
@@ -424,6 +425,7 @@ export default function TemplateLibrary({ onExit, onOpenFile, onAtMention }) {
                 <span className="tpl-preview-ext">{preview.ext?.toUpperCase()}</span>
                 <span>{formatSize(preview.size || 0)}</span>
                 <span>{categories.find((c) => c.id === preview.category)?.name}</span>
+                {preview.presetLabel && <span className="tpl-preview-preset">{preview.presetLabel}</span>}
               </div>
               <button
                 className="btn-sm tpl-preview-at"

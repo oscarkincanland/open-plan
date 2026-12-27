@@ -35,7 +35,7 @@ console.log("\n▶ Tabler 映射");
 
 test("全部旧名都有 Tabler 映射（penTool 合并到 edit）", () => {
   // 2026-11-18：随功能新增（audio 等）映射扩到 86；数量是棘轮，新增图标必须同步上调并保持唯一。
-  assert.equal(map.size, 86, `映射条目应为 86（含 audio 等新增字形），实际 ${map.size}`);
+  assert.equal(map.size, 87, `映射条目应为 87（含 audio 等新增字形），实际 ${map.size}`);
   assert.match(iconSource, /const ICON_ALIASES = Object\.freeze\(\{ penTool: "edit" \}\)/, "penTool 应作为兼容别名指向 edit");
   assert.match(iconSource, /export const ICON_NAMES = Object\.keys\(ICONS\);/, "应导出 ICON_NAMES");
 });
@@ -81,7 +81,9 @@ console.log("\n▶ 白名单与 Word 预览");
 test("除白名单外的组件不再有裸 svg", () => {
   // CadViewer 用 SVG 画 DXF 几何（线段/折线），不是功能图标，按白名单放行。
   // 创作画布两处 <svg> 渲染的是用户画布元素（线/多边形），与 CadViewer 同类，不是功能图标。
-  const allow = new Set(["Logo.jsx", "Icon.jsx", "LayerPanel.jsx", "内置浏览器面板.jsx", "ChatPanel.jsx", "CadViewer.jsx", "创作画布.jsx", "创作画布导出视图.jsx"]);
+  // 子代理头像.jsx 是按角色着色的自有图形（方案 2026-12-08-001，DESIGN §5.9.1），
+  // 与 供应商品牌图形.js 同类：不是 Tabler 功能字形，但也不该为它新增一套图标库。
+  const allow = new Set(["Logo.jsx", "Icon.jsx", "LayerPanel.jsx", "内置浏览器面板.jsx", "ChatPanel.jsx", "CadViewer.jsx", "创作画布.jsx", "创作画布导出视图.jsx", "子代理头像.jsx"]);
   const violations = [];
   for (const file of walk(path.join(ROOT, "client/src/components"))) {
     if (allow.has(path.basename(file))) continue;

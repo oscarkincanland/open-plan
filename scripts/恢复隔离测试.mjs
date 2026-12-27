@@ -99,6 +99,8 @@ async function startServer(runtime, extraEnv = {}) {
   child.stdout.on("data", (d) => { out += d.toString(); });
   child.stderr.on("data", (d) => { out += d.toString(); });
   for (let i = 0; i < 120 && !out.includes("running at"); i += 1) await sleep(250);
+  // 首屏之后延迟 1.5s 才执行恢复，断言前跨过该窗口。
+  await sleep(1700);
   return { child, output: () => out };
 }
 

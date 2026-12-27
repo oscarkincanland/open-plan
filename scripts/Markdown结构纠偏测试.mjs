@@ -182,7 +182,33 @@ test("要求标题带空格、编号分节、标题对内容", () => {
 // 反例全部取自真实 336 轮终稿；实现若放宽到「句中/任意位置」会误删这些合法内容。
 console.log("▶ 行尾悬空编号剥离");
 
-const { stripDanglingOrdinals } = await import("../client/src/markdown规范化.js");
+const { stripDanglingOrdinals, closeUnterminatedMarkdown } = await import("../client/src/markdown规范化.js");
+
+// 2026-12-08：结论区揭示期渲染半截 Markdown，需要补齐未闭合结构避免中途跳版。
+console.log("▶ 半截 Markdown 结构补齐");
+
+test("未闭合的粗体 / 行内代码 / 删除线被补齐", () => {
+  assert.equal(closeUnterminatedMarkdown("**重点"), "**重点**");
+  assert.equal(closeUnterminatedMarkdown("这是 `code"), "这是 `code`");
+  assert.equal(closeUnterminatedMarkdown("~~旧~~新 ~~待"), "~~旧~~新 ~~待~~");
+});
+
+test("未闭合围栏补一个闭合标记", () => {
+  assert.equal(closeUnterminatedMarkdown("```\ncode"), "```\ncode\n```");
+  assert.equal(closeUnterminatedMarkdown("~~~\ncode"), "~~~\ncode\n~~~");
+});
+
+test("已完整的内容原样返回（不重复补标记）", () => {
+  assert.equal(closeUnterminatedMarkdown("**重点**"), "**重点**");
+  assert.equal(closeUnterminatedMarkdown("```\ncode\n```"), "```\ncode\n```");
+  assert.equal(closeUnterminatedMarkdown("普通文字"), "普通文字");
+  assert.equal(closeUnterminatedMarkdown(""), "");
+});
+
+test("代码块内的标记不参与统计（避免误补）", () => {
+  // 围栏内的 ** 不应触发补齐
+  assert.equal(closeUnterminatedMarkdown("```\n**未闭合\n```"), "```\n**未闭合\n```");
+});
 
 test("行尾孤立的（1）（2）（3）被剥离", () => {
   assert.equal(stripDanglingOrdinals("第一段内容。（1）"), "第一段内容。");

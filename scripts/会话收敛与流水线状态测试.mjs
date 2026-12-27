@@ -152,9 +152,10 @@ test("编辑流水线按阶段注入对应角色，Writer 不再标成 planner",
   );
 });
 
+const { subagentRoleLabel } = await import("../client/src/会话流/子代理概览.js");
 test("前端能显示两个内部角色标签", () => {
-  assert.match(chatPanel, /pipeline_planner: "规划结构"/, "缺少规划结构标签");
-  assert.match(chatPanel, /pipeline_writer: "撰写正文"/, "缺少撰写正文标签");
+  assert.equal(subagentRoleLabel("pipeline_planner"), "规划结构");
+  assert.equal(subagentRoleLabel("pipeline_writer"), "撰写正文");
 });
 
 console.log(failed ? "\n会话收敛与流水线状态测试：存在失败项" : "\n会话收敛与流水线状态测试：全部通过（13 例）");

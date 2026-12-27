@@ -81,13 +81,20 @@ test("styles.css 中不存在裁切工具条的 overflow: hidden 变体", () => 
   assert.deepEqual(bad, [], `以下工具条规则仍会裁掉向上浮层: ${bad.join(" | ")}`);
 });
 
-// 5) 结构守卫：三个浮层仍渲染在工具条内（因此依赖纵向放行），模型浮层继续 portal
-test("三处向上浮层仍有渲染锚点，模型浮层仍走 createPortal", () => {
+// 5) 结构守卫：四个浮层仍渲染在工具条内（因此依赖纵向放行），模型浮层继续 portal
+test("四处向上浮层仍有渲染锚点，模型浮层仍走 createPortal", () => {
   assert.match(chatPanel, /className="composer-add-menu"/, "缺少添加内容菜单");
   assert.match(chatPanel, /className="context-ring-pop"/, "缺少上下文用量浮层");
   assert.match(chatPanel, /className="approval-mode-menu"/, "缺少审批模式下拉");
   assert.match(chatPanel, /import \{ createPortal \} from "react-dom"/, "模型/浮层 portal 能力丢失");
   assert.match(chatPanel, /className="ct-pop model-control-pop"/, "模型浮层结构变化，请同步本测试");
+  // 2026-12-07-008：投递方式从 token 行移到工具条，菜单成为第四处向上浮层。
+  const toolbarAt = chatPanel.indexOf('<div className="chat-toolbar">');
+  const busyAt = chatPanel.indexOf("<BusyDeliveryControl");
+  assert.ok(toolbarAt > 0 && busyAt > toolbarAt, "投递控件应挂在工具条内");
+  const composerTokenBar = read("client/src/components/输入区/ComposerTokenBar.jsx");
+  assert.match(composerTokenBar, /className="busy-delivery-menu"/, "缺少投递方式菜单");
+  assert.match(styles, /@container \(max-width: 360px\)[\s\S]{0,160}\.busy-delivery-menu \{ width: 180px; \}/, "窄容器下投递菜单需缩窄避免横向裁切");
 });
 
 if (failed) {

@@ -45,25 +45,26 @@ test("profile 变更检测", () => {
 
 // ---- 2026-11-19-001 批次 C：角色超时可配 ----
 
-test("角色超时默认值不变（scout 60s / writer 240s）", () => {
-  assert.equal(resolveRoleTimeoutMs("scout", {}), 60000);
-  assert.equal(resolveRoleTimeoutMs("pipeline_writer", {}), 240000);
-  assert.equal(resolveRoleTimeoutMs("不存在的角色", {}), 60000, "未知角色回退 scout");
+test("角色超时默认值：0 = 不设硬上限（2026-12-15-005）", () => {
+  assert.equal(resolveRoleTimeoutMs("scout", {}), 0);
+  assert.equal(resolveRoleTimeoutMs("pipeline_writer", {}), 0);
+  assert.equal(resolveRoleTimeoutMs("不存在的角色", {}), 0, "未知角色回退 scout（同样不限）");
 });
 
-test("角色超时可按角色/全局覆盖，并夹取到 15s~15min", () => {
+test("角色超时可按角色/全局覆盖，0 = 不限，正数夹取到 60s~120min", () => {
   assert.equal(resolveRoleTimeoutMs("reviewer", { OAW_SUBAGENT_TIMEOUT_MS_REVIEWER: "180000" }), 180000);
   assert.equal(resolveRoleTimeoutMs("scout", { OAW_SUBAGENT_TIMEOUT_MS: "90000" }), 90000);
   assert.equal(resolveRoleTimeoutMs("scout", { OAW_SUBAGENT_TIMEOUT_MS_REVIEWER: "180000", OAW_SUBAGENT_TIMEOUT_MS: "90000" }), 90000, "单角色键只影响该角色");
-  assert.equal(resolveRoleTimeoutMs("scout", { OAW_SUBAGENT_TIMEOUT_MS: "1000" }), 15000, "低于下限夹取");
-  assert.equal(resolveRoleTimeoutMs("scout", { OAW_SUBAGENT_TIMEOUT_MS: "99999999" }), 900000, "高于上限夹取");
-  assert.equal(resolveRoleTimeoutMs("scout", { OAW_SUBAGENT_TIMEOUT_MS: "abc" }), 60000, "非法值回退默认");
+  assert.equal(resolveRoleTimeoutMs("scout", { OAW_SUBAGENT_TIMEOUT_MS: "1000" }), 60000, "低于下限夹取");
+  assert.equal(resolveRoleTimeoutMs("scout", { OAW_SUBAGENT_TIMEOUT_MS: "99999999" }), 120 * 60 * 1000, "高于上限夹取");
+  assert.equal(resolveRoleTimeoutMs("scout", { OAW_SUBAGENT_TIMEOUT_MS: "abc" }), 0, "非法值回退默认（不限）");
+  assert.equal(resolveRoleTimeoutMs("scout", { OAW_SUBAGENT_TIMEOUT_MS: "0" }), 0, "显式 0 = 不限");
 });
 
-test("编排器实际使用可配超时（配置不再形同虚设）", async () => {
+test("编排器 budget 走 run policy（不限 + 停滞阈值）", async () => {
   const fs = await import("node:fs");
   const src = fs.readFileSync(new URL("../server/子代理编排器.mjs", import.meta.url), "utf8");
-  assert.match(src, /budget: \{ timeoutMs: resolveRoleTimeoutMs\(role\) \}/, "budget 未走 resolveRoleTimeoutMs");
+  assert.match(src, /budget: \{ timeoutMs: policy\.hardTimeoutMs, stallTimeoutMs: policy\.stallMs \}/, "budget 未走 run policy");
   assert.doesNotMatch(src, /budget: \{ timeoutMs: roleSpec\.timeoutMs \}/, "仍有写死取值的旧代码");
 });
 

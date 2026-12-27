@@ -108,7 +108,10 @@ test("@ 智能体并入引用组，不再有独立状态机", () => {
 console.log("\n▶ `#` 技能来源与加载态");
 
 test("`#` 组读 /api/skills（全量技能）且首次打开带加载态", () => {
-  assert.match(chat, /fetch\("\/api\/skills", \{ cache: "no-store" \}\)/, "缺少 /api/skills 拉取");
+  assert.match(chat, /\/api\/skills\$\{requestWorkspace \?/, "缺少按工作区拉取 /api/skills");
+  assert.match(chat, /skillCatalogRequestSeqRef\.current \+= 1/, "切工作区应作废在途请求");
+  assert.match(chat, /\[composerUnified, unifiedComposer\.menu\?\.group, workspace\]/, "effect 依赖 workspace");
+  assert.match(chat, /setSkillCatalog\(\[\]\)/, "切工作区应清空旧技能候选");
   assert.match(chat, /const \[skillCatalog, setSkillCatalog\] = useState\(\[\]\)/, "缺少技能目录状态");
   assert.match(chat, /setSkillCatalogLoading\(true\)/, "缺少加载态开始");
   assert.match(chat, /skillCatalogLoadedRef/, "缺少“只加载一次”标记");
@@ -237,7 +240,9 @@ test("/plan Plan-first：只读 Chat + 计划条 + run/cancel", () => {
   assert.match(chat, /send\("\/plan run"\)/, "计划条缺少执行入口");
   assert.match(chat, /send\("\/plan cancel"\)/, "计划条缺少取消入口");
   assert.match(chat, /attachPrefix \+ planPrefix \+ expandedText/, "计划前缀未进入发给模型的文本");
-  assert.match(chat, /if \(previous === threadId\) return;\s*\n\s*\/\/ 计划只属于当前会话上下文[\s\S]{0,80}setPlanPending\(false\)/, "切会话未清除待执行计划");
+  const switchStart = chat.indexOf("if (previous === threadId) return;");
+  assert.ok(switchStart >= 0);
+  assert.match(chat.slice(switchStart, chat.indexOf("threadCacheRef.current.set(previous", switchStart)), /planGeneratingRef\.current = false;\s*setPlanPending\(false\)/, "切会话未清除待执行计划");
 });
 
 test("chip 三态映射：已解析 / 待解析 / 缺失，状态不只靠颜色（附图标）", () => {
@@ -256,7 +261,7 @@ test("气泡 chip 扩展 skill/plugin/session/agent，并剥离原始标记文�
   assert.match(chat, /parseAgentMentions\(m\.text \|\| ""\)/, "气泡未补 @智能体 chip");
   const chipsStart = chat.indexOf("function ReferenceChips({ references = [], onOpenFile, unified = false })");
   assert.ok(chipsStart > 0, "ReferenceChips 缺少 unified 参数");
-  const chipsBlock = chat.slice(chipsStart, chat.indexOf("const STREAMING_ACTIVITY_LABELS", chipsStart));
+  const chipsBlock = chat.slice(chipsStart, chat.indexOf("// ========== 思考过程块", chipsStart));
   assert.match(chipsBlock, /REFERENCE_KIND_META\[r\.kind\]/, "气泡 chip 未按类型渲染");
   assert.match(chipsBlock, /referenceStatusTone\(r\)/, "气泡 chip 未显示服务端解析状态");
   assert.match(chipsBlock, /unified\) \{/, "ReferenceChips 缺少统一分支");
@@ -375,6 +380,20 @@ test("buildComposerItems：分组、统一搜索、去重、空目标过滤", ()
   assert.ok(skills.some((item) => item.kind === "file"), "`#` 组保留文件候选");
   assert.equal(buildComposerItems({ ...sources, group: "reference", query: "ppt" }).length, 0, "搜索应同时过滤");
   assert.equal(buildComposerItems({ ...sources, group: "reference", query: "公文助手" }).length, 1);
+});
+
+test("buildComposerItems：报告模板（sucaiku）在大量文件/知识库下仍首屏可见且关键字可命中", () => {
+  const files = Array.from({ length: 30 }, (_, i) => `工作区文件${i + 1}.docx`);
+  const knowledge = Array.from({ length: 10 }, (_, i) => ({ kind: "knowledge", target: `知识库${i + 1}.md`, label: `知识库${i + 1}` }));
+  const sucaiku = Array.from({ length: 14 }, (_, i) => ({ kind: "template", target: `templates/traffic-material/规划模板${i + 1}.md`, label: `规划模板${i + 1}（报告模板）`, category: "sucaiku" }));
+  const htmlppt = [{ kind: "template", target: "templates/opendesign/demo/example.html", label: "演示模板（HTML 模板）", category: "htmlppt" }];
+  const items = buildComposerItems({ group: "reference", query: "", files, knowledge, templates: [...htmlppt, ...sucaiku] });
+  const templateItems = items.filter((item) => item.kind === "template");
+  const reportHits = templateItems.filter((item) => sucaiku.some((t) => t.target === item.target));
+  assert.equal(reportHits.length, 14, `14 份报告模板都应保留在候选中（含 slice(0,24)），实际 ${reportHits.length}`);
+  assert.ok(items.slice(0, 14).every((item) => item.kind === "template" && sucaiku.some((t) => t.target === item.target)), "报告模板应占据前 14 位（首屏可见）");
+  const byTitle = buildComposerItems({ group: "reference", query: "规划模板7", files, knowledge, templates: [...htmlppt, ...sucaiku] });
+  assert.ok(byTitle.some((item) => item.kind === "template" && item.label.includes("规划模板7")), "按标题关键字应能命中报告模板");
 });
 
 console.log(failed ? "\n输入区引用契约测试：存在失败项" : "\n输入区引用契约测试：全部通过");

@@ -245,11 +245,11 @@ function isWriteTool(tool, input = {}) {
  * @param {object} input
  * @param {"bash"|"officecli"|"write"|"edit"|"editorial_pipeline"|"ask_user"|string} input.tool
  * @param {object} [input.input] 工具入参（bash: {command}；officecli: {args}；write/edit: {path}）
- * @param {object} [input.context] { route, officeFormat, pipelineProduced, clarificationPending, mode }
+ * @param {object} [input.context] { route, officeFormat, clarificationPending, mode }
  * @returns {{blocked:boolean, code?:string, reason?:string, suggestion?:string, sanitizedInput?:object}}
  */
 export function classifyToolCall({ tool = "", input = {}, context = {} } = {}) {
-  const { route, officeFormat, pipelineProduced = false, clarificationPending = null, mode = "agent", manualAllowed = false, writeUnlock = false } = context;
+  const { route, officeFormat, clarificationPending = null, mode = "agent", manualAllowed = false, writeUnlock = false } = context;
 
   // Office CLI 的判定不再依赖 officeFormat 开关：read 路由必须只读，edit 路由放行，
   // template/generate 才受澄清与流水线约束。这样“开关关闭”不会变成写入后门。
@@ -261,14 +261,14 @@ export function classifyToolCall({ tool = "", input = {}, context = {} } = {}) {
       route,
       command: officecliCommand(args),
       args,
-      pipelineProduced,
       clarificationPending,
       manualAllowed,
       // 2026-11-29（B）：用户在 read 路由下显式授予的本轮写入权限（一次性审批）。
       writeUnlock,
     });
     if (!policy.allowed) return block(policy.code, policy.reason, policy.suggestion);
-    return allow();
+    // 软引导（方案 2026-12-14-002 §4.5）：放行但把"优先走流水线"与可用命令清单带给模型，不阻断。
+    return policy.advisory ? { blocked: false, advisory: policy.advisory } : allow();
   }
 
   // 非 Office CLI 工具：开关关闭 / 非写作路由 / Chat / Review 完全放行（基线行为）。

@@ -65,6 +65,15 @@ function derive(marks = {}) {
   return out;
 }
 
+// 本地 agent_start、turn_start 和用户消息不代表模型已经返回内容。
+export function isProviderOutput(event) {
+  if (event?.type === "message_end") return event.message?.role === "assistant" && !event.message.errorMessage && event.message.stopReason !== "error";
+  if (event?.type !== "message_update") return false;
+  const update = event.assistantMessageEvent;
+  return ["text_start", "thinking_start", "toolcall_start"].includes(update?.type)
+    || (["text_delta", "thinking_delta", "toolcall_delta"].includes(update?.type) && Boolean(update.delta));
+}
+
 /** 服务端阶段打点：同一阶段只记第一次（重试/多回合不会覆盖首字口径）。 */
 export function markRunTiming(runId, stage, at = Date.now()) {
   const id = String(runId || "").trim();

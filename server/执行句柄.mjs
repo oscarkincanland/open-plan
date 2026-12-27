@@ -13,6 +13,7 @@ import fs from "node:fs";
 import path from "node:path";
 
 import { agentManager as 默认管理器, isAbortLikeError, isProviderTruncation } from "./agent.mjs";
+import { isTrailingFinalError } from "./运行收尾判定.mjs";
 import {
   beginRun,
   recordRunEvent,
@@ -84,20 +85,32 @@ function snapshotSignature(snapshot) {
   return JSON.stringify({ files: snapshot.files || {}, truncated: Boolean(snapshot.truncated) });
 }
 
-export async function waitForFlush(before, workspace = getWorkspace()) {
+export async function waitForFlush(before, workspace = getWorkspace(), options = {}) {
   let lastSnapshot = before;
   let lastSignature = snapshotSignature(before);
   // T1：先做一次即时快照。没有变化时直接返回，不再固定等 1.5s；
   // 只有确实检测到变化才进入轮询，等待异步写入稳定（最多 4 轮 / 4.5s）。
   // 只比较文件集合与哈希，不比较 capturedAt，否则永远判不出“已稳定”。
+  // 2026-12-15-005 H4：needsFlushPoll === false（未调用 officecli/bash 的纯 write/edit 轮）
+  // 首轮拍照后直接 break，省去 1.5s–4.5s 白等；快照经 onSnapshot 回传给收尾复用。
   for (let i = 0; i < 4; i++) {
     const snapshot = snapshotWorkspace(workspace);
     const signature = snapshotSignature(snapshot);
-    if (signature === lastSignature) break;
+    if (options.needsFlushPoll === false) {
+      lastSnapshot = snapshot;
+      lastSignature = signature;
+      break;
+    }
+    if (signature === lastSignature) {
+      lastSnapshot = snapshot;
+      lastSignature = signature;
+      break;
+    }
     lastSnapshot = snapshot;
     lastSignature = signature;
     if (i < 3) await new Promise((r) => setTimeout(r, 1500));
   }
+  try { options.onSnapshot?.(lastSnapshot); } catch {}
   return diffWorkspace(before, lastSnapshot);
 }
 
@@ -124,6 +137,41 @@ export function getRunFinalText(run) {
     .reverse()
     .find((item) => item?.type === "assistant_final" && String(item?.data?.text || "").trim())
     ?.data?.text || "";
+}
+
+// ---------- 同 Run 排队追加（merged steer）收尾门闩 ----------
+//
+// 同一 Run 有多个「执行回合」（用户追加/插话复用 steeringRun）时，前面的回合完成不得
+// finishRun/发终态——否则会把共用 Run 提前标成 completed，随后追加轮写入的待办被终态围栏拦截，
+// 计划存储与展示不一致。这里按 Run 维度登记 pending 回合令牌：只有「最新且 pending 归零」的回合
+// 才承担收尾；收尾期间若又登记了更新的回合（追加在收尾 await 期间到达），应放弃收尾由新回合负责。
+// 清理标记防泄漏（每个回合收尾或放弃时都会 release，pending 归零即删除）。
+const runRoundRegistry = new Map(); // runId -> { pending: number, lastToken: number }
+
+function registerRunRound(runId) {
+  const key = String(runId || "");
+  if (!key) return 0;
+  const rec = runRoundRegistry.get(key) || { pending: 0, lastToken: 0 };
+  rec.pending += 1;
+  rec.lastToken += 1;
+  runRoundRegistry.set(key, rec);
+  return rec.lastToken;
+}
+
+function releaseRunRound(runId) {
+  const key = String(runId || "");
+  const rec = runRoundRegistry.get(key);
+  if (!rec) return;
+  rec.pending = Math.max(0, rec.pending - 1);
+  if (rec.pending <= 0) runRoundRegistry.delete(key);
+  else runRoundRegistry.set(key, rec);
+}
+
+// 本回合是否是该 Run 的最新回合（决定是否承担收尾）。无登记（异常/旧路径）时按可收尾，避免卡死。
+function isLatestRunRound(runId, token) {
+  const rec = runRoundRegistry.get(String(runId || ""));
+  if (!rec) return true;
+  return rec.lastToken === token;
 }
 
 // ---------- 句柄 ----------
@@ -218,7 +266,14 @@ export function 创建执行句柄(初始依赖 = {}) {
     // 插话（steer）：会话正在执行时，新消息并入当前 Run，不再新建。
     // 早先每次插话都 beginRun 出一条新 Run：同一会话会同时出现两条"执行中"，
     // 会话列表与任务中心互相矛盾，而且真正执行的回合结束后插话 Run 仍留在 running。
-    const steeringRun = entry?.busy && entry?.activeRunId ? deps.runs.getRun(entry.activeRunId) : null;
+    // 2026-12-16 F-IV-3 返工：已请求取消或处于取消/终态的 Run 绝不能再接收 steer 新消息，
+    // 否则用户中断后紧接着发出的新指令会被并入旧 Run 并以 cancelled 收尾，造成消息丢失或重复。
+    const activeRun = entry?.busy && entry?.activeRunId ? deps.runs.getRun(entry.activeRunId) : null;
+    const steeringRun = activeRun
+      && !entry?.cancelRequested
+      && !["cancel_requested", "cancelled", "aborted", "completed", "failed"].includes(String(activeRun.status || ""))
+      ? activeRun
+      : null;
     let before = [];
     let run = null;
     try {
@@ -315,6 +370,7 @@ export function 创建执行句柄(初始依赖 = {}) {
         preflight,
         requestId,
         admissionReadyAt: readyAt,
+        userAppended: Boolean(steeringRun),
       });
       execution.catch((error) => {
         console.error("[agent] 后台 Run 收尾失败", error);
@@ -430,12 +486,22 @@ export function 创建执行句柄(初始依赖 = {}) {
    */
   async function 执行回合({
     entry, key, client, thread, text, images, effort, resolved, task, workflow,
-    run, before, runWorkspace, effectiveModel, capabilityPlan, preflight, requestId, admissionReadyAt = 0,
+    run, before, runWorkspace, effectiveModel, capabilityPlan, preflight, requestId, admissionReadyAt = 0, userAppended = false,
   }) {
     const manager = 管理器();
     const tracksWorkspace = run?.snapshotMode !== "none";
+    // 同 Run 排队追加收尾门闩：登记本回合令牌，只有「最新回合」承担收尾（见 runRoundRegistry）。
+    const roundToken = registerRunRound(run.id);
+    // 2026-12-15-005 H4：waitForFlush 拍到的最新快照；供 validatableRunArtifacts / finishRun 复用。
+    let afterSnapshot = null;
+    const flushOptions = () => ({
+      needsFlushPoll: Boolean(entry?.usedFlushTools),
+      onSnapshot: (snapshot) => { afterSnapshot = snapshot; },
+    });
     try {
-      await manager.promptWithContext(key, text, images, effort, resolved, { runId: run.id, task, workflow, admissionReadyAt: Number(admissionReadyAt) || 0 });
+      // userAppended：真实用户追加指令（插话 steeringRun），区别于内部 steer 通知；
+      // 需经 promptWithContext → _enqueuePrompt → _promptEntry 全程保留，供重评/提醒重置判定。
+      await manager.promptWithContext(key, text, images, effort, resolved, { runId: run.id, task, workflow, admissionReadyAt: Number(admissionReadyAt) || 0, userAppended: Boolean(userAppended) });
     } catch (e) {
       const currentModel = entry?.session?.model;
       const diagnostic = deps.recordDiagnostic({ requestId }, {
@@ -451,19 +517,36 @@ export function 创建执行句柄(初始依赖 = {}) {
       const cancelRequestedHere = deps.runs.getRun(run.id)?.status === "cancel_requested"
         || Boolean(entry?.cancelRequested)
         || Boolean(entry?.abortRequestedAt && Date.now() - entry.abortRequestedAt < 120000);
+      // 2026-12-10（审计 SSE-P1-2）：用户中断的 aborted 由 agent 的中断收尾
+      // （emitAbortedOnce，带幂等 + 排空）统一发；这里抢发会产生第二条 aborted，
+      // 还会绕过排空让在途 token 被前端 generation 守卫丢弃。
       const userAborted = cancelRequestedHere && isAbortLikeError(diagnostic.message);
-      if (entry && userAborted) {
-        deps.emit(entry, "aborted", { runId: run?.id || null, reason: "用户请求中断" });
-      } else if (entry) {
+      const cancelled = userAborted || deps.runs.getRun(run.id)?.status === "cancel_requested";
+      // 2026-12-21（ADR 0069 / 方案 2026-12-21-001）：终稿已交付且**归属本 Run**（entry.lastFinalRunId === run.id，
+      // 防旧 entry 残留上一 Run 终稿把新 Run 误判完成）后的可重试尾随错误，按已交付（completed）收尾：
+      // 不广播 agent_error、不写 runtime_error、不判 failed。无终稿 / 不可重试 / 已取消 / 供应商流截断仍按原口径。
+      const finalOwnedByRun = Boolean(run?.id)
+        && String(entry?.lastFinalText || "").trim().length > 0
+        && entry?.lastFinalRunId === run.id
+        && !userAborted && !cancelled;
+      const trailingFinalError = finalOwnedByRun
+        && !isProviderTruncation(diagnostic.message)
+        && isTrailingFinalError({ finalText: entry?.lastFinalText, retryable: diagnostic.retryable });
+      if (entry && !userAborted && !trailingFinalError) {
         deps.emit(entry, "agent_error", { message: diagnostic.message, code: diagnostic.errorCode || e?.code || null, category: diagnostic.errorCategory || null, providerStatus: diagnostic.providerStatus || null, runId: run?.id || null, requestId, retryable: diagnostic.retryable });
       }
-      // 失败前已生成的权威文本也写入 run 记录，供前端断线兜底渲染
-      if (run && entry?.lastFinalText) deps.runs.recordRunEvent(run.id, "assistant_final", { text: entry.lastFinalText });
+      // 同 Run 排队追加：本回合（失败/取消）不是最新回合时不得收尾，交给最新追加轮统一完成。
+      // 中途失败/取消且仍有排队追加时，不丢合法追加、也不把 Run 提前终态化。
+      if (!isLatestRunRound(run.id, roundToken)) { releaseRunRound(run.id); return; }
+      // 失败前已生成的权威文本也写入 run 记录，供前端断线兜底渲染（只认归属本 Run 的终稿，防旧 entry 残留串写）。
+      if (run && entry?.lastFinalText && entry?.lastFinalRunId === run.id) deps.runs.recordRunEvent(run.id, "assistant_final", { text: entry.lastFinalText, ...(Array.isArray(entry.lastFinalNextActions) && entry.lastFinalNextActions.length ? { nextActions: entry.lastFinalNextActions } : {}) });
       // 出错也检测产物（agent 可能已部分写入文件）；清单走内容哈希口径，
       // 只碰了 mtime、内容没变的文件不算变更。validatableRunArtifacts：跳过 deleted 与画布内部文件。
       const stagedElsewhere = otherRunsStagedPaths(run?.id || "");
-      if (tracksWorkspace) await deps.waitForFlush(before, runWorkspace);
-      const changed = deps.runs.validatableRunArtifacts(run, runWorkspace)
+      if (tracksWorkspace) await deps.waitForFlush(before, runWorkspace, flushOptions());
+      // 收尾竞态：flush await 期间可能登记了新的追加轮——若已不是最新，放弃本次收尾。
+      if (!isLatestRunRound(run.id, roundToken)) { releaseRunRound(run.id); return; }
+      const changed = deps.runs.validatableRunArtifacts(run, runWorkspace, afterSnapshot)
         .filter((p) => !stagedElsewhere.has(String(p).replace(/\\/g, "/")));
       const validations = deps.validateArtifacts(changed, runWorkspace);
       const stagedValidations = run ? deps.validateStagedArtifacts(run.id) : [];
@@ -472,7 +555,9 @@ export function 创建执行句柄(初始依赖 = {}) {
         deps.emit(entry, "agent_summary", {
           products: changed,
           // A02-3：总结正文只给数量，文件清单走 products/artifacts，不再把全部文件名塞进正文
-          summary: `对话异常结束，仍处理了 ${changed.length} 个文件`,
+          summary: trailingFinalError
+            ? "本轮对话完成（终稿已交付；收尾阶段模型连接错误已忽略）"
+            : `对话异常结束，仍处理了 ${changed.length} 个文件`,
           runId: run?.id || null,
           artifacts: [],
         });
@@ -483,8 +568,11 @@ export function 创建执行句柄(初始依赖 = {}) {
       const truncatedRecoverable = !userAborted
         && isProviderTruncation(diagnostic.message)
         && (Boolean(entry?.lastFinalText) || changed.length > 0 || stagedValidations.length > 0);
-      if (runtimeHealth && !userAborted && !truncatedRecoverable) deps.runs.recordRunEvent(run.id, "runtime_error", { code: diagnostic.errorCode || e?.code || null, message: diagnostic.message, runtime: runtimeHealth });
-      const cancelled = userAborted || deps.runs.getRun(run.id)?.status === "cancel_requested";
+      // 终稿已交付后的尾随连接错误：不判 failed、不写 runtime_error，按已交付（completed）收尾并保留终稿与产物；
+      // 供应商流截断优先走 partial 口径（trailingFinalError 已排除截断，这里再排除 truncatedRecoverable 双保险）。
+      const finalDeliveredRecoverable = trailingFinalError && !truncatedRecoverable;
+      const recoveredCompleted = truncatedRecoverable || finalDeliveredRecoverable;
+      if (runtimeHealth && !userAborted && !truncatedRecoverable && !finalDeliveredRecoverable) deps.runs.recordRunEvent(run.id, "runtime_error", { code: diagnostic.errorCode || e?.code || null, message: diagnostic.message, runtime: runtimeHealth });
       // 供应商流截断但活已经干完：按「部分完成」收尾而不是「本轮失败」——
       // 判定必须看客观产物（有改动或有过校验通过）与模型的最终文本，而不是只看调用是否干净收尾。
       const truncationCompletion = truncatedRecoverable
@@ -498,30 +586,52 @@ export function 创建执行句柄(初始依赖 = {}) {
           verificationStatus: "not_checked",
         }
         : null;
-      const failureCompletion = truncationCompletion || resolveRunCompletion(entry, cancelled ? "cancelled" : "failed", { artifacts: changed.length, validations: [...validations, ...stagedValidations], runId: run.id, finalText: entry?.lastFinalText || "" });
+      // 终稿已交付后的尾随连接错误：按正常完成口径推断 completion（success；产物校验照常参与，校验失败仍会由 finishRun 降级）。
+      const finalDeliveredCompletion = finalDeliveredRecoverable
+        ? resolveRunCompletion(entry, "completed", { artifacts: changed.length, validations: [...validations, ...stagedValidations], runId: run.id, finalText: entry?.lastFinalText || "" })
+        : null;
+      const failureCompletion = truncationCompletion || finalDeliveredCompletion || resolveRunCompletion(entry, cancelled ? "cancelled" : "failed", { artifacts: changed.length, validations: [...validations, ...stagedValidations], runId: run.id, finalText: entry?.lastFinalText || "" });
       const failed = deps.runs.finishRun(run.id, {
-        status: cancelled ? "cancelled" : (truncatedRecoverable ? "completed" : "failed"),
+        status: cancelled ? "cancelled" : (recoveredCompleted ? "completed" : "failed"),
         sessionId: entry?.session?.sessionId || null,
-        error: cancelled ? "用户请求取消" : (truncatedRecoverable ? "模型流被供应商截断（产物已产出）" : e.message),
-        summary: cancelled ? "任务已中断" : (truncatedRecoverable ? "部分完成（模型流被截断）" : "Agent 执行失败"),
+        error: cancelled ? "用户请求取消" : (truncatedRecoverable ? "模型流被供应商截断（产物已产出）" : (finalDeliveredRecoverable ? null : e.message)),
+        summary: cancelled ? "任务已中断" : (truncatedRecoverable ? "部分完成（模型流被截断）" : (finalDeliveredRecoverable ? "本轮对话完成（终稿已交付；收尾阶段模型连接错误已忽略）" : "Agent 执行失败")),
         validations: [...validations, ...stagedValidations],
         completion: failureCompletion,
+        afterSnapshot,
       });
-      if (entry) deps.emit(entry, "run_finished", { runId: run.id, task, artifacts: failed?.artifacts || [], references: resolved, reviewSources: entry.reviewSources || [], status: failed?.status || (cancelled ? "cancelled" : "failed"), verificationStatus: failed?.verificationStatus || "not_checked", completion: failed?.completion || failureCompletion, finalText: getRunFinalText(deps.runs.getRun(run.id)), model: deps.runs.getRun(run.id)?.model || null, finalMessageId: deps.runs.getRun(run.id)?.finalMessageId || null });
-      通知("执行失败", { runId: run.id, aborted: Boolean(userAborted) });
+      if (entry && finalDeliveredRecoverable && !changed.length) {
+        // 与正常完成路径一致：终态总结无条件发出（无文件变更时 catch 路径也要有成功汇总卡）。
+        deps.emit(entry, "agent_summary", {
+          products: [],
+          summary: "本轮对话完成（终稿已交付；收尾阶段模型连接错误已忽略）",
+          runId: run.id,
+          artifacts: failed?.artifacts || [],
+          references: resolved,
+          status: failed?.status || "completed",
+        });
+      }
+      if (entry) deps.emit(entry, "run_finished", { runId: run.id, task, artifacts: failed?.artifacts || [], references: resolved, reviewSources: entry.reviewSources || [], status: failed?.status || (cancelled ? "cancelled" : (recoveredCompleted ? "completed" : "failed")), verificationStatus: failed?.verificationStatus || "not_checked", completion: failed?.completion || failureCompletion, finalText: getRunFinalText(deps.runs.getRun(run.id)), model: deps.runs.getRun(run.id)?.model || null, finalMessageId: deps.runs.getRun(run.id)?.finalMessageId || null });
+      releaseRunRound(run.id);
+      通知(finalDeliveredRecoverable ? "执行完成" : "执行失败", { runId: run.id, aborted: Boolean(userAborted) });
       return;
     }
+
+    // 同 Run 排队追加：本回合不是最新回合时不得收尾，交给最新追加轮统一完成（覆盖整个 Run 的改动）。
+    if (!isLatestRunRound(run.id, roundToken)) { releaseRunRound(run.id); return; }
 
     // officecli keeps files in a resident process — disk writes flush asynchronously.
     // Poll until the workspace snapshot stabilizes, then diff.
     // 把最终权威文本写入 run 记录（assistant_final），前端 run_finished 用它兜底渲染
-    if (run && entry?.lastFinalText) deps.runs.recordRunEvent(run.id, "assistant_final", { text: entry.lastFinalText });
+    if (run && entry?.lastFinalText) deps.runs.recordRunEvent(run.id, "assistant_final", { text: entry.lastFinalText, ...(Array.isArray(entry.lastFinalNextActions) && entry.lastFinalNextActions.length ? { nextActions: entry.lastFinalNextActions } : {}) });
     const stagedElsewhere = otherRunsStagedPaths(run?.id || "");
-    if (tracksWorkspace) await deps.waitForFlush(before, runWorkspace);
+    if (tracksWorkspace) await deps.waitForFlush(before, runWorkspace, flushOptions());
+    // 收尾竞态：flush await 期间可能登记了新的追加轮——若已不是最新，放弃本次收尾。
+    if (!isLatestRunRound(run.id, roundToken)) { releaseRunRound(run.id); return; }
     // 产物清单走内容哈希口径（与 run.artifacts 相同），而非 mtime 差异：
     // 后者会把 Office/CLI 只是读取过、内容未变的文件也算成本轮产物。
     // 2026-11-11-010：validatableRunArtifacts 跳过 deleted 与画布内部文件。
-    const changed = deps.runs.validatableRunArtifacts(run, runWorkspace)
+    const changed = deps.runs.validatableRunArtifacts(run, runWorkspace, afterSnapshot)
       .filter((p) => !stagedElsewhere.has(String(p).replace(/\\/g, "/")));
     const validations = deps.validateArtifacts(changed, runWorkspace);
     const stagedValidations = run ? deps.validateStagedArtifacts(run.id) : [];
@@ -546,7 +656,7 @@ export function 创建执行句柄(初始依赖 = {}) {
         deps.recordDiagnostic?.("chat_discussion_archive_failed", { message: String(error?.message || error).slice(0, 200) });
       }
     }
-    const completed = run ? deps.runs.finishRun(run.id, { status: finalStatus, sessionId: entry?.session?.sessionId || null, summary: cancelled ? "任务已取消" : (publishedCount ? `本轮对话完成，共处理 ${publishedCount} 个文件${verificationNote}` : "本轮对话完成，未检测到文件变更"), validations: allValidations, publishPaths: run ? publishPaths : null, completion: resolveRunCompletion(entry, finalStatus, { artifacts: publishedCount, validations: allValidations, finalText: entry?.lastFinalText || "" }) }) : null;
+    const completed = run ? deps.runs.finishRun(run.id, { status: finalStatus, sessionId: entry?.session?.sessionId || null, summary: cancelled ? "任务已取消" : (publishedCount ? `本轮对话完成，共处理 ${publishedCount} 个文件${verificationNote}` : "本轮对话完成，未检测到文件变更"), validations: allValidations, publishPaths: run ? publishPaths : null, completion: resolveRunCompletion(entry, finalStatus, { artifacts: publishedCount, validations: allValidations, finalText: entry?.lastFinalText || "" }), afterSnapshot }) : null;
     if (entry) {
       const productPaths = [...changed, ...publishableStagedValidations.map((item) => item.path).filter(Boolean)];
       if (productPaths.length) deps.emit(entry, "file_changed", { files: productPaths, runId: run?.id || null });
@@ -574,6 +684,7 @@ export function 创建执行句柄(初始依赖 = {}) {
         assistantText: entry?.lastFinalText || completed?.summary || "",
       });
     }
+    releaseRunRound(run.id);
     通知("执行完成", { runId: run?.id || null, status: finalStatus });
   }
 

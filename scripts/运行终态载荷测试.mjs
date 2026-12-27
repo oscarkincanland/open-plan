@@ -82,6 +82,18 @@ for (let i = 0; i < 860; i += 1) {
 }
 const longView = getRun(longRun.id);
 
+test("轻量对账只返回状态和待办，长任务不投影快照及工具事件", () => {
+  const lite = getRun(longRun.id, { fields: "todo" });
+  assert.deepEqual(lite, {
+    id: longView.id, status: longView.status, todoVersion: longView.todoVersion,
+    todos: longView.todos || [],
+    steps: (longView.steps || []).map(({ id, title, status }) => ({ id, title, status })),
+    startedAt: longView.startedAt || null, updatedAt: longView.updatedAt || null,
+    finishedAt: longView.finishedAt || null, error: longView.error || "",
+  });
+  assert.equal(getRun("not-found", { fields: "todo" }), null);
+});
+
 test("事件数不超过上限 800", () => {
   assert.ok(longView.events.length <= 800, `实际 ${longView.events.length}`);
 });

@@ -95,7 +95,8 @@ test("澄清类短超时按假设继续，确认类不自动继续", () => {
 
 test("按 Run 限制技能搜索次数（防连续空搜）", () => {
   assert.match(agent, /entry\.skillSearchAttempts = new Map\(\)/, "缺少 Run 级搜索计数");
-  assert.match(agent, /attempts > 3/, "缺少搜索次数上限");
+  assert.match(agent, /const SKILL_SEARCH_MAX_ATTEMPTS = 3/);
+  assert.match(agent, /attempts > SKILL_SEARCH_MAX_ATTEMPTS/, "缺少搜索次数上限");
 });
 
 console.log(failed ? "\nask 超时与跳过测试：存在失败项" : "\nask 超时与跳过测试：全部通过（10 例）");

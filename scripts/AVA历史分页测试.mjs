@@ -66,7 +66,7 @@ test("加载更早先展开本地窗口，再续拉服务端一页", () => {
 
 test("前插旧消息后恢复滚动锚点，不跳顶", () => {
   assert.match(chatPanel, /scrollAnchorRef\.current = \{ height: el\.scrollHeight, top: el\.scrollTop \}/);
-  assert.match(chatPanel, /el\.scrollTop = el\.scrollHeight - anchor\.height \+ anchor\.top/);
+  assert.match(chatPanel, /scrollToInstant\(el, el\.scrollHeight - anchor\.height \+ anchor\.top\)/);
   assert.match(chatPanel, /\}, \[messages, messageWindowSize\]\)/);
 });
 

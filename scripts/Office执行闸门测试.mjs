@@ -25,7 +25,6 @@ const test = (name, fn) => {
 const ctx = (over = {}) => ({
   route: "template",
   officeFormat: true,
-  pipelineProduced: false,
   clarificationPending: null,
   mode: "agent",
   ...over,
@@ -68,31 +67,54 @@ test("node -e 只读检查 → 放行", () => {
   assert.equal(call("bash", { command: "node -e \"const fs=require('fs');console.log(fs.readFileSync('a.docx'))\"" }).blocked, false);
 });
 
-console.log("\n▶ officecli 拦截（12 例）");
+console.log("\n▶ officecli 能力层（写作路由放行 + 软引导）与安全层（11 例）");
 test("view → 放行", () => assert.equal(call("officecli", { args: "view a.docx text" }).blocked, false));
 test("get → 放行", () => assert.equal(call("officecli", { args: "get a.docx /body --depth 2 --json" }).blocked, false));
-test("create 在管线前 → 拦截", () => assert.equal(call("officecli", { args: "create a.docx --type docx" }).blocked, true));
-test("set 在管线前 → 拦截", () => assert.equal(call("officecli", { args: "set a.docx /body/p[1] --prop bold=true" }).blocked, true));
-test("add markdown → 始终拦截", () => assert.equal(call("officecli", { args: "add a.docx / --type markdown --prop src=a.md" }, { pipelineProduced: true }).blocked, true));
-test("管线产出后 set → 放行", () => assert.equal(call("officecli", { args: "set a.docx /body/p[1] --prop bold=true" }, { pipelineProduced: true }).blocked, false));
-test("管线产出后 create → 放行（既有行为，未被本方案放宽）", () => assert.equal(call("officecli", { args: "create b.docx --type docx" }, { pipelineProduced: true }).blocked, false));
-test("结构性失败（pipelineProduced=false）后 create → 仍拦截", () => assert.equal(call("officecli", { args: "create b.docx --type docx" }, { pipelineProduced: false }).blocked, true));
+test("写作路由 create → 放行并带软引导（不再要求管线先产出）", () => {
+  const r = call("officecli", { args: "create a.docx --type docx" });
+  assert.equal(r.blocked, false);
+  assert.ok(r.advisory.includes("editorial_pipeline"));
+});
+test("写作路由 set → 放行并带软引导", () => {
+  const r = call("officecli", { args: "set a.docx /body/p[1] --prop bold=true" });
+  assert.equal(r.blocked, false);
+  assert.ok(r.advisory.includes("editorial_pipeline"));
+});
+test("写作路由 add --type markdown → 放行并提示优先走 sourceMarkdown", () => {
+  const r = call("officecli", { args: "add a.docx / --type markdown --prop src=a.md" });
+  assert.equal(r.blocked, false);
+  assert.ok(r.advisory.includes("sourceMarkdown"));
+});
+test("未知命令按写处理 → 放行并返回可用命令清单", () => {
+  const r = call("officecli", { args: "summarize a.docx" });
+  assert.equal(r.blocked, false);
+  assert.ok(r.advisory.includes("未知子命令") && r.advisory.includes("view/get/query"));
+});
 test("read 路由 create → 拒绝 OFFICE_READONLY_ONLY", () => {
   const r = call("officecli", { args: "create b.docx --type docx" }, { route: "read" });
   assert.equal(r.blocked, true);
   assert.equal(r.code, "OFFICE_READONLY_ONLY");
 });
-test("save/close 按写处理，管线前拦截", () => {
-  assert.equal(call("officecli", { args: "save a.docx" }).blocked, true);
-  assert.equal(call("officecli", { args: "close a.docx" }).blocked, true);
+test("save/close 按写处理：写作路由放行，read 路由 save 仍拒、close 放行", () => {
+  assert.equal(call("officecli", { args: "save a.docx" }).blocked, false);
+  assert.equal(call("officecli", { args: "close a.docx" }).blocked, false);
+  assert.equal(call("officecli", { args: "save a.docx" }, { route: "read" }).blocked, true);
+  assert.equal(call("officecli", { args: "close a.docx" }, { route: "read" }).blocked, false);
 });
 test("read 路由写命令 → 拒绝 OFFICE_READONLY_ONLY", () => {
   const r = call("officecli", { args: "set a.docx /body/p[1] --prop bold=true" }, { route: "read", officeFormat: false });
   assert.equal(r.blocked, true);
   assert.equal(r.code, "OFFICE_READONLY_ONLY");
 });
-test("未知命令按写处理 → 拦截", () => {
-  assert.equal(call("officecli", { args: "merge a.docx b.docx" }).blocked, true);
+test("安全层：Chat 模式 officecli 写命令仍拒绝", () => {
+  const r = call("officecli", { args: "set a.docx /body/p[1] --prop bold=true" }, { mode: "chat" });
+  assert.equal(r.blocked, true);
+  assert.equal(r.code, "OFFICE_TOOL_UNAVAILABLE");
+});
+test("安全层：澄清待回答时 officecli 写命令仍拦截", () => {
+  const r = call("officecli", { args: "set a.docx /body/p[1] --prop bold=true" }, { clarificationPending: { question: { text: "篇幅？", options: [] } } });
+  assert.equal(r.blocked, true);
+  assert.equal(r.code, "CLARIFICATION_REQUIRED");
 });
 
 console.log("\n▶ 复制/打包不算生成（2 例）");

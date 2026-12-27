@@ -139,6 +139,16 @@ test("名称命中优先于描述命中", () => {
   assert.ok(byName.score > byDescription.score);
 });
 
+test("反向包含查询（ppt制作 / docx生成）不抛 ReferenceError 且命中名称", () => {
+  const ppt = searchSkills([{ name: "ppt", description: "演示文稿" }], "ppt制作", { limit: 5 });
+  assert.ok(ppt.length >= 1 && ppt[0].name === "ppt");
+  assert.ok(ppt[0].score >= 40);
+  assert.match(ppt[0].matchReason, /名称(命中|包含)：ppt/);
+  const direct = scoreSkill({ name: "docx", description: "文档" }, [{ token: "docx生成", variants: ["docx生成"] }]);
+  assert.ok(direct && direct.score >= 40);
+  assert.match(direct.reasons.join("；"), /名称包含：docx/);
+});
+
 test("空查询不返回全量，rankSkills 按使用频次排序", () => {
   assert.deepEqual(searchSkills(CATALOG, ""), []);
   const ranked = rankSkills(CATALOG, { pptx: 5, review: 2 }, 3);

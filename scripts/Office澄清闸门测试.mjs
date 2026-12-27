@@ -11,8 +11,9 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { assessClarification, missingInfoFields, routeTaskIntent } from "../server/task.mjs";
-import { runEditorialPipeline } from "../server/编辑流水线.mjs";
+process.env.OAW_WRITING_ONESHOT = "0";
+const { assessClarification, missingInfoFields, routeTaskIntent } = await import("../server/task.mjs");
+const { runEditorialPipeline } = await import("../server/编辑流水线.mjs");
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, "..");
@@ -140,7 +141,7 @@ await test("autoClarify 关闭 → 行为与旧版一致（不问）", async () 
 console.log("\n▶ 单槽位与超时（6 例）");
 await test("ask_user 有单槽位保护", () => assert.ok(AGENT_SOURCE.includes("单槽位保护（O-26）")));
 await test("已有待回答时拒绝第二个", () => assert.ok(AGENT_SOURCE.includes("this.pendingAsks.has(clientId)")));
-await test("拒绝文案明确", () => assert.ok(AGENT_SOURCE.includes("同一会话同时只能有一个问题")));
+await test("拒绝文案明确", () => assert.ok(AGENT_SOURCE.includes("同一会话同时只能有一批问题")));
 await test("保留 24 小时超时（可配置，2026-11-23 用户拍板一直等待）", () => {
   assert.ok(AGENT_SOURCE.includes("OAW_ASK_TIMEOUT_MS"));
   assert.ok(AGENT_SOURCE.includes('"86400000"'));

@@ -1,3 +1,5 @@
+import { snapshotSeqOf } from "./待办同步.js";
+
 // 运行轨迹归约：把原始事件流（SSE 实时事件或 Run.events 历史）归约为
 // 可渲染的执行轨迹。实时流与历史恢复共用同一归约器，保证两侧展示一致。
 //
@@ -47,6 +49,8 @@ export function createRunTrace(runId = null) {
     files: [],
     errors: [],
     todos: [],
+    // todo 序号基线（null = 尚未有序号；>0 = 已接受过某序号的完整快照），用于防回退。
+    todoSeq: null,
     // 进度叙事：模型回合数、周期进度小结（steer）与耗时，供「执行过程」头行展示
     turns: 0,
     notes: [],
@@ -90,7 +94,12 @@ function upsertSubagent(trace, data, at, { status = "running" } = {}) {
       id,
       parentToolCallId: data?.parentToolCallId ? String(data.parentToolCallId) : null,
       role: String(data?.role || "scout"),
+      agentId: String(data?.agentId || ""),
+      agentName: String(data?.agentName || ""),
+      agentIcon: String(data?.agentIcon || ""),
+      agentColor: String(data?.agentColor || ""),
       task: String(data?.task || ""),
+      budget: data?.budget && typeof data.budget === "object" ? { ...data.budget } : null,
       status,
       activity: "",
       thinking: "",
@@ -108,6 +117,11 @@ function upsertSubagent(trace, data, at, { status = "running" } = {}) {
     trace.subagents.push(sub);
   } else {
     if (data?.parentToolCallId && !sub.parentToolCallId) sub.parentToolCallId = String(data.parentToolCallId);
+    // 专家身份/预算可能只出现在部分事件（planned/start）里：缺哪个补哪个，不覆盖已有值。
+    for (const key of ["agentId", "agentName", "agentIcon", "agentColor"]) {
+      if (data?.[key] && !sub[key]) sub[key] = String(data[key]);
+    }
+    if (data?.budget && typeof data.budget === "object") sub.budget = { ...sub.budget, ...data.budget };
     // planned → running 只前进；status=null 表示本次事件不改写状态（如 verified）；
     // closed 的 finalStatus 在调用方显式写入，是权威终态
     if (status === "planned" && sub.status === "planned") sub.status = "planned";
@@ -324,7 +338,7 @@ export function applyRunTraceEvent(trace, event) {
     case "pipeline_started": {
       if (!trace.startedAt) trace.startedAt = at;
       advancePhase(trace, "executing", at);
-      trace.pipeline = { id: String(data.pipelineId || "pipeline"), stages: [], status: "running", deliverable: null, startedAt: at, endedAt: null };
+      trace.pipeline = { id: String(data.pipelineId || "pipeline"), stages: [], status: "running", deliverable: null, templateTitle: String(data.templateTitle || ""), presetLabel: String(data.presetLabel || ""), isFallback: Boolean(data.isFallback), startedAt: at, endedAt: null };
       break;
     }
     case "pipeline_stage_started":
@@ -368,13 +382,18 @@ export function applyRunTraceEvent(trace, event) {
       break;
     case "todo_updated": {
       advancePhase(trace, "planning", at);
-      // 计划进度：最后一次完整快照即当前计划（服务端每次提交完整清单）
-      const items = Array.isArray(data.items) ? data.items : [];
+      // 计划进度：最后一次完整快照即当前计划（服务端每次提交完整清单）。
+      // 服务端事件字段是 `todos`（历史/测试固定样本曾用 `items`，保留兼容回退）。
+      // 序号防回退：已有序号基线时，无序号或更低序号的旧快照不得让旧计划复活/覆盖。
+      const items = Array.isArray(data.todos) ? data.todos : (Array.isArray(data.items) ? data.items : []);
+      const seq = snapshotSeqOf(data);
+      if (trace.todoSeq != null && (seq == null || seq < trace.todoSeq)) break;
       trace.todos = items.map((item, index) => ({
         id: String(item?.id || `t${index + 1}`),
         title: String(item?.title || "").slice(0, 120),
         status: String(item?.status || "planned"),
       }));
+      if (seq != null && seq > 0) trace.todoSeq = seq;
       break;
     }
     case "task_completed":
@@ -463,7 +482,8 @@ export function summarizeRunTrace(trace) {
   const failed = tools.filter((tool) => tool.status === "done" && tool.isError).length;
   const running = tools.filter((tool) => tool.status !== "done").length;
   const todos = trace?.todos || [];
-  const todoDone = todos.filter((todo) => todo.status === "completed").length;
+  // 完成口径与服务端 todoProgress 一致：completed + skipped 都算完成。
+  const todoDone = todos.filter((todo) => ["completed", "skipped"].includes(todo.status)).length;
   const todoUnfinished = todos.filter((todo) => !["completed", "skipped"].includes(todo.status)).length;
   return {
     toolTotal: tools.length,
@@ -508,9 +528,17 @@ export function reduceTurnMetrics(events = []) {
     const at = event?.at || null;
     const data = event?.data || {};
     switch (String(event?.type || "")) {
-      case "turn_started":
-        turns.push({ index: turns.length + 1, startedAt: at, endedAt: null, toolCount: null, tokens: null });
+      case "turn_started": {
+        // 有服务端绝对回合号时用它建索引：长 Run 的事件窗口可能从第 N 轮开始，
+        // 若这里按窗口序号 1..k 编号，会与 tool_start.turnIndex / 思考行的
+        // eventTurn 对不上，导致“本回合耗时”显示成别的回合或退回字数。
+        const explicit = Number(data.turnIndex);
+        turns.push({
+          index: Number.isFinite(explicit) && explicit > 0 ? explicit : turns.length + 1,
+          startedAt: at, endedAt: null, toolCount: null, tokens: null,
+        });
         break;
+      }
       case "stats": {
         const tokens = normalizeTurnTokens(data.tokens || data.usage);
         if (!tokens) break;
@@ -610,6 +638,9 @@ export function turnMetricsText(totals, { durationMs = null } = {}) {
   if (Number.isFinite(totals.input)) parts.push(`输入 ${formatTokenCount(totals.input)} tokens`);
   if (Number.isFinite(totals.output)) parts.push(`输出 ${formatTokenCount(totals.output)} tokens`);
   if (Number.isFinite(totals.cacheRead) && totals.cacheRead > 0) parts.push(`缓存读 ${formatTokenCount(totals.cacheRead)} tokens`);
+  // 2026-12-07（方案 2026-12-07-006 §4.1）：缓存写此前只进 total、不进明细，
+  // 导致明细加总与「本轮 tok」对不上；有值时一并展示。
+  if (Number.isFinite(totals.cacheWrite) && totals.cacheWrite > 0) parts.push(`缓存写 ${formatTokenCount(totals.cacheWrite)} tokens`);
   return parts.join(" · ");
 }
 
@@ -622,6 +653,27 @@ export function formatDuration(ms) {
   if (minutes < 60) return seconds ? `${minutes} 分 ${seconds} 秒` : `${minutes} 分`;
   const hours = Math.floor(minutes / 60);
   return `${hours} 小时 ${minutes % 60} 分`;
+}
+
+/**
+ * 回合耗时文案（计划 2026-12-07-007 D10）：不足 1 秒写「不到 1 秒」，其余复用 formatDuration。
+ * 取不到有效毫秒数时返回空串——调用方据此回退到既有文案，不编造数字。
+ */
+export function turnElapsedText(ms) {
+  if (ms === null || ms === undefined || ms === "") return "";
+  const value = Number(ms);
+  if (!Number.isFinite(value) || value < 0) return "";
+  if (value < 1000) return "不到 1 秒";
+  return formatDuration(value);
+}
+
+/**
+ * 思考行耗时文案（D10）：有回合时长写「本回合耗时 N」，取不到回退既有文案（如「483 字」）。
+ * 「思考持续了 N 秒」在不改事件契约的前提下拿不到（thinking 事件不落 run.events），故改口径。
+ */
+export function thinkingTimeText({ durationMs = null, fallbackText = "" } = {}) {
+  const elapsed = turnElapsedText(durationMs);
+  return elapsed ? `本回合耗时 ${elapsed}` : String(fallbackText || "");
 }
 
 /**

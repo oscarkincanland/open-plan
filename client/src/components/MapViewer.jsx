@@ -6,6 +6,9 @@ import Icon from "./Icon.jsx";
 import { mapImportLayer } from "../api.js";
 import { replayTemporaryLayers, clearLayerRegistry, registerLayerReplay, unregisterLayerReplay } from "../图层注册表.js";
 import { 图层默认色, 令牌色, 补充色, 色阶词汇表, 色阶插值表达式, 订阅主题变更, 当前主题 } from "../地图/色板.js";
+import { styleHash, createPopupTable, regionFieldCandidates, pickRegionField } from "../地图/地图展示工具.js";
+
+export { styleHash };
 
 // 样式文件包含 Agent/用户实时修改，使用查询参数避免浏览器沿用失效的旧样式缓存。
 const STYLE_PATH = (project) => `/api/map/data/${project}/style.json?ts=${Date.now()}`;
@@ -18,8 +21,6 @@ const normalizeBasemap = (id) => {
   const value = String(id || "").trim();
   return LEGACY_BASEMAP[value] || value || "gaode-road";
 };
-const styleHash = (text) => text.length + ":" + text.slice(0, 200);
-
 async function parseShapefile(shpjs, shpFile, selected) {
   const stem = shpFile.name.replace(/\.shp$/i, "");
   const companion = (ext) => selected.find((x) => (
@@ -64,6 +65,8 @@ const MapViewer = forwardRef(function MapViewer(
   const containerRef = useRef(null);
   const mapRef = useRef(null);
   const styleHashRef = useRef("");
+  // F-IV-2 / F-III-2：样式拉取请求序号，迟到的旧响应不得覆盖新项目/新样式哈希。
+  const styleRequestSeqRef = useRef(0);
   const popupEnabledRef = useRef(true); // 绘制/测量模式下禁用属性弹窗
   // 当前 style 中实际存在的底图图层 id（服务端按 Key 配置动态生成）
   const basemapIdsRef = useRef([...BASEMAP_IDS]);
@@ -74,6 +77,7 @@ const MapViewer = forwardRef(function MapViewer(
   const [loaded, setLoaded] = useState(false);
   const [loadError, setLoadError] = useState("");
   const [retryToken, setRetryToken] = useState(0);
+  const [contextLost, setContextLost] = useState(false);
   const [basemap, setBasemap] = useState(() => normalizeBasemap(config?.basemap));
   const [cursor, setCursor] = useState({ lng: null, lat: null, zoom: null });
   const [importing, setImporting] = useState(false);
@@ -94,6 +98,9 @@ const MapViewer = forwardRef(function MapViewer(
   const viewportTimerRef = useRef(null);
   // 只读小地图（预览）不上报视口；用 ref 保留最新值，避免建图效果闭包读到旧 prop。
   const readOnlyRef = useRef(readOnly);
+  // loaded 也需要 ref：useImperativeHandle 的依赖数组不含 loaded（见文件末尾），
+  // 若在 handle 里直接读 state 会永远是首次渲染的 false，applyView 会一直拒绝执行。
+  const loadedRef = useRef(false);
   // 最后一次真实视口：卸载清理在去抖窗口内补报一次，防止最后一次移动被吞掉。
   const lastViewportRef = useRef(null);
   const projectRef = useRef(project);
@@ -241,15 +248,6 @@ const MapViewer = forwardRef(function MapViewer(
     } catch {}
   };
 
-  const regionFieldCandidates = (source) => {
-    const fixed = source === "roads-province"
-      ? ["XZQDM"]
-      : source === "roads-trunk"
-        ? ["区划编码", "区划编�", "XZQDM"]
-        : [];
-    return [...fixed, "city_code", "county_code", "adcode", "行政区划代码", "行政区划编码"];
-  };
-
   const coverageCityCode = (d) => {
     if (!d?.code) return "";
     return String(d.cityCode || (d.level === "city" ? d.code : `${String(d.code).slice(0, 4)}00`));
@@ -267,11 +265,21 @@ const MapViewer = forwardRef(function MapViewer(
     const cacheKey = `${source}:${layer["source-layer"] || ""}`;
     let field = regionFieldCacheRef.current.get(cacheKey);
     if (field === undefined) {
-      // 这两个路网源的区划字段已由数据规范固定，避免每次切换区域都扫描整片矢量瓦片。
-      if (source === "roads-province") field = "XZQDM";
-      else if (source === "roads-trunk") field = "区划编�";
-      else field = null;
-      regionFieldCacheRef.current.set(cacheKey, field);
+      // F-III-2：优先从已加载要素属性按候选顺序动态匹配，兼容 roads-trunk 真实中文字段名；
+      // 缓存只在真正探测到字段时写入，首屏瓦片尚未加载时用约定兜底。
+      const propertySets = [];
+      const collectProps = (features) => {
+        for (const feature of features || []) {
+          if (feature?.properties && Object.keys(feature.properties).length) propertySets.push(feature.properties);
+        }
+      };
+      try { collectProps(map.querySourceFeatures?.(source, layer["source-layer"] ? { sourceLayer: layer["source-layer"] } : undefined)); } catch {}
+      if (!propertySets.length) {
+        try { collectProps(map.queryRenderedFeatures?.({ layers: [layer.id] })); } catch {}
+      }
+      field = pickRegionField(source, propertySets);
+      if (field) regionFieldCacheRef.current.set(cacheKey, field);
+      else if (!propertySets.length) field = pickRegionField(source, [], { fallback: true });
     }
     const targetLevel = coverageMode === "city" ? "city" : d.level;
     const code = String(d.code);
@@ -630,16 +638,19 @@ const MapViewer = forwardRef(function MapViewer(
   // 初始化地图
   useEffect(() => {
     if (!containerRef.current) return undefined;
+    let disposed = false;
     regionFieldCacheRef.current.clear();
+    loadedRef.current = false;
     setLoaded(false);
     setLoadError("");
+    setContextLost(false);
   const map = new MapLibreMap({
       container: containerRef.current,
       style: STYLE_PATH(project),
       center: initialView?.center || config?.center || [120.0, 29.2],
       zoom: initialView?.zoom || config?.zoom || 7,
-      // MapLibre 5.x 通过 canvasContextAttributes 保留 WebGL 绘制缓冲，供导出读回。
-      canvasContextAttributes: { preserveDrawingBuffer: true },
+      // F-III-3：只有可导出的草稿/工作地图需要保留绘制缓冲；只读小地图关闭，避免每帧额外拷贝。
+      canvasContextAttributes: { preserveDrawingBuffer: !readOnly },
       attributionControl: { compact: true },
     });
     mapRef.current = map;
@@ -648,13 +659,27 @@ const MapViewer = forwardRef(function MapViewer(
     try { window.__oawMap = map; } catch {}
     map.addControl(new NavigationControl({ visualizePitch: true }), "bottom-right");
     map.addControl(new ScaleControl({ maxWidth: 120, unit: "metric" }), "bottom-left");
+    // F-III-2：WebGL 上下文丢失时展示可点击恢复条；恢复事件/手动重试都可重建地图。
+    const canvas = map.getCanvas?.();
+    const handleContextLost = (event) => {
+      try { event?.preventDefault?.(); } catch {}
+      if (mapRef.current === map) setContextLost(true);
+    };
+    const handleContextRestored = () => {
+      if (mapRef.current !== map) return;
+      setContextLost(false);
+      try { map.triggerRepaint?.(); } catch {}
+    };
+    canvas?.addEventListener?.("webglcontextlost", handleContextLost);
+    canvas?.addEventListener?.("webglcontextrestored", handleContextRestored);
     let ready = false;
     let fallbackTimer;
     const markReady = () => {
-      if (ready || mapRef.current !== map) return;
+      if (disposed || ready || mapRef.current !== map) return;
       ready = true;
       window.clearTimeout(fallbackTimer);
       setLoadError("");
+      loadedRef.current = true;
       setLoaded(true);
       try { onReadyRef.current?.(); } catch {} // 就绪通知：上层消费待处理队列（方案 2026-11-18-002 C4）
       ensureRuntimeLayers(map);
@@ -665,9 +690,11 @@ const MapViewer = forwardRef(function MapViewer(
         if (drillRef.current) applyDrillState(map, drillRef.current);
       }).catch(() => {});
       // 立即同步图层列表（避免加载后第一时间下钻时 ref 为空）
+      const requestId = ++styleRequestSeqRef.current;
       fetch(STYLE_PATH(project))
         .then((r) => r.text())
         .then((text) => {
+          if (disposed || requestId !== styleRequestSeqRef.current || mapRef.current !== map) return;
           styleHashRef.current = styleHash(text);
           const s = JSON.parse(text);
           syncLayerRefs(s);
@@ -679,6 +706,9 @@ const MapViewer = forwardRef(function MapViewer(
     map.on("error", (event) => {
       const detail = event?.error?.message || event?.error?.statusText || String(event?.error || "地图资源加载失败");
       console.error("[MapLibre]", detail);
+      if (!ready && mapRef.current === map && /style|样式|404|not found|failed to fetch|networkerror/i.test(detail)) {
+        setLoadError("地图样式加载失败，请重试");
+      }
     });
     // 从 style 提取底图/路网图层 id（下钻过滤与底图切换用）
     const syncLayerRefs = (s) => {
@@ -770,8 +800,11 @@ const MapViewer = forwardRef(function MapViewer(
       : null;
     resizeObserver?.observe(containerRef.current);
     return () => {
+      disposed = true;
       resizeObserver?.disconnect();
       if (resizeTimer) window.clearTimeout(resizeTimer);
+      canvas?.removeEventListener?.("webglcontextlost", handleContextLost);
+      canvas?.removeEventListener?.("webglcontextrestored", handleContextRestored);
       try { clearLayerRegistry(mapRef.current || map); } catch {}
       try { if (window.__oawMap === map) window.__oawMap = null; } catch {}
       try { map.remove(); } catch {}
@@ -793,6 +826,20 @@ const MapViewer = forwardRef(function MapViewer(
     if (String(pending.project || "") !== String(projectRef.current || "")) return;
     try { callback({ ...pending, updatedAt: Date.now() }); } catch {}
   }, []);
+
+  // 项目切换/首次加载：配置到达（且确实属于当前项目）后应用项目中心与缩放；迟到的旧项目配置不生效。
+  const appliedConfigProjectRef = useRef("");
+  useEffect(() => {
+    if (!loaded || !config || config.project !== project) return;
+    if (appliedConfigProjectRef.current === project) return;
+    const map = mapRef.current;
+    if (!map) return;
+    appliedConfigProjectRef.current = project;
+    const center = Array.isArray(initialView?.center) ? initialView.center : config.center;
+    const zoom = Number(initialView?.zoom || config.zoom);
+    if (!Array.isArray(center) || center.length !== 2) return;
+    try { map.jumpTo({ center, ...(Number.isFinite(zoom) && zoom > 0 ? { zoom } : {}) }); } catch {}
+  }, [loaded, config, project, initialView]);
 
   // 项目配置加载/切换后同步底图；配置是持久化选择的唯一来源，避免热更新时回到样式文件中的旧默认值。
   useEffect(() => {
@@ -834,11 +881,8 @@ const MapViewer = forwardRef(function MapViewer(
         }
       }
       const p = pick.properties;
-      const rows = Object.entries(p)
-        .filter(([, v]) => v !== "" && v !== null && v !== undefined)
-        .map(([k, v]) => `<tr><td class="mp-pop-key">${k}</td><td>${v}</td></tr>`)
-        .join("");
-      popup.setLngLat(e.lngLat).setHTML(`<table class="mp-pop">${rows}</table>`).addTo(map);
+      // F-III-1：属性弹窗用 DOM 节点 + textContent 构建，禁止把 GeoJSON 属性拼进 HTML。
+      popup.setLngLat(e.lngLat).setDOMContent(createPopupTable(p, document)).addTo(map);
     };
     map.on("click", onClick);
     const move = () => popup.remove();
@@ -850,29 +894,49 @@ const MapViewer = forwardRef(function MapViewer(
     };
   }, [loaded, readOnly]);
 
-  // 轮询 style.json + map.config.json，感知 agent 修改（file_changed 后由上层触发立即刷新）
+  // 轮询 style.json，感知 agent/外部修改（file_changed 后由上层触发立即刷新）。
+  // F-III-3：页面隐藏时跳过（后台标签不再每 3s 发请求）；恢复可见立即对账一次。
   useEffect(() => {
     // 只读小地图不轮询 style：避免为卡片持续请求样式并反复 setStyle。
     if (!loaded || readOnly) return undefined;
-    const timer = setInterval(async () => {
+    let cancelled = false;
+    const checkStyle = async () => {
+      if (cancelled) return;
+      if (typeof document !== "undefined" && document.hidden) return;
+      const requestId = ++styleRequestSeqRef.current;
       try {
         const res = await fetch(STYLE_PATH(project));
         const text = await res.text();
+        if (cancelled || requestId !== styleRequestSeqRef.current || projectRef.current !== project) return;
         const hash = styleHash(text);
         if (hash !== styleHashRef.current) {
           styleHashRef.current = hash;
           applyStyle(JSON.parse(text));
         }
       } catch {}
-    }, 3000);
-    return () => clearInterval(timer);
+    };
+    const timer = setInterval(checkStyle, 3000);
+    const onVisibilityChange = () => { if (!document.hidden) void checkStyle(); };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loaded, project, readOnly]);
 
   // 应用样式（保留相机 + 重放客户端图层状态）
+  // 去重令牌（方案 2026-12-08-002 改动 4）：Agent 连续改样式时 applyStyle 会在同一
+  // burst 内被调 N 次，每次注册一组 idle 回调；MapLibre 的 once 只在 fire 时移除自身，
+  // 于是同一轮 idle 会把 N 组全部执行一遍（重复重放运行时图层）。用自增令牌让过期
+  // 回调直接 return，同一 burst 内只跑最后一组。
+  const applyStyleTokenRef = useRef(0);
   const applyStyle = useCallback((style) => {
     const map = mapRef.current;
     if (!map) return;
+    const token = ++applyStyleTokenRef.current;
+    const isStale = () => applyStyleTokenRef.current !== token || mapRef.current !== map;
     const camera = map.getCenter();
     const zoom = map.getZoom();
     try { map.setStyle(style, { diff: false }); } catch {}
@@ -891,6 +955,7 @@ const MapViewer = forwardRef(function MapViewer(
     if (drillRef.current) {
       const d = drillRef.current;
       const restoreDrill = () => {
+        if (isStale()) return;
         const m = mapRef.current;
         if (!m || !drillRef.current) return;
         applyDrillState(m, d);
@@ -898,6 +963,7 @@ const MapViewer = forwardRef(function MapViewer(
       map.once("idle", restoreDrill);
       // 兜底：idle 若长时间不触发（无交互时不触发？MapLibre idle 在渲染稳定后触发）
       setTimeout(() => {
+        if (isStale()) return;
         if (drillRef.current && mapRef.current) restoreDrill();
       }, 1500);
     }
@@ -905,6 +971,7 @@ const MapViewer = forwardRef(function MapViewer(
     // 否则用户选择会被旧样式/默认可见图层覆盖。
     const desired = basemapRef.current || normalizeBasemap(config?.basemap);
     const restoreBasemap = () => {
+      if (isStale()) return;
       const selected = setBasemapVisibility(map, basemapIdsRef.current, desired);
       publishBasemap(selected);
     };
@@ -917,6 +984,7 @@ const MapViewer = forwardRef(function MapViewer(
       if (drillRef.current) applyDrillState(map, drillRef.current);
     }).catch(() => {});
     map.once("idle", () => {
+      if (isStale()) return;
       ensureRuntimeLayers(map);
       ensureBoundaryLabelSources(map).then(() => {
         ensureRuntimeLayers(map);
@@ -934,9 +1002,12 @@ const MapViewer = forwardRef(function MapViewer(
 
   /** 热更新：agent 修改 style.json 后调用；保留相机，不重挂地图。 */
   const reloadStyleNow = useCallback(async () => {
+    const targetProject = project;
+    const requestId = ++styleRequestSeqRef.current;
     try {
       const res = await fetch(STYLE_PATH(project));
       const text = await res.text();
+      if (requestId !== styleRequestSeqRef.current || projectRef.current !== targetProject) return false;
       styleHashRef.current = styleHash(text);
       const style = JSON.parse(text);
       applyStyle(style);
@@ -965,6 +1036,31 @@ const MapViewer = forwardRef(function MapViewer(
     },
     /** 热更新：agent 修改 style.json 后调用 */
     reloadStyle: reloadStyleNow,
+    /**
+     * 应用外部视口（方案 2026-12-08-002 改动 1a）。
+     * 建图时只读一次 initialView（依赖 [project, retryToken]），因此外部视口变化
+     * 必须显式调用本方法生效，否则预览小地图会定格在首次相机。
+     * 只接受合法数值；缺字段时保留当前值。返回是否真正执行了移动。
+     */
+    applyView: (next = {}) => {
+      const map = mapRef.current;
+      // 用 loadedRef 而非 loaded：handle 的依赖数组不含 loaded，直接读 state 会拿到初始 false。
+      if (!map || !loadedRef.current) return false;
+      const center = Array.isArray(next.center) ? next.center.map(Number) : null;
+      const hasCenter = center && center.length === 2 && center.every(Number.isFinite);
+      const zoom = Number(next.zoom);
+      const hasZoom = Number.isFinite(zoom);
+      if (!hasCenter && !hasZoom) return false;
+      const target = {};
+      if (hasCenter) target.center = center;
+      if (hasZoom) target.zoom = zoom;
+      try {
+        map.jumpTo(target);
+        return true;
+      } catch {
+        return false;
+      }
+    },
     /** 持久化样式后只更新轮询游标，不触发一次完整的 MapLibre setStyle。 */
     syncStyleHash: async () => {
       try {
@@ -1458,6 +1554,16 @@ const MapViewer = forwardRef(function MapViewer(
               <button type="button" className="btn-sm" onClick={() => setRetryToken((v) => v + 1)}>重新加载</button>
             </div>
           ) : "地图加载中…"}
+        </div>
+      )}
+      {contextLost && (
+        <div className="map-gl-lost" role="alert">
+          <span>地图渲染上下文丢失（WebGL），请重新加载地图</span>
+          <button
+            type="button"
+            className="btn-sm"
+            onClick={() => { setContextLost(false); setRetryToken((v) => v + 1); }}
+          >重新加载地图</button>
         </div>
       )}
 

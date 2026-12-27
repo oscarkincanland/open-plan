@@ -152,7 +152,7 @@ export default function 问题分页器({
           这题先不答
         </button>
         <button type="button" className="btn primary" disabled={disabled} onClick={advance}>
-          {sending ? "…" : <><span>{meta.action}</span><Icon name="chevron-right" size={12} /></>}
+          {sending ? "…" : <><span>{meta.action}</span><Icon name="chevronRight" size={12} /></>}
         </button>
       </div>
 

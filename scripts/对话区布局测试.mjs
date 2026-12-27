@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 /**
  * 对话区布局契约测试：
- * 消息、执行过程卡、任务卡、输入区共用同一内容列（--msg-content-max），
- * 内容列在对话区自身宽度内居中（a71cd950 口径），左右内边距对称取
- * --chat-gutter，输入区用 translateX(-4px) 补偿 scrollbar-gutter 留位；
+ * 消息、执行过程卡、任务卡共用 --msg-content-max（900px），内容列在对话区
+ * 自身宽度内居中（a71cd950 口径），左右内边距对称取 --chat-gutter；
+ * 2026-12-08 起输入区外壳与消息列共用 900px 上限（calc(100% - 16px) 兜底），task-orb 用 left:calc(50% - 4px) 补偿 scrollbar-gutter；
  * 正文与代码字号符合 DESIGN（14/1.75，代码 12/1.65）。
  *
  * 用法: node scripts/对话区布局测试.mjs
@@ -26,21 +26,24 @@ function test(name, fn) {
 console.log("\n▶ 对话内容列令牌");
 
 test("内容列与左右留白使用统一令牌", () => {
-  assert.match(css, /--msg-content-max:\s*min\(100%,\s*780px\);/);
+  assert.match(css, /--msg-content-max:\s*min\(100%,\s*900px\);/);
   assert.match(css, /--chat-gutter:\s*clamp\(20px,\s*5vw,\s*72px\);/);
   assert.match(css, /--scrollbar-w:\s*8px;/);
 });
 
-test("消息列与输入区共用 --msg-content-max", () => {
+test("消息列与输入区共用 900px 上限", () => {
   // 列在对话区自身宽度内居中：margin auto 左右对称，宽度吃满 --msg-content-max。
   assert.match(css, /\.center-chat-slot \.chat-body > \.msg,[\s\S]{0,160}?max-width: var\(--msg-content-max\)/);
   assert.match(css, /\.msg \.msg-main \{ max-width: min\(var\(--msg-content-max\), 100%\); \}/);
-  // 输入区外壳与消息列同宽同轴：宽度计 scrollbar-gutter 留位，transform 补偿 4px。
-  const compose = /\.center-chat-slot \.chat-compose\s*\{([\s\S]*?)\}/.exec(css);
-  assert.ok(compose, "缺少 .chat-compose 规则");
-  assert.match(compose[1], /width:\s*min\(var\(--msg-content-max\), calc\(100% - var\(--chat-gutter\) \* 2 - var\(--scrollbar-w\)\)\);/, "外壳宽度须与消息列共用同一公式");
-  assert.match(compose[1], /transform:\s*translateX\(-4px\);/, "外壳须补偿 scrollbar-gutter 造成的中轴左移");
+  // 2026-12-07-008：输入区外壳与消息列共用 900px 上限，窄屏用 calc(100% - 16px) 兜底；
+  // 用 :not(.map-mode) 覆盖，避免改到地图紧凑栏。
+  const flatCompose = /\.center-chat-slot:not\(\.map-mode\) \.chat-compose\s*\{([\s\S]*?)\}/.exec(css);
+  assert.ok(flatCompose, "缺少平铺后的 .chat-compose 覆盖规则");
+  assert.match(flatCompose[1], /width:\s*min\(var\(--msg-content-max\), calc\(100% - 16px\)\);/, "输入区外壳应与消息列共用 900px 上限");
+  assert.match(flatCompose[1], /margin:\s*0 auto 10px;/, "输入区外壳底部外边距应收紧到 10px");
+  assert.match(flatCompose[1], /transform:\s*none;/, "平铺后不再需要 translateX(-4px)");
   assert.match(css, /\.center-chat-slot \.chat-compose \.chat-input \{[^}]*width: 100%;/, "输入框本体占满外壳");
+  assert.match(css, /\.center-chat-slot:not\(\.map-mode\) \.chat-compose > \.task-orb \{[\s\S]{0,80}?left: calc\(50% - 4px\);/, "任务圆环应补偿 scrollbar-gutter 的 4px");
 });
 
 test("对话区 padding 只由 --chat-gutter 控制", () => {

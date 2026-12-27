@@ -1,0 +1,82 @@
+{
+  "schemaVersion": 1,
+  "id": "traffic-site-selection-land",
+  "extends": "base-engineering-report",
+  "identity": {
+    "title": "选址和用地预审论证",
+    "category": "sucaiku",
+    "targetFormats": ["docx"],
+    "defaultFormat": "docx",
+    "sourceDoc": "templates/traffic-material/06_选址和用地预审论证模板.md",
+    "keywords": ["选址和用地预审", "用地预审", "选址论证", "规划选址", "选址"],
+    "sceneCompat": "report"
+  },
+  "structure": {
+    "chapterRange": [7, 7],
+    "headingScheme": { "levels": ["1", "1.1", "1.1.1", "（1）"], "maxDepth": 4, "chapterSpace": true },
+    "frontMatter": {
+      "mode": "cover-page",
+      "coverRecipe": "R2",
+      "coverFields": ["title", "subtitle", "org", "date"],
+      "toc": { "enabled": true, "depth": "1-3" },
+      "salutation": false,
+      "signatureBlock": false
+    },
+    "chapters": [
+      { "title": "1 建设项目概况", "required": true, "guidance": "项目基本情况、建设规模与用地规模", "requiredTables": [], "requiredFigures": ["项目位置图"] },
+      { "title": "2 拟选址方案及空间规划符合性分析", "required": true, "guidance": "核心章节：国土空间规划符合性 + 不可避让性论证 + 选址比选", "requiredTables": ["选址方案比选表"], "requiredFigures": ["规划符合性图"] },
+      { "title": "3 耕地和永久基本农田占用及保护", "required": true, "guidance": "占用规模、永久基本农田占用与补划", "requiredTables": ["耕地占用与补划表"], "requiredFigures": [] },
+      { "title": "4 项目用地情况", "required": true, "guidance": "用地规模、地类、占用标准", "requiredTables": ["用地规模一览表"], "requiredFigures": [] },
+      { "title": "5 补划及耕地保护方案", "required": true, "guidance": "耕地补划方案与保护措施", "requiredTables": ["永久基本农田补划表"], "requiredFigures": [] },
+      { "title": "6 论证结论", "required": true, "guidance": "报批前校核 + 论证结论", "requiredTables": [], "requiredFigures": [] },
+      { "title": "7 附件与附图目录", "required": true, "guidance": "附件清单、附图目录与编号", "requiredTables": [], "requiredFigures": [] }
+    ],
+    "specialTables": [
+      { "name": "耕地占用与补划表", "columns": ["地类", "占用面积", "补划面积", "质量等别"] },
+      { "name": "永久基本农田补划表", "columns": ["地块", "位置", "面积", "质量等别"] }
+    ]
+  },
+  "writing": {
+    "persona": "自然资源报批论证人，国土空间规划符合性、不可避让性、耕地补划论证规范",
+    "targetWords": [30000, 60000],
+    "preferredMode": "chaptered",
+    "styleCard": {
+      "tone": ["报批论证体：论证严谨、符合自然资源主管部门审批口径", "封面 24pt；章 16pt；正文 12pt；表格 12pt；图注 10.6pt；页眉 9pt"],
+      "syntax": ["国土空间规划符合性 + 不可避让性 + 耕地补划三段论证，逐项给依据"],
+      "paragraph": ["每段 100–300 字；论证段配规划依据与地类数据；60–100 页"],
+      "punctuation": ["全角中文标点；面积用公顷（ha），数字用阿拉伯数字"],
+      "numbering": ["层级：第一章 → 1.1 → 1.1.1 →（1）"],
+      "forbidden": ["禁止不可避让性论证无规划依据", "禁止耕地补划数量/质量不平衡", "禁止占用永久基本农田不单独论证"],
+      "examples": ["2 拟选址方案及空间规划符合性分析\n拟选址用地位于××镇，符合《××市国土空间总体规划（2021-2035年）》确定的建设用地布局；项目选址避让了生态保护红线和永久基本农田，经多方案比选不可避让占用耕地 12.6 公顷。"]
+    }
+  },
+  "layout": {
+    "docx": {
+      "preset": "report-doc",
+      "margins": { "top": 1417, "bottom": 1417, "left": 1814, "right": 1814 },
+      "lineSpacing": { "line": 360, "rule": "auto" },
+      "firstLineTwips": 480,
+      "fonts": {
+        "coverTitle": { "eastAsia": "方正小标宋简体", "ascii": "Times New Roman", "pt": 24, "bold": false, "align": "center" },
+        "h1": { "eastAsia": "黑体", "ascii": "Times New Roman", "pt": 16, "bold": false },
+        "body": { "eastAsia": "宋体", "ascii": "Times New Roman", "pt": 12, "bold": false }
+      },
+      "header": { "enabled": true, "pattern": "{{title}}", "pt": 9, "font": "宋体" },
+      "referenceDocx": null
+    }
+  },
+  "review": {
+    "styleLint": {
+      "enabledRules": ["pair_quotes", "year_range_hyphen"],
+      "disabledRules": ["date_cn"],
+      "overrides": { "para_length": { "maxChars": 420 } }
+    },
+    "qaRules": { "bodyFontFloorPt": 10.5, "headerFooterFontFloorPt": 9, "requireCjkIndent": true, "checkCoverOverflow": true, "maxLineSpacingVariants": 4 },
+    "essentials": [
+      { "id": "plan_compliance", "label": "国土空间规划符合性", "detect": "regex_present", "pattern": "国土空间规划|规划符合性" },
+      { "id": "unavoidability", "label": "不可避让性论证", "detect": "regex_present", "pattern": "不可避让" },
+      { "id": "farmland_compensation", "label": "耕地补划", "detect": "regex_present", "pattern": "耕地补划|补划" }
+    ],
+    "evaluatorRubric": ["核查国土空间规划符合性论证", "核查不可避让性论证是否充分", "核查耕地补划数量/质量平衡"]
+  }
+}

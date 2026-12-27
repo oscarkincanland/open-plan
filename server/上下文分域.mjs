@@ -6,9 +6,11 @@
  *
  * 做法：先判定本轮领域（document / map / canvas / research / all），再按域筛选技能目录；
  * 命中不足 minHit 时**回退全量**（宁可多给，不可漏掉），因此不会出现"模型不知道有这个能力"。
+ * 批次四 F-VI-2：筛选后先按显式指定 + workspace>project>user + 使用频次排序去重，再截断。
  * 纯函数、无 IO。
  */
 import { WRITING_SKILL_RE, selectWritingSkills } from "./写作技能筛选.mjs";
+import { normalizePreferredSkillNames, sortSkillsForPrompt } from "./技能排序.mjs";
 
 export const CONTEXT_DOMAINS = Object.freeze(["document", "map", "canvas", "research", "all"]);
 
@@ -54,21 +56,44 @@ export function resolveContextDomain({ route = "", text = "", mode = "", capabil
  * 按域筛选技能目录；命中不足 minHit 回退全量（不改写输入）。
  * @returns {{skills:Array, filtered:boolean, domain:string, matched:number}}
  */
-export function selectSkillsForDomain(skills = [], domain = "all", { limit = 24, minHit = 3 } = {}) {
+export function selectSkillsForDomain(skills = [], domain = "all", { limit = 24, minHit = 3, usage = {}, preferred = [] } = {}) {
   const list = Array.isArray(skills) ? skills : [];
   const key = CONTEXT_DOMAINS.includes(domain) ? domain : "all";
+  const preferredNames = normalizePreferredSkillNames(preferred);
   if (key === "all" || !list.length) {
-    return { skills: list, filtered: false, domain: key, matched: 0 };
+    return {
+      skills: key === "all" ? sortSkillsForPrompt(list, { usage, preferred: preferredNames }) : list,
+      filtered: false,
+      domain: key,
+      matched: 0,
+    };
   }
   if (key === "document") {
-    const picked = selectWritingSkills(list, { limit, minHit });
+    const picked = selectWritingSkills(list, { limit, minHit, usage, preferred: preferredNames });
     return { skills: picked.skills, filtered: picked.filtered, domain: key, matched: picked.matched };
   }
   const pattern = DOMAIN_SKILL_RE[key];
-  const matched = pattern ? list.filter((item) => pattern.test(`${item?.name || ""} ${item?.description || ""}`)) : [];
+  const preferredSet = new Set(preferredNames);
+  const matched = pattern
+    ? list.filter((item) => {
+      const nameKey = String(item?.name || "").trim().toLowerCase();
+      if (preferredSet.has(nameKey)) return true;
+      return pattern.test(`${item?.name || ""} ${item?.description || ""}`);
+    })
+    : [];
   if (matched.length < Math.max(1, Number(minHit) || 3)) {
-    return { skills: list, filtered: false, domain: key, matched: matched.length };
+    return {
+      skills: sortSkillsForPrompt(list, { usage, preferred: preferredNames }),
+      filtered: false,
+      domain: key,
+      matched: matched.length,
+    };
   }
   const max = Math.max(1, Math.min(30, Number(limit) || 24));
-  return { skills: matched.slice(0, max), filtered: true, domain: key, matched: matched.length };
+  return {
+    skills: sortSkillsForPrompt(matched, { usage, preferred: preferredNames }).slice(0, max),
+    filtered: true,
+    domain: key,
+    matched: matched.length,
+  };
 }

@@ -7,6 +7,8 @@ import { planTaskCapabilities } from "../server/task.mjs";
 import { beginRun, finishRun, getRun, runsDir } from "../server/runs.mjs";
 import { stageWrite } from "../server/写入协调.mjs";
 import { 提取消息展示文本, 计算展示字符数 } from "../client/src/components/流式文本队列.js";
+import { stripStreamingMarkdown } from "../client/src/会话流/流式显示文本.js";
+import { shouldShowGenerationError, shouldEndRunWithError, resolveRunFinishedErrorState } from "../client/src/会话流/终稿错误态.js";
 import { bashTimeoutPolicy, isGlobalSearchCommand, normalizeBashOptions } from "../server/命令安全策略.mjs";
 
 const workspace = fs.mkdtempSync(path.join(os.tmpdir(), "规聚对话流-"));
@@ -60,7 +62,7 @@ try {
   assert.match(runSummarySource, /role="tablist" aria-label="本轮结果视图"/, "本轮产物/文件改动/依据应是无障碍页签");
   // 2026-11-11-011：本轮产物统一交给 ArtifactCard 渲染（默认 3 条主要交付物 + 折叠行 +
   // 常驻打开方式）。RunSummary 不再内联复制一份产物行，避免两处口径/上限漂移。
-  assert.match(runSummarySource, /<ArtifactCard products=\{productCards\} onOpenFile=\{onOpenFile\} onOpenPanel=\{onOpenArtifacts\} \/>/, "本轮产物应统一由 ArtifactCard 渲染");
+  assert.match(runSummarySource, /<ArtifactCard products=\{productCards\} onOpenFile=\{onOpenFile\} onOpenPanel=\{onOpenArtifacts\} onNotice=\{notifyError\} workspace=\{m\.workspace \|\| workspace\} \/>/, "本轮产物应统一由 ArtifactCard 渲染并传该轮工作区");
   assert.doesNotMatch(runSummarySource, /productCards\.slice\(0, 6\)\.map/, "RunSummary 不应再内联一份产物列表（已收敛到 ArtifactCard）");
   assert.match(runSummarySource, /className="product-leads"/, "未归属线索应单独成组（默认折叠）");
   // 归属分层：write-ledger/已验收 = 已确认；"本轮写过 + 窗口内变更" = 待确认（可见但标注）；
@@ -121,7 +123,9 @@ try {
   assert.match(stylesSource, /\.msg-blocks \.thinking-block \.thinking-text[\s\S]{0,260}max-height: 240px/, "思考内容区最多显示 240px 并内部滚动");
   assert.match(settingsSource, /thinkingDefaultOpen: false/, "思考块默认应收起（结论优先）");
   assert.match(chatPanelSource, /const \[expanded, setExpanded\] = useState\(\(\) => loadSettings\(\)\.thinkingDefaultOpen === true\)/, "思考块默认收起但尊重设置面板开关");
-  assert.match(chatPanelSource, /usage\?\.contextTokens \?\? usage\?\.context/, "上下文圈应优先使用服务端提供的上下文 token 数");
+  // 2026-12-16 F-II：上下文用量口径集中到 client/src/上下文用量.js，ChatPanel 复用。
+  assert.match(fs.readFileSync(new URL("../client/src/上下文用量.js", import.meta.url), "utf8").replace(/\r\n/g, "\n"), /usage\?\.contextTokens \?\? usage\?\.context/, "上下文圈应优先使用服务端提供的上下文 token 数");
+  assert.match(chatPanelSource, /from "\.\.\/上下文用量\.js"/, "ChatPanel 应复用集中上下文用量口径");
   assert.match(agentSource, /event\?\.message\?\.usage/, "服务端应读取 Pi message.usage 用量事件");
   assert.match(chatPanelSource, /approval-mode-control/, "每次询问/自动批准切换应始终可见");
   assert.match(chatPanelSource, /resolveAgentApproval\(block\.id, decision\)/, "每次工具询问应提交用户的审批决定");
@@ -139,7 +143,7 @@ try {
   assert.match(serverSource, /historyHasMore/, "长会话 Chat 视图应返回历史窗口元数据");
   assert.match(chatPanelSource, /const MemoMessage = React\.memo\(Message/, "历史消息应按消息对象 memo，避免流式更新重渲染整页");
   assert.match(chatPanelSource, /const agentPhaseRef = useRef\(""\)/, "重复 token 不应反复触发相同的 React 状态更新");
-  assert.match(chatPanelSource, /elapsedMs < 32/, "流式正文应合帧更新，避免每个 token 都触发 Markdown 渲染");
+  assert.match(chatPanelSource, /elapsedMs < 16/, "流式正文应合帧更新（16ms 单帧节流），避免每个 token 都触发 Markdown 渲染");
   assert.match(chatPanelSource, /const queueToolOutput = useCallback/);
   // 2026-11-06：输出要回到「拥有该工具卡的那条消息」（hydrate 后实时尾部可能属于历史块），
   // 因此分支内先用 findToolBlockOwner 定位，再 queueToolOutput(owner.messageId) 合并。
@@ -153,9 +157,9 @@ try {
   assert.match(serverSource, /requireWorkspaceWriteForTask\(initialWritePlan, requestedWorkspace\)/, "工作区产物任务必须在创建 Runtime 和模型初始化前探测写权限");
   assert.match(serverSource, /publishableStagedValidations/, "暂存产物校验失败时应跳过失败文件并继续发布其他文件");
   assert.match(runProjectionSource, /previous\?\.products \|\| \[\]/, "空的终结事件不能覆盖已有产物列表");
-  // 握手等待从 3 秒收到 600ms：早先每轮发送都要先等 SSE 握手，用户要多等最多 3 秒
+  // 握手等待从 3 秒收到 100ms：早先每轮发送都要先等 SSE 握手，用户要多等最多 3 秒
   // 才看到模型动；服务端 channel.history 会按游标补齐 admission 事件，不需要等这么久。
-  assert.match(chatPanelSource, /window\.setTimeout\(resolve, 600\)/, "发送只给 SSE 握手很短的窗口，超时后靠服务端回放补齐 admission 事件");
+  assert.match(chatPanelSource, /window\.setTimeout\(resolve, 100\)/, "发送只给 SSE 握手很短的窗口，超时后靠服务端回放补齐 admission 事件");
   assert.match(chatPanelSource, /setAgentPhase\("思考中"\)/, "提交后必须立刻显示「思考中」，不能先显示一串「准备…」");
   assert.match(chatPanelSource, /streamIdsRef/, "SSE 游标必须按通道代际隔离，避免 Runtime 重建后事件被旧游标过滤");
   assert.match(chatPanelSource, /streamGenerationRef/, "切换会话后必须隔离旧 EventSource 的迟到回调");
@@ -222,9 +226,10 @@ try {
   assert.doesNotMatch(timelineSource, /timeline-rail/, "导航栏不再画连续轨道线");
   assert.match(timelineSource, /className=\{`timeline-bead\$\{b\.idx === activeKey \? " active" : ""\}/, "刻度应标记当前阅读位置");
   assert.match(timelineSource, /root\.addEventListener\("scroll", onScroll, \{ passive: true \}\)/, "滚动跟随应挂在消息容器上且 passive");
-  assert.match(livePlainStyles, /\.bead-dot \{\s*\n\s*display: block;\s*\n\s*width: 12px;\s*\n\s*height: 2px;/, "刻度应是 12×2 的短横杠");
-  assert.match(livePlainStyles, /\.timeline-bead\.active \.bead-dot \{ width: 20px; background: var\(--accent\); \}/, "当前位置刻度应加长并高亮");
+  assert.match(livePlainStyles, /\.bead-dot \{\s*\n\s*display: block;\s*\n\s*width: 10px;\s*\n\s*height: 2px;/, "刻度应是 10×2 的短横杠");
   assert.doesNotMatch(livePlainStyles, /\.bead-dot \{[^}]*border-radius: 50%/, "刻度不再是圆珠");
+  // 2026-12-15：按参考图，当前阅读项略长并提亮。
+  assert.match(livePlainStyles, /\.timeline-bead\.active \.bead-dot \{ width: 16px; background: var\(--accent\); \}/, "当前位置刻度略长并高亮");
   // 中断后的终态必须可见：本地标记会丢，Run 终态要在（徽标 + 说明 + 结果卡条件）
   assert.match(chatPanelSource, /const runInterrupted = \/\^\(cancelled\|aborted\)\$\/\.test\(String\(runSummary\?\.runStatus \|\| m\.runStatus \|\| ""\)\)/, "中断判定应同时认本地标记与 Run 终态");
   assert.match(chatPanelSource, /\{m\.stopped \? "已停止生成" : "本轮已中断"\}/, "中断应显示明确的徽标文案");
@@ -252,7 +257,7 @@ try {
   assert.match(widthStyles, /\.center-chat-slot \.msg\.user \.bubble \{ width: fit-content/, "用户气泡应为内容宽度");
   // 会话流改版（2026-10-31）把硬编码 880px 改为统一的内容列令牌：
   // .chat-body > .msg 由 --msg-content-max（min(100%, 720px)）限宽并居中。
-  assert.match(widthStyles, /--msg-content-max: min\(100%, 780px\)/, "消息内容列宽度应由 --msg-content-max 统一");
+  assert.match(widthStyles, /--msg-content-max: min\(100%, 900px\)/, "消息内容列宽度应由 --msg-content-max 统一");
   assert.match(widthStyles, /\.center-chat-slot \.chat-body > \.msg,[\s\S]{0,240}?max-width: var\(--msg-content-max\)/, "消息列应改用统一内容宽度令牌并按令牌居中");
   assert.doesNotMatch(widthStyles, /\.msg-main > \.message-process-fold \{ order: -1; \}/, "执行过程顺序应由 DOM 表达，不再用 flex order 制造视觉/阅读顺序错位");
   assert.match(chatPanelSource, /\{renderMessageBlocks\(\)\}[\s\S]{0,300}?<div className="msg-blocks">|className="msg-blocks">[\s\S]{0,60}?\{renderMessageBlocks\(\)\}/, "过程折叠与正文按输出顺序同列渲染");
@@ -331,8 +336,35 @@ try {
   // 正常逐字显示，同时要能在短时间内追上没有 token 的 assistant_final。
   assert.equal(计算展示字符数({ remaining: 30, elapsedMs: 20, reducedMotion: true }), 30);
   assert.ok(计算展示字符数({ remaining: 30, elapsedMs: 20 }) >= 1);
-  assert.equal(计算展示字符数({ remaining: 10, elapsedMs: 16 }), 2, "常规回复应比旧版 52 字符/秒更快显示");
-  assert.ok(计算展示字符数({ remaining: 800, elapsedMs: 16 }) >= 20);
+  // 2026-12-15-005 H2 新基线：常速 180 字/秒 + 0.15s 追赶窗口 + 去掉标点停顿。
+  {
+    const perFrame = 计算展示字符数({ remaining: 10, elapsedMs: 16 });
+    assert.ok(perFrame >= 2 && perFrame <= 4, `16ms 单帧应揭示约 3 字（180 字/秒），实际 ${perFrame}`);
+    // 常速区间校验：积压 20 字在 0.15s 窗口下 catchUp≈134 < 180，走常速路径。
+    const normalRate = 计算展示字符数({ remaining: 20, elapsedMs: 100 });
+    assert.ok(normalRate >= 17 && normalRate <= 20, `100ms 应按 180 字/秒揭示约 18 字，实际 ${normalRate}`);
+  }
+  assert.ok(计算展示字符数({ remaining: 800, elapsedMs: 16 }) >= 60, "大积压仍要快速追赶，不能无限拖慢");
+
+  // A3（2026-12-07-004）：流式清理不能破坏代码块/行内代码/表格。
+  assert.equal(stripStreamingMarkdown("## 标题\n**重点**\n- 列表"), "标题\n重点\n列表");
+  assert.equal(stripStreamingMarkdown("这是 `**x**` 和 `a|b`").includes("**x**"), true, "行内代码内容必须保留");
+  assert.equal(stripStreamingMarkdown("这是 `a|b`").includes("a|b"), true, "行内代码里的 | 不得替换");
+  assert.equal(stripStreamingMarkdown("```js\nconst a = 1 | 2; // **x** `y`\n```\n结尾"), "const a = 1 | 2; // **x** `y`\n结尾", "围栏代码内容必须逐字保留");
+  assert.equal(stripStreamingMarkdown("| A | B |\n| --- | --- |\n| 1 | 2 |\n后文"), "A · B\n1 · 2\n后文", "表格只转换数据行");
+  assert.equal(stripStreamingMarkdown("这段正文有 A | B 但不是表格"), "这段正文有 A | B 但不是表格", "普通正文不得当表格");
+  assert.equal(stripStreamingMarkdown("~~~\ncode | x\n~~~\n后文"), "code | x\n后文", "~~~ 围栏同样生效");
+
+  // A2-lite（2026-12-07-004）：有终稿时不得把 completed 轮标成生成失败。
+  assert.equal(shouldShowGenerationError({ status: "error", authoritativeFinalText: "终稿" }), false, "有终稿不显示红字");
+  assert.equal(shouldShowGenerationError({ status: "error" }, "runSummary 兜底终稿"), false, "展示层兜底终稿同样不显示红字");
+  assert.equal(shouldShowGenerationError({ status: "error" }), true, "无终稿仍显示红字");
+  assert.equal(shouldEndRunWithError({ agentError: true, hasFinalText: true }), false, "有终稿时 agent_end 不置失败");
+  assert.equal(shouldEndRunWithError({ agentError: true, hasFinalText: false }), true, "无终稿仍按失败收尾");
+  assert.deepEqual(resolveRunFinishedErrorState({ finalStatus: "completed", hasFinalText: true }), { keepError: false, clearError: true });
+  assert.deepEqual(resolveRunFinishedErrorState({ finalStatus: "failed", hasFinalText: true }), { keepError: false, clearError: true }, "failed 但有终稿：清红字，结果卡说明失败");
+  assert.deepEqual(resolveRunFinishedErrorState({ finalStatus: "failed", hasFinalText: false }), { keepError: true, clearError: false });
+  assert.deepEqual(resolveRunFinishedErrorState({ finalStatus: "unknown", hasFinalText: true }), { keepError: false, clearError: false }, "unknown 保持 R04");
   assert.equal(提取消息展示文本({ text: "旧字段结论" }), "旧字段结论");
   assert.equal(提取消息展示文本({ text: "不可重复", blocks: [{ type: "text", text: "权威" }, { type: "tool", output: "忽略" }, { type: "text", text: "结论" }] }), "权威结论");
 
@@ -378,9 +410,11 @@ try {
   assert.equal(fs.existsSync(path.join(workspace, "坏产物.json")), false);
 
   // B02：执行过程 / 回答详细程度 / 自动打开预览（设置项 + 立即生效 + 旧开关迁移）
-  for (const id of ['activityDisplay: "compact"', 'answerDetail: "auto"', 'previewAutoOpen: "requested"']) {
+  // 2026-12-15：自动打开预览默认改为 never（用户反馈右栏老是自己弹出地图/HTML）。
+  for (const id of ['activityDisplay: "compact"', 'answerDetail: "auto"', 'previewAutoOpen: "never"']) {
     assert.ok(appearanceSource.includes(id), `外观默认值应包含 ${id}`);
   }
+  assert.match(appearanceSource, /raw\.previewAutoOpen === "requested"/, "旧默认 requested 需一次性迁移为 never");
   assert.match(appearanceSource, /activityMarqueeEnabled: true/, "对话过程跑马灯默认开启");
   assert.match(appearanceSource, /root\.dataset\.activityMarquee = appearance\.activityMarqueeEnabled \? "true" : "false"/, "对话过程跑马灯设置应实时同步到页面样式");
   assert.match(settingsSource, /checked=\{appearance\.activityMarqueeEnabled\}/, "设置页应提供对话过程跑马灯开关");
@@ -389,7 +423,7 @@ try {
     assert.match(appearanceSource, new RegExp(`export const ${name} = Object.freeze\\(\\[`), `应导出 ${name} 供设置面板消费`);
   }
   // 2026-11-19：v3 迁移把历史上「默认展开」的 activityDisplay 回落为 compact。
-  assert.match(appearanceSource, /const SETTINGS_VERSION = 3;/, "设置应有版本号以便一次性迁移");
+  assert.match(appearanceSource, /const SETTINGS_VERSION = 4;/, "设置应有版本号以便一次性迁移");
   assert.match(appearanceSource, /migrateLegacyAppearance\(\);\napplyAppearance\(\);/, "模块加载应先迁移再应用");
   assert.match(appearanceSource, /if \(Number\(raw\.settingsVersion \|\| 0\) >= SETTINGS_VERSION\) return false;/, "迁移必须幂等");
   // 设置面板：文案与计划一致

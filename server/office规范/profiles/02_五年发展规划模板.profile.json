@@ -1,0 +1,83 @@
+{
+  "schemaVersion": 1,
+  "id": "traffic-five-year-plan",
+  "extends": "base-official-doc",
+  "identity": {
+    "title": "五年发展规划",
+    "category": "sucaiku",
+    "targetFormats": ["docx"],
+    "defaultFormat": "docx",
+    "sourceDoc": "templates/traffic-material/02_五年发展规划模板.md",
+    "keywords": ["五年发展规划", "五年规划", "发展规划", "十五五规划", "五年发展"],
+    "sceneCompat": "official-doc"
+  },
+  "structure": {
+    "chapterRange": [6, 8],
+    "headingScheme": { "levels": ["一、", "（一）", "1.", "（1）"], "maxDepth": 4 },
+    "frontMatter": {
+      "mode": "cover-page",
+      "coverRecipe": "R2",
+      "coverFields": ["title", "subtitle", "org", "date"],
+      "toc": { "enabled": true, "depth": "1-3", "romanPageNumbers": false },
+      "salutation": false,
+      "signatureBlock": false
+    },
+    "chapters": [
+      { "title": "前言", "required": true, "guidance": "规划背景、依据、期限与总体定位", "requiredTables": [], "requiredFigures": [] },
+      { "title": "一、发展基础", "required": true, "guidance": "十三五/十四五成就 + 存在问题，成就用数据", "requiredTables": [], "requiredFigures": [] },
+      { "title": "二、形势要求", "required": true, "guidance": "机遇与挑战、国家战略与区域定位", "requiredTables": [], "requiredFigures": [] },
+      { "title": "三、总体思路", "required": true, "guidance": "指导思想 + 基本原则 + 总体目标（目标排比句）", "requiredTables": [], "requiredFigures": [] },
+      { "title": "四、重点任务", "required": true, "guidance": "分领域重点任务（对仗式标题）+ 指标体系", "requiredTables": ["规划指标体系表"], "requiredFigures": [] },
+      { "title": "五、标志性成果", "required": true, "guidance": "标志性工程与成果清单", "requiredTables": ["重大工程项目清单表"], "requiredFigures": [] },
+      { "title": "六、保障措施", "required": true, "guidance": "组织、资金、用地、政策、考核保障", "requiredTables": [], "requiredFigures": [] }
+    ],
+    "specialTables": [
+      { "name": "规划指标体系表", "columns": ["指标", "单位", "约束性/预期性", "基期值", "目标值"] },
+      { "name": "重大工程项目清单表", "columns": ["项目", "规模", "投资", "时序", "责任单位"] }
+    ]
+  },
+  "writing": {
+    "persona": "宏观规划政务文笔，目标排比句、指标约束性/预期性区分、重大工程清单化",
+    "targetWords": [20000, 60000],
+    "preferredMode": "auto",
+    "styleCard": {
+      "tone": ["宏观规划政务体：成就用数据说话，目标用排比句，庄严而有前瞻性", "封面小标宋 26pt + 副题/单位/日期楷体 16pt（征求意见稿标注副题）"],
+      "syntax": ["目标排比句：——综合交通更强——出行服务更优——治理能力更高", "分领域任务用对仗式标题，正文「一是/二是/三是」分层"],
+      "paragraph": ["固定 29 磅行距；每段 100–300 字；规划为长文，段落层次清晰", "指标体系分约束性与预期性，逐项给出基期与目标值"],
+      "punctuation": ["全角中文标点；年份范围用半角连字符（2026-2030年）"],
+      "numbering": ["层级：一、→（一）→1.→（1），最多四层"],
+      "forbidden": ["禁止目标无指标支撑", "禁止约束性/预期性指标混写", "禁止重大工程清单缺投资与时序"],
+      "examples": ["三、总体思路\n（三）总体目标：到2030年，——综合交通更强，建成「三纵三横」骨架网；——出行服务更优，中心城区公交出行分担率达到40%；——治理能力更高，行业数字化覆盖率100%。"]
+    }
+  },
+  "layout": {
+    "docx": {
+      "preset": "official-doc",
+      "margins": { "top": 2098, "bottom": 1984, "left": 1588, "right": 1474 },
+      "lineSpacing": { "line": 580, "rule": "exact" },
+      "firstLineTwips": 640,
+      "fonts": {
+        "coverTitle": { "eastAsia": "方正小标宋简体", "ascii": "Times New Roman", "pt": 26, "bold": false, "align": "center" },
+        "h1": { "eastAsia": "黑体", "ascii": "Times New Roman", "pt": 16, "bold": false },
+        "h2": { "eastAsia": "楷体_GB2312", "ascii": "Times New Roman", "pt": 16, "bold": true, "firstLine": 640 },
+        "h3": { "eastAsia": "仿宋_GB2312", "ascii": "Times New Roman", "pt": 16, "bold": true, "firstLine": 640 },
+        "body": { "eastAsia": "仿宋_GB2312", "ascii": "Times New Roman", "pt": 16, "bold": false }
+      },
+      "referenceDocx": null
+    }
+  },
+  "review": {
+    "styleLint": {
+      "enabledRules": ["pair_quotes", "year_range_hyphen"],
+      "disabledRules": ["dash_density", "date_cn"],
+      "overrides": { "dash_density": { "maxCount": 20 } },
+      "warnOverrides": { "parallel_overuse": false }
+    },
+    "qaRules": { "fontFloorPt": 10.5, "requireCjkIndent": true, "checkCoverOverflow": true, "maxLineSpacingVariants": 4 },
+    "essentials": [
+      { "id": "indicator_system", "label": "规划指标体系表", "detect": "regex_present", "pattern": "指标体系|约束性|预期性" },
+      { "id": "major_projects", "label": "重大工程项目清单", "detect": "regex_present", "pattern": "重大工程|项目清单" }
+    ],
+    "evaluatorRubric": ["核查指标体系区分约束性/预期性", "核查重大工程项目清单含投资与时序", "核查总体目标用目标排比句表达"]
+  }
+}

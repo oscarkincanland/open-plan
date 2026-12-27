@@ -1,0 +1,953 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>AI Elements · 组件契约与状态机 demo</title>
+<style>
+  /* AI Elements 是 shadcn/ui 风格：中性 zinc + 蓝色 primary，这里按它的默认观感复刻 */
+  :root {
+    --bg: #09090b;
+    --card: #18181b;
+    --card-2: #1f1f23;
+    --border: #27272a;
+    --text: #fafafa;
+    --muted: #a1a1aa;
+    --dim: #71717a;
+    --accent: #3b82f6;
+    --accent-soft: rgba(59, 130, 246, .14);
+    --ok: #4ade80;
+    --warn: #fbbf24;
+    --bad: #f87171;
+    --violet: #a78bfa;
+    --radius: 10px;
+    --radius-lg: 12px;
+    --mono: ui-monospace, SFMono-Regular, "JetBrains Mono", Menlo, Consolas, monospace;
+    --sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei UI", sans-serif;
+    --ease: cubic-bezier(.2, .7, .3, 1);
+  }
+  [data-theme="light"] {
+    --bg: #fafafa;
+    --card: #ffffff;
+    --card-2: #f4f4f5;
+    --border: #e4e4e7;
+    --text: #18181b;
+    --muted: #71717a;
+    --dim: #a1a1aa;
+    --accent: #2563eb;
+    --accent-soft: #eff6ff;
+    --ok: #16a34a;
+    --warn: #d97706;
+    --bad: #dc2626;
+    --violet: #7c3aed;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { height: 100%; }
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font: 400 13px/1.6 var(--sans);
+    overflow: hidden;
+    -webkit-font-smoothing: antialiased;
+  }
+  button, input { font: inherit; color: inherit; }
+  button { cursor: pointer; }
+  .icon { width: 16px; height: 16px; stroke: currentColor; fill: none; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+  .icon.sm { width: 14px; height: 14px; }
+  [hidden] { display: none !important; }
+
+  .app {
+    display: grid;
+    grid-template-columns: 232px minmax(0, 1fr) 382px;
+    grid-template-rows: 48px minmax(0, 1fr);
+    height: 100vh;
+  }
+  .topbar {
+    grid-column: 1 / -1;
+    display: flex; align-items: center; gap: 9px;
+    padding: 0 14px;
+    background: var(--card);
+    border-bottom: 1px solid var(--border);
+    position: relative; z-index: 10;
+  }
+  .brand { display: flex; align-items: center; gap: 8px; font-weight: 600; font-size: 13px; }
+  .brand .mark {
+    width: 24px; height: 24px; border-radius: 7px;
+    background: var(--accent); color: #fff;
+    display: grid; place-items: center; font-size: 11px; font-weight: 700;
+  }
+  .tag {
+    font-size: 10px; padding: 2px 7px; border-radius: 999px;
+    border: 1px solid var(--border); color: var(--muted);
+    background: var(--card-2);
+    white-space: nowrap;
+  }
+  .tag.blue { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 45%, var(--border)); background: var(--accent-soft); }
+  .topbar .spacer { flex: 1; }
+  .tbtn {
+    display: inline-flex; align-items: center; gap: 5px;
+    height: 28px; padding: 0 10px;
+    border: 1px solid var(--border); border-radius: 7px;
+    background: var(--card); color: var(--muted); font-size: 11.5px;
+  }
+  .tbtn:hover { color: var(--text); border-color: color-mix(in srgb, var(--accent) 45%, var(--border)); }
+
+  /* 左栏 */
+  .nav { background: var(--card); border-right: 1px solid var(--border); padding: 12px 10px; overflow-y: auto; }
+  .nav-label { font-size: 10px; letter-spacing: .06em; text-transform: uppercase; color: var(--dim); padding: 4px 8px 6px; }
+  .nav-item {
+    display: flex; align-items: center; gap: 8px;
+    width: 100%; height: 34px; padding: 0 9px;
+    border: 1px solid transparent; border-radius: 8px;
+    background: none; color: var(--muted); font-size: 12.5px; text-align: left;
+  }
+  .nav-item .icon { color: var(--dim); }
+  .nav-item:hover { background: var(--card-2); color: var(--text); }
+  .nav-item.active { background: var(--card-2); border-color: var(--border); color: var(--text); }
+  .nav-item.active .icon { color: var(--accent); }
+  .nav-item .count {
+    margin-left: auto; font-size: 9.5px; color: var(--dim);
+    border: 1px solid var(--border); border-radius: 999px; padding: 0 5px;
+    font-variant-numeric: tabular-nums;
+  }
+  .nav-note {
+    margin-top: 14px; padding: 9px 10px;
+    border: 1px solid var(--border); border-radius: 8px;
+    color: var(--dim); font-size: 10.5px; line-height: 1.65;
+    background: var(--card-2);
+  }
+  .nav-note b { color: var(--muted); font-weight: 500; }
+
+  /* 中栏 */
+  .stage { min-width: 0; overflow-y: auto; padding: 20px 22px 28px; }
+  .stage::-webkit-scrollbar, .contract::-webkit-scrollbar, .nav::-webkit-scrollbar { width: 8px; }
+  .stage::-webkit-scrollbar-thumb, .contract::-webkit-scrollbar-thumb, .nav::-webkit-scrollbar-thumb {
+    background: var(--border); border-radius: 4px;
+  }
+  .stage-head { display: flex; align-items: flex-start; gap: 10px; margin-bottom: 4px; }
+  .stage-head h1 { font-size: 18px; font-weight: 600; letter-spacing: -.01em; }
+  .stage-head p { margin-top: 3px; color: var(--muted); font-size: 12.5px; line-height: 1.7; max-width: 720px; }
+  .stage-head .badge { margin-left: auto; }
+  .badge {
+    display: inline-flex; align-items: center; gap: 4px;
+    height: 22px; padding: 0 8px; border-radius: 999px;
+    background: var(--accent-soft); color: var(--accent);
+    border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--border));
+    font-size: 10.5px; white-space: nowrap;
+  }
+  .preview-shell { margin-top: 16px; }
+  .preview-label {
+    display: flex; align-items: center; gap: 6px;
+    color: var(--dim); font-size: 10.5px; margin-bottom: 7px;
+  }
+  .preview-label .dot { width: 5px; height: 5px; border-radius: 50%; background: var(--accent); }
+  .preview {
+    min-height: 220px;
+    padding: 18px;
+    border: 1px solid var(--border); border-radius: var(--radius-lg);
+    background:
+      radial-gradient(circle at 1px 1px, color-mix(in srgb, var(--border) 65%, transparent) 1px, transparent 0) 0 0 / 14px 14px,
+      var(--bg);
+  }
+  .controls { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; align-items: center; }
+  .state-btn {
+    height: 28px; padding: 0 9px;
+    border: 1px solid var(--border); border-radius: 7px;
+    background: var(--card); color: var(--muted); font-size: 11.5px;
+    font-family: var(--mono);
+  }
+  .state-btn:hover { color: var(--text); border-color: color-mix(in srgb, var(--accent) 40%, var(--border)); }
+  .state-btn.active { color: var(--accent); border-color: var(--accent); background: var(--accent-soft); }
+  .state-btn.play { font-family: var(--sans); background: var(--accent); color: #fff; border-color: var(--accent); }
+  .state-btn.toggle { font-family: var(--sans); }
+  .controls-sep { width: 1px; height: 18px; background: var(--border); margin: 0 2px; }
+
+  .diagram-wrap { margin-top: 22px; }
+  .diagram-title { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 11.5px; font-weight: 600; margin-bottom: 9px; }
+  .diagram {
+    padding: 12px;
+    border: 1px solid var(--border); border-radius: var(--radius);
+    background: var(--card);
+    overflow-x: auto;
+  }
+  .flow-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .flow-branch { display: flex; align-items: center; gap: 6px; margin-top: 9px; padding-left: 18px; flex-wrap: wrap; }
+  .flow-branch .branch-label { color: var(--dim); font-size: 10px; }
+  .node {
+    display: inline-flex; flex-direction: column; gap: 0;
+    padding: 5px 8px; border: 1px solid var(--border); border-radius: 7px;
+    background: var(--card-2); color: var(--muted); font-size: 10.5px;
+    line-height: 1.35; white-space: nowrap;
+  }
+  .node small { font-size: 9px; color: var(--dim); }
+  .node.active { border-color: var(--accent); color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+  .node.active small { color: color-mix(in srgb, var(--accent) 70%, var(--muted)); }
+  .arrow { color: var(--dim); font-size: 11px; }
+  .diagram-note { margin-top: 9px; color: var(--dim); font-size: 10.5px; line-height: 1.6; }
+
+  /* 右栏 */
+  .contract { background: var(--card); border-left: 1px solid var(--border); overflow-y: auto; }
+  .contract section { padding: 14px 16px; border-bottom: 1px solid var(--border); }
+  .contract h3 { display: flex; align-items: center; gap: 6px; font-size: 11.5px; font-weight: 600; color: var(--text); margin-bottom: 9px; }
+  .contract h3 .icon { color: var(--accent); }
+  .props { display: flex; flex-direction: column; gap: 8px; }
+  .prop { padding-bottom: 7px; border-bottom: 1px solid color-mix(in srgb, var(--border) 55%, transparent); }
+  .prop:last-child { padding-bottom: 0; border-bottom: 0; }
+  .prop-name { font-family: var(--mono); font-size: 10.5px; color: var(--text); overflow-wrap: anywhere; }
+  .prop-type { margin-top: 2px; font-family: var(--mono); font-size: 9.5px; color: var(--accent); overflow-wrap: anywhere; }
+  .prop-note { margin-top: 2px; color: var(--muted); font-size: 10.5px; line-height: 1.55; }
+  .rules { margin: 0; padding-left: 16px; color: var(--muted); font-size: 11.5px; line-height: 1.75; }
+  .rules li { margin-bottom: 5px; }
+  .rules code, .mapping code { font-family: var(--mono); font-size: 10px; color: var(--text); background: var(--card-2); padding: 0 3px; border-radius: 3px; }
+  .json {
+    margin: 0; padding: 9px 10px;
+    border: 1px solid var(--border); border-radius: 8px;
+    background: var(--bg); color: var(--muted);
+    font: 10.5px/1.7 var(--mono);
+    white-space: pre-wrap; overflow-wrap: anywhere;
+    max-height: 220px; overflow-y: auto;
+  }
+  .mapping { color: var(--muted); font-size: 11.5px; line-height: 1.75; }
+  .mapping b { color: var(--text); font-weight: 500; }
+  .mapping .warn {
+    margin-top: 8px; padding: 8px 9px;
+    border-left: 2px solid var(--warn);
+    background: color-mix(in srgb, var(--warn) 7%, transparent);
+    color: var(--muted); font-size: 11px; line-height: 1.7;
+  }
+
+  /* AI Elements 复刻件 */
+  .ae-card {
+    border: 1px solid var(--border); border-radius: var(--radius);
+    background: var(--card);
+    box-shadow: 0 1px 2px rgba(0, 0, 0, .06);
+    overflow: hidden;
+  }
+  .ae-card + .ae-card { margin-top: 10px; }
+  .ae-trigger {
+    display: flex; align-items: center; gap: 8px;
+    width: 100%; padding: 10px 12px;
+    border: 0; background: none; color: var(--text);
+    font-size: 12.5px; text-align: left;
+  }
+  .ae-trigger:hover { background: var(--card-2); }
+  .ae-trigger .label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .ae-trigger .chev { color: var(--dim); transform: rotate(-90deg); transition: transform .18s var(--ease); }
+  .ae-trigger .chev.open { transform: rotate(0); }
+  .ae-collapse { display: grid; grid-template-rows: 0fr; transition: grid-template-rows .2s var(--ease); }
+  .ae-collapse.open { grid-template-rows: 1fr; }
+  .ae-collapse > * { min-height: 0; overflow: hidden; }
+  .ae-content { padding: 0 12px 12px; color: var(--muted); font-size: 12px; line-height: 1.8; }
+  .ae-content p { margin: 0 0 6px; }
+  .ae-content p:last-child { margin-bottom: 0; }
+  .ae-content ol { margin: 0; padding-left: 17px; }
+  .ae-content li { margin-bottom: 4px; }
+
+  .shimmer {
+    background: linear-gradient(100deg, var(--muted) 0%, var(--text) 45%, var(--muted) 70%);
+    background-size: 220% 100%;
+    -webkit-background-clip: text; background-clip: text;
+    color: transparent;
+    animation: shine 1.8s linear infinite;
+  }
+  @keyframes shine { to { background-position: -220% 0; } }
+  @supports not ((-webkit-background-clip: text) or (background-clip: text)) {
+    .shimmer { background: none; color: var(--muted); -webkit-text-fill-color: currentColor; }
+  }
+  .caret {
+    display: inline-block; width: 5px; height: 12px; margin-left: 2px;
+    background: var(--accent); vertical-align: -1px;
+    animation: blink 1s steps(1) infinite;
+  }
+  @keyframes blink { 50% { opacity: 0; } }
+
+  .ae-badge {
+    display: inline-flex; align-items: center; gap: 5px;
+    height: 20px; padding: 0 7px; border-radius: 999px;
+    font-size: 10px; font-family: var(--sans); white-space: nowrap;
+  }
+  .ae-badge i { width: 5px; height: 5px; border-radius: 50%; background: currentColor; }
+  .ae-badge.pending { color: var(--muted); background: color-mix(in srgb, var(--muted) 13%, transparent); }
+  .ae-badge.running { color: var(--accent); background: var(--accent-soft); }
+  .ae-badge.running i { animation: pulse 1.2s infinite; }
+  .ae-badge.approval { color: var(--warn); background: color-mix(in srgb, var(--warn) 13%, transparent); }
+  .ae-badge.responded { color: var(--violet); background: color-mix(in srgb, var(--violet) 13%, transparent); }
+  .ae-badge.completed { color: var(--ok); background: color-mix(in srgb, var(--ok) 13%, transparent); }
+  .ae-badge.error, .ae-badge.denied { color: var(--bad); background: color-mix(in srgb, var(--bad) 13%, transparent); }
+  @keyframes pulse { 50% { opacity: .35; } }
+
+  .ae-tool-head {
+    display: flex; align-items: center; gap: 8px;
+    width: 100%; padding: 10px 12px;
+    border: 0; background: none; color: var(--text);
+    font-size: 12.5px; text-align: left;
+  }
+  .ae-tool-head:hover { background: var(--card-2); }
+  .ae-tool-head .name { font-family: var(--mono); font-size: 11.5px; }
+  .ae-tool-head .badge-wrap { margin-left: auto; }
+  .ae-tool-head .chev { color: var(--dim); transform: rotate(-90deg); transition: transform .18s var(--ease); }
+  .ae-tool-head .chev.open { transform: rotate(0); }
+  .ae-tool-body { padding: 0 12px 12px; }
+  .ae-section { margin-top: 8px; }
+  .ae-section-label { color: var(--dim); font-size: 9.5px; letter-spacing: .06em; text-transform: uppercase; margin-bottom: 4px; font-family: var(--mono); }
+  .ae-section pre {
+    margin: 0; padding: 7px 9px;
+    border: 1px solid var(--border); border-radius: 6px;
+    background: var(--bg); color: var(--muted);
+    font: 10.5px/1.65 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere;
+  }
+  .ae-section.error pre { border-color: color-mix(in srgb, var(--bad) 40%, var(--border)); color: var(--bad); background: color-mix(in srgb, var(--bad) 6%, var(--bg)); }
+
+  .ae-alert {
+    margin-top: 10px; padding: 10px 11px;
+    border: 1px solid color-mix(in srgb, var(--warn) 42%, var(--border));
+    border-radius: 8px;
+    background: color-mix(in srgb, var(--warn) 7%, var(--card));
+  }
+  .ae-alert-title { display: flex; align-items: center; gap: 6px; color: var(--text); font-size: 11.5px; font-weight: 600; }
+  .ae-alert-title .icon { color: var(--warn); }
+  .ae-alert p { margin: 5px 0 0; color: var(--muted); font-size: 11px; line-height: 1.7; }
+  .ae-alert code { font-family: var(--mono); font-size: 10px; color: var(--text); }
+  .ae-actions { display: flex; gap: 6px; margin-top: 9px; flex-wrap: wrap; }
+  .btn {
+    height: 27px; padding: 0 10px;
+    border: 1px solid var(--border); border-radius: 6px;
+    background: var(--card-2); color: var(--text); font-size: 11px;
+  }
+  .btn:hover { border-color: var(--accent); }
+  .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .btn.danger { color: var(--bad); border-color: color-mix(in srgb, var(--bad) 45%, var(--border)); background: transparent; }
+  .ae-approval-line {
+    display: flex; align-items: center; gap: 5px;
+    margin-top: 9px; font-size: 10.5px;
+  }
+  .ae-approval-line.ok { color: var(--ok); }
+  .ae-approval-line.bad { color: var(--bad); }
+
+  .ae-empty {
+    display: flex; align-items: center; gap: 7px;
+    padding: 14px; border: 1px dashed var(--border); border-radius: var(--radius);
+    color: var(--dim); font-size: 11.5px; background: var(--card);
+  }
+  .ae-empty b { color: var(--muted); font-weight: 500; }
+
+  .ae-plan-head { display: flex; align-items: flex-start; gap: 10px; padding: 12px 12px 0; }
+  .ae-plan-title { font-size: 13px; font-weight: 600; }
+  .ae-plan-desc { margin-top: 2px; color: var(--muted); font-size: 11px; }
+  .ae-plan-head .btn { margin-left: auto; }
+  .ae-plan-trigger {
+    display: flex; align-items: center; gap: 7px;
+    width: 100%; padding: 8px 12px 4px;
+    border: 0; background: none; color: var(--muted); font-size: 11.5px; text-align: left;
+  }
+  .ae-plan-trigger .chev { margin-left: auto; color: var(--dim); transform: rotate(-90deg); transition: transform .18s var(--ease); }
+  .ae-plan-trigger .chev.open { transform: rotate(0); }
+  .ae-footer { display: flex; align-items: center; gap: 6px; padding: 0 12px 12px; color: var(--dim); font-size: 10.5px; }
+
+  .toast {
+    position: fixed; left: 50%; bottom: 20px; z-index: 90;
+    transform: translateX(-50%) translateY(8px);
+    padding: 7px 12px; border-radius: 7px;
+    background: var(--card); border: 1px solid var(--border);
+    color: var(--text); font-size: 11.5px;
+    opacity: 0; pointer-events: none;
+    transition: opacity .18s var(--ease), transform .18s var(--ease);
+  }
+  .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+
+  @media (max-width: 1180px) { .app { grid-template-columns: 210px minmax(0, 1fr) 330px; } }
+  @media (max-width: 980px) { .app { grid-template-columns: 200px minmax(0, 1fr); } .contract { display: none; } }
+  @media (max-width: 720px) { .app { grid-template-columns: minmax(0, 1fr); } .nav { display: none; } .stage { padding: 14px; } }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { animation-duration: .001ms !important; animation-iteration-count: 1 !important; transition-duration: .001ms !important; }
+  }
+</style>
+</head>
+<body data-theme="dark">
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-brain" viewBox="0 0 24 24"><path d="M9.5 4.5a3 3 0 0 0-3 3v.4a3 3 0 0 0-1 5.9v1.7a3 3 0 0 0 4 2.8"/><path d="M14.5 4.5a3 3 0 0 1 3 3v.4a3 3 0 0 1 1 5.9v1.7a3 3 0 0 1-4 2.8"/><path d="M12 4.5v15"/></symbol>
+  <symbol id="i-wrench" viewBox="0 0 24 24"><path d="M14.7 6.3a4 4 0 0 0-5.4 5.4L3 18l3 3 6.3-6.3a4 4 0 0 0 5.4-5.4l-2.6 2.6-2.4-2.4 2.6-2.6z"/></symbol>
+  <symbol id="i-plan" viewBox="0 0 24 24"><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8h8M8 12h8M8 16h5"/></symbol>
+  <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3l7 3v5c0 4.4-3 8.4-7 10-4-1.6-7-5.6-7-10V6l7-3z"/><path d="M9 12l2 2 4-4"/></symbol>
+  <symbol id="i-chev" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12l5 5L20 7"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6L6 18M6 6l12 12"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="M7 4l13 8-13 8V4z"/></symbol>
+  <symbol id="i-code" viewBox="0 0 24 24"><path d="M8 6l-5 6 5 6M16 6l5 6-5 6"/></symbol>
+  <symbol id="i-list" viewBox="0 0 24 24"><path d="M8 6h13M8 12h13M8 18h13"/><circle cx="4" cy="6" r="1"/><circle cx="4" cy="12" r="1"/><circle cx="4" cy="18" r="1"/></symbol>
+  <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></symbol>
+</svg>
+
+<div class="app">
+  <header class="topbar">
+    <div class="brand"><span class="mark">A</span>AI Elements · 组件契约</div>
+    <span class="tag blue">按官方文档 / 源码契约复刻</span>
+    <span class="tag">非 npm 安装后的真实渲染</span>
+    <span class="spacer"></span>
+    <button class="tbtn" id="resetBtn">重置</button>
+    <button class="tbtn" id="themeBtn">亮色</button>
+    <a class="tbtn" href="https://elements.ai-sdk.dev/" target="_blank" rel="noreferrer">官方文档 ↗</a>
+  </header>
+
+  <aside class="nav">
+    <div class="nav-label">组件</div>
+    <button class="nav-item active" data-comp="reasoning"><svg class="icon sm"><use href="#i-brain"/></svg>Reasoning<span class="count">2 态</span></button>
+    <button class="nav-item" data-comp="tool"><svg class="icon sm"><use href="#i-wrench"/></svg>Tool<span class="count">7 态</span></button>
+    <button class="nav-item" data-comp="plan"><svg class="icon sm"><use href="#i-plan"/></svg>Plan<span class="count">2 态</span></button>
+    <button class="nav-item" data-comp="confirmation"><svg class="icon sm"><use href="#i-shield"/></svg>Confirmation<span class="count">4 分支</span></button>
+    <div class="nav-label" style="margin-top:14px">关键结论</div>
+    <div class="nav-note">
+      <b>只有 Tool 是完整状态机。</b><br />
+      Confirmation 是 Tool 的 approval 子集渲染器；Reasoning / Plan 只有流式中 / 完成 + 展开 / 收起。
+    </div>
+  </aside>
+
+  <main class="stage">
+    <div class="stage-head">
+      <div>
+        <h1 id="title">Reasoning</h1>
+        <p id="desc">一个连续的思考块：流式中或已完成，可展开 / 收起。它不建模步骤。</p>
+      </div>
+      <span class="badge" id="badge">2 个运行态 + 展开态</span>
+    </div>
+
+    <div class="preview-shell">
+      <div class="preview-label"><span class="dot"></span>Live preview · 点下方状态切换</div>
+      <div class="preview" id="preview"></div>
+    </div>
+
+    <div class="controls" id="controls"></div>
+
+    <div class="diagram-wrap">
+      <div class="diagram-title"><svg class="icon sm"><use href="#i-arrow"/></svg>状态迁移</div>
+      <div class="diagram" id="diagram"></div>
+    </div>
+  </main>
+
+  <aside class="contract">
+    <section>
+      <h3><svg class="icon sm"><use href="#i-code"/></svg>Props / 契约</h3>
+      <div class="props" id="props"></div>
+    </section>
+    <section>
+      <h3><svg class="icon sm"><use href="#i-list"/></svg>渲染规则</h3>
+      <ul class="rules" id="rules"></ul>
+    </section>
+    <section>
+      <h3><svg class="icon sm"><use href="#i-code"/></svg>当前 part</h3>
+      <pre class="json" id="json"></pre>
+    </section>
+    <section>
+      <h3><svg class="icon sm"><use href="#i-arrow"/></svg>映射到规聚</h3>
+      <div class="mapping" id="mapping"></div>
+    </section>
+  </aside>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+  const $ = (s, r = document) => r.querySelector(s);
+  const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+
+  const TOOL_STATES = {
+    "input-streaming": { label: "Pending", cls: "pending", note: "参数还在流式中" },
+    "input-available": { label: "Running", cls: "running", note: "参数齐了，工具开始执行" },
+    "approval-requested": { label: "Awaiting Approval", cls: "approval", note: "等待用户批准" },
+    "approval-responded": { label: "Responded", cls: "responded", note: "用户已批准/拒绝" },
+    "output-available": { label: "Completed", cls: "completed", note: "成功产出" },
+    "output-error": { label: "Error", cls: "error", note: "执行失败" },
+    "output-denied": { label: "Denied", cls: "denied", note: "被拒绝，未执行" },
+  };
+
+  const S = {
+    comp: "reasoning",
+    reasoning: { streaming: true, open: true, duration: 12 },
+    tool: { state: "input-available", open: true, approved: null },
+    plan: { streaming: true, open: true },
+    confirmation: { state: "approval-requested", approved: true, hasApproval: true },
+  };
+
+  const CONTRACTS = {
+    reasoning: {
+      title: "Reasoning",
+      desc: "一个连续的思考块：流式中或已完成，可展开 / 收起。它不建模步骤。",
+      badge: "2 个运行态 + 展开态",
+      props: [
+        ["isStreaming", "boolean = false", "是否仍在流式；决定触发器文案与 shimmer"],
+        ["defaultOpen", "boolean = true", "默认是否展开"],
+        ["open", "boolean?", "受控展开（与 onOpenChange 搭配）"],
+        ["duration", "number?", "完成耗时（秒），用于 Thought for N seconds"],
+        ["getThinkingMessage", "(isStreaming, duration) => ReactNode", "自定义触发器文案"],
+      ],
+      rules: [
+        "流式中：触发器显示 <code>Thinking...</code>，带 shimmer。",
+        "完成：<code>Thought for {duration} seconds</code>；无 duration 时 <code>Thought for a few seconds</code>。",
+        "内容是一个 markdown 块，不是步骤列表；没有 pending/running/completed 逐项状态。",
+        "要逐步状态 → 用 <code>Chain of Thought</code>，不要往 Reasoning 里塞 steps。",
+      ],
+      mapping: `<b>TurnPart.reasoning</b> = <code>{ state: "running" | "done", text, durationMs }</code>。你们现有思考行（TimelineRow）已经覆盖，不需要再建第二套状态机。`,
+    },
+    tool: {
+      title: "Tool",
+      desc: "唯一一条完整的工具状态机：参数流式 → 可执行 → 可选审批 → 产出/失败/拒绝。状态名来自 ToolUIPart.state。",
+      badge: "7 个状态",
+      props: [
+        ["ToolHeader.type", "ToolUIPart[\"type\"] | DynamicToolUIPart[\"type\"]", "工具类型，如 tool-od-check；dynamic-tool 时另传 toolName"],
+        ["ToolHeader.state", "ToolUIPart[\"state\"]", "状态唯一事实来源，决定徽标"],
+        ["ToolInput.input", "ToolUIPart[\"input\"]", "工具入参；input-streaming 时可以是部分 JSON"],
+        ["ToolOutput.output", "ReactNode", "成功产出，仅 output-available"],
+        ["ToolOutput.errorText", "ToolUIPart[\"errorText\"]", "错误文本，仅 output-error"],
+        ["getStatusBadge(state)", "内部工具函数", "state → Pending / Running / Awaiting Approval / Responded / Completed / Error / Denied"],
+      ],
+      rules: [
+        "<code>input-streaming</code> → <b>Pending</b>；<code>input-available</code> → <b>Running</b>。",
+        "<code>approval-requested</code> → <b>Awaiting Approval</b>；<code>approval-responded</code> → <b>Responded</b>。",
+        "<code>output-available</code> → <b>Completed</b>；<code>output-error</code> → <b>Error</b>；<code>output-denied</code> → <b>Denied</b>。",
+        "Header 始终渲染；input 可在参数流式时先显示部分；output 只在 output-available；errorText 只在 output-error。",
+        "审批不是独立状态机，而是 Tool 的 approval-requested / approval-responded 分支。",
+      ],
+      mapping: `<b>事件映射：</b><code>toolcall_delta</code> → input-streaming；<code>tool_start</code> → input-available；<code>tool_approval_request</code> → approval-requested；<code>tool_approval_resolved</code> → approval-responded；<code>tool_end(isError=false)</code> → output-available；<code>tool_end(isError=true)</code> → output-error；<code>decision=deny</code> 且未执行 → output-denied。`,
+    },
+    plan: {
+      title: "Plan",
+      desc: "一张可折叠的计划卡：流式中或已完成。它没有逐项状态，不是任务清单。",
+      badge: "2 个运行态 + 展开态",
+      props: [
+        ["isStreaming", "boolean = false", "是否仍在生成计划"],
+        ["defaultOpen", "boolean?", "默认是否展开"],
+        ["PlanHeader / Title / Description", "Card 子组件", "卡片头"],
+        ["PlanTrigger / Content", "Collapsible 子组件", "折叠触发器与内容"],
+        ["PlanFooter / Action", "div / CardAction", "底部动作，如「执行计划」"],
+      ],
+      rules: [
+        "只有 streaming / done + open / closed；没有 pending/in_progress/completed 逐项状态。",
+        "流式中：标题显示 <code>Planning...</code>，内容可继续增长。",
+        "完成：标题显示 <code>Plan</code>，内容是一个可折叠的 plan 文本块。",
+        "它不是 AI SDK 的 message part 类型，而是把 plan 文本包起来的展示组件。",
+        "需要每步状态 → 用 <code>Task</code>（或你们现有的任务中心），不要改 Plan。",
+      ],
+      mapping: `<b>对应规聚</b>的「计划条 / 汇报稿大纲」卡。建议不要把它塞进 <code>TurnPart[]</code>：Plan 是展示层，不是事件层；它由文本或工具输出喂入。`,
+    },
+    confirmation: {
+      title: "Confirmation",
+      desc: "不是独立状态机：它是 Tool 的 approval 子集渲染器，按 state + approval 决定显示请求、接受还是拒绝。",
+      badge: "4 个渲染分支",
+      props: [
+        ["approval", "ToolUIPart[\"approval\"]", "{ id, approved?, reason?, isAutomatic?, requestReason?, descriptor? }"],
+        ["state", "ToolUIPart[\"state\"]", "复用 Tool 的状态名"],
+        ["ConfirmationTitle / Request", "Alert 子组件", "请求态内容"],
+        ["ConfirmationAccepted / Rejected", "ReactNode", "接受/拒绝态内容"],
+        ["ConfirmationActions / Action", "div / Button", "批准/拒绝按钮"],
+      ],
+      rules: [
+        "没有 <code>approval</code> → 不渲染。",
+        "state 为 <code>input-streaming</code> 或 <code>input-available</code> → 不渲染。",
+        "<code>approval-requested</code> → 渲染 Request + Actions。",
+        "<code>approval-responded</code> / <code>output-denied</code> / <code>output-available</code> 且 approved=true → Accepted。",
+        "同状态且 approved=false → Rejected。",
+        "它没有自己的状态迁移；状态全部来自 Tool。",
+      ],
+      mapping: `<b>对应规聚</b> <code>tool_approval_request</code> / <code>tool_approval_resolved</code>。审批安全语义（允许一次 / 总是允许 / 拒绝、自动批准不覆盖显式拒绝）保持现状，只对齐状态名与 approval 字段。`,
+    },
+  };
+
+  function esc(s) {
+    return String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  }
+
+  function toolBadge(state) {
+    const meta = TOOL_STATES[state];
+    return `<span class="ae-badge ${meta.cls}"><i></i>${meta.label}</span>`;
+  }
+
+  function renderReasoning() {
+    const r = S.reasoning;
+    const trigger = r.streaming
+      ? `<span class="label shimmer">Thinking...</span>`
+      : `<span class="label">Thought for ${r.duration > 0 ? r.duration + " seconds" : "a few seconds"}</span>`;
+    return `<div class="ae-card">
+      <button class="ae-trigger" data-toggle="reasoning">
+        <svg class="icon"><use href="#i-brain"/></svg>
+        ${trigger}
+        <svg class="icon chev ${r.open ? "open" : ""}"><use href="#i-chev"/></svg>
+      </button>
+      <div class="ae-collapse ${r.open ? "open" : ""}">
+        <div class="ae-content">
+          <p>先核对字段：路线编码、起点桩号、终点桩号、里程。</p>
+          <p>expected 12,480，actual 12,337，差 143 条；命中完整性规范，需补齐后重跑。</p>
+          ${r.streaming ? '<span class="caret"></span>' : ""}
+        </div>
+      </div>
+    </div>`;
+  }
+
+  function renderTool() {
+    const t = S.tool;
+    const meta = TOOL_STATES[t.state];
+    const streamingInput = t.state === "input-streaming";
+    const input = streamingInput
+      ? '{\n  "file": "od-20'
+      : '{\n  "file": "od-2024.csv",\n  "mode": "check"\n}';
+    const output = '{\n  "expected": 12480,\n  "actual": 12337,\n  "missing": 143\n}';
+    const approvalBlock = t.state === "approval-requested" ? `
+      <div class="ae-alert">
+        <div class="ae-alert-title"><svg class="icon"><use href="#i-shield"/></svg>Approval Required</div>
+        <p>The agent wants to run <code>od-check</code> on <code>od-2024.csv</code>. requestReason: 写入正式数据集。</p>
+        <div class="ae-actions">
+          <button class="btn primary" data-approve="true">Allow</button>
+          <button class="btn danger" data-approve="false">Deny</button>
+        </div>
+      </div>` : "";
+    const responded = t.state === "approval-responded" && t.approved !== null
+      ? `<div class="ae-approval-line ${t.approved ? "ok" : "bad"}">
+          <svg class="icon sm"><use href="${t.approved ? "#i-check" : "#i-x"}"/></svg>
+          ${t.approved ? "Approved" : "Denied"} · approval.id = apr_1
+        </div>` : "";
+    return `<div class="ae-card">
+      <button class="ae-tool-head" data-toggle="tool">
+        <svg class="icon"><use href="#i-wrench"/></svg>
+        <span class="name">od-check</span>
+        <span class="badge-wrap">${toolBadge(t.state)}</span>
+        <svg class="icon chev ${t.open ? "open" : ""}"><use href="#i-chev"/></svg>
+      </button>
+      <div class="ae-collapse ${t.open ? "open" : ""}">
+        <div class="ae-tool-body">
+          <div class="ae-section">
+            <div class="ae-section-label">input ${streamingInput ? "· streaming" : ""}</div>
+            <pre>${esc(input)}</pre>
+          </div>
+          ${t.state === "output-available" ? `<div class="ae-section"><div class="ae-section-label">output</div><pre>${esc(output)}</pre></div>` : ""}
+          ${t.state === "output-error" ? `<div class="ae-section error"><div class="ae-section-label">errorText</div><pre>data_integrity_failed: expected 12480, actual 12337</pre></div>` : ""}
+          ${t.state === "output-denied" ? `<div class="ae-section error"><div class="ae-section-label">denied</div><pre>The user denied this tool execution.</pre></div>` : ""}
+          ${approvalBlock}
+          ${responded}
+        </div>
+      </div>
+    </div>`;
+  }
+
+  function renderPlan() {
+    const p = S.plan;
+    return `<div class="ae-card">
+      <div class="ae-plan-head">
+        <div>
+          <div class="ae-plan-title">Plan</div>
+          <div class="ae-plan-desc">数据完整性核对与汇报稿大纲</div>
+        </div>
+        <button class="btn" data-toast="PlanAction：执行计划（demo 不真实执行）">执行计划</button>
+      </div>
+      <button class="ae-plan-trigger" data-toggle="plan">
+        <svg class="icon sm"><use href="#i-plan"/></svg>
+        <span class="${p.streaming ? "shimmer" : ""}">${p.streaming ? "Planning..." : "Plan"}</span>
+        <svg class="icon chev ${p.open ? "open" : ""}"><use href="#i-chev"/></svg>
+      </button>
+      <div class="ae-collapse ${p.open ? "open" : ""}">
+        <div class="ae-content">
+          <ol>
+            <li>核对 OD 记录数与字段完整性（12,480 条）</li>
+            <li>按规范补齐 143 条缺失记录</li>
+            <li>重跑校验并生成质量报告</li>
+            <li>输出汇报稿大纲（5 节）</li>
+          </ol>
+          ${p.streaming ? '<span class="caret"></span>' : ""}
+        </div>
+      </div>
+      <div class="ae-footer">Plan 没有逐项状态；要状态请用 Task / 任务中心。</div>
+    </div>`;
+  }
+
+  function renderConfirmation() {
+    const c = S.confirmation;
+    const hidden = !c.hasApproval || c.state === "input-streaming" || c.state === "input-available";
+    if (hidden) {
+      return `<div class="ae-empty"><svg class="icon sm"><use href="#i-x"/></svg>
+        <div><b>Confirmation 不渲染。</b> ${!c.hasApproval ? "approval 缺失。" : "state 早于 approval-requested。"}</div>
+      </div>`;
+    }
+    if (c.state === "approval-requested") {
+      return `<div class="ae-alert" style="margin-top:0">
+        <div class="ae-alert-title"><svg class="icon"><use href="#i-shield"/></svg>Approval Required</div>
+        <p>The agent wants to run <code>od-check</code> on <code>od-2024.csv</code>. requestReason: 写入正式数据集。</p>
+        <div class="ae-actions">
+          <button class="btn primary" data-approve="true">Allow</button>
+          <button class="btn danger" data-approve="false">Deny</button>
+        </div>
+      </div>`;
+    }
+    const accepted = c.approved === true;
+    return `<div class="ae-alert" style="margin-top:0;border-color:${accepted ? "color-mix(in srgb, var(--ok) 42%, var(--border))" : "color-mix(in srgb, var(--bad) 42%, var(--border))"};background:${accepted ? "color-mix(in srgb, var(--ok) 7%, var(--card))" : "color-mix(in srgb, var(--bad) 7%, var(--card))"}">
+      <div class="ae-alert-title">
+        <svg class="icon" style="color:${accepted ? "var(--ok)" : "var(--bad)"}"><use href="${accepted ? "#i-check" : "#i-x"}"/></svg>
+        ${accepted ? "Accepted" : "Rejected"}
+      </div>
+      <p>${accepted ? "You approved this tool execution." : "You denied this tool execution."} state = <code>${c.state}</code> · approved = <code>${String(c.approved)}</code></p>
+    </div>`;
+  }
+
+  function renderJson() {
+    let obj;
+    if (S.comp === "reasoning") {
+      obj = {
+        type: "reasoning",
+        text: "先核对字段：路线编码、起点桩号、终点桩号、里程…",
+        state: S.reasoning.streaming ? "streaming" : "done",
+      };
+    } else if (S.comp === "tool") {
+      obj = {
+        type: "tool-od-check",
+        toolCallId: "call_1",
+        state: S.tool.state,
+        input: S.tool.state === "input-streaming" ? { file: "od-20" } : { file: "od-2024.csv", mode: "check" },
+      };
+      if (S.tool.state === "output-available") obj.output = { expected: 12480, actual: 12337, missing: 143 };
+      if (S.tool.state === "output-error") obj.errorText = "data_integrity_failed";
+      if (S.tool.state === "output-denied") obj.output = null;
+      if (["approval-requested", "approval-responded", "output-denied"].includes(S.tool.state)) {
+        obj.approval = {
+          id: "apr_1",
+          approved: S.tool.state === "approval-requested" ? undefined : S.tool.approved,
+          requestReason: "写入正式数据集",
+          isAutomatic: false,
+        };
+      }
+    } else if (S.comp === "plan") {
+      obj = { component: "Plan", isStreaming: S.plan.streaming, defaultOpen: true };
+    } else {
+      obj = {
+        component: "Confirmation",
+        state: S.confirmation.state,
+        approval: S.confirmation.hasApproval
+          ? { id: "apr_1", approved: S.confirmation.approved, requestReason: "写入正式数据集", isAutomatic: false }
+          : undefined,
+      };
+    }
+    return JSON.stringify(obj, null, 2);
+  }
+
+  function renderControls() {
+    const c = S.comp;
+    if (c === "reasoning") {
+      return `<button class="state-btn ${S.reasoning.streaming ? "active" : ""}" data-set="reasoning:streaming">streaming</button>
+        <button class="state-btn ${!S.reasoning.streaming ? "active" : ""}" data-set="reasoning:done">done</button>
+        <span class="controls-sep"></span>
+        <button class="state-btn toggle" data-set="reasoning:toggle">${S.reasoning.open ? "收起" : "展开"}</button>
+        <button class="state-btn toggle" data-set="reasoning:duration">duration ${S.reasoning.duration}s</button>`;
+    }
+    if (c === "tool") {
+      return Object.entries(TOOL_STATES).map(([k, v]) =>
+        `<button class="state-btn ${S.tool.state === k ? "active" : ""}" data-set="tool:${k}">${k}</button>`
+      ).join("") + `<span class="controls-sep"></span>
+        <button class="state-btn play" data-play="tool"><svg class="icon sm" style="vertical-align:-2px"><use href="#i-play"/></svg> 走一遍</button>
+        <button class="state-btn toggle" data-set="tool:toggle">${S.tool.open ? "收起" : "展开"}</button>`;
+    }
+    if (c === "plan") {
+      return `<button class="state-btn ${S.plan.streaming ? "active" : ""}" data-set="plan:streaming">streaming</button>
+        <button class="state-btn ${!S.plan.streaming ? "active" : ""}" data-set="plan:done">done</button>
+        <span class="controls-sep"></span>
+        <button class="state-btn toggle" data-set="plan:toggle">${S.plan.open ? "收起" : "展开"}</button>`;
+    }
+    const states = ["input-streaming", "input-available", "approval-requested", "approval-responded", "output-available", "output-denied"];
+    return states.map((s) =>
+      `<button class="state-btn ${S.confirmation.state === s ? "active" : ""}" data-set="confirmation:${s}">${s}</button>`
+    ).join("") + `<span class="controls-sep"></span>
+      <button class="state-btn toggle" data-set="confirmation:approved">approved: ${String(S.confirmation.approved)}</button>
+      <button class="state-btn toggle" data-set="confirmation:hasApproval">approval: ${S.confirmation.hasApproval ? "有" : "缺失"}</button>`;
+  }
+
+  function renderDiagram() {
+    const c = S.comp;
+    if (c === "reasoning") {
+      return `<div class="flow-row">
+        <span class="node ${S.reasoning.streaming ? "active" : ""}">streaming<small>isStreaming=true</small></span>
+        <span class="arrow">→</span>
+        <span class="node ${!S.reasoning.streaming ? "active" : ""}">done<small>isStreaming=false</small></span>
+      </div>
+      <div class="diagram-note">另有正交的 open / closed（Collapsible），与运行态无关：${S.reasoning.open ? "当前 open" : "当前 closed"}。</div>`;
+    }
+    if (c === "tool") {
+      const t = S.tool.state;
+      const nodes = [
+        ["input-streaming", "Pending"],
+        ["input-available", "Running"],
+        ["approval-requested", "Awaiting Approval"],
+        ["approval-responded", "Responded"],
+        ["output-available", "Completed"],
+      ];
+      return `<div class="flow-row">${nodes.map(([k, label], i) =>
+        (i ? '<span class="arrow">→</span>' : "") +
+        `<span class="node ${t === k ? "active" : ""}">${k}<small>${label}</small></span>`
+      ).join("")}</div>
+      <div class="flow-branch"><span class="branch-label">失败 / 拒绝分支：</span>
+        <span class="node ${t === "output-error" ? "active" : ""}">output-error<small>Error</small></span>
+        <span class="arrow">·</span>
+        <span class="node ${t === "output-denied" ? "active" : ""}">output-denied<small>Denied</small></span>
+      </div>
+      <div class="diagram-note">approval-requested / approval-responded 是可选分支；没有审批的工具从 input-available 直接到 output-available 或 output-error。</div>`;
+    }
+    if (c === "plan") {
+      return `<div class="flow-row">
+        <span class="node ${S.plan.streaming ? "active" : ""}">streaming<small>isStreaming=true</small></span>
+        <span class="arrow">→</span>
+        <span class="node ${!S.plan.streaming ? "active" : ""}">done<small>isStreaming=false</small></span>
+      </div>
+      <div class="diagram-note">没有逐项状态；open / closed 来自 Collapsible。当前：${S.plan.open ? "open" : "closed"}。要每步状态请用 Task。</div>`;
+    }
+    const cState = S.confirmation;
+    const hidden = !cState.hasApproval || cState.state === "input-streaming" || cState.state === "input-available";
+    const accepted = cState.approved === true;
+    const isRequest = cState.state === "approval-requested";
+    const isResult = ["approval-responded", "output-denied", "output-available"].includes(cState.state);
+    return `<div class="flow-row">
+        <span class="node ${hidden ? "active" : ""}">approval 缺失 / 过早<small>不渲染</small></span>
+        <span class="arrow">→</span>
+        <span class="node ${isRequest ? "active" : ""}">approval-requested<small>Request + Actions</small></span>
+        <span class="arrow">→</span>
+        <span class="node ${isResult && accepted ? "active" : ""}">approved=true<small>Accepted</small></span>
+        <span class="arrow">·</span>
+        <span class="node ${isResult && !accepted ? "active" : ""}">approved=false<small>Rejected</small></span>
+      </div>
+      <div class="diagram-note">Confirmation 没有自己的迁移表；它读取 Tool 的 state + approval。当前：state=${cState.state} · approved=${String(cState.approved)} · approval=${cState.hasApproval ? "有" : "缺失"}。</div>`;
+  }
+
+  function render() {
+    const c = S.comp;
+    const meta = CONTRACTS[c];
+    $("#title").textContent = meta.title;
+    $("#desc").textContent = meta.desc;
+    $("#badge").textContent = meta.badge;
+    $("#preview").innerHTML = c === "reasoning" ? renderReasoning()
+      : c === "tool" ? renderTool()
+      : c === "plan" ? renderPlan()
+      : renderConfirmation();
+    $("#controls").innerHTML = renderControls();
+    $("#diagram").innerHTML = renderDiagram();
+    $("#props").innerHTML = meta.props.map(([p, t, n]) =>
+      `<div class="prop"><div class="prop-name">${p}</div><div class="prop-type">${t}</div><div class="prop-note">${n}</div></div>`
+    ).join("");
+    $("#rules").innerHTML = meta.rules.map((r) => `<li>${r}</li>`).join("");
+    $("#json").textContent = renderJson();
+    $("#mapping").innerHTML = meta.mapping + (c === "tool"
+      ? `<div class="warn">对齐提醒：之前 demo 里的 tool 四态（pending / running / success / error）只是产品抽象；如果要对齐 AI Elements，请用这里的 7 态，不要两套状态名并存。</div>`
+      : "");
+  }
+
+  // 顶栏
+  $("#themeBtn").addEventListener("click", () => {
+    const light = document.documentElement.dataset.theme === "light";
+    document.documentElement.dataset.theme = light ? "dark" : "light";
+    $("#themeBtn").textContent = light ? "亮色" : "暗色";
+  });
+  $("#resetBtn").addEventListener("click", () => {
+    S.reasoning = { streaming: true, open: true, duration: 12 };
+    S.tool = { state: "input-available", open: true, approved: null };
+    S.plan = { streaming: true, open: true };
+    S.confirmation = { state: "approval-requested", approved: true, hasApproval: true };
+    render();
+  });
+
+  // 左栏
+  $$(".nav-item").forEach((item) => {
+    item.addEventListener("click", () => {
+      S.comp = item.dataset.comp;
+      $$(".nav-item").forEach((x) => x.classList.toggle("active", x === item));
+      render();
+    });
+  });
+
+  // 状态按钮 / 展开 / 播放
+  document.addEventListener("click", (e) => {
+    const setBtn = e.target.closest("[data-set]");
+    if (setBtn) {
+      const [comp, value] = setBtn.dataset.set.split(":");
+      if (comp === "reasoning") {
+        if (value === "streaming") S.reasoning.streaming = true;
+        if (value === "done") S.reasoning.streaming = false;
+        if (value === "toggle") S.reasoning.open = !S.reasoning.open;
+        if (value === "duration") S.reasoning.duration = S.reasoning.duration === 12 ? 0 : 12;
+      }
+      if (comp === "tool") {
+        if (value === "toggle") S.tool.open = !S.tool.open;
+        else {
+          S.tool.state = value;
+          if (value === "approval-requested") S.tool.approved = null;
+        }
+      }
+      if (comp === "plan") {
+        if (value === "streaming") S.plan.streaming = true;
+        if (value === "done") S.plan.streaming = false;
+        if (value === "toggle") S.plan.open = !S.plan.open;
+      }
+      if (comp === "confirmation") {
+        if (value === "approved") S.confirmation.approved = !S.confirmation.approved;
+        else if (value === "hasApproval") S.confirmation.hasApproval = !S.confirmation.hasApproval;
+        else S.confirmation.state = value;
+      }
+      render();
+      return;
+    }
+
+    const toggle = e.target.closest("[data-toggle]");
+    if (toggle) {
+      if (toggle.dataset.toggle === "reasoning") S.reasoning.open = !S.reasoning.open;
+      if (toggle.dataset.toggle === "tool") S.tool.open = !S.tool.open;
+      if (toggle.dataset.toggle === "plan") S.plan.open = !S.plan.open;
+      render();
+      return;
+    }
+
+    const approve = e.target.closest("[data-approve]");
+    if (approve) {
+      const approved = approve.dataset.approve === "true";
+      S.tool.approved = approved;
+      S.tool.state = "approval-responded";
+      if (S.comp === "confirmation") {
+        S.confirmation.approved = approved;
+        S.confirmation.state = "approval-responded";
+      }
+      render();
+      showToast(approved ? "已批准：state → approval-responded" : "已拒绝：state → approval-responded");
+      return;
+    }
+
+    const play = e.target.closest("[data-play]");
+    if (play) {
+      playTool();
+      return;
+    }
+
+    const toastBtn = e.target.closest("[data-toast]");
+    if (toastBtn) {
+      showToast(toastBtn.dataset.toast);
+    }
+  });
+
+  async function playTool() {
+    if (S.playing) return;
+    S.playing = true;
+    const path = ["input-streaming", "input-available", "approval-requested", "approval-responded", "output-available"];
+    for (const state of path) {
+      S.tool.state = state;
+      if (state === "approval-requested") S.tool.approved = null;
+      if (state === "approval-responded") S.tool.approved = true;
+      render();
+      await new Promise((r) => setTimeout(r, 750));
+    }
+    S.playing = false;
+    showToast("走完：input-streaming → input-available → approval-requested → approval-responded → output-available");
+  }
+
+  let toastTimer;
+  function showToast(message) {
+    const t = $("#toast");
+    t.textContent = message;
+    t.classList.add("show");
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => t.classList.remove("show"), 2200);
+  }
+
+  render();
+</script>
+</body>
+</html>

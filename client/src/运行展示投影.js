@@ -276,8 +276,17 @@ export function projectRunView(run = {}, events = [], { now = Date.now() } = {})
   const eventText = String(answerEvent?.data?.text || "").trim();
   const eventMessageId = answerEvent?.data?.messageId || null;
   const answer = finalText
-    ? { messageId: finalMessageId, version: finalTextVersion, text: finalText, source: "run" }
-    : (eventText ? { messageId: eventMessageId, version: 0, text: eventText, source: "event" } : null);
+    ? {
+        messageId: finalMessageId,
+        version: finalTextVersion,
+        text: finalText,
+        source: "run",
+        // 2026-12-19 终态决策卡（ADR 0066）：Run 快照优先，旧数据回退到事件负载。
+        nextActions: Array.isArray(source.finalNextActions) && source.finalNextActions.length
+          ? source.finalNextActions
+          : (Array.isArray(answerEvent?.data?.nextActions) ? answerEvent.data.nextActions : []),
+      }
+    : (eventText ? { messageId: eventMessageId, version: 0, text: eventText, source: "event", nextActions: Array.isArray(answerEvent?.data?.nextActions) ? answerEvent.data.nextActions : [] } : null);
 
   // 文件改动：Run 快照的 artifacts 为权威；事件里的 file_changed 只作疑似线索。
   // 必须保留服务端的归属分级（write-ledger / run-window / unattributed）：

@@ -129,7 +129,8 @@ function parseTableFirstColumn(sectionText) {
     if (/^\s*\|?\s*:?-{2,}/.test(line)) continue;
     const cells = line.split("|").map((cell) => cell.trim()).filter(Boolean);
     if (!cells.length) continue;
-    if (/^(错误|序号|章节|图件|表格|项目)$/.test(cells[0])) continue;
+    if (/^(错误|序号|章节|图件|表格|项目|雷区)$/.test(cells[0])) continue;
+    if (/^[-—\s]+$/.test(cells[0])) continue;
     rows.push(cells[0]);
   }
   return unique(rows);
@@ -149,6 +150,18 @@ function parseTableNumbers(sectionText) {
     out.push(`表${match[1]}-${match[2]}`);
   }
   return unique(out);
+}
+
+/** 从「常见错误」章节提取：表格首列（04–10 表格式）+ 无序列表（01/02/03 列表式）。 */
+function parsePitfallItems(sectionText) {
+  // Phase 1（NB-2）：列表匹配扩展为支持有序列表 `1. 2. 3.`（10_规划研究报告模板 用有序列表），
+  // 与无序列表 `- *` 并存，补齐 10 的常见错误提取。
+  const bullets = splitLines(sectionText)
+    .map((line) => line.match(/^\s*(?:[-*]|\d+\.)\s*(.+)$/))
+    .filter(Boolean)
+    .map((match) => cleanTitle(match[1]))
+    .filter((text) => Boolean(text) && !/^[-—\s]+$/.test(text)); // NB-1：过滤 `---` 水平线等纯符号项
+  return unique([...parseTableFirstColumn(sectionText), ...bullets]);
 }
 
 /**
@@ -190,15 +203,17 @@ export function parseTemplateStructure(markdown) {
   const figures = unique([...parseFigureNumbers(figureSection), ...parseFigureNumbers(structureSection)]);
   const tables = unique([...parseTableNumbers(tableSection), ...parseTableNumbers(figureSection)]);
 
-  const formatSection = level2Section(lines, /^##\s*三、\s*格式规范/);
+  // Phase 0（2026-12-16）：兼容阿拉伯数字编号（01/02/03 用「## 3. 格式规范」「## 7/8. 常见错误」）
+  // 与中文编号（04–10 用「## 三、格式规范」「## 七、常见错误」，11 用「## 四、字号与字体规范」「## 九、常见错误」）。
+  const formatSection = level2Section(lines, /^##\s*(?:(?:[一二三四五六七八九十]+、)|(?:[0-9]+\.)\s*)?(?:格式规范|字号与字体规范)/);
   const formatRules = unique(
     splitLines(formatSection)
       .map((line) => line.replace(/^[-*]\s*/, "").trim())
       .filter((line) => line && /(字号|行距|缩进|页边距|磅|pt|twips)/i.test(line)),
   ).slice(0, 40);
 
-  const pitfallSection = level2Section(lines, /^##\s*七、\s*常见错误/);
-  const pitfalls = parseTableFirstColumn(pitfallSection).slice(0, 40);
+  const pitfallSection = level2Section(lines, /^##\s*(?:(?:[一二三四五六七八九十]+、)|(?:[0-9]+\.)\s*)?常见错误/);
+  const pitfalls = parsePitfallItems(pitfallSection).slice(0, 40);
 
   // 没有显式 ✅/标注表时视为推断结构：覆盖率缺失降为告警（章节兜底不等于模板给了必备标注）。
   const inferred = explicitRequired.length === 0;

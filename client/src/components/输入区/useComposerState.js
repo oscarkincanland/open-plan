@@ -124,7 +124,22 @@ export function buildComposerItems(input = {}) {
   if (group === "action") {
     items = commandItems(input.commands);
   } else if (group === "reference") {
+    // Phase 0（2026-12-16）：报告模板（category === "sucaiku"）置顶，先于文件/知识库排列，
+    // 避免工作区文件/知识库较多时 14 份报告模板被 slice(0, 24) 挤出首屏。其余模板保持原顺序。
+    const templateList = Array.isArray(input.templates) ? input.templates : [];
+    const sucaikuTemplates = templateList.filter((item) => String(item?.category || "") === "sucaiku");
+    const otherTemplates = templateList.filter((item) => String(item?.category || "") !== "sucaiku");
+    const mapTemplate = (item) => ({
+      id: `template:${item.target}`,
+      group: "reference",
+      kind: "template",
+      target: item.target,
+      insert: referenceMarker("template", item.target),
+      label: item.label || baseName(item.target),
+      hint: item.hint || "模板",
+    });
     items = [
+      ...sucaikuTemplates.map(mapTemplate),
       ...fileItems(input.files, "@"),
       ...(Array.isArray(input.knowledge) ? input.knowledge : []).map((item) => ({
         id: `knowledge:${item.kind}:${item.target}`,
@@ -135,15 +150,7 @@ export function buildComposerItems(input = {}) {
         label: item.label || baseName(item.target),
         hint: item.kind === "knowledge_dir" ? "知识库目录" : "知识库文档",
       })),
-      ...(Array.isArray(input.templates) ? input.templates : []).map((item) => ({
-        id: `template:${item.target}`,
-        group: "reference",
-        kind: "template",
-        target: item.target,
-        insert: referenceMarker("template", item.target),
-        label: item.label || baseName(item.target),
-        hint: "模板",
-      })),
+      ...otherTemplates.map(mapTemplate),
       ...(Array.isArray(input.sessions) ? input.sessions : []).map((session) => ({
         id: `session:${session.id}`,
         group: "reference",

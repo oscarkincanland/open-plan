@@ -44,9 +44,30 @@ test("地图模式下给全局对话实例传 compact", () => {
   assert.match(appSrc, /compact=\{activeModule === "map"\}/, "应在地图模块传 compact");
 });
 
-test("仍可拖拽调整宽度（300–620）", () => {
+test("仍可拖拽调整宽度（300–620，窄屏上限跟随视口）", () => {
   assert.match(appSrc, /className="map-chat-resizer"/, "拖拽条应保留");
-  assert.match(appSrc, /min=\{300\}[\s\S]{0,80}max=\{620\}/, "范围应保持 300–620");
+  assert.match(appSrc, /min=\{300\}/, "最小宽度应保持 300");
+  assert.match(appSrc, /Math\.min\(620,/, "最大宽度仍以 620 为上限");
+});
+
+test("窄屏地图优先规则存在（2026-12-08-001）", () => {
+  assert.match(stylesSrc, /\.mp-shared-chat \.mp-topbar \{ width: 100%;/, "顶栏应占满宽度");
+  assert.match(stylesSrc, /\.mp-shared-chat \.mp-body \{ padding-right: 0; \}/, "主体不应再预留对话栏");
+  assert.match(
+    stylesSrc,
+    /\.center-chat-slot\.map-mode \{\s*top: var\(--map-topbar-h\);\s*width: min\(var\(--map-chat-w\), calc\(100vw - 48px\)\);\s*min-width: min\(300px, calc\(100vw - 48px\)\);/,
+    "对话栏应为顶栏下方浮层并跟随视口限宽",
+  );
+  assert.match(stylesSrc, /\.map-canvas \{ min-width: 0; \}/, "窄屏画布应跟随中栏");
+});
+
+test("窄屏默认收起对话且 resizer 上限跟随视口", () => {
+  assert.match(appSrc, /window\.innerWidth > 1024/, "mapChatVisible 初值应按视口判断");
+  assert.match(
+    appSrc,
+    /Math\.max\(300, Math\.min\(620, \(typeof window === "undefined" \? 620 : window\.innerWidth - 48\)\)\)/,
+    "resizer max 应跟随视口",
+  );
 });
 
 test("紧凑模式只影响视觉密度，不隐藏功能块", () => {

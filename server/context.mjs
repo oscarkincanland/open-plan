@@ -11,6 +11,60 @@ import { RUNTIME_FLAGS } from "./运行开关.mjs";
 
 const execFileAsync = promisify(execFile);
 const MAX_READ_CHARS = 50000;
+/** OpenDesign 模板 SKILL.md 精简摘要上限（防止上下文膨胀，测试断言此上限）。 */
+const SKILL_SUMMARY_MAX_CHARS = 1200;
+
+/** 是否 OpenDesign 模板（relPath 以 templates/opendesign/ 开头）。 */
+function isOpenDesignTemplate(target) {
+  return String(target || "").replace(/\\/g, "/").startsWith("templates/opendesign/");
+}
+
+/** 从 YAML frontmatter 取多行块（`key: |`）或行内值。 */
+function extractYamlBlock(fm, key) {
+  const lines = String(fm || "").split(/\r?\n/);
+  const blockRe = new RegExp(`^\\s*${key}\\s*:\\s*\\|\\s*$`);
+  const inlineRe = new RegExp(`^\\s*${key}\\s*:\\s*(.+)$`);
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
+    if (blockRe.test(line)) {
+      const out = [];
+      for (let j = i + 1; j < lines.length; j += 1) {
+        const l = lines[j];
+        if (l.trim() === "") { out.push(""); continue; }
+        if (!/^\s/.test(l)) break; // 顶格行 = 下一键
+        out.push(l.trim());
+      }
+      return out.join(" ").replace(/\s+/g, " ").trim();
+    }
+    const inline = line.match(inlineRe);
+    if (inline) return inline[1].replace(/^["']|["']$/g, "").trim();
+  }
+  return "";
+}
+
+/**
+ * 提取 OpenDesign SKILL.md 的精简设计规范摘要（名称/描述/示例提示），严格限长。
+ * 无 SKILL.md 或解析失败返回空串（安全降级）。
+ */
+function extractSkillSummary(skillPath) {
+  let raw = "";
+  try { raw = fs.readFileSync(skillPath, "utf8"); } catch { return ""; }
+  const fmMatch = raw.match(/^---\s*\n([\s\S]*?)\n---/);
+  const fm = fmMatch ? fmMatch[1] : "";
+  const name = (fm.match(/^\s*name\s*:\s*([^\n]+)/m) || [])[1]?.trim() || "";
+  const zhName = (fm.match(/^\s*zh_name\s*:\s*"([^"]*)"/m) || fm.match(/^\s*zh_name\s*:\s*([^\n]+)/m) || [])[1]?.trim() || "";
+  const description = extractYamlBlock(fm, "description");
+  const example = (fm.match(/^\s*example_prompt\s*:\s*["']?([^"'\n]+)["']?/m) || [])[1]?.trim() || "";
+  const parts = [];
+  if (name) parts.push(`模板：${name}${zhName && zhName !== name ? `（${zhName}）` : ""}`);
+  if (description) parts.push(`设计规范：${description}`);
+  if (example) parts.push(`示例提示：${example}`);
+  const out = parts.join("\n");
+  return out.length > SKILL_SUMMARY_MAX_CHARS ? `${out.slice(0, SKILL_SUMMARY_MAX_CHARS)}…` : out;
+}
+
+export const SKILL_SUMMARY_MAX = SKILL_SUMMARY_MAX_CHARS;
+export { extractSkillSummary, isOpenDesignTemplate };
 // CAD agent 读取（开关 cadAgent，默认关）：开启后 DXF/DWG 可被 @引用/context_read 读取（CAD 方案 AC3）
 // 调用期求值（2026-11-19-002 阶段1）：cadAgent 热更后新的 @引用/context_read 即时生效。
 export function supportedDocumentExts() {
@@ -543,7 +597,12 @@ export async function readReference(input, query = "", range = null, workspace =
     // 文本模板由 tpl 直接读取；Office/PDF 模板需要走统一抽取器，
     // 否则 context_read 只能返回文件元数据，Agent 无法真正参考模板结构。
     const rawText = doc.content ?? await extractFile(templatePath, range);
-    const text = applyRange(rawText, range);
+    let text = applyRange(rawText, range);
+    // Phase 3：读取 OpenDesign 模板（example.html）时，一并附带同目录 SKILL.md 的精简设计规范摘要。
+    if (isOpenDesignTemplate(resolved.target)) {
+      const skillSummary = extractSkillSummary(path.join(path.dirname(templatePath), "SKILL.md"));
+      if (skillSummary) text = `${text}\n\n---\n【模板设计规范摘要】\n${skillSummary}`;
+    }
     return { ...resolved, status: "resolved", metadata: { relativePath: resolved.target, mime: mimeFor(templatePath), parser: path.extname(templatePath).slice(1).toLowerCase() }, text: text.slice(0, MAX_READ_CHARS), truncated: text.length > MAX_READ_CHARS };
   }
   if (resolved.kind === "template_dir") return { ...resolved, status: "deferred", message: "模板目录引用请先选择具体模板文件" };
@@ -568,5 +627,10 @@ export async function readReference(input, query = "", range = null, workspace =
 }
 
 export function contextSummary(resolved = []) {
-  return resolved.map((r) => `- ${r.id}: ${r.kind} ${r.target} → ${r.status}${r.metadata?.relativePath ? ` (${r.metadata.relativePath})` : ""}`).join("\n");
+  return resolved.map((r) => {
+    const path = r.metadata?.relativePath ? ` (${r.metadata.relativePath})` : "";
+    // 缺失/未知引用把可读原因与建议直接带进摘要（例如 #技能[不存在] 的相近技能）。
+    const detail = r.message ? `：${r.message}` : "";
+    return `- ${r.id}: ${r.kind} ${r.target} → ${r.status}${path}${detail}`;
+  }).join("\n");
 }

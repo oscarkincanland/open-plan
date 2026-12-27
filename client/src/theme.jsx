@@ -2,10 +2,12 @@ import React, { createContext, useContext, useEffect, useRef, useState, useCallb
 import { isMotionReduced } from "./界面外观.js";
 
 const THEME_KEY = "oaw_theme";
+const THEME_MODE_KEY = "oaw_theme_mode";
 const THEMES = ["dark", "light"];
+const THEME_MODES = ["dark", "light", "system"];
 const SKIN_KEY = "oaw_skin";
 const SKINS = [
-  { id: "proma", label: "Proma 清晰" },
+  { id: "clarity", label: "清晰" },
   { id: "glass", label: "磨玻璃 · Open Plan" },
   { id: "default", label: "默认（青绿）" },
   { id: "ocean", label: "海洋蓝" },
@@ -14,7 +16,21 @@ const SKINS = [
   { id: "violet", label: "紫罗兰" },
 ];
 
-const ThemeContext = createContext({ theme: "dark", setTheme: () => {}, skin: "default", setSkin: () => {} });
+/** 兼容旧皮肤值：历史 proma 值映射为 clarity（不破坏老用户已保存的外观）。 */
+function normalizeSkinId(saved) {
+  return saved === "proma" ? "clarity" : saved;
+}
+
+const ThemeContext = createContext({ theme: "dark", themeMode: "dark", setTheme: () => {}, setThemeMode: () => {}, skin: "default", setSkin: () => {} });
+
+/** 系统主题（ZCode 同款「跟随系统」）：prefers-color-scheme 优先，取不到按暗色。 */
+function systemTheme() {
+  try {
+    return window.matchMedia?.("(prefers-color-scheme: light)")?.matches ? "light" : "dark";
+  } catch {
+    return "dark";
+  }
+}
 
 /**
  * 把主题与皮肤写到 <html> 的 data-*（计划 2026-11-18-001）。
@@ -48,8 +64,20 @@ function applyDocumentAttributes({ theme, skin }) {
 }
 
 export function ThemeProvider({ children }) {
+  const [themeMode, setThemeModeState] = useState(() => {
+    try {
+      const savedMode = localStorage.getItem(THEME_MODE_KEY);
+      if (THEME_MODES.includes(savedMode)) return savedMode;
+      const saved = localStorage.getItem(THEME_KEY);
+      return THEMES.includes(saved) ? saved : "dark";
+    } catch {
+      return "dark";
+    }
+  });
   const [theme, setThemeState] = useState(() => {
     try {
+      const savedMode = localStorage.getItem(THEME_MODE_KEY);
+      if (savedMode === "system") return systemTheme();
       const saved = localStorage.getItem(THEME_KEY);
       return THEMES.includes(saved) ? saved : "dark";
     } catch {
@@ -58,7 +86,7 @@ export function ThemeProvider({ children }) {
   });
   const [skin, setSkinState] = useState(() => {
     try {
-      const saved = localStorage.getItem(SKIN_KEY);
+      const saved = normalizeSkinId(localStorage.getItem(SKIN_KEY));
       return SKINS.some((s) => s.id === saved) ? saved : "default";
     } catch {
       return "default";
@@ -67,8 +95,35 @@ export function ThemeProvider({ children }) {
 
   const themeRef = useRef(theme);
   themeRef.current = theme;
+  const modeRef = useRef(themeMode);
+  modeRef.current = themeMode;
   const skinRef = useRef(skin);
   skinRef.current = skin;
+
+  // 「跟随系统」：模式为 system 时按 prefers-color-scheme 解析并监听变化（ZCode 同款）。
+  useEffect(() => {
+    const apply = () => {
+      const next = themeMode === "system" ? systemTheme() : themeMode;
+      setThemeState(next);
+      applyDocumentAttributes({ theme: next, skin: skinRef.current });
+      try {
+        localStorage.setItem(THEME_KEY, next);
+        localStorage.setItem(THEME_MODE_KEY, themeMode);
+      } catch {}
+    };
+    apply();
+    if (themeMode !== "system") return undefined;
+    const query = typeof window !== "undefined" ? window.matchMedia?.("(prefers-color-scheme: light)") : null;
+    const onChange = () => apply();
+    // 系统主题切换：matchMedia change 为主；窗口重新获得焦点时补一次
+    // （部分环境/模拟媒体只更新查询值不派发 change，焦点回补保证不滞后）。
+    query?.addEventListener?.("change", onChange);
+    window.addEventListener?.("focus", onChange);
+    return () => {
+      query?.removeEventListener?.("change", onChange);
+      window.removeEventListener?.("focus", onChange);
+    };
+  }, [themeMode]);
 
   // 主题/皮肤写入统一走 applyDocumentAttributes：动效可用时经 View Transition 平滑过渡，
   // 系统减少动效或外观设置"关闭动效"时瞬时落定（计划 2026-11-18-001）。
@@ -83,20 +138,61 @@ export function ThemeProvider({ children }) {
     try { localStorage.setItem(SKIN_KEY, skin); } catch {}
   }, [skin]);
 
-  const setTheme = useCallback((t) => {
-    if (THEMES.includes(t)) setThemeState(t);
+  const setThemeMode = useCallback((mode) => {
+    if (!THEME_MODES.includes(mode)) return;
+    const next = mode === "system" ? systemTheme() : mode;
+    // 立即写 localStorage（不等 effect）：用户点完主题后马上刷新/页面被自动重载时，
+    // effect 可能还没提交，旧实现会丢掉这次选择。
+    try {
+      localStorage.setItem(THEME_MODE_KEY, mode);
+      localStorage.setItem(THEME_KEY, next);
+    } catch {}
+    setThemeModeState(mode);
+    setThemeState(next);
   }, []);
+
+  const setTheme = useCallback((t) => {
+    if (!THEMES.includes(t)) return;
+    setThemeMode(t);
+  }, [setThemeMode]);
 
   const toggleTheme = useCallback(() => {
-    setThemeState((t) => (t === "dark" ? "light" : "dark"));
-  }, []);
+    const next = themeRef.current === "dark" ? "light" : "dark";
+    setThemeMode(next);
+  }, [setThemeMode]);
 
   const setSkin = useCallback((s) => {
-    if (SKINS.some((x) => x.id === s)) setSkinState(s);
+    const next = normalizeSkinId(s);
+    if (!SKINS.some((x) => x.id === next)) return;
+    try { localStorage.setItem(SKIN_KEY, next); } catch {}
+    setSkinState(next);
+  }, []);
+
+  // 前进/后退缓存恢复或外部脚本改写属性后，从 localStorage 重新落定；
+  // 正常刷新由 index.html 首帧脚本负责，这里只兜底 bfcache/pageshow。
+  useEffect(() => {
+    const restore = () => {
+      try {
+        const savedMode = localStorage.getItem(THEME_MODE_KEY);
+        const savedTheme = localStorage.getItem(THEME_KEY);
+        const savedSkin = normalizeSkinId(localStorage.getItem(SKIN_KEY));
+        const mode = THEME_MODES.includes(savedMode) ? savedMode : (THEMES.includes(savedTheme) ? savedTheme : "dark");
+        const resolved = mode === "system" ? systemTheme() : mode;
+        setThemeModeState(mode);
+        setThemeState(resolved);
+        if (SKINS.some((item) => item.id === savedSkin)) setSkinState(savedSkin);
+        applyDocumentAttributes({
+          theme: resolved,
+          skin: SKINS.some((item) => item.id === savedSkin) ? savedSkin : skinRef.current,
+        });
+      } catch {}
+    };
+    window.addEventListener("pageshow", restore);
+    return () => window.removeEventListener("pageshow", restore);
   }, []);
 
   return (
-    <ThemeContext.Provider value={{ theme, setTheme, toggleTheme, skin, setSkin }}>
+    <ThemeContext.Provider value={{ theme, themeMode, setTheme, setThemeMode, toggleTheme, skin, setSkin }}>
       {children}
     </ThemeContext.Provider>
   );
@@ -105,4 +201,4 @@ export function ThemeProvider({ children }) {
 export function useTheme() {
   return useContext(ThemeContext);
 }
-export { SKINS };
+export { SKINS, THEME_MODES };

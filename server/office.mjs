@@ -173,11 +173,11 @@ function runOfficecliOnce(command, { cwd = WORKSPACE_DIR, timeoutMs = 120000, ex
   }), { cwd, args: Array.isArray(command) ? command.slice(0, 8) : [] });
 }
 
-// Office CLI 探测缓存：成功 60 秒内复用，失败 15 秒内复用。
+// Office CLI 探测缓存：成功 10 分钟内复用，失败 30 秒内复用（2026-12-15-005 H3）。
 // 每次 prompt admission 都可能触发 checkOfficecli()，避免反复 spawn officecli.exe。
 // 缓存按「可执行文件 + 临时目录」区分，显式注入其他路径（如测试里的缺失 CLI）不会命中缓存。
-const OFFICECLI_PROBE_CACHE_TTL_MS = 60000;
-const OFFICECLI_PROBE_FAIL_TTL_MS = 15000;
+const OFFICECLI_PROBE_CACHE_TTL_MS = 10 * 60 * 1000;
+const OFFICECLI_PROBE_FAIL_TTL_MS = 30_000;
 const OFFICECLI_ENV_PROBE_TTL_MS = 10 * 60 * 1000;
 const OFFICECLI_TEMP_DENIED = /Access to the path .*(?:[\\/]Temp[\\/]|officecli-temp[\\/]).*is denied/i;
 let officecliProbeCache = null; // { key, result, expiresAt }

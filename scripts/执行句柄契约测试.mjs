@@ -265,5 +265,106 @@ await test("成功回合收尾跑通：状态落 completed 且发出 run_finishe
   assert.ok(事件.some((项) => 项.type === "run_finished"), "收尾应发出 run_finished");
 });
 
+// ---- 2026-12-21（ADR 0069 / 方案 2026-12-21-001）：终稿已交付后的尾随连接错误不判 failed ----
+const 尾随超时诊断 = () => ({
+  message: "Connection error.: Connect Timeout Error (attempted addresses: 47.82.176.171:443, timeout: 10000ms) (UND_ERR_CONNECT_TIMEOUT)",
+  errorCode: "PI_SETTLED_ERROR",
+  errorCategory: "timeout",
+  retryable: true,
+});
+
+// 模拟「终稿已交付 + 之后收尾抛错」：promptWithContext 先挂起，待测试拿到 runId 后再写终稿归属并拒绝，保证同 Run。
+async function 建延迟失败句柄({ diagnostic = 尾随超时诊断 } = {}) {
+  const 运行时 = 假运行时();
+  const 入口 = 假入口();
+  let 拒绝 = null;
+  运行时.manager.promptWithContext = () => new Promise((_, reject) => { 拒绝 = reject; });
+  const { 句柄, 仓库, 事件 } = 建句柄({ agentManager: 运行时.manager, recordDiagnostic: diagnostic });
+  const 结果 = await 句柄.执行("收尾超时回归", {
+    entry: 入口, key: "c1", client: "c1", thread: "t1",
+    task: { mode: "agent" }, resolved: [], workflowId: null, runWorkspace: ".",
+  });
+  await new Promise((等待) => setTimeout(等待, 30));
+  return { 句柄, 仓库, 事件, 入口, 结果, 拒绝 };
+}
+
+await test("终稿已交付后尾随连接超时：Run 落 completed、不写 runtime_error、不广播 agent_error", async () => {
+  const { 仓库, 事件, 入口, 结果, 拒绝 } = await 建延迟失败句柄();
+  assert.equal(typeof 拒绝, "function", "promptWithContext 应已被调用（走执行回合 catch 分支）");
+  入口.lastFinalText = "连线改造已完成并回读验证。";
+  入口.lastFinalRunId = 结果.runId;
+  const error = new Error(尾随超时诊断().message);
+  error.code = "PI_SETTLED_ERROR";
+  拒绝(error);
+  await new Promise((等待) => setTimeout(等待, 150));
+  const run = 仓库.runs.get(结果.runId);
+  assert.equal(run.status, "completed", `终稿已交付后尾随连接错误不应判 failed（实际 ${run.status}）`);
+  assert.equal(run.error, null, "completed 收尾不写 error 文案");
+  assert.equal(run.completion?.status, "success", "completion 按已交付成功");
+  assert.ok(!仓库.记录.事件.some((项) => 项.type === "runtime_error"), "不写 runtime_error（避免标成需要恢复）");
+  assert.ok(!事件.some((项) => 项.type === "agent_error"), "不广播 agent_error（事件流与 completed 一致）");
+  assert.ok(事件.some((项) => 项.type === "agent_summary" && /终稿已交付/.test(String(项.data?.summary || ""))), "无文件变更也补发成功汇总");
+  const 收尾 = 事件.find((项) => 项.type === "run_finished");
+  assert.equal(收尾?.data?.status, "completed", "run_finished 应为 completed");
+});
+
+await test("只有上一 Run 残留终稿（lastFinalRunId 不匹配）不把本 Run 误判 completed", async () => {
+  const { 仓库, 入口, 结果, 拒绝 } = await 建延迟失败句柄();
+  入口.lastFinalText = "上一轮的终稿";
+  入口.lastFinalRunId = "run-old";
+  拒绝(new Error(尾随超时诊断().message));
+  await new Promise((等待) => setTimeout(等待, 150));
+  const run = 仓库.runs.get(结果.runId);
+  assert.equal(run.status, "failed", "旧 entry 残留终稿不得让新 Run 变 completed");
+  assert.ok(仓库.记录.事件.some((项) => 项.type === "runtime_error"), "仍按失败记录 runtime_error");
+});
+
+await test("没有终稿时连接超时仍判 failed（真实失败不隐藏）", async () => {
+  const 运行时 = 假运行时();
+  const 入口 = 假入口();
+  运行时.manager.promptWithContext = async () => {
+    const error = new Error(尾随超时诊断().message);
+    error.code = "PI_SETTLED_ERROR";
+    throw error;
+  };
+  const { 句柄, 仓库, 事件 } = 建句柄({
+    agentManager: 运行时.manager,
+    recordDiagnostic: 尾随超时诊断,
+  });
+  const 结果 = await 句柄.执行("无终稿失败回归", {
+    entry: 入口, key: "c1", client: "c1", thread: "t1",
+    task: { mode: "agent" }, resolved: [], workflowId: null, runWorkspace: ".",
+  });
+  await new Promise((等待) => setTimeout(等待, 200));
+  const run = 仓库.runs.get(结果.runId);
+  assert.equal(run.status, "failed", "无终稿的真实失败必须保持 failed");
+  assert.ok(仓库.记录.事件.some((项) => 项.type === "runtime_error"), "无终稿失败仍写 runtime_error");
+  const 收尾 = 事件.find((项) => 项.type === "run_finished");
+  assert.equal(收尾?.data?.status, "failed", "run_finished 应为 failed");
+});
+
+await test("终稿已交付但错误不可重试（鉴权）仍判 failed", async () => {
+  const 鉴权诊断 = () => ({ message: "invalid api key", errorCode: "AUTH_ERROR", errorCategory: "auth", retryable: false });
+  const { 仓库, 入口, 结果, 拒绝 } = await 建延迟失败句柄({ diagnostic: 鉴权诊断 });
+  入口.lastFinalText = "终稿已写";
+  入口.lastFinalRunId = 结果.runId;
+  拒绝(new Error("invalid api key"));
+  await new Promise((等待) => setTimeout(等待, 150));
+  const run = 仓库.runs.get(结果.runId);
+  assert.equal(run.status, "failed", "不可重试错误仍须失败");
+  assert.ok(仓库.记录.事件.some((项) => 项.type === "runtime_error"), "不可重试失败仍写 runtime_error");
+});
+
+await test("终稿已交付但已请求取消：cancelled 优先", async () => {
+  const { 仓库, 入口, 结果, 拒绝 } = await 建延迟失败句柄();
+  入口.lastFinalText = "终稿已写";
+  入口.lastFinalRunId = 结果.runId;
+  仓库.runs.get(结果.runId).status = "cancel_requested";
+  拒绝(new Error(尾随超时诊断().message));
+  await new Promise((等待) => setTimeout(等待, 150));
+  const run = 仓库.runs.get(结果.runId);
+  assert.equal(run.status, "cancelled", "取消优先于「终稿已交付」放行");
+});
+
 console.log(failed ? "\n执行句柄契约测试：存在失败" : "\n执行句柄契约测试：全部通过");
 process.exitCode = failed ? 1 : 0;

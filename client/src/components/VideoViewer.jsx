@@ -3,7 +3,7 @@ import Icon from "./Icon.jsx";
 import 提示气泡 from "./提示气泡.jsx";
 import { openInSystem, revealInSystem } from "../api.js";
 import { PREVIEW_STATE } from "../文件地址.js";
-import { notifyError } from "./Feedback.jsx";
+import { notifyError, notifySuccess } from "./Feedback.jsx";
 
 /**
  * 视频查看器（预览面板，2026-11-15-006 计划）
@@ -38,12 +38,20 @@ export default function VideoViewer({ doc, onPreviewState, onPreviewError }) {
   }, [onPreviewError, onPreviewState]);
 
   const handleOpenOriginal = useCallback(() => {
-    if (doc?.identity?.relativePath) openInSystem(doc.identity.relativePath).catch((error) => notifyError(`打开失败：${error.message}`));
-  }, [doc?.identity?.relativePath]);
+    if (doc?.identity?.relativePath) {
+      openInSystem(doc.identity.relativePath, doc.identity.cwd || "")
+        .then(() => notifySuccess("已用系统应用打开原文件"))
+        .catch((error) => notifyError(`打开失败：${error.message}`));
+    }
+  }, [doc?.identity?.relativePath, doc?.identity?.cwd]);
 
   const handleReveal = useCallback(() => {
-    if (doc?.identity?.relativePath) revealInSystem(doc.identity.relativePath).catch((error) => notifyError(`在文件管理器中显示失败：${error.message}`));
-  }, [doc?.identity?.relativePath]);
+    if (doc?.identity?.relativePath) {
+      revealInSystem(doc.identity.relativePath, doc.identity.cwd || "")
+        .then(() => notifySuccess("已在文件管理器中定位该文件"))
+        .catch((error) => notifyError(`在文件管理器中显示失败：${error.message}`));
+    }
+  }, [doc?.identity?.relativePath, doc?.identity?.cwd]);
 
   return (
     <div className="video-viewer">

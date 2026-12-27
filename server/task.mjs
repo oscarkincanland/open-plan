@@ -2,7 +2,9 @@ import crypto from "node:crypto";
 import { RUNTIME_FLAGS, officeGateActiveFor } from "./运行开关.mjs";
 import { estimateTaskComplexity, resolveSkillsRouting, resolveSkillDraftRouting } from "./任务复杂度.mjs";
 import { shouldSuggestTeam } from "./团队建议.mjs";
+import { listDispatchAgents } from "./智能体管理.mjs";
 import { matchTemplate } from "./office规范/模板匹配.mjs";
+import { resolveTemplateProfile } from "./office规范/模板契约.mjs";
 import { selectScene, sceneLabels, defaultScene } from "./office规范/场景选择.mjs";
 
 const OFFICE_EXTENSIONS = /\.(?:docx|xlsx|pptx|xls|doc)$/i;
@@ -59,7 +61,7 @@ const AGENT_TOOLS = Object.freeze([
   // 场景化分析模板（确定性编排，产出图层统计 + Word 报告；由 OAW_MAP_TEMPLATES 控制启用）
   "map_template",
   "browser_open", "browser_snapshot", "browser_click", "browser_type", "browser_press", "browser_scroll", "browser_screenshot", "browser_tabs", "browser_back", "browser_close",
-  "browser_wait_for", "browser_act", "browser_extract", "browser_select_option",
+  "browser_wait_for", "browser_act", "browser_extract", "browser_select_option", "browser_console",
   // 2026-11-29 P0（ADR 0049 / 0050）：聚焦预览只读 + UI 自操作 L0/L1。
   // ui_* 默认关闭：工具可见但执行直接拒绝，避免动态白名单分叉。
   "preview_read", "ui_state", "ui_action",
@@ -189,6 +191,9 @@ export function toolPolicyForMode(mode) {
          "board_read", "board_write", "board_export", "board_delete",
          "data_read", "data_write", "data_delete"]
       : []),
+    // 工具按需检索（toolSearch 开关，ADR 0063 起默认开）：仅 Work；tool_search 自身不在任何域，
+    // 自动进核心常驻组（23→24）；候选集仍实时取自本函数返回的完整白名单，不另建可检索清单。
+    ...(normalized === "agent" && RUNTIME_FLAGS.toolSearch ? ["tool_search"] : []),
   ];
   return {
     mode: normalized,
@@ -213,6 +218,112 @@ export function allModeToolNames() {
     for (const name of toolPolicyForMode(mode).tools) names.add(name);
   }
   return [...names];
+}
+
+/**
+ * Work 模式按域工具分组（2026-12-15-005 H5，ADR 见 docs/决策记录）。
+ * 唯一事实来源仍在 task.mjs：toolPolicyForMode("agent") 无参保持完整白名单；
+ * resolveActiveAgentTools 只按本轮上下文给出「激活子集」，且同会话只增不减以护住工具缓存。
+ */
+export const AGENT_TOOL_DOMAINS = Object.freeze({
+  map: Object.freeze([
+    "map_read", "map_read_state", "map_analyze", "map_clear_analysis", "map_datasets", "map_layer_info",
+    "map_draft_layer", "map_fixate_layer", "map_edit", "map_import", "map_save_analysis", "map_reset",
+    "map_project_create", "map_export", "map_template",
+  ]),
+  browser: Object.freeze([
+    "browser_open", "browser_snapshot", "browser_click", "browser_type", "browser_press", "browser_scroll",
+    "browser_screenshot", "browser_tabs", "browser_back", "browser_close", "browser_wait_for", "browser_act",
+    "browser_extract", "browser_select_option", "browser_console",
+  ]),
+  chart: Object.freeze([
+    "chart_read", "chart_write", "chart_set_data", "chart_export", "chart_delete",
+    "board_read", "board_write", "board_export", "board_delete",
+    "data_read", "data_write", "data_delete",
+  ]),
+  canvas: Object.freeze(["canvas_read", "canvas_write", "canvas_delete", "canvas_import", "canvas_export"]),
+  team: Object.freeze(["team_spawn", "team_send", "team_wait", "team_list", "team_task"]),
+  cad: Object.freeze(["cad_read", "cad_edit"]),
+  ui: Object.freeze(["preview_read", "ui_state", "ui_action"]),
+});
+const AGENT_DOMAIN_TOOL_NAMES = new Set(Object.values(AGENT_TOOL_DOMAINS).flat());
+
+/**
+ * 按上下文解析 Work 模式本轮实际激活的工具集合。
+ * @param {{mode?:string,activeModule?:string,mapProject?:string,creativeCanvas?:string,
+ *   chartWorkbench?:string,text?:string,references?:Array,attachments?:Array,previousTools?:string[],focusedPreview?:object,
+ *   teamIntent?:string,capabilityPlan?:object,declaredDomains?:string[]}} context
+ * @returns {string[]}
+ */
+export function resolveActiveAgentTools({
+  mode = "agent",
+  activeModule = "",
+  mapProject = "",
+  creativeCanvas = "",
+  chartWorkbench = "",
+  text = "",
+  references = [],
+  attachments = [],
+  previousTools = [],
+  focusedPreview = null,
+  teamIntent = "auto",
+  capabilityPlan = null,
+  declaredDomains = [],
+} = {}) {
+  const policy = toolPolicyForMode(mode);
+  const allowed = new Set(policy.tools);
+  const previous = (Array.isArray(previousTools) ? previousTools : []).filter((name) => allowed.has(name));
+  // Chat/Review/Office 不做按域裁剪；保持各自原有白名单并保留已有激活集合。
+  if (normalizeTaskMode(mode) !== "agent") return [...new Set([...previous, ...allowed])];
+  const source = String(text || "").toLowerCase();
+  const refsText = (Array.isArray(references) ? references : [])
+    .map((item) => `${String(item?.target || "")} ${String(item?.kind || "")}`).join(" ").toLowerCase();
+  // 审查 P1-4：附件文件名与引用路径同等参与 CAD/地图判定，对齐 planTaskCapabilities。
+  const attachmentText = (Array.isArray(attachments) ? attachments : [])
+    .map((item) => String(item?.name || item || "")).join(" ").toLowerCase();
+  const filesText = `${refsText} ${attachmentText}`.trim();
+  const hay = `${source} ${refsText} ${attachmentText}`.trim();
+  const moduleName = String(activeModule || "").toLowerCase();
+  const active = new Set();
+  for (const name of allowed) {
+    if (!AGENT_DOMAIN_TOOL_NAMES.has(name)) active.add(name); // 核心常驻组 + 未来新增的未知工具
+  }
+  const addDomain = (domain) => {
+    for (const name of AGENT_TOOL_DOMAINS[domain] || []) {
+      if (allowed.has(name)) active.add(name);
+    }
+  };
+  // 审查 P1-4：按 capabilityPlan 已声明的域信号（suggested/ready/required）激活，避免团队建议声明了却没有 team_* 工具。
+  const declared = new Set((Array.isArray(declaredDomains) ? declaredDomains : []).map((item) => String(item || "")));
+  if (capabilityPlan && Array.isArray(capabilityPlan.capabilities)) {
+    for (const cap of capabilityPlan.capabilities) {
+      const status = String(cap?.status || "");
+      if (!["suggested", "ready", "required"].includes(status)) continue;
+      const id = String(cap?.id || "");
+      if (id === "map") declared.add("map");
+      else if (id === "cad" || id === "cad_edit") declared.add("cad");
+      else if (id === "team") declared.add("team");
+    }
+  }
+  for (const domain of declared) addDomain(domain);
+  // 1) 已打开对应模块/标签时无条件激活对应域
+  if (moduleName === "map") addDomain("map");
+  if (moduleName === "browser") { addDomain("browser"); addDomain("ui"); }
+  if (moduleName === "design" || moduleName === "canvas") addDomain("canvas");
+  if (moduleName.includes("chart")) addDomain("chart");
+  if (moduleName === "settings" || moduleName === "knowledge" || moduleName === "templates") { /* 不激活重型域 */ }
+  // 2) 上下文绑定/意图命中按域激活
+  if (mapProject || /地图|gis|geojson|热力图|等时圈|期望线|od线|od图|od客流|图层|路网|站点|公交线路|空间分析|map_/.test(hay)
+    || /(?:^|[\\/])maps(?:[\\/]|$)/i.test(filesText)) addDomain("map");
+  if (/浏览器|网页|browser_|打开网站|访问网站|页面截图|点击页面|页面操作|自动化操作页面|https?:\/\//.test(hay)) { addDomain("browser"); addDomain("ui"); }
+  if (chartWorkbench || /图表|echarts|工作台|看板|展板|数据表|数据集|chart_|board_|data_read|data_write|data_delete|可视化看板/.test(hay)) addDomain("chart");
+  if (creativeCanvas || /创作画布|画板|画布|canvas_|设计板/.test(hay)) addDomain("canvas");
+  if (teamIntent === "required" || /团队|专家团队|@团队|team_|队友协作|多角色协作/.test(hay)) addDomain("team");
+  if (/cad|dxf|dwg|图纸|红线图|总平面|cad_|工程图/.test(hay)) addDomain("cad");
+  if (focusedPreview || /界面操作|ui_state|ui_action|界面元素|预览选区|聚焦预览|preview_read/.test(hay)) addDomain("ui");
+  // 3) 同会话只增不减
+  for (const name of previous) active.add(name);
+  return [...allowed].filter((name) => active.has(name));
 }
 
 function containsAny(text, words) {
@@ -421,6 +532,26 @@ export function planTaskCapabilities({ text = "", task = {}, references = [], at
   const intent = routeTaskIntent({ text, task, references, attachments, previousRoute });
   const clarification = assessClarification({ text, route: intent.route, template: intent.template, scene: intent.scene });
   const { mode, source, refList, document, output } = ctx;
+  // Phase 1：统一解析模板契约（与 agent.mjs / 编辑流水线同源，唯一事实源）。
+  // 路由阶段不传 workspace（内置 profiles 足够出摘要）；工作区自定义 Profile 由 agent.mjs 在会话内解析。
+  let templateProfile = null;
+  try {
+    const resolved = resolveTemplateProfile({
+      template: intent.template?.relPath || intent.template?.file || "",
+      text,
+      references,
+      scene: intent.scene?.scene || "",
+      format: "",
+    });
+    templateProfile = {
+      profileId: resolved.profileId,
+      title: resolved.title,
+      isFallback: Boolean(resolved.isFallback),
+      matchedBy: resolved.matchedBy,
+      sourceDoc: resolved.sourceDoc?.relPath || null,
+      candidateProfiles: (resolved.candidateProfiles || []).map((item) => ({ profileId: item.profileId, title: item.title })),
+    };
+  } catch { /* 模板契约加载失败不影响路由主链，agent.mjs 会再次解析并显式报错。 */ }
   // Chat 模式下识别到写作意图时，前端提示切换到 Work（不改变只读边界）。
   const hint = mode === "chat" && ctx.output && ctx.office
     ? { code: "MODE_SWITCH_REQUIRED", message: "当前是 Chat 只读模式；生成文档请切换到 Work。" }
@@ -492,6 +623,23 @@ export function planTaskCapabilities({ text = "", task = {}, references = [], at
   // 子代理能力只在 Chat 与 Work 声明；与 toolPolicyForMode 的 run_subagent 白名单保持一致，
   // 避免"声明了却调不到"（Office / Review 不暴露 run_subagent）。
   if (mode === "chat" || mode === "agent") capabilities.push({ id: "subagent", label: "子代理", status: "available", required: false, provider: "pi", reason: "可派发隔离的只读子 Agent 并行处理资料阅读/审阅" });
+  // 专家 Agent（2026-12-07-006 §4.4）：复用智能体广场定义，经 run_subagent({agent}) 派发。
+  // 只在持有 run_subagent 的 Chat/Work 声明，保证"声明的能力有工具支撑"。
+  if (mode === "chat" || mode === "agent") {
+    let experts = [];
+    try { experts = listDispatchAgents(); } catch { experts = []; }
+    if (experts.length) {
+      capabilities.push({
+        id: "experts",
+        label: "专家 Agent",
+        status: "available",
+        required: false,
+        provider: "pi",
+        reason: `${experts.length} 位专家可被 run_subagent 按需派发（审查/数据分析/可视化/报告编制等）`,
+        agents: experts.map((item) => ({ id: item.id, name: item.name, role: item.role || "reviewer" })),
+      });
+    }
+  }
   // Agent Teams：Work / Review 可创建（Review 只读），Chat 只能查看历史团队，不能创建。
   // 2026-11-09：支持 teamIntent=required（/team）与服务端建议（teamSuggestion，≥2 信号）。
   if (mode === "agent" || mode === "review") {
@@ -605,6 +753,7 @@ export function planTaskCapabilities({ text = "", task = {}, references = [], at
     route: intent.route,
     routeReason: intent.reason,
     template: intent.template ? { relPath: intent.template.relPath, title: intent.template.title, source: intent.template.source } : null,
+    templateProfile,
     scene: intent.scene ? { id: intent.scene.scene, label: intent.scene.label, confidence: intent.scene.confidence } : null,
     clarification,
     hint,
@@ -653,6 +802,9 @@ export function createTaskEnvelope(input = {}) {
     // 2026-11-21-001：当前创作画布 slug（与 mapProject 同款会话绑定）。
     // 事故背景：agent 侧只有 canvas_read 列全部画布、靠标题猜 slug，「画布理解出入」由此而来。
     creativeCanvas: input.creativeCanvas || null,
+    // 2026-12-15-005 H5：前端当前模块/激活的图表工作台 slug，供 Work 工具按域按需激活。
+    activeModule: String(input.activeModule || ""),
+    chartWorkbench: input.chartWorkbench || null,
     agentProfile: input.agentProfile || "通用 Agent",
     projectSettings: input.projectSettings || null,
     profilePolicy: input.profilePolicy || input.projectSettings?.profilePolicy || null,
@@ -661,6 +813,10 @@ export function createTaskEnvelope(input = {}) {
     currentFile: input.currentFile || null,
     // 2026-11-29 P0（ADR 0050）：当前聚焦预览元数据；信封是白名单，必须显式放行。
     focusedPreview: input.focusedPreview || null,
+    // 审查 P1-4：仅保留附件文件名（不落 base64 内容），供工具按域激活对齐 CAD/地图附件判定。
+    attachments: (Array.isArray(input.attachments) ? input.attachments : [])
+      .map((item) => ({ name: String(item?.name || item || "") }))
+      .filter((item) => item.name),
     references: references.map((r) => ({ id: r.id, kind: r.kind, target: r.target, status: r.status })),
     capabilityPlan: input.capabilityPlan || null,
     // 2026-11-09：/team 显式入口；缺省 auto（模型判断）。
@@ -683,6 +839,7 @@ export function taskSummary(task) {
     `目标：${task.goal || "（未提供）"}`,
     longTerm?.text ? `长期目标：${longTerm.text}` : "",
     longTerm?.text ? `目标状态：${longTerm.statusLabel || longTerm.status}；轮次 ${Number(longTerm.turns) || 0}；Token ${Number(longTerm.usedTokens) || 0}${Number(longTerm.budgetTokens) > 0 ? `/${longTerm.budgetTokens}` : ""}` : "",
+    longTerm?.budgetHint ? `目标预算提示：${longTerm.budgetHint}` : "",
     `模式：${task.modeLabel || modeLabel(task.mode)}`,
     task.workflowId ? `工作流：${task.workflowId}` : "",
     task.currentFile ? `当前文件：${task.currentFile}` : "",

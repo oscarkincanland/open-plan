@@ -48,6 +48,12 @@ const REGISTRY = [
   // ---- 工具与写入 ----
   { type: "tool_start", lifecycle: true, runEvent: true, persist: true, note: "工具调用开始" },
   { type: "tool_end", lifecycle: true, runEvent: true, persist: true, note: "工具调用结束", schema: { required: ["name"], types: { name: "string", isError: "boolean" } } },
+  // 2026-12-19 工具按需检索（ADR 0063）：Work tool_search 命中并激活白名单内工具。
+  { type: "tool_search_loaded", lifecycle: true, persist: true, note: "按需检索加载工具（Work tool_search）", schema: { required: ["loaded"], types: { query: "string", loaded: "array" } } },
+  // 2026-12-19 跨模型顾问（ADR 0064，Beta 默认关）：只记长度与摘要，不存建议全文。
+  { type: "advisor_started", lifecycle: true, persist: true, note: "顾问审阅开始（节点/模型/尝试）", schema: { required: ["node"], types: { node: "string", model: "string", attempt: "number", runId: "string" } } },
+  { type: "advisor_advice", lifecycle: true, persist: true, note: "顾问审阅返回建议（只存摘要与长度）", schema: { required: ["node"], types: { node: "string", model: "string", summary: "string", length: "number", verdict: "string", elapsedMs: "number", runId: "string" } } },
+  { type: "advisor_failed", lifecycle: true, persist: true, note: "顾问审阅失败/超时（不阻塞主流程）", schema: { required: ["node"], types: { node: "string", code: "string", message: "string", elapsedMs: "number", runId: "string" } } },
   { type: "tool_call_progress", lifecycle: true, persist: false, note: "工具分段进度（高频）" },
   // ---- 内置浏览器步骤/读取（可观测性，2026-11-06 批次）----
   { type: "browser_step_start", lifecycle: true, persist: true, note: "浏览器步骤开始（browser_* 工具）", schema: { required: ["toolCallId", "kind"], types: { toolCallId: "string", kind: "string", url: "string", title: "string" } } },
@@ -74,15 +80,15 @@ const REGISTRY = [
   // 子代理事件一律带 parentToolCallId（即父会话 run_subagent 的 toolCallId），
   // 前端据此把子代理归到父工具调用下；此前未登记导致不落盘、跨会话回放拿不到。
   // 方案 §3.4 事件契约：planned→started→(progress|tool)*→result→(verified→result)*→closed。
-  { type: "subagent_planned", lifecycle: true, persist: true, note: "子代理编排计划（含角色/任务/工具白名单/预算）" },
-  { type: "subagent_start", lifecycle: true, persist: true, note: "子代理启动（含角色/子任务；执行器兼容事件）" },
-  { type: "subagent_started", lifecycle: true, persist: true, note: "子代理会话已建立（含模型与播种引用）" },
-  { type: "subagent_tool", lifecycle: true, persist: true, note: "子代理工具调用（start/end，含子 toolCallId）" },
-  { type: "subagent_update", lifecycle: true, persist: false, note: "子代理进度/思考节流（高频，不落盘，对齐 tool_call_progress）" },
+  { type: "subagent_planned", lifecycle: true, persist: true, note: "子代理编排计划（含角色/任务/工具白名单/预算；2026-12-07 起可选 agentId/agentName；2026-12-15 起 budget 增加 stallTimeoutMs，可选 agentIcon/agentColor）" },
+  { type: "subagent_start", lifecycle: true, persist: true, note: "子代理启动（含角色/子任务；2026-12-07 起可选 agentId/agentName；2026-12-15 起可选 agentIcon/agentColor）" },
+  { type: "subagent_started", lifecycle: true, persist: true, note: "子代理会话已建立（含模型与播种引用；2026-12-15 起可选 agentId/agentName/agentIcon/agentColor）" },
+  { type: "subagent_tool", lifecycle: true, persist: true, note: "子代理工具调用（start/end，含子 toolCallId；2026-12-15 起可选 agentIcon/agentColor）" },
+  { type: "subagent_update", lifecycle: true, persist: false, note: "子代理进度/思考节流（高频，不落盘，对齐 tool_call_progress；2026-12-15 起可选 agentIcon/agentColor）" },
   { type: "subagent_progress", lifecycle: true, persist: false, note: "子代理阶段进度（orchestrator 契约，节流高频不落盘）" },
   { type: "subagent_end", lifecycle: true, persist: true, note: "子代理结束（含结论摘要/错误）" },
   { type: "subagent_result", lifecycle: true, persist: true, note: "子代理结构化结果（status/output/artifacts/toolStats）" },
-  { type: "subagent_verified", lifecycle: true, persist: true, note: "子代理对抗式核验结论（verdict/checklist）" },
+  { type: "subagent_verified", lifecycle: true, persist: true, note: "子代理对抗式核验结论（verdict: pass/revise/fail/unverified 核验异常；checklist）" },
   { type: "subagent_closed", lifecycle: true, persist: true, note: "子代理关账（finalStatus/parentToolCallId，roster 持久化锚点）" },
   // 阻塞事件冒泡（开关 subagentBlockedBubble，默认关）：子代理因等待用户审批而阻塞/解除时，
   // 向父会话事件流冒泡可观测的 blocked/unblocked 生命周期。
@@ -106,7 +112,7 @@ const REGISTRY = [
 
   // ---- Editorial Pipeline（方案 §5.2）----
   // 流水线每步产出中间产物并独立发事件，前端展示为可折叠阶段条。
-  { type: "pipeline_started", lifecycle: true, persist: true, note: "编辑流水线开始（Planner→Writer→Formatter→Evaluator）" },
+  { type: "pipeline_started", lifecycle: true, persist: true, note: "编辑流水线开始（Planner→Writer→Formatter→Evaluator）", schema: { required: ["pipelineId"], types: { pipelineId: "string", format: "string", scene: "string", template: "string", profileId: "string", templateTitle: "string", presetLabel: "string", isFallback: "boolean", recipe: "string" } } },
   { type: "pipeline_stage_started", lifecycle: true, persist: true, note: "流水线阶段开始（含 stage/目标/中间产物路径）" },
   { type: "pipeline_stage_finished", lifecycle: true, persist: true, note: "流水线阶段完成（含产物路径与检查结论）" },
   { type: "pipeline_finished", lifecycle: true, persist: true, note: "编辑流水线结束（交付产物/回环/失败终态）" },
@@ -131,6 +137,9 @@ const REGISTRY = [
   { type: "steer", lifecycle: true, persist: true, note: "运行中插话/系统提醒" },
 
   // ---- 运行预算（E02）----
+  // 后台任务完成回注（2026-11-24-001 A）：已在 agent.mjs 发射但此前漏登记，
+  // 触发 test:event-registry「未登记事件」既有失败；这里补齐登记（persist:false 与发射点一致）。
+  { type: "background_notice_injected", lifecycle: true, persist: false, note: "后台任务完成后把结果回注模型（不进用户气泡）" },
   { type: "run_budget_notice", lifecycle: true, runEvent: true, persist: true, note: "运行预算软提醒（回合/工具接近软预算）" },
   { type: "run_budget_blocked", lifecycle: true, runEvent: true, persist: true, note: "运行预算硬阻断（硬预算/重复无进展/连续失败）" },
   { type: "tool_gate_denied", lifecycle: true, runEvent: true, persist: true, note: "工具被把关扩展单点拒绝（U2，扩展 tool_call 拦截，Run 继续执行）" },
@@ -156,7 +165,7 @@ const REGISTRY = [
   { type: "runtime_health", lifecycle: true, persist: true, note: "运行健康快照" },
   { type: "officecli_failed", lifecycle: true, persist: true, note: "Office CLI 失败" },
   { type: "office_engine_selected", lifecycle: true, persist: true, note: "Office 操作实际执行引擎（native / cli），用于简单文本走原生的可观测性", schema: { required: ["engine", "command"], types: { engine: "string", command: "string", file: "string" } } },
-  { type: "office_format_applied", lifecycle: true, persist: true, note: "Office 版式规范命中（场景/模板/配方）", schema: { required: ["scene"], types: { scene: "string", template: "string", recipe: "string", route: "string" } } },
+  { type: "office_format_applied", lifecycle: true, persist: true, note: "Office 版式规范命中（场景/模板/配方）", schema: { required: ["scene"], types: { scene: "string", template: "string", recipe: "string", route: "string", profileId: "string", templateTitle: "string", presetLabel: "string", isFallback: "boolean" } } },
   { type: "office_qa_finished", lifecycle: true, persist: true, note: "Office 规则闸门完成（含模板覆盖率）", schema: { required: ["passed"], types: { passed: "boolean", issues: "array", checks: "array", file: "string" } } },
   { type: "review_write_blocked", lifecycle: true, persist: true, note: "Review 原文写回被保护拦截" },
 
@@ -173,7 +182,7 @@ const REGISTRY = [
   // ---- Review 证据链 ----
   { type: "map_action", lifecycle: true, persist: false, note: "地图分析/样式动作（前端实时更新，不落盘）" },
   // 地图草稿层（2026-11-07）：草稿不落正式库，事件只用于前端实时刷新。
-  { type: "map_draft_changed", lifecycle: true, persist: false, note: "地图草稿层新增/更新/删除（前端实时刷新草稿列表，不落盘）", schema: { required: ["project", "draftId", "action"], types: { project: "string", draftId: "string", action: "string", name: "string", geometryType: "string", features: "number", demo: "boolean", revision: "number" } } },
+  { type: "map_draft_changed", lifecycle: true, persist: false, note: "地图草稿层新增/更新/删除（前端实时刷新草稿列表，不落盘）", schema: { required: ["project", "draftId", "action"], types: { project: "string", draftId: "string", action: "string", name: "string", geometryType: "string", features: "number", demo: "boolean", revision: "number", bbox: "array", visible: "boolean" } } },
   { type: "map_draft_confirmed", lifecycle: true, persist: true, note: "地图草稿固化为正式图层（审计）", schema: { required: ["project", "draftId", "layerId"], types: { project: "string", draftId: "string", layerId: "string", layerName: "string", features: "number", demo: "boolean", runId: "string" } } },
   { type: "map_draft_discarded", lifecycle: true, persist: true, note: "地图草稿被丢弃（审计）", schema: { required: ["project", "draftId"], types: { project: "string", draftId: "string", reason: "string" } } },
   { type: "review_material_classified", lifecycle: true, persist: true, note: "审查材料识别" },

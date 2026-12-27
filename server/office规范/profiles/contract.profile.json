@@ -1,0 +1,60 @@
+{
+  "schemaVersion": 1,
+  "id": "contract",
+  "extends": "base-official-doc",
+  "identity": {
+    "title": "合同协议",
+    "category": "generic",
+    "targetFormats": ["docx"],
+    "defaultFormat": "docx",
+    "keywords": ["合同", "协议", "协议书", "委托书", "补充协议", "备忘录"],
+    "sceneCompat": "contract"
+  },
+  "structure": {
+    "chapterRange": [1, 5],
+    "headingScheme": { "levels": ["第X条", "1.", "1.1", "（1）"], "maxDepth": 4 },
+    "frontMatter": {
+      "mode": "title-header",
+      "coverRecipe": null,
+      "coverFields": ["title", "partyA", "partyB", "date"],
+      "toc": { "enabled": false },
+      "salutation": false,
+      "signatureBlock": true
+    },
+    "chapters": [],
+    "specialTables": []
+  },
+  "writing": {
+    "persona": "法律合同起草人，条款严谨、权利义务清晰、可执行",
+    "targetWords": [1000, 20000],
+    "preferredMode": "auto",
+    "styleCard": {
+      "tone": ["法律条款体：权利义务对等清晰，用「应当/不得/可以」"],
+      "syntax": ["当事人信息 → 标的 → 权利义务 → 违约责任 → 争议解决"],
+      "paragraph": ["条款分条列写，每条独立、无歧义"],
+      "punctuation": ["全角中文标点；金额大写与阿拉伯数字并列"],
+      "numbering": ["层级：第X条 → 1. → 1.1 →（1）"],
+      "forbidden": ["禁止条款含糊歧义", "禁止缺违约责任与争议解决"],
+      "examples": []
+    }
+  },
+  "layout": {
+    "docx": {
+      "preset": "official-doc",
+      "margins": { "top": 2098, "bottom": 1984, "left": 1588, "right": 1474 },
+      "lineSpacing": { "line": 360, "rule": "auto" },
+      "firstLineTwips": 480,
+      "referenceDocx": null
+    }
+  },
+  "review": {
+    "styleLint": { "enabledRules": ["pair_quotes"], "disabledRules": ["date_cn"], "overrides": {} },
+    "qaRules": { "fontFloorPt": 10.5, "requireCjkIndent": true, "checkCoverOverflow": false, "maxLineSpacingVariants": 4 },
+    "essentials": [
+      { "id": "parties", "label": "当事人信息", "detect": "regex_present", "pattern": "甲方|乙方" },
+      { "id": "liability", "label": "违约责任", "detect": "regex_present", "pattern": "违约" },
+      { "id": "dispute", "label": "争议解决", "detect": "regex_present", "pattern": "争议|仲裁|诉讼" }
+    ],
+    "evaluatorRubric": ["核查权利义务是否对等", "核查违约责任与争议解决是否齐全"]
+  }
+}

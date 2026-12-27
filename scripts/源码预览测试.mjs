@@ -119,14 +119,29 @@ test("CodeViewer 只读、有行号与搜索", () => {
   assert.doesNotMatch(code, /EditorView\.editable\.of\(true\)/);
 });
 
+test("CodeViewer 只在内核语言集内按需加载高亮，不再全量引入 language-data", () => {
+  const code = read("client/src/components/CodeViewer.jsx");
+  assert.doesNotMatch(code, /from\s+["']@codemirror\/language-data["']/);
+  for (const name of ["JavaScript", "TypeScript", "JSX", "TSX", "Python", "JSON", "CSS", "HTML", "XML", "YAML", "SQL", "Shell", "Markdown"]) {
+    assert.match(code, new RegExp(`name: "${name}"`), `CodeViewer 缺少核心语言 ${name}`);
+  }
+  assert.match(code, /其余代码文件回退纯文本/);
+});
+
 test("预览能力矩阵登记源码类型，依赖已声明", () => {
   const capability = read("client/src/预览能力.js");
   assert.match(capability, /CODE_CAPABILITY/);
   assert.match(capability, /源码 · 只读/);
   const pkg = JSON.parse(read("package.json"));
-  for (const dep of ["@codemirror/state", "@codemirror/view", "@codemirror/language", "@codemirror/search", "@codemirror/language-data"]) {
+  for (const dep of [
+    "@codemirror/state", "@codemirror/view", "@codemirror/language", "@codemirror/search",
+    "@codemirror/lang-javascript", "@codemirror/lang-python", "@codemirror/lang-json", "@codemirror/lang-css",
+    "@codemirror/lang-html", "@codemirror/lang-xml", "@codemirror/lang-yaml", "@codemirror/lang-sql",
+    "@codemirror/lang-markdown", "@codemirror/legacy-modes",
+  ]) {
     assert.ok(pkg.dependencies?.[dep], `package.json 缺少 ${dep}`);
   }
+  assert.equal(pkg.dependencies?.["@codemirror/language-data"], undefined, "不应再声明全量 language-data");
 });
 
 fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });

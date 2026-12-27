@@ -43,6 +43,37 @@ function sameView(a, b) {
   return JSON.stringify(left) === JSON.stringify(right);
 }
 
+/**
+ * 只读预览是否需要「应用相机」（方案 2026-12-08-002 改动 1）。
+ *
+ * 与 sameView 的区别：**只看 center/zoom，忽略 updatedAt**。
+ * 原因：updatedAt 是「本次视口上报的时间戳」，每次 moveend 都变；用它判断会造成
+ * 无意义的 jumpTo。而 center/zoom 才是相机是否真的换了的依据。
+ *
+ * @param {object|null} previous 上一次已应用的视口（或签名）
+ * @param {object|null} next 当前视口
+ * @returns {boolean} true 表示需要调用 applyView
+ */
+export function shouldApplyPreviewView(previous, next) {
+  const a = normalizePreviewView(previous);
+  const b = normalizePreviewView(next);
+  if (!b) return false;                       // 没有目标视口：不动
+  if (!b.center && !b.zoom) return false;     // 目标无相机信息：不动
+  // normalizePreviewView 只做 Number() 转换，不校验有限性（既有口径，不动它）；
+  // 这里补一道闸：NaN/Infinity 绝不进 map.jumpTo，否则 MapLibre 会抛错。
+  const finite = (v) => typeof v === "number" && Number.isFinite(v);
+  if (b.center && !(finite(b.center[0]) && finite(b.center[1]))) return false;
+  if (b.zoom !== undefined && !finite(b.zoom)) return false;
+  if (!a) return true;                        // 首次有视口：需要应用
+  if (!a.center || !b.center) {
+    // 任一侧缺 center：只有 zoom 可比较。
+    return a.zoom !== b.zoom;
+  }
+  if (a.center[0] !== b.center[0] || a.center[1] !== b.center[1]) return true;
+  if (a.zoom !== b.zoom) return true;
+  return false;
+}
+
 /** 预览 payload 相等判定：项目 / 会话 / 视口（含 updatedAt）三者都相同才算同一次。 */
 export function sameMapPreviewPayload(left, right) {
   if (!left || !right) return false;

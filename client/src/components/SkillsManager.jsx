@@ -86,7 +86,7 @@ export default function SkillsManager({ open, onClose, onAtMention, clientId, wo
   const refresh = useCallback(async () => {
     setLoading(true);
     try {
-      const d = await listSkills();
+      const d = await listSkills(workspace);
       setSkills(d.skills || []);
       try {
         const draftResult = await listSkillDrafts(workspace);

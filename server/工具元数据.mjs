@@ -57,6 +57,7 @@ const PRESENTATION_OVERRIDES = new Map([
   ["web_fetch", { verb: "抓取网页", icon: "search" }],
   ["cad_read", { verb: "读取 CAD 图纸", icon: "doc" }],
   ["cad_edit", { verb: "修改 CAD 图纸", icon: "edit" }],
+  ["tool_search", { verb: "检索工具", icon: "search" }],
 ]);
 
 const PRESENTATION_RULES = [
@@ -377,6 +378,13 @@ add([
   }),
 
   // ---- 任务与记忆 ----
+  // 2026-12-19（ADR 0063）：Work 按需检索工具（Pi 原生 tool_search + 白名单桥接）。
+  // 开关关闭时不在任何模式白名单中；契约测试的 INTERNAL_TOOLS 显式豁免反向断言。
+  meta("tool_search", {
+    ...READ,
+    resultBudget: budget(8 * KB, "head", "truncate"),
+    notes: "检索并加载 Work 白名单内未激活的工具；仅 Work，受 toolSearch 开关控制（ADR 0063）",
+  }),
   meta("todo", {
     readOnly: false,
     destructive: false,
@@ -664,7 +672,7 @@ add([
   meta("browser_tabs", { readOnly: false, destructive: false, sideEffectScope: "network", riskLevel: "low" }),
   meta("browser_back", { readOnly: false, destructive: false, sideEffectScope: "network", riskLevel: "low" }),
   meta("browser_close", { readOnly: false, destructive: false, sideEffectScope: "network", riskLevel: "low" }),
-  // ---- 内置浏览器原子工具族（Proma 对标 opt-in）----
+  // ---- 内置浏览器原子工具族（opt-in）----
   // browser_wait_for：只观察页面状态，不执行脚本，不改页面。
   meta("browser_wait_for", { readOnly: true, sideEffectScope: "none", riskLevel: "low", resultBudget: budget(16 * KB, "head", "truncate") }),
   // browser_act：点击并等待，与 browser_click 同语义。
@@ -673,6 +681,8 @@ add([
   meta("browser_extract", { readOnly: true, sideEffectScope: "none", riskLevel: "low", resultBudget: budget(16 * KB, "head", "truncate") }),
   // browser_select_option：操作原生 select，与 browser_click 同语义。
   meta("browser_select_option", { readOnly: false, destructive: false, sideEffectScope: "network", riskLevel: "medium" }),
+  // browser_console（批次 3）：只读当前页面控制台/未捕获异常，与 browser_snapshot 同档。
+  meta("browser_console", { readOnly: true, sideEffectScope: "none", riskLevel: "low", resultBudget: budget(16 * KB, "head", "truncate") }),
 
   // ---- 聚焦预览 / UI 自操作（2026-11-29 P0，ADR 0049 / ADR 0050）----
   // preview_read：只读当前聚焦预览的 HTML/Markdown/文本正文；路径双重校验，不写文件。

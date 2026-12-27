@@ -481,7 +481,7 @@ test("服务端不再把全部文件名塞进总结正文（A02-3）", () => {
   assert.match(execHandle, /summary: completed\?\.summary \|\|/, "成功/取消路径沿用 run 记录文案");
   assert.match(execHandle, /本轮对话完成，共处理 \$\{publishedCount\} 个文件/, "成功路径只保留数量");
   assert.match(execHandle, /本轮对话完成，未检测到文件变更/, "无产物轮次也要有明确文案");
-  assert.match(execHandle, /summary: `对话异常结束，仍处理了 \$\{changed\.length\} 个文件`/, "异常路径同样只保留数量");
+  assert.match(execHandle, /summary: trailingFinalError[\s\S]{0,140}: `对话异常结束，仍处理了 \$\{changed\.length\} 个文件`/, "异常路径同样只保留数量");
   assert.match(index, /summary: finished\?\.summary \|\|/, "恢复路径沿用 run 记录文案");
   assert.match(index, /恢复任务完成，共处理 \$\{productPaths\.length\} 个文件/, "恢复路径只保留数量");
   assert.match(execHandle, /if \(productPaths\.length\) deps\.emit\(entry, "file_changed"/, "总结无条件，file_changed 仍按需");
@@ -528,11 +528,11 @@ test("E03：进度文本只来自结构化事件，不再正则猜正文", () =>
   const panel = fs.readFileSync(path.join(ROOT, "client/src/components/ChatPanel.jsx"), "utf8");
   assert.doesNotMatch(panel, /PROGRESS_WORDS/, "不得再用进度词正则从模型正文里猜进度");
   assert.doesNotMatch(panel, /const recentNarration = useMemo\(\(\) => \{\s*\n\s*const PROGRESS_WORDS/, "应移除旧的正文猜测实现");
-  assert.match(panel, /find\(\(item\) => \["in_progress", "running"\]\.includes\(String\(item\?\.status \|\| ""\)\)\)/, "进度优先取进行中的待办（结构化）");
-  assert.match(panel, /flowEventLabel\(event\)/, "退化为最近一条结构化事件的文案");
+  assert.match(panel, /return \[\.\.\.todoItems, \.\.\.teamTasks\]/, "进度按结构化待办与团队任务汇总");
+  assert.match(panel, /case "model_request_started":[\s\S]{0,100}setAgentPhase\("正在请求模型"\)/, "等待阶段来自模型请求事件");
   const view = projectRunView({ id: "run_e03" }, [{ type: "tool_start", data: { name: "read", toolCallId: "t1" } }]);
   assert.ok(view.progress.timeline, "投影应带结构化时间线");
-  assert.equal(typeof view.progress.workPhase, "string", "投影应带工作阶段");
+  assert.equal(view.progress.workPhase, "executing", "工具开始事件须进入执行阶段");
 });
 
 test("相邻助手片段不合成（回退：避免跨轮次错乱）", () => {

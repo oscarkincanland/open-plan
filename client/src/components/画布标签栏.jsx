@@ -31,6 +31,7 @@ export default function 画布标签栏({
   showMapPreview = false,
   showDesignCanvas = false,
   showChartWorkbench = false,
+  browserTabsSlot = null,
 }) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [overflowOpen, setOverflowOpen] = useState(false);
@@ -154,6 +155,9 @@ export default function 画布标签栏({
           );
         })}
       </div>
+      {/* 浏览器页面页签组（2026-12-13）：由 BrowserPanel portal 进来，
+          slot 常驻、非激活时由 App 加 hidden class；放在滚动区外，保证激活时可见。 */}
+      {browserTabsSlot}
       <div className="canvas-tabbar-actions">
         {tabs.length > 0 && (
           <button
@@ -217,7 +221,7 @@ export default function 画布标签栏({
               type="button"
               role="menuitem"
               disabled={!showMapPreview}
-              title={showMapPreview ? "打开当前会话的地图预览" : "当前会话未绑定地图项目"}
+              title={showMapPreview ? "打开地图预览（会话未绑定时只读预览工作区最近项目）" : "当前工作区没有地图项目"}
               onClick={() => run("mapPreview")}
             >
               <Icon name="map" size={13} /> 地图预览
@@ -279,7 +283,7 @@ export default function 画布标签栏({
           aria-label="收起画布"
           title="收起画布（保留标签）"
         >
-          <Icon name="chevronRight" size={15} className="canvas-collapse-icon" />
+          <Icon name="chevronRight" size={14} className="canvas-collapse-icon" />
         </button>
       </div>
     </div>

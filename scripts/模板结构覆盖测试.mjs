@@ -63,6 +63,29 @@ test("主要文书模板解析出必备小节（数量下限 + 来源可解释�
   }
 });
 
+test("01/02/03 阿拉伯数字编号的格式规范与常见错误均能提取 > 0（Phase 0）", () => {
+  // 01 用「## 3. 格式规范」「## 7. 常见错误与规避」，02/03 用「## 3. 格式规范」「## 8. 常见错误与规避」。
+  for (const file of ["01_年度工作报告模板.md", "02_五年发展规划模板.md", "03_规划文本条文式模板.md"]) {
+    const 结构 = parse(file);
+    assert.ok(结构.formatRules.length > 0, `${file} formatRules 应 > 0，实际 ${结构.formatRules.length}`);
+    assert.ok(结构.pitfalls.length > 0, `${file} pitfalls 应 > 0，实际 ${结构.pitfalls.length}`);
+  }
+});
+
+test("04–10 既有中文编号模板的 formatRules/pitfalls 不退化", () => {
+  const 下限 = [
+    ["04_工程可行性研究报告模板.md", 10, 10],
+    ["05_线位论证预可模板.md", 10, 10],
+    ["08_汇报材料模板.md", 10, 10],
+    ["09_物流园区规划模板.md", 10, 10],
+  ];
+  for (const [file, fmt下限, pit下限] of 下限) {
+    const 结构 = parse(file);
+    assert.ok(结构.formatRules.length >= fmt下限, `${file} formatRules ${结构.formatRules.length} < ${fmt下限}`);
+    assert.ok(结构.pitfalls.length >= pit下限, `${file} pitfalls ${结构.pitfalls.length} < ${pit下限}`);
+  }
+});
+
 test("解析不出章节的模板必须显式标记 inferred（不得静默零缺失）", () => {
   for (const file of ["00_总览通用规范.md", "00_格式数据汇总.md", "11_PPT汇报模板.md", "12_素材库深挖.md"]) {
     const 结构 = parse(file);
@@ -117,13 +140,13 @@ await testAsync("端到端 docx：章节写全 → 0 处覆盖缺失；少一节
   const 少路径 = path.join(dir, "少一节.docx");
   try {
     fs.writeFileSync(全路径, await buildDocx(必备));
-    const 全 = await runDocxQa(全路径, { structure: 结构, coverageMode: "strict" });
+    const 全 = await runDocxQa(全路径, { structure: 结构 });
     const 全缺 = (全.issues || []).filter((item) => item.rule === "template_coverage");
     assert.deepEqual(全缺.map((item) => item.message), [], "章节写全时不得再报覆盖缺失（会误伤真实产物）");
 
     const 去掉 = 结构.requiredSections[2];
     fs.writeFileSync(少路径, await buildDocx(必备.filter((item) => item !== 去掉)));
-    const 少 = await runDocxQa(少路径, { structure: 结构, coverageMode: "strict" });
+    const 少 = await runDocxQa(少路径, { structure: 结构 });
     const 少缺 = (少.issues || []).filter((item) => item.rule === "template_coverage");
     assert.equal(少缺.length, 1, `少一节应只报 1 处，实际 ${少缺.length} 处`);
     assert.ok(String(少缺[0].message).includes(去掉), `缺失应点名「${去掉}」，实际「${少缺[0].message}」`);

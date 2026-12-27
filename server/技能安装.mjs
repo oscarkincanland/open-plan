@@ -10,7 +10,8 @@
  *   - 复用 `.oaw/jobs` 后台任务机制：有 jobId、进度日志、超时、可取消；
  *   - 安装结果写 manifest.json 与 requirements.lock（技能、包、解释器、镜像、时间）。
  */
-import { spawn, execFileSync } from "node:child_process";
+import { spawn, execFile } from "node:child_process";
+import { promisify } from "node:util";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -103,14 +104,23 @@ function lockLinesFromVersions(versions = {}) {
     .sort();
 }
 
-function pipFreezeLines(pythonPath = "") {
+const execFileAsync = promisify(execFile);
+
+/**
+ * 批次四 F-VI-3：`pip freeze` 改为异步执行，安装 job 期间不再同步阻塞 Express 事件循环
+ * （此前 `execFileSync` 最长 60 秒会冻结 SSE 心跳、对话请求与控制面接口）。
+ * 失败保持 best-effort：返回空数组，由 writeLockFile 的 fallback 写 `name==unknown`。
+ */
+async function pipFreezeLines(pythonPath = "") {
+  if (!pythonPath) return [];
   try {
-    const output = execFileSync(pythonPath, ["-m", "pip", "freeze"], {
+    const { stdout } = await execFileAsync(pythonPath, ["-m", "pip", "freeze"], {
       encoding: "utf8",
       timeout: 60_000,
+      maxBuffer: 4 * 1024 * 1024,
       windowsHide: true,
     });
-    return String(output || "").split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+    return String(stdout || "").split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
   } catch {
     return [];
   }
@@ -287,7 +297,7 @@ export function startSkillDepsInstall({
 
       const reused = !installPython && !installNpm;
       const lockLines = installPython
-        ? pipFreezeLines(pythonPathUsed)
+        ? await pipFreezeLines(pythonPathUsed)
         : lockLinesFromVersions(packageVersions);
       const lock = writeLockFile(dir, lockLines.length ? lockLines : installed.python.map((pkg) => `${pkg}==unknown`));
       const pythonSource = pythonReuse
