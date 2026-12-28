@@ -35,7 +35,7 @@ console.log("\n▶ Tabler 映射");
 
 test("全部旧名都有 Tabler 映射（penTool 合并到 edit）", () => {
   // 2026-11-18：随功能新增（audio 等）映射扩到 86；数量是棘轮，新增图标必须同步上调并保持唯一。
-  assert.equal(map.size, 87, `映射条目应为 87（含 audio 等新增字形），实际 ${map.size}`);
+  assert.equal(map.size, 102, `映射条目应为 102（2026-12-28-001 新增 fitWidth），实际 ${map.size}`);
   assert.match(iconSource, /const ICON_ALIASES = Object\.freeze\(\{ penTool: "edit" \}\)/, "penTool 应作为兼容别名指向 edit");
   assert.match(iconSource, /export const ICON_NAMES = Object\.keys\(ICONS\);/, "应导出 ICON_NAMES");
 });

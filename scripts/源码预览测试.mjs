@@ -109,10 +109,14 @@ test("DocViewer 懒加载 CodeViewer，并提供预览/源码切换", () => {
   assert.match(viewer, /预览方式/);
 });
 
-test("CodeViewer 只读、有行号与搜索", () => {
+test("CodeViewer 默认只读、可选编辑扩展、撤销栈与外部同步不进撤销栈", () => {
   const code = read("client/src/components/CodeViewer.jsx");
-  assert.match(code, /EditorState\.readOnly\.of\(true\)/);
-  assert.match(code, /EditorView\.editable\.of\(false\)/);
+  assert.match(code, /export function editableExtensions\(editable\)/);
+  assert.match(code, /EditorState\.readOnly\.of\(!editable\)/);
+  assert.match(code, /EditorView\.editable\.of\(editable\)/);
+  assert.match(code, /history\(\)/, "应挂载 history() 撤销栈扩展");
+  assert.match(code, /Transaction\.addToHistory\.of\(false\)/, "外部同步不得进入撤销栈");
+  assert.match(code, /editableCompartment\.current\.reconfigure/, "切换只读/编辑应走 Compartment 热更新不重建编辑器");
   assert.match(code, /lineNumbers\(\)/);
   assert.match(code, /search\(\{ top: true \}\)/);
   assert.match(code, /searchKeymap/);

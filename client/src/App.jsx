@@ -51,6 +51,7 @@ import { loadUIState, saveUIState } from "./persist-ui.js";
 import { acquireStream } from "./长连接预算.js";
 import { createGlobalEventsLease } from "./跨标签页流租约.js";
 import { listFiles, listModels, refreshModels, listSessions, listProjects, listRuns, listWorkspaces, switchWorkspace, deleteSession, deleteSessions, archiveSession, archiveSessions, renameSession, getSession, getClientId, getTabId, createAgentThread, resumeAgentThread, markAgentEventsRead, forkSession, pinSession, freezeSession, cancelRun, updateSessionMapContext, updateSessionCanvasContext, mapProjects as listMapProjectsApi } from "./api.js";
+import { fetchDocumentVersion, fetchDocPreview } from "./api.js";
 import { buildDocUrls, makeFileIdentity, mergeFileIdentity, fileIdentityKey, identityMatches } from "./文件地址.js";
 import { mergeMapContext, normalizeMapView } from "./地图/地图上下文.js";
 import { resolveMapPreviewAction } from "./地图/预览策略.js";
@@ -451,6 +452,18 @@ function isNotFoundFilesError(error) {
 }
 
 const wait = (ms) => new Promise((resolve) => window.setTimeout(resolve, ms));
+
+// 文档内容项（tabs 元素）的稳定草稿/刷新定位键（与 DocContent 内 docKey 拼法一致）
+function docKeyOfTab(t) {
+  if (!t) return "";
+  const id = t.identity || {};
+  const ws = id.workspaceId || id.cwd || "";
+  const rel = String(id.relativePath || t.name || "");
+  return ws ? `${ws}::${rel}` : "";
+}
+function normalizeDocRel(p) {
+  return String(p || "").replace(/\\/g, "/").replace(/^\.\//, "").replace(/\/+$/, "").toLowerCase();
+}
 
 export default function App() {
   // 启动页：App 已挂载（首帧已提交），通知控制器进入“即将就绪”，最短展示后淡出。
@@ -907,6 +920,14 @@ export default function App() {
         if (docAbortRef.current) { try { docAbortRef.current.abort(); } catch {} docAbortRef.current = null; }
         docRequestSeqRef.current += 1;
       }
+      const closingItem = tabsRef.current.find((item) => (item.id || item.name) === tab.docId);
+      const closingKey = docKeyOfTab(closingItem) || docKeyOfTab(tab);
+      if (closingKey) {
+        draftMapRef.current.delete(closingKey);
+        editorStatesMapRef.current.delete(closingKey);
+        setDraftDirtyKeys((prev) => { if (!prev[closingKey]) return prev; const next = { ...prev }; delete next[closingKey]; return next; });
+        setExternalUpdates((prev) => { if (!prev[closingKey]) return prev; const next = { ...prev }; delete next[closingKey]; return next; });
+      }
       setTabs((prev) => prev.filter((item) => (item.id || item.name) !== tab.docId));
     }
     if (tab?.kind === "browser") {
@@ -923,13 +944,88 @@ export default function App() {
     (nextTab || previewToggleRef.current)?.focus?.();
   }, [canvasActiveId, canvasTabs]);
 
-  const handleDocDirtyChange = useCallback((dirty) => {
-    const docId = activeTab;
+  const tabsRef = useRef(tabs);
+  tabsRef.current = tabs;
+  // 未保存文本草稿按 docKey 存 ref（连续打字不触发 App 重渲染）；dirty 布尔单独入 state 驱动标签点与守卫
+  const draftMapRef = useRef(new Map());
+  const editorStatesMapRef = useRef(new Map());
+  const [draftDirtyKeys, setDraftDirtyKeys] = useState({});
+  const [externalUpdates, setExternalUpdates] = useState({});
+
+  // dirty 上报归属按 docKey 定位（兼容旧调用不传 docKey 时回落当前激活文档），值未变时不产生新数组避免死循环
+  const handleDocDirtyChange = useCallback((dirty, docKey = "") => {
+    const targetDoc = docKey ? tabsRef.current.find((t) => docKeyOfTab(t) === docKey) : null;
+    const docId = targetDoc ? (targetDoc.id || targetDoc.name) : activeTab;
     if (!docId) return;
-    setCanvasTabs((prev) => prev.map((tab) => (
-      tab.kind === "doc" && tab.docId === docId ? { ...tab, dirty: Boolean(dirty) } : tab
-    )));
+    setCanvasTabs((prev) => {
+      let changed = false;
+      const next = prev.map((tab) => {
+        if (tab.kind !== "doc" || tab.docId !== docId || Boolean(tab.dirty) === Boolean(dirty)) return tab;
+        changed = true;
+        return { ...tab, dirty: Boolean(dirty) };
+      });
+      return changed ? next : prev;
+    });
   }, [activeTab]);
+
+  const syncDirtyFlag = useCallback((docKey, dirty) => {
+    handleDocDirtyChange(dirty, docKey);
+  }, [handleDocDirtyChange]);
+
+  // 草稿读写 API（传给 DocContent 的稳定对象引用；内部操作 ref，避免每次按键 setState）
+  const draftApi = useMemo(() => ({
+    get: (docKey) => draftMapRef.current.get(docKey),
+    set: (docKey, text) => {
+      draftMapRef.current.set(docKey, String(text ?? ""));
+      const target = tabsRef.current.find((t) => docKeyOfTab(t) === docKey);
+      const base = target?.content || "";
+      const dirty = String(text ?? "") !== base;
+      setDraftDirtyKeys((prev) => {
+        const had = Boolean(prev[docKey]);
+        if (had === dirty) return prev;
+        const next = { ...prev };
+        if (dirty) next[docKey] = true; else delete next[docKey];
+        return next;
+      });
+      handleDocDirtyChange(dirty, docKey);
+    },
+    clear: (docKey) => {
+      draftMapRef.current.delete(docKey);
+      setDraftDirtyKeys((prev) => {
+        if (!prev[docKey]) return prev;
+        const next = { ...prev };
+        delete next[docKey];
+        return next;
+      });
+      handleDocDirtyChange(false, docKey);
+    },
+  }), [handleDocDirtyChange]);
+
+  // 文本保存成功后更新 App tabs 中的已保存基线（磁盘此刻就是 submittedText 与新 revision）
+  const handleDocSaved = useCallback((docKey, serverIdentity, submittedText) => {
+    setTabs((prev) => prev.map((t) => {
+      if (docKeyOfTab(t) !== docKey) return t;
+      const identity = serverIdentity ? mergeFileIdentity(t.identity, serverIdentity) : t.identity;
+      return { ...t, content: submittedText, identity, previewRevision: identity?.revision || t.previewRevision };
+    }));
+    setExternalUpdates((prev) => {
+      if (!prev[docKey]) return prev;
+      const next = { ...prev };
+      delete next[docKey];
+      return next;
+    });
+  }, []);
+
+  // 窗口关闭/刷新前对未保存草稿做原生拦截
+  useEffect(() => {
+    if (!Object.keys(draftDirtyKeys).length) return undefined;
+    const onBeforeUnload = (event) => {
+      event.preventDefault();
+      event.returnValue = "";
+    };
+    window.addEventListener("beforeunload", onBeforeUnload);
+    return () => window.removeEventListener("beforeunload", onBeforeUnload);
+  }, [draftDirtyKeys]);
 
   const clearDocumentTabs = useCallback(() => {
     setTabs([]);
@@ -1278,11 +1374,10 @@ export default function App() {
   const fileChangeTimerRef = useRef(null);
   const previewToggleRef = useRef(null);
   const taskCenterRef = useRef(null);
-  const taskCenterAnchorRef = useRef(null);
   const topbarToolsRef = useRef(null);
   const [topbarMenuOpen, setTopbarMenuOpen] = useState(false);
-  // 审查 P1-8：运行记录（任务中心）按钮切换开关与 aria-expanded 需要受控的打开状态。
-  const [taskCenterOpen, setTaskCenterOpen] = useState(false);
+  // 2026-12-27-003：工作区单入口浮层内的分段（workspace / run），关闭时归位到工作区分段
+  const [workspacePopoverTab, setWorkspacePopoverTab] = useState("workspace");
   // 2026-12-15-006 阶段 1：ChatPanel 上报的任务进度/本轮产物统计，供右上角工作区与进度浮层展示。
   const [taskProgress, setTaskProgress] = useState({ items: [], running: false, progress: null, changedCount: 0, artifactCount: 0 });
   const pendingChatInsertRef = useRef([]);
@@ -1399,9 +1494,16 @@ export default function App() {
   // 现在：只接受字符串工作区，连续点击去重，失败保留旧会话与草稿并给出可重试提示，
   // 成功后才提交 thread 与清空旧上下文。
   const handleNewSession = useCallback(async (workspaceArg, options = {}) => {
-    setTopbarMenuOpen(false); // 2026-12-15-006：新建/切会话时关闭工作区浮层，避免残留上一会话进度
     const requested = typeof workspaceArg === "string" ? workspaceArg.trim() : "";
     const targetWorkspace = requested || currentWorkspaceRef.current || currentWorkspace;
+    // 2026-12-27-003：普通新建会话（同工作区且非切工作区）清空前先确认未保存修改；读 ref 避免 useCallback 闭包过期。
+    const isPlainNewSession = options?.keepDirty !== false && sameWorkspacePath(targetWorkspace, currentWorkspaceRef.current || currentWorkspace);
+    const confirmedDirtyIds = new Set(isPlainNewSession ? (canvasTabsRef.current || []).filter((tab) => tab?.dirty).map((tab) => tab.id) : []);
+    if (confirmedDirtyIds.size > 0) {
+      if (!(await askConfirm("当前有未保存的修改，新建会话将清空画布并丢弃未保存修改。确定继续吗？"))) return null;
+      if (newSessionInFlightRef.current) return null;
+    }
+    setTopbarMenuOpen(false); // 2026-12-15-006：新建/切会话时关闭工作区浮层，避免残留上一会话进度
     if (newSessionInFlightRef.current) return null;
     newSessionInFlightRef.current = true;
     // 新建会话会清空右侧预览：先记住当前会话打开了哪些文档，切回时可恢复。
@@ -1465,21 +1567,45 @@ export default function App() {
     void refreshFiles("");
     setCurrentSessionId(created?.sessionId || null);
     setMapContexts((prev) => ({ ...prev, [next]: null }));
-    // 2026-11-25：新建会话时右侧预览区整体重置并默认收起——但**不丢未保存内容**：
-    // 有 dirty 标记的创作画布/图表标签保留（单标签关闭时都要二次确认，批量更不能静默清掉）；
-    // await 期间新开的标签也保留（不在进入时的快照里）。
-    // 切换工作区例外（options.keepDirty === false）：旧工作区标签全部清掉。
-    const keepDirty = options?.keepDirty !== false;
-    const removable = new Set(tabsAtStart.filter((tab) => !(keepDirty && tab?.dirty)));
-    const latestTabs = canvasTabsRef.current || [];
-    const nextTabs = latestTabs.filter((tab) => !removable.has(tab));
-    setCanvasTabs(nextTabs);
-    setCanvasActiveId((prev) => (nextTabs.some((tab) => tab.id === prev) ? prev : (nextTabs[nextTabs.length - 1]?.id || "")));
-    setCanvasCollapsed(nextTabs.length === 0);
-    // 最大化也一并复位：否则下一次从顶栏打开画布会直接铺满，看起来不像「新会话」。
-    setCanvasMaximized(false);
-    // 浏览器全屏同样复位：全屏态下画布槽一卸载就会隐藏侧栏与对话区。
-    setBrowserFullscreen(false);
+    if (isPlainNewSession) {
+      // 普通新建会话：清空画布全部旧标签并收起（含文件抽屉与草稿缓存），刷新也不恢复旧标签。
+      // 仅保留 await 期间未经确认新产生的 dirty 标签，绝不静默丢弃新建窗口内的新修改。
+      const keepTabs = (canvasTabsRef.current || []).filter((tab) => tab?.dirty && !confirmedDirtyIds.has(tab.id));
+      docRestoreSeqRef.current += 1;
+      pendingDocRestoreRef.current = [];
+      docRestoringRef.current = false;
+      if (keepTabs.length === 0) {
+        draftMapRef.current.clear();
+        editorStatesMapRef.current.clear();
+        setDraftDirtyKeys({});
+      } else {
+        const keepDocIds = new Set(keepTabs.filter((tab) => tab.kind === "doc").map((tab) => tab.docId));
+        const keepKeys = new Set((tabsRef.current || []).filter((item) => keepDocIds.has(item.id || item.name)).map((item) => docKeyOfTab(item)));
+        for (const key of Array.from(draftMapRef.current.keys())) {
+          if (!keepKeys.has(key)) { draftMapRef.current.delete(key); editorStatesMapRef.current.delete(key); }
+        }
+        setDraftDirtyKeys((prev) => Object.fromEntries(Object.entries(prev).filter(([key]) => keepKeys.has(key))));
+        setTabs((tabsRef.current || []).filter((item) => keepDocIds.has(item.id || item.name)));
+      }
+      setCanvasTabs(keepTabs);
+      setCanvasActiveId(keepTabs[keepTabs.length - 1]?.id || "");
+      setCanvasCollapsed(keepTabs.length === 0);
+      setCanvasSideOpen(false);
+      setCanvasMaximized(false);
+      setBrowserFullscreen(false);
+      setCanvasPersistTick((value) => value + 1);
+    } else {
+      // 切换工作区（keepDirty: false）等非普通新建路径：保留原快照过滤，交由新工作区恢复与开始页注入接管。
+      const keepDirty = options?.keepDirty !== false;
+      const removable = new Set(tabsAtStart.filter((tab) => !(keepDirty && tab?.dirty)));
+      const latestTabs = canvasTabsRef.current || [];
+      const nextTabs = latestTabs.filter((tab) => !removable.has(tab));
+      setCanvasTabs(nextTabs);
+      setCanvasActiveId((prev) => (nextTabs.some((tab) => tab.id === prev) ? prev : (nextTabs[nextTabs.length - 1]?.id || "")));
+      setCanvasCollapsed(nextTabs.length === 0);
+      setCanvasMaximized(false);
+      setBrowserFullscreen(false);
+    }
     // 浏览器未读徽标与「手关后抑制自动打开」都是上一会话的状态，不带到新会话。
     setBrowserActivityPing(0);
     browserAutoOpenBlockedRef.current = false;
@@ -1527,6 +1653,7 @@ export default function App() {
       || requestedDir !== currentDirRef.current
       || !sameWorkspacePath(requestedWorkspace, currentWorkspaceRef.current);
 
+    let settledForCurrentScope = false;
     const run = async () => {
       let outcome = await attempt();
       // 瞬时错误先重试一次；只对“重试后仍失败”的持续错误提示。
@@ -1536,6 +1663,7 @@ export default function App() {
         outcome = await attempt();
       }
       if (isStale()) return;
+      settledForCurrentScope = true;
 
       if (!outcome.ok) {
         const error = outcome.error;
@@ -1577,8 +1705,10 @@ export default function App() {
       if (filesRefreshRef.current === promise) filesRefreshRef.current = null;
       const pendingDir = filesPendingDirRef.current;
       filesPendingDirRef.current = null;
-      // 同一目录不重复补拉；切换目录/工作区时才补一次。
-      if (pendingDir !== null && pendingDir !== requestedDir) {
+      // 同一目录且工作区未变不重复补拉；若本次结果因 stale（含启动期 currentWorkspace 恢复完成）被丢弃则必须补拉最新工作区
+      if (!settledForCurrentScope) {
+        window.setTimeout(() => { void refreshFiles(typeof pendingDir === "string" ? pendingDir : undefined); }, 0);
+      } else if (pendingDir !== null && pendingDir !== requestedDir) {
         void refreshFiles(pendingDir);
       }
     });
@@ -2467,6 +2597,100 @@ export default function App() {
   }, [clientId, threadId, currentWorkspace]);
   openDocRef.current = open;
 
+  // 重读已打开文档的最新正文（不抢焦点、不切换当前画布标签、不触发全局 open loading）
+  const refreshSeqByKeyRef = useRef(new Map());
+  const refreshDocument = useCallback(async (targetDoc, options = {}) => {
+    if (!targetDoc?.name) return false;
+    const docKey = docKeyOfTab(targetDoc);
+    if (options.forceReload !== true) {
+      const draftText = draftMapRef.current.get(docKey);
+      if (draftText !== undefined && draftText !== (targetDoc.content || "")) {
+        // 有未保存草稿时不覆盖，只亮「有更新 · 点击刷新」胶囊
+        setExternalUpdates((prev) => (prev[docKey] ? prev : { ...prev, [docKey]: true }));
+        return false;
+      }
+    }
+    const seqMap = refreshSeqByKeyRef.current;
+    const reqSeq = (seqMap.get(docKey) || 0) + 1;
+    seqMap.set(docKey, reqSeq);
+    const localId = targetDoc.identity || makeFileIdentity({ relativePath: targetDoc.name, cwd: currentWorkspace });
+    const cwd = localId.cwd || localId.workspaceId || currentWorkspace;
+    const localIdentity = makeFileIdentity({ workspaceId: localId.workspaceId || cwd, cwd, relativePath: localId.relativePath || targetDoc.name });
+    try {
+      const docData = await fetchDocPreview(targetDoc.name, { cwd });
+      if (!docData || docData.error) throw new Error(docData?.error || "预览加载失败");
+      if (seqMap.get(docKey) !== reqSeq) return false;
+      const serverId = mergeFileIdentity(localIdentity, docData.identity);
+      const resolvedUrls = buildDocUrls(serverId);
+      const previewUrl = docData.kind === "pdf" ? resolvedUrls.raw : docData.kind === "html" ? resolvedUrls.html : (docData.url || "");
+      const id = fileIdentityKey(serverId);
+      const nextDoc = { ...docData, identity: serverId, id, url: previewUrl, previewRevision: serverId.revision, identityVerified: true };
+      // 落地前再查一次 dirty 草稿（请求在途时用户可能刚开始打字）
+      const inFlightDraft = draftMapRef.current.get(docKey);
+      const liveBase = tabsRef.current.find((t) => docKeyOfTab(t) === docKey)?.content || "";
+      if (options.forceReload !== true && inFlightDraft !== undefined && inFlightDraft !== liveBase) {
+        setExternalUpdates((prev) => (prev[docKey] ? prev : { ...prev, [docKey]: true }));
+        return false;
+      }
+      setTabs((prev) => prev.map((t) => ((t.id || t.name) === id ? { ...t, ...nextDoc, name: t.name || targetDoc.name } : t)));
+      setExternalUpdates((prev) => {
+        if (!prev[docKey]) return prev;
+        const next = { ...prev };
+        delete next[docKey];
+        return next;
+      });
+      return true;
+    } catch (e) {
+      notifyError(`刷新预览失败：${e?.message || e}`);
+      return false;
+    }
+  }, [currentWorkspace]);
+
+  // 外部文件修改轻量版本探测：仅在当前画布为文档、画布展开且窗口可见时工作；串行 setTimeout + 3s 超时
+  useEffect(() => {
+    if (activeCanvasTab?.kind !== "doc" || canvasCollapsed) return undefined;
+    const activeDoc = tabs.find((t) => (t.id || t.name) === activeTab);
+    if (!activeDoc?.name) return undefined;
+    let stopped = false;
+    let timer = null;
+    let controller = null;
+    const docKey = docKeyOfTab(activeDoc);
+    const probe = async () => {
+      if (stopped || document.visibilityState !== "visible") return;
+      try { controller?.abort(); } catch {}
+      controller = new AbortController();
+      try {
+        const res = await fetchDocumentVersion(activeDoc.name, { cwd: activeDoc.identity?.cwd || activeDoc.identity?.workspaceId || currentWorkspace }, controller.signal);
+        if (stopped || document.visibilityState !== "visible") return;
+        const hasExternal = Boolean(res?.exists && res.revision) ? String(res.revision) !== String(activeDoc.identity?.revision || "") : false;
+        setExternalUpdates((prev) => {
+          if (Boolean(prev[docKey]) === hasExternal) return prev;
+          const next = { ...prev };
+          if (hasExternal) next[docKey] = true; else delete next[docKey];
+          return next;
+        });
+      } catch {
+        // 外部暂时移动/删除或网络抖动：保持现状，下个周期重试，不弹窗刷屏
+      } finally {
+        if (!stopped && document.visibilityState === "visible") timer = window.setTimeout(probe, 4000);
+      }
+    };
+    void probe();
+    const onVisibility = () => {
+      if (document.visibilityState === "visible" && !stopped) {
+        if (timer) window.clearTimeout(timer);
+        void probe();
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      stopped = true;
+      if (timer) window.clearTimeout(timer);
+      try { controller?.abort(); } catch {}
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [activeTab, activeCanvasTab?.kind, canvasCollapsed, tabs, currentWorkspace]);
+
   /**
    * 恢复某个会话上次打开的文档预览（2026-12-08）。
    *
@@ -3221,11 +3445,15 @@ export default function App() {
     const changedPaths = new Set(pending);
     pending.clear();
     refreshFiles();
-    const active = tabs.find((t) => (t.id || t.name) === activeTab);
-    if (active && changedPaths.has(String(active.name).replace(/\\/g, "/"))) {
-      void open(active.name, undefined, active.identity?.cwd || active.identity?.workspaceId || currentWorkspace);
+    const normalizedChanged = new Set([...changedPaths].map(normalizeDocRel));
+    // 对所有已打开且路径匹配的文档重读（不抢焦点）；dirty 草稿文档由 refreshDocument 内部转为亮胶囊
+    for (const target of tabs) {
+      const relCandidates = [normalizeDocRel(target.identity?.relativePath || target.name), normalizeDocRel(target.name)];
+      if (relCandidates.some((rel) => normalizedChanged.has(rel))) {
+        void refreshDocument(target);
+      }
     }
-  }, [activeTab, tabs, currentWorkspace, refreshFiles, open]);
+  }, [tabs, refreshFiles, refreshDocument]);
 
   const handleFileChanged = useCallback((changed) => {
     const paths = (Array.isArray(changed) ? changed : []).map((item) => String(item || "").replace(/\\/g, "/")).filter(Boolean);
@@ -3349,6 +3577,21 @@ export default function App() {
   }, [activeCanvasTab?.kind, activeTab, currentWorkspace, flushFileChanges, open, previewAutoOpen, tabs, threadId]);
 
   // 收起画布但保留标签；把焦点还给顶栏的入口，键盘用户不丢位置。
+  // 2026-12-27-003：统一开关右侧文件抽屉（浮层「工作区文件」、+ 菜单「文件」、开始页「工作区文件」共用）。
+  // 判据包含 canvasOpen，避免画布收起后第一次点击只关状态不开抽屉；宿主不允许抽屉时优先切到已有的可承载标签。
+  const toggleWorkspaceFiles = useCallback(() => {
+    if (canvasOpen && canvasSideVisible) {
+      setCanvasSideOpen(false);
+      return;
+    }
+    setCanvasCollapsed(false);
+    setCanvasSideOpen(true);
+    if (activeCanvasTab && sideDrawerAllowed(activeCanvasTab.kind)) return;
+    const host = [...(canvasTabs || [])].reverse().find((tab) => sideDrawerAllowed(tab?.kind));
+    if (host) setCanvasActiveId(host.id);
+    else openCanvasView("artifacts");
+  }, [canvasOpen, canvasSideVisible, activeCanvasTab, canvasTabs, openCanvasView]);
+
   const collapseCanvas = useCallback(() => {
     setCanvasCollapsed(true);
     requestAnimationFrame(() => previewToggleRef.current?.focus());
@@ -3361,6 +3604,8 @@ export default function App() {
     closeCanvasTabById("view:workflows");
     requestAnimationFrame(() => previewToggleRef.current?.focus());
   }, [closeCanvasTabById]);
+  useEffect(() => { if (!topbarMenuOpen) setWorkspacePopoverTab("workspace"); }, [topbarMenuOpen]);
+
   // 顶栏整合菜单：点击外部 / Escape 关闭；Escape 焦点归还到工作区按钮；浮层通过 portal 渲染需按类名判内。
   useEffect(() => {
     if (!topbarMenuOpen) return undefined;
@@ -3597,7 +3842,7 @@ export default function App() {
       onModeChange={setConversationMode}
       onPhaseChange={setConversationPhase}
       onTaskProgressChange={setTaskProgress}
-      onOpenWorkspacePopover={() => { setTopbarMenuOpen(true); taskCenterRef.current?.close?.(); }}
+      onOpenWorkspacePopover={() => { setWorkspacePopoverTab("run"); setTopbarMenuOpen(true); taskCenterRef.current?.close?.(); }}
       onBrowserActivity={handleBrowserActivity}
       historyMessages={historyMessages}
       historyThreadId={historyThreadId}
@@ -3855,7 +4100,7 @@ export default function App() {
             <div className="topbar">
               {!sidebarOpen && (
                 <button className="btn-sm topbar-sidebar-toggle" data-ui-id="sidebar-toggle" onClick={() => { sidebarManualCollapsedRef.current = false; setSidebarOpen(true); }} title="展开侧栏" aria-label="展开侧栏">
-                  <Icon name="chevronRight" size={14} />
+                  <Icon name="panelLeft" size={14} />
                 </button>
               )}
               {!sidebarOpen && (
@@ -3873,30 +4118,6 @@ export default function App() {
               active={activeCanvasTab?.kind === "team" && canvasOpen}
               onOpen={openTeamTab}
             />
-            <提示气泡 label="恢复连接（保留当前任务）">
-              <button type="button" className="btn-sm topbar-search-btn" aria-label="恢复连接"
-                disabled={!agentReady && !sessionResumeError && !conversationPhase}
-                onClick={() => {
-                  if (sessionResumeError) return void retrySessionResume();
-                  window.dispatchEvent(new CustomEvent("oaw:force-reconnect", {
-                    detail: { clientId, threadId, workspace: currentWorkspace, manual: true },
-                  }));
-                }}>
-                <Icon name="refresh" size={14} />
-              </button>
-            </提示气泡>
-            {/* v0.13.8：顶栏搜索入口——聚焦既有命令面板（Ctrl/Cmd+K 同源），不新建搜索后端 */}
-            <提示气泡 label="搜索（命令面板）">
-              <button
-                type="button"
-                className="btn-sm topbar-search-btn"
-                onClick={() => setPaletteOpen(true)}
-                aria-label="搜索（打开命令面板）"
-                title="搜索（Ctrl/Cmd+K）"
-              >
-                <Icon name="search" size={14} />
-              </button>
-            </提示气泡>
             <div className="topbar-tools" ref={topbarToolsRef}>
               {/* 2026-12-15-002：右栏收起后原入口随标签栏一起消失，用户以为右栏坏了。
                   只要还留着标签页，就在顶栏给一个明确的「展开右栏」入口（不改 canvasOpen 判定）。 */}
@@ -3910,27 +4131,11 @@ export default function App() {
                     aria-label="展开右栏"
                     title="展开右栏（保留的标签页）"
                   >
-                    <Icon name="chevronLeft" size={14} />
+                    <Icon name="panelRight" size={14} />
                   </button>
                 </提示气泡>
               )}
-              {/* 2026-12-15-006：左=运行记录/任务中心（独立图标按钮），右=工作区与进度浮层 */}
-              <提示气泡 label="运行记录">
-                <button
-                  ref={taskCenterAnchorRef}
-                  type="button"
-                  className="btn-sm topbar-tools-toggle"
-                  data-ui-id="task-center-trigger"
-                  onClick={() => { setTopbarMenuOpen(false); taskCenterRef.current?.toggle?.(); }}
-                  aria-label="运行记录"
-                  aria-haspopup="dialog"
-                  aria-expanded={taskCenterOpen}
-                  title="任务中心：运行状态、事件与失败原因"
-                >
-                  <Icon name="list" size={14} />
-                  {Object.values(unreadByThread).reduce((sum, count) => sum + Number(count || 0), 0) > 0 && <i className="topbar-tools-dot" aria-hidden="true" />}
-                </button>
-              </提示气泡>
+              {/* 2026-12-27-003：顶栏只留一颗工作区入口，运行记录与进度收进浮层的「运行与进度」分段 */}
               <提示气泡 label="工作区">
                 <button
                   ref={previewToggleRef}
@@ -3940,15 +4145,17 @@ export default function App() {
                   aria-label="工作区"
                   aria-haspopup="dialog"
                   aria-expanded={topbarMenuOpen}
-                  title="工作区与进度：变更、本轮产物、工作区文件与计划进度"
+                  title="工作区：文件、变更、本轮产物与运行记录"
                 >
                   <Icon name="columns" size={14} />
-                  {(taskProgress.items?.length > 0 || taskProgress.running || (taskProgress.changedCount || 0) > 0 || (taskProgress.artifactCount || 0) > 0 || artifactNotice) && <i className="topbar-tools-dot" aria-hidden="true" />}
+                  {(taskProgress.items?.length > 0 || taskProgress.running || (taskProgress.changedCount || 0) > 0 || (taskProgress.artifactCount || 0) > 0 || artifactNotice || Object.values(unreadByThread).reduce((sum, count) => sum + Number(count || 0), 0) > 0) && <i className="topbar-tools-dot" aria-hidden="true" />}
                 </button>
               </提示气泡>
               <工作区进度浮层
                 open={topbarMenuOpen}
                 anchorRef={previewToggleRef}
+                activeSection={workspacePopoverTab}
+                onSectionChange={setWorkspacePopoverTab}
                 workspaceName={currentProject?.name || String(currentWorkspace || "").split(/[\\/]/).filter(Boolean).pop() || "工作区"}
                 mode={conversationMode}
                 changedCount={taskProgress.changedCount || 0}
@@ -3956,10 +4163,19 @@ export default function App() {
                 hasArtifactNotice={Boolean(artifactNotice)}
                 progressItems={taskProgress.items || []}
                 running={Boolean(taskProgress.running)}
+                filesVisible={canvasOpen && canvasSideVisible}
+                unreadCount={Object.values(unreadByThread).reduce((sum, count) => sum + Number(count || 0), 0)}
                 onOpenChanges={() => { setTopbarMenuOpen(false); openChangesForRun(""); }}
                 onOpenArtifacts={() => { setTopbarMenuOpen(false); openArtifactsForRun(""); }}
-                onOpenFiles={() => { setTopbarMenuOpen(false); setCanvasCollapsed(false); setCanvasSideOpen(true); if (canvasTabs.length === 0) openCanvasView("artifacts"); }}
+                onOpenFiles={() => { setTopbarMenuOpen(false); toggleWorkspaceFiles(); }}
                 onOpenStartPage={() => { setTopbarMenuOpen(false); ensureStartPage(); }}
+                onOpenTaskCenter={() => { setTopbarMenuOpen(false); taskCenterRef.current?.open(); }}
+                onReconnect={() => {
+                  if (sessionResumeError) { void retrySessionResume(); return; }
+                  window.dispatchEvent(new CustomEvent("oaw:force-reconnect", {
+                    detail: { clientId, threadId, workspace: currentWorkspace, manual: true },
+                  }));
+                }}
                 onClose={() => { setTopbarMenuOpen(false); requestAnimationFrame(() => previewToggleRef.current?.focus()); }}
               />
               <TaskCenter
@@ -3975,8 +4191,7 @@ export default function App() {
                 onFocusRun={(run) => chatInputRef.current?.focusRun?.(run?.id)}
                 onOpenRun={handleOpenRun}
                 eventVersion={eventVersion}
-                anchorRef={taskCenterAnchorRef}
-                onOpenChange={setTaskCenterOpen}
+                anchorRef={previewToggleRef}
                 hideTrigger
               />
             </div>
@@ -4083,7 +4298,7 @@ export default function App() {
               maximized={canvasMaximized}
               onPlusAction={(action) => {
                 if (action === "start") { openStartPage(); return; }
-                if (action === "files") { setCanvasSideOpen((value) => !value); if (!canvasOpen) openCanvasView("artifacts"); return; }
+                if (action === "files") { toggleWorkspaceFiles(); return; }
                 if (action === "artifacts") { setArtifactSegment("artifacts"); openCanvasView("artifacts"); return; }
                 if (action === "changes") { openCanvasView("changes"); return; }
                 if (action === "browser") { browserAutoOpenBlockedRef.current = false; setBrowserActivityPing(0); openCanvasView("browser"); return; }
@@ -4094,8 +4309,6 @@ export default function App() {
                 if (action === "chartWorkbench") { openChartWorkbench("", ""); }
               }}
               onSearch={() => setPaletteOpen(true)}
-              onToggleFiles={() => setCanvasSideOpen((value) => !value)}
-              filesOpen={canvasSideVisible}
               onNewChat={async () => { await handleNewSession(currentWorkspaceRef.current || currentWorkspace); chatInputRef.current?.focusInput?.(); }}
               mapSessions={recentMapSessions}
               onOpenMapSession={async (session) => { await handleSelectSession(session); openExternalModule("map"); }}
@@ -4117,7 +4330,7 @@ export default function App() {
                       sessionCount={visibleSessions.length}
                       sessions={visibleSessions}
                       entries={[
-                        { id: "files", title: "工作区文件", hint: `${files.length} 个目录项 · 浏览与搜索`, icon: "folder", onOpen: () => setCanvasSideOpen(true) },
+                        { id: "files", title: "工作区文件", hint: `${files.length} 个目录项 · 浏览与搜索`, icon: "folder", onOpen: () => toggleWorkspaceFiles() },
                         { id: "artifacts", title: "任务摘要", hint: "本轮结论、产物与验收", icon: "package", onOpen: () => openCanvasView("artifacts") },
                         { id: "changes", title: "代码审查和变更", hint: "本轮/历史文件改动与 diff", icon: "history", onOpen: () => openCanvasView("changes") },
                         { id: "browser", title: "浏览器", hint: "内置浏览器：抓取与比对资料", icon: "globe", onOpen: () => { browserAutoOpenBlockedRef.current = false; setBrowserActivityPing(0); openCanvasView("browser"); } },
@@ -4160,6 +4373,11 @@ export default function App() {
                         onSendToAgent={insertChatText}
                         onInsertContext={(t, kind, meta) => chatInputRef.current?.insertContext(t, kind, meta)}
                         onDirtyChange={handleDocDirtyChange}
+                        draftApi={draftApi}
+                        externalUpdates={externalUpdates}
+                        onRefreshDoc={refreshDocument}
+                        onDocSaved={handleDocSaved}
+                        editorStateMapRef={editorStatesMapRef}
                         onPreviewContext={(patch) => {
                           const tabId = activeCanvasTab?.id;
                           if (!tabId) return;

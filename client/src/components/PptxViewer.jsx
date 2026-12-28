@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import PPTXViewJS from "pptxviewjs";
 import Icon from "./Icon.jsx";
 import { buildDocUrls, makeFileIdentity, identityMatches, readIdentityHeader, previewStateFromError, PREVIEW_STATE } from "../文件地址.js";
@@ -71,7 +72,9 @@ async function renderSlideCompat(viewer, index, canvas) {
   }
 }
 
-export default function PptxViewer({ name, revision = 0, identity, onPreviewState, onPreviewError }) {
+export default function PptxViewer({ name, revision = 0, identity, onPreviewState, onPreviewError, toolbarContainer }) {
+  // toolbarContainer !== undefined 表示外层已提供统一预览工具行挂载点（此时内部不再单独渲染一行工具栏）
+  const useExternalToolbar = toolbarContainer !== undefined;
   const hostRef = useRef(null);
   const canvasRef = useRef(null);
   const viewerRef = useRef(null);
@@ -80,10 +83,20 @@ export default function PptxViewer({ name, revision = 0, identity, onPreviewStat
   const [error, setError] = useState("");
   const [total, setTotal] = useState(0);
   const [current, setCurrent] = useState(0);
+  const currentRef = useRef(1);
+  const lastPathRef = useRef("");
   const [zoom, setZoom] = useState(100);
   const [renderer, setRenderer] = useState("canvas");
   const [largeFile, setLargeFile] = useState(false);
   const [fallbackReason, setFallbackReason] = useState("");
+  const [officePhase, setOfficePhase] = useState("idle");
+  const officePhaseRef = useRef("idle");
+  const [officeSlow, setOfficeSlow] = useState(false);
+  const [officeFailInfo, setOfficeFailInfo] = useState("");
+  const updateOfficePhase = useCallback((next) => {
+    officePhaseRef.current = next;
+    setOfficePhase(next);
+  }, []);
   const [fitWidth, setFitWidth] = useState(960);
   const [slideRatio, setSlideRatio] = useState(16 / 9);
   // 统一文件身份 + 渲染 generation：切文件后旧请求结果不得写入。
@@ -105,6 +118,25 @@ export default function PptxViewer({ name, revision = 0, identity, onPreviewStat
   const callbacksRef = useRef({ onPreviewState, onPreviewError });
   useEffect(() => { callbacksRef.current = { onPreviewState, onPreviewError }; }, [onPreviewState, onPreviewError]);
 
+  // 切换到另一个 PPT 文件（路径变化）时重置回 Canvas 默认模式；首次挂载保留 current=0 让 load 完成触发首屏渲染
+  const isFirstPathRef = useRef(true);
+  useEffect(() => {
+    const key = String(fileIdentity.relativePath || name || "");
+    if (lastPathRef.current === key) return;
+    const firstMount = isFirstPathRef.current;
+    isFirstPathRef.current = false;
+    lastPathRef.current = key;
+    if (firstMount) return;
+    currentRef.current = 1;
+    setCurrent(1);
+    setRenderer("canvas");
+    setFallbackReason("");
+    setLargeFile(false);
+    setError("");
+    setOfficeFailInfo("");
+    updateOfficePhase("idle");
+  }, [fileIdentity.relativePath, name, updateOfficePhase]);
+
   // 高保真 iframe 也会上报带身份的就绪/失败消息；onload 本身不代表内容成功。
   useEffect(() => {
     const onMessage = (event) => {
@@ -117,13 +149,51 @@ export default function PptxViewer({ name, revision = 0, identity, onPreviewStat
         callbacksRef.current.onPreviewError?.("预览内容与当前文件身份不一致");
         return;
       }
-      if (data.type === "unsupported") callbacksRef.current.onPreviewState?.(PREVIEW_STATE.UNSUPPORTED);
-      else if (data.type === "error") { callbacksRef.current.onPreviewState?.(PREVIEW_STATE.FAILED); callbacksRef.current.onPreviewError?.(data.message || "高保真预览失败"); }
-      else if (data.type === "ready") callbacksRef.current.onPreviewState?.(PREVIEW_STATE.READY);
+      // identityMatches 不比 revision；旧 iframe 迟到的消息若 revision 不同直接丢弃
+      if (data.identity?.revision && String(data.identity.revision) !== String(fileIdentity.revision || "")) return;
+      if (data.type === "unsupported") { updateOfficePhase("unsupported"); setOfficeSlow(false); callbacksRef.current.onPreviewState?.(PREVIEW_STATE.UNSUPPORTED); }
+      else if (data.type === "error") {
+        const msg = String(data.message || "高保真预览失败");
+        updateOfficePhase("failed");
+        setOfficeSlow(false);
+        setOfficeFailInfo(msg);
+        callbacksRef.current.onPreviewState?.(PREVIEW_STATE.FAILED);
+        callbacksRef.current.onPreviewError?.(msg);
+      } else if (data.type === "ready") { updateOfficePhase("ready"); setOfficeSlow(false); setOfficeFailInfo(""); callbacksRef.current.onPreviewState?.(PREVIEW_STATE.READY); }
     };
     window.addEventListener("message", onMessage);
     return () => window.removeEventListener("message", onMessage);
-  }, [fileIdentity]);
+  }, [fileIdentity, updateOfficePhase]);
+
+  // 高保真加载超时状态机：8s 慢提示、50s 前端兜底（服务端转换超时 45s 会先把具体错误送回）
+  useEffect(() => {
+    if (renderer !== "office") {
+      updateOfficePhase("idle");
+      setOfficeSlow(false);
+      setOfficeFailInfo("");
+      return undefined;
+    }
+    updateOfficePhase("loading");
+    setOfficeSlow(false);
+    setOfficeFailInfo("");
+    callbacksRef.current.onPreviewState?.(PREVIEW_STATE.LOADING);
+    const slowTimer = window.setTimeout(() => {
+      if (officePhaseRef.current === "loading") setOfficeSlow(true);
+    }, 8000);
+    const timeoutTimer = window.setTimeout(() => {
+      if (officePhaseRef.current !== "loading") return;
+      setLoading(false);
+      updateOfficePhase("failed");
+      setOfficeSlow(false);
+      setOfficeFailInfo("高保真渲染超时（50 秒未完成），文件可能仍在转换或 OfficeCLI 异常");
+      callbacksRef.current.onPreviewState?.(PREVIEW_STATE.FAILED);
+      callbacksRef.current.onPreviewError?.("OfficeCLI 高保真预览超时");
+    }, 50000);
+    return () => {
+      window.clearTimeout(slowTimer);
+      window.clearTimeout(timeoutTimer);
+    };
+  }, [renderer, urls.html, updateOfficePhase]);
 
   useEffect(() => {
     if (!loading || renderer !== "canvas") { set慢(false); return undefined; }
@@ -174,6 +244,7 @@ export default function PptxViewer({ name, revision = 0, identity, onPreviewStat
     }
   }, []);
 
+  const renderPageRef = useRef(null);
   // latest-wins 渲染队列：同一时刻只有一个 renderSlide 在跑，旧请求在轮到自己时被跳过。
   const renderSeqRef = useRef(0);
   const renderQueueRef = useRef(Promise.resolve());
@@ -214,6 +285,8 @@ export default function PptxViewer({ name, revision = 0, identity, onPreviewStat
       });
   }, [applyCanvasSize, 缓存标识]);
 
+  renderPageRef.current = renderPage;
+
   useEffect(() => {
     if (renderer === "canvas" && viewerRef.current && current > 0) renderPage(current - 1);
   }, [renderer, current, fitWidth, slideRatio, zoom, renderPage]);
@@ -243,8 +316,12 @@ export default function PptxViewer({ name, revision = 0, identity, onPreviewStat
           const dims = viewer.processor?.getSlideDimensions?.() || viewer.presentation?.slideSize;
           const ratio = dims?.cx && dims?.cy ? dims.cx / dims.cy : 16 / 9;
           setSlideRatio(ratio);
-          setTotal(viewer.getSlideCount());
-          setCurrent(1);
+          const totalCount = viewer.getSlideCount();
+          setTotal(totalCount);
+          const keepPage = Math.min(totalCount || 1, Math.max(1, currentRef.current));
+          currentRef.current = keepPage;
+          setCurrent(keepPage);
+          renderPageRef.current?.(keepPage - 1);
           return;
         }
         // 不再用 no-store：服务端 raw 路由已带 ETag/Last-Modified，
@@ -285,8 +362,12 @@ export default function PptxViewer({ name, revision = 0, identity, onPreviewStat
         const dims = viewer.processor?.getSlideDimensions?.() || viewer.presentation?.slideSize;
         const ratio = dims?.cx && dims?.cy ? dims.cx / dims.cy : 16 / 9;
         setSlideRatio(ratio);
-        setTotal(viewer.getSlideCount());
-        setCurrent(1);   // 由渲染 effect 执行首屏渲染（单一渲染路径）
+        const totalCount = viewer.getSlideCount();
+        setTotal(totalCount);
+        const keepPage = Math.min(totalCount || 1, Math.max(1, currentRef.current));
+        currentRef.current = keepPage;
+        setCurrent(keepPage);   // 由渲染 effect 与显式首屏触发共同保障（latest-wins 去重），同文件刷新保留页码
+        renderPageRef.current?.(keepPage - 1);
       } catch (e) {
         if (e?.name === "AbortError" || !live()) return;
         if (e?.previewFatal) {
@@ -320,36 +401,70 @@ export default function PptxViewer({ name, revision = 0, identity, onPreviewStat
     setCurrent(Math.min(total || next, Math.max(1, next)));
   }, [total]);
 
+  const switchToCanvas = useCallback(() => {
+    if (largeFile) return;
+    setError("");
+    setRenderer("canvas");
+  }, [largeFile]);
+  const switchToOffice = useCallback(() => {
+    setError("");
+    setFallbackReason("");
+    setOfficeFailInfo("");
+    setRenderer("office");
+    callbacksRef.current.onPreviewState?.(PREVIEW_STATE.LOADING);
+  }, []);
+
+  const canvasDisabled = largeFile;
+  const canvasDisabledTitle = "文件超过 100MB，仅支持高保真预览，请切回时若仍失败请用系统应用打开";
+  const innerToolbar = (
+    <>
+      {renderer === "canvas" && <>
+        <button type="button" className="btn-xs ppt-page-btn" onClick={() => go(-1)} disabled={current <= 1} title="上一页">‹</button>
+        <span className="oaw-pptx-count" title="当前页 / 总页数">{current} / {total}</span>
+        <button type="button" className="btn-xs ppt-page-btn" onClick={() => go(1)} disabled={current >= total} title="下一页">›</button>
+        <select className="oaw-pptx-jump ppt-jump-select" value={current} onChange={(e) => jump(Number(e.target.value))} title="跳转到页" aria-label="跳转到指定页">
+          {Array.from({ length: total }, (_, i) => i + 1).map((n) => <option key={n} value={n}>第 {n} 页</option>)}
+        </select>
+        <span className="ppt-zoom-group">
+          <button type="button" className="btn-xs" onClick={() => setZoom((v) => Math.max(60, v - 10))} title="缩小幻灯片">−</button>
+          <span className="oaw-pptx-zoom">{zoom}%</span>
+          <button type="button" className="btn-xs" onClick={() => setZoom((v) => Math.min(180, v + 10))} title="放大幻灯片">＋</button>
+          <button type="button" className="btn-xs ppt-fit-btn" onClick={() => setZoom(100)} title="恢复 100% 缩放">适合窗口</button>
+        </span>
+      </>}
+      <span className="ppt-mode-seg" role="group" aria-label="PPT 渲染模式">
+        <button type="button" className={`btn-xs ppt-seg-btn ${renderer === "canvas" ? "active" : ""}`} aria-pressed={renderer === "canvas"} disabled={canvasDisabled} title={canvasDisabled ? canvasDisabledTitle : "浏览器 Canvas 渲染（快、可翻页缩放，不播放动画）"} onClick={switchToCanvas}>画布</button>
+        <button type="button" className={`btn-xs ppt-seg-btn ${renderer === "office" ? "active" : ""}`} aria-pressed={renderer === "office"} title={fallbackReason ? `OfficeCLI HTML 高保真预览（回退原因：${fallbackReason}）` : "OfficeCLI HTML 高保真预览（版式还原度高）"} onClick={switchToOffice}>高保真</button>
+      </span>
+      {renderer === "canvas" && 慢 && <span className="ppt-inline-warn" role="status" title="浏览器渲染较慢，可切换到「高保真」">较慢</span>}
+    </>
+  );
+
   return (
     <div className="oaw-pptx-wrap">
-      <div className="oaw-pptx-toolbar">
-        {renderer === "canvas" && <>
-          <button className="btn-xs" onClick={() => go(-1)} disabled={current <= 1} title="上一页">‹ 上一页</button>
-          <span className="oaw-pptx-count">{current} / {total}</span>
-          <button className="btn-xs" onClick={() => go(1)} disabled={current >= total} title="下一页">下一页 ›</button>
-          <select className="oaw-pptx-jump" value={current} onChange={(e) => jump(Number(e.target.value))} title="跳转到页">
-            {Array.from({ length: total }, (_, i) => i + 1).map((n) => <option key={n} value={n}>第 {n} 页</option>)}
-          </select>
-          <span className="toolbar-sep" />
-          <button className="btn-xs" onClick={() => setZoom((v) => Math.max(60, v - 10))} title="缩小幻灯片">−</button>
-          <span className="oaw-pptx-zoom">{zoom}%</span>
-          <button className="btn-xs" onClick={() => setZoom((v) => Math.min(180, v + 10))} title="放大幻灯片">＋</button>
-          <button className="btn-xs" onClick={() => setZoom(100)} title="适合窗口">适合窗口</button>
-        </>}
-        {renderer === "canvas" ? (
-          <button className="btn-xs" onClick={() => { setFallbackReason(""); setRenderer("office"); callbacksRef.current.onPreviewState?.(PREVIEW_STATE.LOADING); }} title="切换到 OfficeCLI 高保真预览">高保真预览</button>
-        ) : (
-          <>
-            <span className="oaw-pptx-high-fidelity">OfficeCLI 高保真渲染{fallbackReason ? `（${fallbackReason}）` : "（适合超大 PPT）"}</span>
-            {!largeFile && <button className="btn-xs" onClick={() => { setFallbackReason(""); setRenderer("canvas"); }} title="切换回浏览器 Canvas 渲染">浏览器渲染</button>}
-          </>
-        )}
-        {renderer === "canvas" && 慢 && <span className="oaw-pptx-hint warn" role="status">渲染较慢，可切换高保真</span>}
-        <span className="oaw-pptx-hint" title="Canvas 预览不播放动画/切换，文本不可选；字体可能替换">{renderer === "canvas" ? "Canvas · 不播放动画" : "HTML 高保真"}</span>
-      </div>
-      {loading && <div className="oaw-pptx-loading"><div className="loading-spinner"></div><div>{renderer === "office" ? "正在准备高保真预览..." : "正在渲染幻灯片..."}</div></div>}
-      {error && <div className="oaw-pptx-error"><Icon name="warning" size={14} /> {error}</div>}
-      <div className="oaw-pptx-host" ref={hostRef}>
+      {useExternalToolbar ? (
+        toolbarContainer ? createPortal(<div className="ppt-inline-tools">{innerToolbar}</div>, toolbarContainer) : null
+      ) : (
+        <div className="oaw-pptx-toolbar">{innerToolbar}</div>
+      )}
+      {loading && renderer === "canvas" && <div className="oaw-pptx-loading"><div className="loading-spinner"></div><div>正在渲染幻灯片...</div></div>}
+      {renderer === "office" && officePhase === "loading" && !loading && !officeSlow && (
+        <div className="oaw-pptx-inline-loading" role="status"><span className="loading-spinner"></span><span>正在加载高保真页面…</span></div>
+      )}
+      {error && <div className="oaw-pptx-error" role="alert"><Icon name="warning" size={14} /> {error}</div>}
+      {renderer === "office" && officeSlow && officePhase === "loading" && !officeFailInfo && (
+        <div className="doc-inline-banner" role="status">
+          <span>高保真转换较慢，仍在等待 OfficeCLI 输出…</span>
+          {!largeFile && <button type="button" className="btn-xs" onClick={switchToCanvas}>切回画布渲染</button>}
+        </div>
+      )}
+      {renderer === "office" && (officeFailInfo || officePhase === "failed") && (
+        <div className="doc-inline-banner is-error" role="alert">
+          <span>{officeFailInfo || "高保真预览加载失败"}</span>
+          {!largeFile && <button type="button" className="btn-xs" onClick={switchToCanvas}>切回画布渲染</button>}
+        </div>
+      )}
+      <div className={`oaw-pptx-host ${renderer === "office" ? "is-office" : "is-canvas"}`} ref={hostRef}>
         {renderer === "canvas" ? (
           <div className="oaw-pptx-stage">
             <canvas ref={canvasRef} />
@@ -357,12 +472,13 @@ export default function PptxViewer({ name, revision = 0, identity, onPreviewStat
           </div>
         ) : (
           <iframe
+            key={fileIdentity.revision || "0"}
             ref={officeFrameRef}
             className="oaw-pptx-frame"
             title={`${name} 高保真预览`}
             src={urls.html}
-            onLoad={() => { setLoading(false); callbacksRef.current.onPreviewState?.(PREVIEW_STATE.PARTIAL); }}
-            onError={() => { setLoading(false); setError("OfficeCLI 高保真预览加载失败，请切回浏览器渲染"); callbacksRef.current.onPreviewState?.(PREVIEW_STATE.FAILED); callbacksRef.current.onPreviewError?.("OfficeCLI 高保真预览加载失败"); }}
+            onLoad={() => { setLoading(false); if (officePhaseRef.current === "loading") callbacksRef.current.onPreviewState?.(PREVIEW_STATE.PARTIAL); }}
+            onError={() => { setLoading(false); setError("OfficeCLI 高保真预览加载失败，请切回浏览器渲染"); updateOfficePhase("failed"); callbacksRef.current.onPreviewState?.(PREVIEW_STATE.FAILED); callbacksRef.current.onPreviewError?.("OfficeCLI 高保真预览加载失败"); }}
           />
         )}
       </div>

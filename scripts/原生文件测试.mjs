@@ -212,7 +212,7 @@ await test("文件树：右键菜单 + 工具栏原生选择器入口", () => {
 await test("预览面板：原生操作条（任何格式可用）", () => {
   const src = read("client/src/components/DocViewer.jsx");
   assert.match(src, /import \{ openInSystem, revealInSystem \} from "\.\.\/api\.js"/, "应引入原生 API");
-  assert.match(src, /className="doc-native-actions"/, "应有原生操作条");
+  assert.match(src, /className="[^"]*\bdoc-native-actions\b[^"]*"/, "合并后的预览工具行应保留原生操作条能力标识");
   assert.match(src, /用系统应用打开/, "应有“用系统应用打开”");
   assert.match(src, /在文件管理器中显示/, "应有“在文件管理器中显示”");
   assert.match(read("client/src/styles.css"), /\.doc-native-actions/, "原生操作条应有样式");
@@ -267,7 +267,7 @@ await test("三条新路由与工作区解析已注册", () => {
   for (const route of ['"/api/system/openers"', '"/api/system/open-with"', '"/api/system/save-as"']) {
     assert.ok(src.includes(route), `缺少端点 ${route}`);
   }
-  assert.match(src, /if \(workspace\) roots\.push\(workspace\)/, "相对路径应优先按调用方工作区解析");
+  assert.doesNotMatch(src, /function nativeAllowedRoots\(\)[\s\S]{0,400}roots\.push\(workspace\)/, "白名单不得把调用方 cwd 直接加为可信根（防洗白）");
   assert.match(src, /resolveAgainstRoots\(raw, roots\)/, "调用方漏传 cwd 时回退当前工作区 / 文件根 / 项目根");
   assert.match(src, /assertNativeTargetAllowed\(req\.body\?\.path \?\? req\.body\?\.name, req\.body\?\.cwd\)/, "新路由必须走白名单并接受 cwd");
   assert.match(src, /code === "DIALOG_UNAVAILABLE"/, "桌面端应有独立错误码");

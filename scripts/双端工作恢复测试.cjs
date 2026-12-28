@@ -73,10 +73,21 @@ async function run() {
     }
     assert.equal(pages.length, 2);
     const [page, other] = pages;
+    // 2026-12-27-003：手动强制重连入口收进顶栏工作区浮层的「运行与进度」分段。
+    async function openReconnectButton(p) {
+      const trig = p.locator('[data-ui-id="workspace-progress-trigger"]');
+      await trig.waitFor();
+      if ((await trig.getAttribute('aria-expanded')) !== 'true') await trig.click();
+      await p.waitForSelector('.workspace-progress-popover button[data-section="run"]', { timeout: 10000 });
+      await p.click('.workspace-progress-popover button[data-section="run"]');
+      const btn = p.locator('.workspace-progress-popover [aria-label="恢复连接"]');
+      await btn.waitFor();
+      return btn;
+    }
     for (const p of pages) {
       p.setDefaultTimeout(10000);
       await p.locator(".chat-compose textarea").first().waitFor();
-      await p.locator('[aria-label="恢复连接"]').waitFor();
+      await p.locator('[data-ui-id="workspace-progress-trigger"]').waitFor();
       assert.equal(await p.locator('[aria-label="重新加载窗口"]').count(), desktop ? 1 : 0);
     }
     await sleep(700);
@@ -96,6 +107,7 @@ async function run() {
     await page.getByText("开头甲", { exact: false }).first().waitFor();
     await input.fill("保留这段草稿");
     const count = connections.length;
+    await openReconnectButton(page);
     await page.locator('[aria-label="恢复连接"]').evaluate(el => { el.click(); el.click(); });
     for (let i = 0; connections.length === count && i < 80; i++) await sleep(100);
     assert.equal(connections.length, count + 1);
@@ -166,7 +178,8 @@ async function run() {
         width: el.offsetWidth, height: el.offsetHeight, size: el.querySelector("svg")?.getAttribute("width"),
       }));
       assert.deepEqual(button, { width: 28, height: 28, size: "14" });
-      assert.ok(await page.locator('[aria-label="恢复连接"]').isVisible());
+      assert.ok(await (await openReconnectButton(page)).isVisible());
+      await page.keyboard.press("Escape");
     }
     if (desktop) {
       await page.locator('[aria-label="重新加载窗口"]').click();
@@ -177,7 +190,7 @@ async function run() {
         page.waitForEvent("domcontentloaded"),
         page.getByRole("alertdialog").getByText("确定", { exact: true }).click(),
       ]);
-      await page.locator('[aria-label="恢复连接"]').waitFor();
+      await openReconnectButton(page);
       assert.equal(prompts.length, 1, "重载窗口不得重复提交");
     }
     console.log(desktop ? "Electron" : "Web", "双会话重连、游标回放、终态、草稿与防重通过");

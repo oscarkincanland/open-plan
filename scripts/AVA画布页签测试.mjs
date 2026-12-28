@@ -76,10 +76,14 @@ test("新建会话重置预览区并默认收起（2026-11-25）", () => {
   assert.ok(start > 0, "缺少 handleNewSession");
   const body = app.slice(start, app.indexOf("// 不把 refreshFiles", start));
   assert.match(body, /const tabsAtStart = canvasTabsRef\.current/, "应快照进入流程时的标签（await 期间新开的不清）");
-  assert.match(body, /const keepDirty = options\?\.keepDirty !== false/, "默认保留 dirty 标签，切换工作区可显式关闭");
-  assert.match(body, /tabsAtStart\.filter\(\(tab\) => !\(keepDirty && tab\?\.dirty\)\)/, "dirty 标签默认必须保留");
-  assert.match(app, /handleNewSession\(r\.workspace, \{ keepDirty: false \}\)/, "切换工作区必须清掉旧工作区全部标签");
-  assert.match(body, /setCanvasCollapsed\(nextTabs\.length === 0\)/, "没有剩余标签时收起画布");
+  assert.match(body, /const isPlainNewSession = options\?\.keepDirty !== false && sameWorkspacePath\(targetWorkspace/, "普通新建会话需同时满足非切工作区与同工作区");
+  assert.match(body, /askConfirm\("当前有未保存的修改，新建会话将清空画布并丢弃未保存修改/, "有未保存 dirty 时新建会话必须先确认，取消返回 null 不丢稿");
+  assert.ok(body.indexOf("askConfirm(") < body.indexOf("await createAgentThread"), "未保存确认必须早于后端创建会话");
+  assert.match(body, /draftMapRef\.current\.clear\(\);/, "确认清空后同步清文本草稿缓存防幽灵草稿");
+  assert.match(body, /setDraftDirtyKeys\(\{\}\);/, "清空 dirty 标记解除 beforeunload 拦截");
+  assert.match(app, /handleNewSession\(r\.workspace, \{ keepDirty: false \}\)/, "切换工作区仍走原有非普通新建分支");
+  assert.match(body, /setCanvasCollapsed\(keepTabs\.length === 0\)/, "普通新建清空标签后收起画布");
+  assert.match(body, /setCanvasSideOpen\(false\)/, "新建会话同步收起文件树抽屉");
   assert.doesNotMatch(body, /setCanvasCollapsed\(false\)|ensureStartPage\(\)|openCanvasView\(/, "新建会话不应重新展开画布或打开视图");
   assert.match(body, /setCanvasMaximized\(false\)/, "最大化状态也要复位");
   assert.match(body, /setBrowserFullscreen\(false\)/, "浏览器全屏也要复位（否则槽位卸载后空白屏）");
@@ -105,9 +109,12 @@ test("浏览器式标签栏：关闭、收起、最大化、+ 菜单", () => {
   assert.doesNotMatch(tabbar, /终端/, "不提供终端死入口");
 });
 
-test("标签溢出菜单、快捷键与未保存标记", () => {
-  assert.match(tabbar, /canvas-overflow-menu/, "标签溢出菜单存在");
-  assert.match(tabbar, /已打开标签 · \{tabs\.length\}/);
+test("标签栏精简为 3 颗右侧动作、快捷键与未保存标记（2026-12-27-003）", () => {
+  assert.doesNotMatch(tabbar, /canvas-overflow-menu/, "标签栏不再保留独立 ⋯ 溢出菜单按钮");
+  assert.doesNotMatch(tabbar, /onToggleFiles/, "标签栏不再保留独立 📁 文件抽屉按钮");
+  assert.match(tabbar, /<Icon name="plus"/, "保留 + 打开新视图");
+  assert.match(tabbar, /<Icon name=\{maximized \? "minimize" : "maximize"\}/, "保留最大化画布图标");
+  assert.match(tabbar, /<Icon name="panelRight"/, "收起画布改用门板图标而非旋转尖括号");
   assert.match(tabbar, /event\.key === "Tab"/, "Ctrl+Tab 切换");
   assert.match(tabbar, /canvas-tab-dirty/);
   assert.match(app, /onDirtyChange=\{handleDocDirtyChange\}/);
@@ -148,7 +155,7 @@ test("文件树抽屉跟随标签显隐：浏览器自动收起，文档/产物/
   assert.match(app, /canvasSideVisible = canvasSideOpen && sideDrawerAllowed\(activeCanvasTab\?\.kind\)/);
   assert.match(app, /previousCanvasKindRef/);
   assert.match(app, /sideOpenBeforeHideRef/);
-  assert.match(app, /filesOpen=\{canvasSideVisible\}/);
+  assert.doesNotMatch(app, /filesOpen=\{canvasSideVisible\}/, "画布标签栏不再接文件抽屉开关 props");
   assert.match(app, /\{canvasSideVisible && \(/);
   assert.doesNotMatch(app, /\{canvasSideOpen && \(/, "抽屉渲染必须使用派生可见状态");
 });

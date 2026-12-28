@@ -784,9 +784,32 @@ select::placeholder, input::placeholder, textarea::placeholder { color: var(--mu
 .empty { color: var(--muted); padding: 16px 12px; font-size: 11px; }
 /* doc viewer */
 .docview-head { display: flex; align-items: center; gap: 10px; padding: 8px 14px; border-bottom: 1px solid var(--border); background: var(--panel-bg); flex-shrink: 0; flex-wrap: nowrap; min-height: 38px; }
-.doc-title { font-weight: 600; font-size: 11px; flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* 标题行里的徽标不再被压缩：窄画布下先省略标题，不挤成竖排文字 */
 .docview-head .badge { flex: 0 0 auto; white-space: nowrap; }
+/* 统一单行预览工具行（2026-12-27-001）：与原生操作能力合并为一行，不重复文件名，不放 overflow:hidden 以容纳下拉浮层 */
+.docview-head.doc-native-actions { position: relative; min-height: 36px; padding: 5px 10px; gap: 8px; flex-wrap: nowrap; min-width: 0; container-type: inline-size; }
+.doc-toolbar-left { display: flex; align-items: center; gap: 5px; min-width: 0; flex: 0 1 auto; overflow: hidden; }
+.doc-toolbar-left > * { flex: 0 0 auto; }
+.doc-toolbar-right { margin-left: auto; display: flex; align-items: center; gap: 4px; flex: 0 0 auto; }
+.doc-toolbar-right .doc-info-wrap { margin-left: 0; }
+.doc-toolbar-right > * { flex: 0 0 auto; }
+.docview-head .doc-viewmode { display: inline-flex; align-items: center; gap: 2px; }
+.docview-head .btn-xs.active { background: var(--selected); color: var(--text); border-color: var(--border); }
+.doc-save-btn { font-weight: 600; }
+.doc-update-pill { display: inline-flex; align-items: center; padding: 2px 8px; height: 24px; border-radius: 999px; border: 1px solid color-mix(in srgb, var(--warning) 40%, var(--border)); background: color-mix(in srgb, var(--warning) 12%, transparent); color: var(--warning); font-size: 11px; cursor: pointer; white-space: nowrap; }
+.doc-update-pill:hover { background: color-mix(in srgb, var(--warning) 20%, transparent); }
+.doc-open-wrap { position: relative; flex: 0 0 auto; }
+.doc-open-group { display: inline-flex; align-items: center; }
+.doc-open-main { border-top-right-radius: 0; border-bottom-right-radius: 0; }
+.doc-open-caret { padding: 0 4px; border-top-left-radius: 0; border-bottom-left-radius: 0; border-left: 0; }
+.doc-open-menu { position: absolute; right: 0; top: calc(100% + 5px); z-index: var(--z-drawer); min-width: 186px; padding: 4px; display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--panel-bg); box-shadow: 0 12px 28px color-mix(in srgb, var(--pure-black) 26%, transparent); }
+.doc-open-item { display: flex; align-items: center; width: 100%; padding: 6px 10px; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--text); font-size: 12px; text-align: left; cursor: pointer; white-space: nowrap; }
+.doc-open-item:hover { background: var(--selected); }
+.doc-open-sep { height: 1px; margin: 4px 6px; background: var(--border); }
+.doc-open-group-label { padding: 4px 10px 2px; font-size: 11px; color: var(--muted); }
+.doc-inline-banner { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 6px 12px; border-bottom: 1px solid var(--border); background: color-mix(in srgb, var(--warning) 8%, var(--panel-bg)); color: var(--text); font-size: 12px; line-height: 1.45; flex-shrink: 0; flex-wrap: wrap; }
+.doc-inline-banner.is-error { background: color-mix(in srgb, var(--error) 9%, var(--panel-bg)); }
+.doc-banner-actions { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; }
 /* 预览状态圆点：替代原来常驻的「已就绪」文字徽标 */
 .preview-state-dot { width: 8px; height: 8px; flex: 0 0 auto; border-radius: 50%; background: var(--dim); }
 .preview-state-dot.preview-state-ready { background: var(--success); }
@@ -806,13 +829,6 @@ select::placeholder, input::placeholder, textarea::placeholder { color: var(--mu
 .doc-info-pop p { margin: 6px 0 0; color: var(--muted); font-size: 10px; line-height: 1.5; }
 .doc-info-pop .doc-info-row { color: var(--dim); }
 /* Word 工具栏「更多」菜单 */
-.docx-more-wrap { position: relative; flex: 0 0 auto; margin-left: 4px; }
-.docx-more-menu { position: absolute; top: calc(100% + 6px); right: 0; z-index: 90; width: min(280px, calc(100vw - 28px)); padding: 5px; border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--panel-bg); box-shadow: 0 12px 28px color-mix(in srgb, var(--pure-black) 26%, transparent); }
-.docx-more-menu button { display: flex; align-items: center; gap: 8px; width: 100%; padding: 7px 8px; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--muted); cursor: pointer; font: inherit; font-size: 11px; text-align: left; }
-.docx-more-menu button:hover { background: var(--selected); color: var(--text); }
-.docx-more-menu button .icon { color: var(--muted); flex-shrink: 0; }
-.docx-more-state { margin-left: auto; color: var(--accent); font-size: 10px; font-style: normal; }
-.docx-more-note { margin: 4px 8px 2px; color: var(--dim); font-size: 10px; line-height: 1.5; }
 .docframe { width: 100%; height: 100%; border: 0; background: var(--pure-white); }
 .empty-view { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; color: var(--muted); font-size: 13px; height: 100%; }
 .loading-spinner {
@@ -3395,8 +3411,8 @@ button.msg-reference-chip:hover { background: color-mix(in srgb, var(--accent) 1
   flex-shrink: 0;
   flex-wrap: wrap;
 }
-/* Word 工具栏保持单行（2026-11-03 预览收敛）：窄栏时不再折成多行，
-   放不下的控件改为横向滚动；高频控件顺序不变，刷新/高保真收在「⋯」更多菜单。 */
+/* Word 独立使用时的兜底工具栏单行（2026-12-28-001）：正常预览已并入外层合并工具行（.docx-inline-tools），
+   不再使用「⋯」更多菜单；高保真用明确的 .docx-hifi-btn 开关，刷新复用外层统一按钮。 */
 .oaw-docx-toolbar {
   flex-wrap: nowrap;
   overflow-x: auto;
@@ -3495,15 +3511,18 @@ button.msg-reference-chip:hover { background: color-mix(in srgb, var(--accent) 1
   min-height: 0;
   overflow: auto;
   display: flex;
-  align-items: center;
-  justify-content: center;
+  align-items: flex-start;
+  justify-content: flex-start;
   padding: 20px;
 }
+/* OfficeCLI HTML 高保真 iframe 铺满容器宽高，不做 900×620 最小尺寸 flex 居中（避免负向溢出裁切顶部/左侧滚不到） */
+.oaw-pptx-host.is-office { display: block; padding: 0; overflow: hidden; }
 .oaw-pptx-stage {
   flex: 0 0 auto;
   display: flex;
   justify-content: center;
   align-items: flex-start;
+  margin: 0 auto;
 }
 .oaw-pptx-host canvas {
   display: block;
@@ -3512,13 +3531,50 @@ button.msg-reference-chip:hover { background: color-mix(in srgb, var(--accent) 1
   object-fit: contain;
 }
 .oaw-pptx-frame {
-  width: min(1440px, 100%);
-  min-width: 900px;
+  display: block;
+  width: 100%;
   height: 100%;
-  min-height: 620px;
+  min-width: 0;
+  min-height: 0;
   border: 0;
   background: var(--pure-white);
-  box-shadow: 0 4px 20px rgba(0,0,0,0.4);
+}
+.ppt-toolbar-mount { display: inline-flex; align-items: center; min-width: 0; }
+.word-toolbar-mount { display: inline-flex; align-items: center; min-width: 0; flex: 0 1 auto; }
+/* Word 并入外层合并工具行的内联控件（2026-12-28-001）：复用 btn-xs / doc-viewmode 基础样式 */
+.docx-inline-tools { display: inline-flex; align-items: center; gap: 4px; flex-wrap: nowrap; white-space: nowrap; min-width: 0; }
+.docx-inline-tools .btn-xs { display: inline-flex; align-items: center; justify-content: center; height: 24px; }
+.docx-inline-tools .btn-xs[aria-label] { padding-left: 5px; padding-right: 5px; }
+.docx-inline-tools .btn-xs:disabled { opacity: .38; cursor: default; }
+.docx-inline-tools .btn-xs[aria-disabled="true"] { opacity: .45; }
+.docx-inline-tools .docx-hifi-btn[aria-pressed="true"] { background: var(--selected); color: var(--text); border-color: var(--border); font-weight: 600; }
+.docx-inline-tools .edit-select { height: 24px; font-size: 11px; flex: 0 0 auto; }
+.docx-inline-tools .page-select { min-width: 62px; max-width: 72px; }
+.docx-inline-tools .zoom-select { width: 58px; max-width: 62px; }
+.docx-inline-tools .oaw-docx-page-nav { display: inline-flex; align-items: center; gap: 2px; }
+.ppt-inline-tools { display: inline-flex; align-items: center; gap: 4px; flex-wrap: nowrap; white-space: nowrap; }
+.ppt-inline-tools .btn-xs { display: inline-flex; align-items: center; justify-content: center; }
+.ppt-inline-tools .btn-xs.active, .ppt-mode-seg .btn-xs.active { background: var(--selected); color: var(--text); border-color: var(--border); font-weight: 600; }
+.ppt-mode-seg { display: inline-flex; align-items: center; gap: 2px; }
+.ppt-mode-seg .ppt-seg-btn { padding: 2px 6px; }
+.ppt-zoom-group { display: inline-flex; align-items: center; gap: 3px; }
+.ppt-page-btn { min-width: 22px; padding-left: 4px; padding-right: 4px; }
+.ppt-jump-select { max-width: 82px; }
+.ppt-inline-warn { font-size: 11px; color: var(--warning); }
+.oaw-pptx-inline-loading { display: inline-flex; align-items: center; gap: 8px; padding: 6px 12px; font-size: 12px; color: var(--muted); }
+/* 容器查询按「预览工具行自身宽度」收纳（右侧画布宽度与窗口宽度无关，不能用 window 媒体查询） */
+@container (max-width: 640px) {
+  .ppt-zoom-group, .ppt-fit-btn, .ppt-jump-select { display: none !important; }
+}
+@container (max-width: 460px) {
+  .doc-open-text { display: none; }
+  .doc-open-main { border-radius: var(--radius-sm); border: 1px solid transparent; }
+}
+@container (max-width: 680px) {
+  .docx-inline-tools .docx-page-step, .docx-inline-tools .zoom-select { display: none !important; }
+}
+@container (max-width: 480px) {
+  .docx-inline-tools .oaw-docx-page-nav, .docx-inline-tools .zoom-select { display: none !important; }
 }
 .oaw-pptx-high-fidelity { color: var(--accent); font-size: 10px; }
 .oaw-pptx-count {
@@ -4012,28 +4068,6 @@ button.msg-reference-chip:hover { background: color-mix(in srgb, var(--accent) 1
   display: flex;
   min-height: 0;
 }
-.oaw-docx-edittoolbar {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 4px;
-  padding: 5px 10px;
-  background: var(--panel2-bg);
-  border-bottom: 1px solid var(--border);
-  flex-shrink: 0;
-}
-.edit-btn {
-  min-width: 26px;
-  border-radius: 4px;
-}
-
-
-.edit-select {
-  max-width: 110px;
-  border-radius: 4px;
-}
-.edit-save-msg { font-size: 10px; color: var(--success); margin-left: auto; }
-.edit-save-msg.err { color: var(--error); }
 
 .doc-selection-popover { position: fixed; z-index: 120; display: flex; align-items: center; gap: 5px; max-width: min(560px, calc(100vw - 20px)); padding: 6px 7px; border: 1px solid var(--accent); border-radius: var(--radius-md); background: var(--panel-bg); box-shadow: 0 6px 18px rgba(0,0,0,.22); color: var(--muted); font-size: 10px; }
 .doc-selection-popover button { border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 4px 7px; background: var(--panel2-bg); color: var(--text); cursor: pointer; white-space: nowrap; font-size: 10px; }
@@ -4409,44 +4443,39 @@ button.msg-reference-chip:hover { background: color-mix(in srgb, var(--accent) 1
 }
 
 /* ===== DocxViewer 增强样式 ===== */
+/* 编辑态第二行工具栏：单行紧凑图标 + 弹出式色板（方案 2026-12-27-002） */
 .oaw-docx-edittoolbar {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
-  gap: 4px;
-  padding: 6px 10px;
+  flex-wrap: nowrap;
+  gap: 2px;
+  min-height: 32px;
+  padding: 4px 10px;
   background: var(--panel2-bg);
   border-bottom: 1px solid var(--border);
   flex-shrink: 0;
+  overflow: hidden;
+  container-type: inline-size;
 }
-.edit-group {
-  display: flex;
-  align-items: center;
-  gap: 3px;
-}
-.edit-group-label {
-  font-size: 10px;
-  color: var(--dim);
-  margin-right: 2px;
-}
+.edit-group { display: inline-flex; align-items: center; gap: 2px; flex: 0 0 auto; }
 .edit-btn {
   min-width: 24px;
   height: 24px;
-  padding: 0 6px;
+  padding: 0 5px;
   font-family: inherit;
   font-size: 12px;
   background: transparent;
-  border: 1px solid var(--border);
-  border-radius: 3px;
+  border: 0;
+  border-radius: var(--radius-sm);
   color: var(--text);
   cursor: pointer;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  transition: all 0.12s;
+  flex: 0 0 auto;
 }
-.edit-btn:hover { border-color: var(--accent); color: var(--accent); background: var(--selected); }
-.edit-sep { width: 1px; height: 18px; background: var(--border); margin: 0 4px; }
+.edit-btn:hover { background: var(--selected); color: var(--accent); }
+.edit-sep { width: 1px; height: 14px; background: var(--border); margin: 0 3px; flex: 0 0 auto; }
 .edit-select {
   font-family: inherit;
   font-size: 10px;
@@ -4456,13 +4485,36 @@ button.msg-reference-chip:hover { background: color-mix(in srgb, var(--accent) 1
   background: var(--panel2-bg);
   color: var(--text);
   border: 1px solid var(--border);
-  border-radius: 3px;
+  border-radius: var(--radius-sm);
 }
-.edit-color-picker {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 2px;
-  max-width: 200px;
+.oaw-docx-edittoolbar .edit-select { background: transparent; border-color: transparent; font-size: 11px; }
+.oaw-docx-edittoolbar .edit-select:hover { border-color: var(--border); }
+.oaw-docx-edittoolbar .heading-select { width: 78px; max-width: 78px; }
+.oaw-docx-edittoolbar .font-size-select { width: 58px; max-width: 58px; }
+.oaw-docx-edittoolbar .font-select { width: 84px; max-width: 84px; }
+.edit-color-trigger { flex-direction: column; gap: 1px; padding: 2px 5px; }
+.edit-color-a { font-size: 11px; line-height: 11px; font-weight: 600; }
+.edit-color-bar { display: block; width: 14px; height: 3px; border-radius: 1px; }
+.edit-color-pop {
+  position: fixed;
+  z-index: var(--z-overlay);
+  width: 176px;
+  padding: 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--panel-bg);
+  box-shadow: 0 12px 28px color-mix(in srgb, var(--pure-black) 24%, transparent);
+}
+.edit-color-grid { display: grid; grid-template-columns: repeat(8, 18px); gap: 3px; justify-content: center; }
+.edit-color-grid .edit-color-swatch, .edit-color-grid .edit-color-swatch.highlight { width: 18px; height: 18px; padding: 0; }
+@container (max-width: 620px) { .oaw-docx-edittoolbar .font-select { display: none; } }
+@container (max-width: 480px) { .oaw-docx-edittoolbar .align-group, .oaw-docx-edittoolbar .align-sep { display: none; } }
+@container (max-width: 420px) {
+  .oaw-docx-edittoolbar { padding: 4px 6px; gap: 1px; }
+  .oaw-docx-edittoolbar .edit-btn { min-width: 22px; padding: 0 3px; }
+  .oaw-docx-edittoolbar .heading-select { width: 62px; max-width: 62px; }
+  .oaw-docx-edittoolbar .font-size-select { width: 50px; max-width: 50px; }
+  .oaw-docx-edittoolbar .edit-sep { margin: 0 2px; }
 }
 .edit-color-swatch {
   width: 16px;
@@ -4472,21 +4524,15 @@ button.msg-reference-chip:hover { background: color-mix(in srgb, var(--accent) 1
   cursor: pointer;
   transition: transform 0.1s;
 }
-.edit-color-swatch:hover {
-  transform: scale(1.2);
-  border-color: var(--accent);
-}
-.edit-color-swatch.highlight {
-  width: 16px;
-  height: 16px;
-  border: 1px dashed var(--border);
-}
+.edit-color-swatch:hover { transform: scale(1.15); border-color: var(--accent); }
+.edit-color-swatch.highlight { border: 1px dashed var(--border); }
 .edit-color-swatch.highlight.transparent {
   background: linear-gradient(45deg, var(--neutral-300) 25%, transparent 25%, transparent 75%, var(--neutral-300) 75%),
               linear-gradient(45deg, var(--neutral-300) 25%, transparent 25%, transparent 75%, var(--neutral-300) 75%);
   background-size: 8px 8px;
   background-position: 0 0, 4px 4px;
 }
+
 .oaw-docx-body {
   flex: 1;
   display: flex;
@@ -13434,11 +13480,13 @@ html[data-boot-state="timeout"] .oaw-boot-timeout { display: block; }
 .code-viewer-toolbar {
   display: flex;
   align-items: center;
+  flex-wrap: nowrap;
   gap: 8px;
   padding: 5px 10px;
   border-bottom: 1px solid var(--border);
   background: color-mix(in srgb, var(--panel2-bg) 62%, transparent);
   flex: 0 0 auto;
+  container-type: inline-size;
 }
 .code-viewer-title {
   min-width: 0;
@@ -13459,7 +13507,19 @@ html[data-boot-state="timeout"] .oaw-boot-timeout { display: block; }
   line-height: 16px;
 }
 .code-viewer-notice { color: var(--warning); font-size: 10px; }
-.code-viewer-actions { display: inline-flex; align-items: center; gap: 4px; margin-left: auto; }
+.code-viewer-actions { display: inline-flex; align-items: center; gap: 4px; margin-left: auto; flex: 0 0 auto; }
+/* Markdown 源码编辑态紧凑格式栏（方案 2026-12-27-002，参考 MinMax 单行图标栏） */
+.md-format-bar { display: inline-flex; align-items: center; gap: 1px; min-width: 0; overflow: hidden; flex-wrap: nowrap; }
+.md-fmt-subgroup { display: inline-flex; align-items: center; gap: 2px; }
+.md-fmt-btn { width: 22px; height: 24px; padding: 0; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--text); display: inline-flex; align-items: center; justify-content: center; cursor: pointer; flex: 0 0 auto; }
+.md-fmt-btn:hover:not(:disabled) { background: var(--selected); color: var(--accent); }
+.md-fmt-btn:disabled { opacity: 0.38; cursor: default; }
+.md-fmt-sep { width: 1px; height: 14px; background: var(--border); margin: 0 3px; flex: 0 0 auto; }
+.md-fmt-select { height: 24px; max-width: 44px; padding: 0 2px; border: 1px solid transparent; border-radius: var(--radius-sm); background: transparent; color: var(--text); font-size: 11px; cursor: pointer; }
+.md-fmt-select:hover { border-color: var(--border); }
+@container (max-width: 760px) { .md-code-font-btn { display: none; } }
+@container (max-width: 560px) { .md-fmt-optional, .md-fmt-optional-sep, .md-fmt-opt-code, .md-fmt-opt-quote, .md-fmt-opt-ol { display: none; } }
+@container (max-width: 380px) { .md-fmt-opt-ul { display: none; } }
 .code-viewer-actions .btn-xs.active { background: var(--selected); color: var(--text); }
 .code-viewer-host { flex: 1; min-height: 0; overflow: hidden; }
 .code-viewer-host .cm-editor { height: 100%; }
@@ -13591,7 +13651,6 @@ html[data-boot-state="timeout"] .oaw-boot-timeout { display: block; }
   cursor: pointer;
 }
 .canvas-action:hover, .canvas-action.active { color: var(--accent); background: var(--selected); border-color: var(--border); }
-.canvas-collapse-icon { transform: rotate(180deg); }
 .canvas-plus-menu {
   position: absolute;
   top: 34px;
@@ -15604,13 +15663,15 @@ html[data-font-smoothing="on"] body { -webkit-font-smoothing: antialiased; -moz-
 .wpp-close { display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto; width: 22px; height: 22px; padding: 0; border: 1px solid transparent; border-radius: var(--radius-sm); background: transparent; color: var(--dim); cursor: pointer; }
 .wpp-close:hover { background: var(--selected); color: var(--text); }
 
-.wpp-section { display: flex; flex-direction: column; min-height: 0; border-bottom: 1px solid var(--border); }
-.wpp-section:last-child { border-bottom: 0; }
-.wpp-section-head { display: flex; align-items: center; gap: 6px; width: 100%; padding: 7px 10px; border: 0; background: transparent; color: var(--dim); font: inherit; font-size: 10.5px; text-align: left; cursor: pointer; }
-.wpp-section-head:hover { background: var(--selected); }
-.wpp-section-head:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-.wpp-section-head > span { color: var(--text); font-size: 11px; font-weight: 600; }
-.wpp-section-head small { margin-left: auto; overflow: hidden; color: var(--dim); font-size: 10px; font-weight: 400; text-overflow: ellipsis; white-space: nowrap; }
+.wpp-tabs { display: flex; gap: 2px; margin: 6px 8px 2px; padding: 2px; border-radius: var(--radius-md); background: var(--panel2-bg); flex: 0 0 auto; }
+.wpp-tab-btn { display: inline-flex; align-items: center; justify-content: center; flex: 1 1 0; gap: 4px; min-height: 24px; padding: 2px 6px; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--muted); font: inherit; font-size: 11px; line-height: 1.3; cursor: pointer; }
+.wpp-tab-btn:hover { color: var(--text); }
+.wpp-tab-btn.active { background: var(--selected); color: var(--accent); font-weight: 600; }
+.wpp-tab-meta { color: var(--dim); font-size: 10px; font-variant-numeric: tabular-nums; }
+.wpp-workspace-panel { display: flex; flex-direction: column; flex: 0 1 auto; min-height: 0; padding-bottom: 4px; overflow-y: auto; }
+.wpp-start-row { display: flex; padding: 0 10px; }
+.wpp-env-row[aria-pressed="true"] { background: var(--selected); color: var(--accent); }
+.wpp-env-row > .wpp-file-state { color: var(--accent); }
 .wpp-env { display: flex; flex-direction: column; gap: 1px; padding: 0 6px 6px; }
 .wpp-env-row { display: flex; align-items: center; gap: 7px; width: 100%; padding: 6px; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--text); font: inherit; font-size: 11px; text-align: left; cursor: pointer; }
 .wpp-env-row:hover { background: var(--selected); }
@@ -15666,6 +15727,12 @@ html[data-font-smoothing="on"] body { -webkit-font-smoothing: antialiased; -moz-
 .wpp-progress-item.is-in-progress .wpp-progress-title { color: var(--text); font-weight: 600; }
 .wpp-progress-tag { flex: 0 0 auto; padding: 1px 5px; border-radius: 999px; background: color-mix(in srgb, var(--accent) 14%, transparent); color: var(--accent); font-size: 9.5px; }
 .wpp-empty { padding: 6px 6px 10px; color: var(--dim); font-size: 10.5px; }
+.wpp-run-panel { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; overflow-y: auto; }
+.wpp-run-panel .wpp-progress { flex-shrink: 0; }
+.wpp-run-actions { display: flex; flex-direction: column; gap: 2px; flex: 0 0 auto; padding: 4px 8px 8px; border-top: 1px solid var(--border); }
+.wpp-action-row { display: flex; align-items: center; gap: 8px; width: 100%; padding: 6px 8px; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--text); font: inherit; font-size: 11px; text-align: left; cursor: pointer; }
+.wpp-action-row:hover { background: var(--selected); }
+.wpp-action-row .icon { flex: 0 0 auto; color: var(--muted); }
 [data-skin="glass"] .workspace-progress-popover { background: var(--panel-bg); }
 
 /* 2026-12-15-006 阶段 2：本轮产物紧凑头部 / 行 / 更多菜单 / 版本折叠 */

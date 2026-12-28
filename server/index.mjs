@@ -57,10 +57,14 @@ import { writeWorkspaceFile, withWriteLockAsync, acquireWriteLock, releaseWriteL
 import { evaluateWorkspaceWrite, runRuntimeEvaluation } from "./运行评测.mjs";
 import { normalizeOfficeFailure, normalizeWorkspaceWriteError, workspaceWriteHttpStatus } from "./文件权限错误.mjs";
 import { PREVIEW_PREVIEW_MAX_BYTES, codeLanguageFor, isCodeExt, isTextExt, readTextPreview } from "./预览类型.mjs";
+import { decodePreviewBuffer, encodeTextPreview } from "./预览类型.mjs";
+import { routeParam } from "./路径解码.mjs";
+import { revisionOf } from "./文件版本.mjs";
 import { PROTOCOL_VERSION, isHistoryTruncated, resolveReplayCursor, pushChannelEvent, CHANNEL_HISTORY_LIMIT } from "./事件协议.mjs";
 import * as searchModule from "./联网搜索.mjs";
 import { clientBuildId } from "./客户端构建.mjs";
 import { nativeCapabilities, openWithDefaultApp, pickFiles, pickFolder, revealInFileManager, cancelActivePicker, activePickerInfo } from "./原生文件.mjs";
+import { detectOpeners, openWithApp, saveFileAs, resolveAgainstRoots } from "./原生文件.mjs";
 import { DIFF_LIMITS, diffFileContents } from "./文件差异.mjs";
 import * as browserModule from "./内置浏览器.mjs";
 import { PI_PACKAGE_VERSION, piRuntimeManager } from "./Pi运行时管理.mjs";
@@ -599,23 +603,15 @@ function requestedPreviewWorkspace(req) {
   return normalizeWorkspace(String(req.query?.cwd || "")) || undefined;
 }
 
-// 文件版本：以文件系统状态派生的 sha1 作为「服务端 version」，不用前端时间戳。
-function previewFileRevision(absPath) {
-  try {
-    const st = fs.statSync(absPath);
-    return crypto.createHash("sha1").update(`${st.size}:${Math.floor(st.mtimeMs)}`).digest("hex").slice(0, 16);
-  } catch {
-    return "";
-  }
-}
-
+// 文件版本指纹统一复用 server/文件版本.mjs 的 revisionOf（含首尾 64KB 内容哈希，防同尺寸同毫秒改写漏检），
+// open 返回的 identity.revision、/version 探测与 text-save CAS 三处共用同一口径。
 function previewFileIdentity(relativePath, requestedCwd, absPath = null) {
   const ws = previewWorkspaceRoot(requestedCwd);
   return {
     workspaceId: ws,
     cwd: ws,
     relativePath: String(relativePath || "").replace(/\\/g, "/"),
-    revision: absPath ? previewFileRevision(absPath) : "",
+    revision: absPath ? (revisionOf(absPath) || "") : "",
   };
 }
 
@@ -633,7 +629,7 @@ function annotationsPath(fileName, workspace) {
 }
 
 app.get(/^\/api\/doc\/([^\/]+)\/annotations$/, (req, res) => {
-  const fileName = decodeURIComponent(req.params[0]);
+  const fileName = routeParam(req.params[0]);
   const requestedCwd = requestedPreviewWorkspace(req);
   const p = annotationsPath(fileName, requestedCwd);
   const identity = previewFileIdentity(fileName, requestedCwd);
@@ -646,7 +642,7 @@ app.get(/^\/api\/doc\/([^\/]+)\/annotations$/, (req, res) => {
 });
 
 app.post(/^\/api\/doc\/([^\/]+)\/annotations$/, (req, res) => {
-  const fileName = decodeURIComponent(req.params[0]);
+  const fileName = routeParam(req.params[0]);
   const requestedCwd = requestedPreviewWorkspace(req);
   const p = annotationsPath(fileName, requestedCwd);
   if (!p) return res.status(400).json({ error: "invalid name" });
@@ -661,7 +657,7 @@ app.post(/^\/api\/doc\/([^\/]+)\/annotations$/, (req, res) => {
 
 // 模板文件流（HTML 首页 iframe 渲染；相对资源基于 templates/ 解析）
 app.get(/^\/api\/templates\/file\/(.+)$/, (req, res) => {
-  const raw = decodeURIComponent(req.params[0]);
+  const raw = routeParam(req.params[0]);
   // 兼容绝对路径 relPath（tpl 扫描结果）：截取 templates/ 之后的部分
   const marker = "templates/";
   const idx = raw.indexOf(marker);
@@ -729,9 +725,9 @@ app.use("/api/map/data", (req, res, next) => {
     return res.status(404).json({ error: "map data not found" });
   }
   return express.static(map.STATIC_ROOT, {
-    // 只读静态资源，禁止目录列表与隐藏文件。
+    // 只读静态资源，禁止目录列表与隐藏文件；缺失瓦片 fallthrough 交给下方 404 JSON 兜底，避免走 Express 错误通道打 stderr
     dotfiles: "deny",
-    fallthrough: false,
+    fallthrough: true,
     index: false,
   })(req, res, next);
 });
@@ -1346,9 +1342,135 @@ app.post("/api/files/delete", async (req, res) => {
   }
 });
 
+// ---------- 文本预览编辑保存与外部更新版本探测（2026-12-27-001 方案） ----------
+
+/** 本机回环 Host 校验：防 DNS rebinding 用简单请求驱动本地写文件或启动进程接口。返回 true 表示已拒绝并写入响应。 */
+function rejectNonLoopback(req, res) {
+  const hostHeader = String(req.headers?.host || "").trim().toLowerCase();
+  let hostname = hostHeader;
+  if (hostHeader.startsWith("[")) {
+    const closeIdx = hostHeader.indexOf("]");
+    hostname = closeIdx > 0 ? hostHeader.slice(0, closeIdx + 1) : hostHeader;
+  } else {
+    const colonIdx = hostHeader.lastIndexOf(":");
+    if (colonIdx > -1) hostname = hostHeader.slice(0, colonIdx);
+  }
+  if (hostname === "127.0.0.1" || hostname === "localhost" || hostname === "[::1]") return false;
+  res.status(403).json({ ok: false, code: "HOST_NOT_ALLOWED", error: "仅允许本机回环访问" });
+  return true;
+}
+
+/** 返回目标绝对路径所在的服务端可信工作区/文件根/项目根；不在可信写根内返回 null。 */
+function trustedWriteRootForTarget(targetPath) {
+  if (!targetPath) return null;
+  try {
+    const roots = nativeAllowedRoots();
+    return roots.find((root) => isInside(root, targetPath)) || null;
+  } catch {
+    return null;
+  }
+}
+
+const TEXT_SAVE_MAX_BYTES = 10 * 1024 * 1024;
+const TEXT_EDITABLE_EXTS = new Set(["md", "markdown", "txt"]);
+
+function isProtectedTextEditTarget(absPath) {
+  if (!absPath) return true;
+  const parts = String(absPath).split(path.sep).map((seg) => seg.toLowerCase());
+  if (path.basename(absPath).toLowerCase() === "agents.md") return true;
+  return [".oaw", ".sessions", ".规聚会话", ".git"].some((seg) => parts.includes(seg));
+}
+
+function sendTextSaveError(res, status, code, message, extra = {}) {
+  return res.status(status).json({ ok: false, code, error: message, ...extra });
+}
+
+// 轻量版本探测：只算版本指纹不读全文；文件被外部暂时移动/删除返回 200 exists:false，避免轮询刷 404
+app.get(/^\/api\/doc\/(.+)\/version$/, (req, res) => {
+  res.setHeader("Cache-Control", "no-store, max-age=0");
+  try {
+    const fileName = routeParam(req.params[0]);
+    const requestedCwd = requestedPreviewWorkspace(req);
+    const p = resolvePath(fileName, requestedCwd);
+    if (!p) return res.json({ ok: true, exists: false, revision: null });
+    const st = fs.statSync(p);
+    return res.json({ ok: true, exists: true, revision: revisionOf(p) || "", size: st.size, mtimeMs: st.mtimeMs });
+  } catch (e) {
+    return sendTextSaveError(res, 500, "VERSION_PROBE_FAILED", String(e?.message || e));
+  }
+});
+
+// Markdown / TXT 内嵌编辑保存（版本 CAS + 编码/BOM 保持 + 可信写根白名单）
+app.post(/^\/api\/doc\/(.+)\/text-save$/, (req, res) => {
+  if (rejectNonLoopback(req, res)) return;
+  const body = req.body || {};
+  const content = body.content;
+  if (typeof content !== "string") return sendTextSaveError(res, 400, "INVALID_TEXT_CONTENT", "文件内容必须是字符串");
+  const force = body.force === true;
+  const baseRevision = body.baseRevision;
+  if (!force && (typeof baseRevision !== "string" || !baseRevision)) {
+    return sendTextSaveError(res, 400, "BASE_REVISION_REQUIRED", "缺少文件基线版本，请刷新后重试");
+  }
+  const fileName = routeParam(req.params[0]);
+  const ext = path.extname(fileName).slice(1).toLowerCase();
+  if (!TEXT_EDITABLE_EXTS.has(ext)) return sendTextSaveError(res, 400, "INVALID_TEXT_CONTENT", "仅支持 .md / .markdown / .txt 文件内嵌保存");
+  const requestedCwd = normalizeWorkspace(String(req.query?.cwd || body.cwd || "")) || undefined;
+  const p = resolvePath(fileName, requestedCwd);
+  if (!p) return sendTextSaveError(res, 404, "FILE_NOT_FOUND", "文件不存在或路径不合法");
+  const trustedRoot = trustedWriteRootForTarget(p);
+  if (!trustedRoot) return sendTextSaveError(res, 403, "PATH_OUTSIDE_WORKSPACE", "文件不在当前可信工作区写根内，请先切换工作区");
+  if (isProtectedTextEditTarget(p)) return sendTextSaveError(res, 403, "TEXT_TARGET_PROTECTED", "受保护文件不支持内嵌直接覆写，请用系统应用打开");
+
+  try {
+    const st = fs.statSync(p);
+    if (st.size > TEXT_SAVE_MAX_BYTES) return sendTextSaveError(res, 413, "TEXT_FILE_TOO_LARGE", "文件超过 10MB，不支持内嵌覆盖保存");
+    const diskBytes = fs.readFileSync(p);
+    const decoded = decodePreviewBuffer(diskBytes);
+    if (decoded.binary) return sendTextSaveError(res, 415, "TEXT_BINARY_UNSUPPORTED", "二进制内容文件不支持文本覆写");
+    if (decoded.encoding !== "utf-8" && decoded.encoding !== "utf-16le") {
+      return sendTextSaveError(res, 415, "TEXT_ENCODING_UNSUPPORTED", `编码 ${decoded.encoding} 不支持内嵌保存，请用系统应用编辑`);
+    }
+    const encoded = encodeTextPreview(content, decoded.encoding, Boolean(decoded.bom));
+    if (encoded.length > TEXT_SAVE_MAX_BYTES) return sendTextSaveError(res, 413, "TEXT_FILE_TOO_LARGE", "保存内容超过 10MB 上限");
+
+    // force 覆盖前把磁盘旧字节备份到系统临时目录（不在工作区产生 .bak 污染产物清单）
+    let conflictBackup = false;
+    if (force) {
+      try {
+        const backupDir = path.join(os.tmpdir(), "open-plan-conflict-backups");
+        fs.mkdirSync(backupDir, { recursive: true });
+        const backupFile = path.join(backupDir, `${crypto.createHash("sha1").update(p).digest("hex").slice(0, 16)}.bak`);
+        fs.writeFileSync(backupFile, diskBytes);
+        conflictBackup = true;
+      } catch {}
+    }
+
+    const result = writeWorkspaceFile({
+      workspace: trustedRoot,
+      targetPath: p,
+      content: encoded,
+      kind: "ui_text_edit",
+      expectedRevision: force ? undefined : baseRevision,
+    });
+    const identity = previewFileIdentity(fileName, requestedCwd, p);
+    return res.json({ ok: true, size: result.size, encoding: decoded.encoding, bom: Boolean(decoded.bom), identity, conflictBackup });
+  } catch (e) {
+    const code = e?.code || "";
+    if (code === "FILE_VERSION_CONFLICT") return sendTextSaveError(res, 409, "FILE_VERSION_CONFLICT", "文件在外部已被修改", { currentRevision: e.currentRevision || "" });
+    if (code === "WRITE_CONFLICT") return sendTextSaveError(res, 409, "WRITE_CONFLICT", "文件正被写入任务占用，请稍后重试");
+    if (code === "BASE_REVISION_REQUIRED") return sendTextSaveError(res, 400, "BASE_REVISION_REQUIRED", e.message);
+    if (code === "TEXT_ENCODING_UNSUPPORTED") return sendTextSaveError(res, 415, "TEXT_ENCODING_UNSUPPORTED", e.message);
+    if (code === "MEMORY_WRITE_REQUIRES_PROPOSAL") return sendTextSaveError(res, 403, "TEXT_TARGET_PROTECTED", "受保护文件不支持内嵌直接覆写，请用系统应用打开");
+    if (code === "WRITE_SCOPE_ERROR" || code === "WORKSPACE_INVALID") return sendTextSaveError(res, 403, "PATH_OUTSIDE_WORKSPACE", e.message);
+    if (code === "EBUSY") return sendTextSaveError(res, 409, "FILE_LOCKED_EXTERNAL", "文件正被外部程序占用，请关闭后重试");
+    if (code === "EPERM" || code === "EACCES") return sendTextSaveError(res, 403, "WORKSPACE_PERMISSION_DENIED", "没有写入该文件的权限");
+    return sendTextSaveError(res, 500, "TEXT_SAVE_FAILED", String(e?.message || e));
+  }
+});
+
 // 原始文件流（供前端 docx-preview/pptxviewjs 渲染，正则路由避免吞参数）
 app.get(/^\/api\/doc\/(.+)\/raw$/, (req, res) => {
-  const fileName = decodeURIComponent(req.params[0]);
+  const fileName = routeParam(req.params[0]);
   const requestedCwd = requestedPreviewWorkspace(req);
   const p = resolvePath(fileName, requestedCwd);
   if (!p) return res.status(404).json({ error: "not found" });
@@ -1396,7 +1518,7 @@ app.get(/^\/api\/doc\/(.+)\/raw$/, (req, res) => {
 
 // docx → 纯文本（供 agent 在无 officecli 环境读取 docx 内容）
 app.get(/^\/api\/doc\/(.+)\/text$/, async (req, res) => {
-  const fileName = decodeURIComponent(req.params[0]);
+  const fileName = routeParam(req.params[0]);
   const requestedCwd = requestedPreviewWorkspace(req);
   const p = resolvePath(fileName, requestedCwd);
   if (!p || !/\.docx$/i.test(p)) return res.status(404).json({ error: "not found" });
@@ -1418,7 +1540,7 @@ app.get(/^\/api\/doc\/(.+)\/text$/, async (req, res) => {
 
 // open document
 app.get(/^\/api\/doc\/(.+)$/, async (req, res, next) => {
-  const fileName = decodeURIComponent(req.params[0]);
+  const fileName = routeParam(req.params[0]);
   if (/(?:^|\/)(?:raw|text|html|comments|watch|outline)(?:\/stop)?$/.test(fileName)) return next();
   // 支持按调用方指定的工作区解析（产物可能属于其他工作区，不能只看全局当前工作区）
   const requestedCwd = requestedPreviewWorkspace(req);
@@ -1442,7 +1564,7 @@ app.get(/^\/api\/doc\/(.+)$/, async (req, res, next) => {
       const preview = readTextPreview(p, PREVIEW_PREVIEW_MAX_BYTES);
       if (preview.binary) return res.status(415).json({ error: "该文件看起来是二进制内容，无法作为文本预览" });
       res.setHeader("Cache-Control", "no-store, max-age=0");
-      res.json({ kind: "text", name: fileName, content: preview.text, ext, truncated: preview.truncated, size: preview.size, encoding: preview.encoding, identity });
+      res.json({ kind: "text", name: fileName, content: preview.text, ext, truncated: preview.truncated, size: preview.size, encoding: preview.encoding, bom: Boolean(preview.bom), identity });
     } else if (ext === "html" || ext === "htm") {
       const preview = readTextPreview(p, PREVIEW_PREVIEW_MAX_BYTES);
       if (preview.binary) return res.status(415).json({ error: "该文件看起来是二进制内容，无法作为网页预览" });
@@ -1515,7 +1637,7 @@ ${detail ? `<div class="err">渲染引擎信息：${String(detail).replace(/[<>&
 
 // rendered html for docx/pptx (iframe target)
 app.get(/^\/api\/doc\/(.+)\/html$/, async (req, res) => {
-  const fileName = decodeURIComponent(req.params[0]);
+  const fileName = routeParam(req.params[0]);
   const requestedCwd = requestedPreviewWorkspace(req);
   const p = resolvePath(fileName, requestedCwd);
   if (!p) return res.status(404).send("not found");
@@ -1523,9 +1645,11 @@ app.get(/^\/api\/doc\/(.+)\/html$/, async (req, res) => {
   try {
     // D1：高保真 HTML 按文件指纹缓存（实测 17 MB 文档渲染 3.0 s、产出 18 MB，重复打开不必重付）。
     const stat = await fs.promises.stat(p);
-    const html = await previewCache.resolve("office-html", stat, () => renderHtml(p), {
+    const html = await previewCache.resolve("office-html", stat, () => renderHtml(p, { timeoutMs: 45000 }), {
       measure: (value) => (typeof value === "string" ? value.length * 2 : 0),
+      scope: p,
     });
+    if (res.destroyed || res.writableEnded) return;
     // 老式 .doc/.wps 会被渲染成空字符串；直接 send("") 就是一片空白。
     if (!html || !String(html).trim()) {
       return res.send(previewUnsupportedPage(fileName, path.extname(p).slice(1).toLowerCase(), "", identity));
@@ -1549,7 +1673,7 @@ function cleanQuoted(value) {
 }
 
 app.get(/^\/api\/doc\/(.+)\/comments$/, async (req, res) => {
-  const fileName = decodeURIComponent(req.params[0]);
+  const fileName = routeParam(req.params[0]);
   const requestedCwd = requestedPreviewWorkspace(req);
   const p = resolvePath(fileName, requestedCwd);
   if (!p) return res.status(404).json({ error: "not found" });
@@ -1615,7 +1739,7 @@ app.get(/^\/api\/doc\/(.+)\/comments$/, async (req, res) => {
 });
 
 app.get(/^\/api\/doc\/(.+)\/watch$/, async (req, res) => {
-  const fileName = decodeURIComponent(req.params[0]);
+  const fileName = routeParam(req.params[0]);
   const requestedCwd = requestedPreviewWorkspace(req);
   const p = resolvePath(fileName, requestedCwd);
   if (!p) return res.status(404).json({ error: "not found" });
@@ -1630,7 +1754,7 @@ app.get(/^\/api\/doc\/(.+)\/watch$/, async (req, res) => {
 
 // 停止某文件的 watch
 app.post(/^\/api\/doc\/(.+)\/watch\/stop$/, (req, res) => {
-  const fileName = decodeURIComponent(req.params[0]);
+  const fileName = routeParam(req.params[0]);
   const requestedCwd = requestedPreviewWorkspace(req);
   const p = resolvePath(fileName, requestedCwd);
   if (p) stopWatch(p);
@@ -1639,7 +1763,7 @@ app.post(/^\/api\/doc\/(.+)\/watch\/stop$/, (req, res) => {
 
 // apply xlsx cell edits (batch)
 app.post(/^\/api\/doc\/(.+)\/cells$/, async (req, res) => {
-  const fileName = decodeURIComponent(req.params[0]);
+  const fileName = routeParam(req.params[0]);
   const p = resolvePath(fileName);
   if (!p) return res.status(404).json({ error: "not found" });
   const { sheet, cells } = req.body || {};
@@ -1731,7 +1855,7 @@ app.post("/api/doc/edit", async (req, res) => {
 
 // 保存前端编辑后的 docx（base64 内容直接写回文件）
 app.post(/^\/api\/doc\/([^\/]+)\/raw-save$/, (req, res) => {
-  const fileName = decodeURIComponent(req.params[0]);
+  const fileName = routeParam(req.params[0]);
   const requestedCwd = requestedPreviewWorkspace(req);
   const p = resolvePath(fileName, requestedCwd);
   if (!p) return res.status(404).json({ error: "not found" });
@@ -1752,7 +1876,7 @@ app.post(/^\/api\/doc\/([^\/]+)\/raw-save$/, (req, res) => {
 
 // 获取 docx 标题大纲（供目录导航栏；前端优先用渲染后 DOM 提取，此接口为兜底）
 app.get(/^\/api\/doc\/([^\/]+)\/outline$/, async (req, res) => {
-  const fileName = decodeURIComponent(req.params[0]);
+  const fileName = routeParam(req.params[0]);
   const requestedCwd = requestedPreviewWorkspace(req);
   const p = resolvePath(fileName, requestedCwd);
   if (!p) return res.status(404).json({ error: "not found" });
@@ -7965,6 +8089,8 @@ function rememberNativePick(absPath) {
   }
 }
 
+// 可信白名单根只来自服务端自有配置（全局工作区 / 文件根 / 项目根）：
+// 绝不把请求 body.cwd 或 session header cwd（可被 POST /api/sessions 任意写入）放进白名单扩权。
 function nativeAllowedRoots() {
   const roots = [];
   try { roots.push(getWorkspace()); } catch {}
@@ -7976,19 +8102,37 @@ function nativeAllowedRoots() {
     .filter(Boolean);
 }
 
-/** 「工作区相对路径」或「绝对路径」→ 真实绝对路径；不存在返回 null。 */
-function resolveNativeTarget(input) {
+/** 「工作区相对路径」或「绝对路径」→ 真实绝对路径；cwd 仅作可信根内的查找提示，不作扩权根。 */
+function resolveNativeTarget(input, cwd) {
   const raw = String(input || "").trim();
   if (!raw) return null;
   if (path.isAbsolute(raw)) {
     try { return fs.realpathSync(raw); } catch { return null; }
   }
-  return resolvePath(raw);
+  let roots = nativeAllowedRoots();
+  const hint = String(cwd || "").trim();
+  if (hint) {
+    let hintReal = "";
+    try { hintReal = fs.realpathSync(hint); } catch {}
+    // 仅当请求 cwd 本身落在可信白名单根内时，才允许它参与相对路径优先查找
+    if (hintReal && roots.some((root) => isInside(root, hintReal) || root === hintReal)) {
+      roots = [hintReal, ...roots.filter((root) => root !== hintReal)];
+    }
+  }
+  // 在可信根内解析相对路径；候选不存在时回退到带 .. 校验的多根解析
+  for (const base of roots) {
+    const candidate = path.resolve(base, raw);
+    try {
+      const real = fs.realpathSync(candidate);
+      if (isInside(base, real)) return real;
+    } catch {}
+  }
+  return resolveAgainstRoots(raw, roots);
 }
 
 /** 校验并返回可操作的真实路径；不在白名单时抛 PATH_OUTSIDE_WORKSPACE。 */
-function assertNativeTargetAllowed(input) {
-  const target = resolveNativeTarget(input);
+function assertNativeTargetAllowed(input, cwd) {
+  const target = resolveNativeTarget(input, cwd);
   if (!target) {
     const error = new Error("文件不存在或无法解析路径");
     error.code = "FILE_NOT_FOUND";
@@ -7996,7 +8140,7 @@ function assertNativeTargetAllowed(input) {
   }
   if ((recentNativePicks.get(target) || 0) > Date.now()) return target;
   if (nativeAllowedRoots().some((root) => isInside(root, target))) return target;
-  const error = new Error("该路径不在任何工作区内，也不在本机选择器的最近选择中");
+  const error = new Error("该路径不在任何已激活的工作区内；请先切换工作区或加入文件根");
   error.code = "PATH_OUTSIDE_WORKSPACE";
   throw error;
 }
@@ -8004,7 +8148,8 @@ function assertNativeTargetAllowed(input) {
 function nativeHttpStatus(code) {
   if (code === "FILE_NOT_FOUND") return 404;
   if (code === "PATH_OUTSIDE_WORKSPACE") return 403;
-  if (code === "PICKER_UNSUPPORTED" || code === "PICKER_UNAVAILABLE") return 501;
+  if (code === "OPEN_NO_ASSOCIATION") return 422;
+  if (code === "PICKER_UNSUPPORTED" || code === "PICKER_UNAVAILABLE" || code === "DIALOG_UNAVAILABLE" || code === "OPEN_WITH_UNSUPPORTED") return 501;
   return 500;
 }
 
@@ -8014,8 +8159,9 @@ function sendNativeError(res, error, fallbackCode) {
 
 // POST /api/system/reveal - 在文件管理器中显示（macOS 为 Finder 中选中该文件）
 async function handleRevealInFileManager(req, res) {
+  if (rejectNonLoopback(req, res)) return;
   try {
-    const target = assertNativeTargetAllowed(req.body?.path ?? req.body?.name);
+    const target = assertNativeTargetAllowed(req.body?.path ?? req.body?.name, req.body?.cwd);
     const result = await revealInFileManager(target);
     res.json({ ok: true, ...result, fileManager: nativeCapabilities().fileManagerName });
   } catch (error) {
@@ -8028,8 +8174,9 @@ app.post("/api/open-in-explorer", handleRevealInFileManager);
 
 // POST /api/system/open - 用系统默认应用打开文件（目录则退化为在文件管理器中显示）
 app.post("/api/system/open", async (req, res) => {
+  if (rejectNonLoopback(req, res)) return;
   try {
-    const target = assertNativeTargetAllowed(req.body?.path ?? req.body?.name);
+    const target = assertNativeTargetAllowed(req.body?.path ?? req.body?.name, req.body?.cwd);
     let stat = null;
     try { stat = fs.statSync(target); } catch {}
     if (stat?.isDirectory()) {
@@ -8040,6 +8187,41 @@ app.post("/api/system/open", async (req, res) => {
     res.json({ ok: true, ...result, opened: "default-app" });
   } catch (error) {
     sendNativeError(res, error, "OPEN_FAILED");
+  }
+});
+
+// GET /api/system/openers - 检测到的可用应用（只读；不返回可执行路径）
+app.get("/api/system/openers", async (req, res) => {
+  if (rejectNonLoopback(req, res)) return;
+  try {
+    const apps = await detectOpeners();
+    res.json({ ok: true, apps });
+  } catch (error) {
+    sendNativeError(res, error, "OPENERS_FAILED");
+  }
+});
+
+// POST /api/system/open-with - 用白名单内的指定应用打开文件
+app.post("/api/system/open-with", async (req, res) => {
+  if (rejectNonLoopback(req, res)) return;
+  try {
+    const target = assertNativeTargetAllowed(req.body?.path ?? req.body?.name, req.body?.cwd);
+    const result = await openWithApp(target, String(req.body?.appId || ""));
+    res.json({ ok: true, ...result });
+  } catch (error) {
+    sendNativeError(res, error, "OPEN_WITH_FAILED");
+  }
+});
+
+// POST /api/system/save-as - 另存为（系统对话框选目标后复制源文件；桌面宿主返回 DIALOG_UNAVAILABLE）
+app.post("/api/system/save-as", async (req, res) => {
+  if (rejectNonLoopback(req, res)) return;
+  try {
+    const target = assertNativeTargetAllowed(req.body?.path ?? req.body?.name, req.body?.cwd);
+    const result = await saveFileAs(target, String(req.body?.suggestedName || ""));
+    res.json({ ok: true, ...result });
+  } catch (error) {
+    sendNativeError(res, error, "SAVE_AS_FAILED");
   }
 });
 

@@ -1,7 +1,9 @@
 import React, { useState, useCallback, useEffect, useRef, useMemo } from "react";
 import { openInSystem, revealInSystem } from "../api.js";
-import { notifyError, notifySuccess } from "./Feedback.jsx";
-import { buildDocUrls, makeFileIdentity, identityMatches, PREVIEW_STATE, PREVIEW_STATE_LABEL } from "../文件地址.js";
+import { saveTextDocument } from "../api.js";
+import { notifyError, notifySuccess, askConfirm } from "./Feedback.jsx";
+import { buildDocUrls, makeFileIdentity, identityMatches, fileIdentityKey, PREVIEW_STATE, PREVIEW_STATE_LABEL } from "../文件地址.js";
+import { 读取可用应用, 用指定应用打开, 另存为 } from "../产物打开.js";
 import MarkdownBody from "./MarkdownBody.jsx";
 import MarkdownToc from "./MarkdownToc.jsx";
 import ExcelGrid from "./ExcelGrid.jsx";
@@ -218,8 +220,24 @@ function describeElement(el, innerDoc) {
   };
 }
 
+const TEXT_EDIT_EXTS = new Set(["md", "markdown", "txt"]);
+const TEXT_EDIT_MAX_BYTES = 2 * 1024 * 1024;
+
+/** 判断文本文件是否可内嵌编辑；不可编辑时返回可读的只读原因。 */
+export function textEditEligibility(doc) {
+  if (doc?.kind !== "text") return { ok: false, reason: "" };
+  const ext = String(doc?.ext || "").toLowerCase();
+  if (!TEXT_EDIT_EXTS.has(ext)) return { ok: false, reason: "该文件类型不支持内嵌编辑" };
+  if (String(doc.name || "").toLowerCase() === "agents.md") return { ok: false, reason: "AGENTS.md 为受保护文件，请用外部编辑器修改" };
+  if (doc.truncated || Number(doc.size || 0) > 10 * 1024 * 1024) return { ok: false, reason: "文件超过预览大小上限，仅加载部分内容，不能内嵌覆盖保存" };
+  if (Number(doc.size || 0) > TEXT_EDIT_MAX_BYTES) return { ok: false, reason: "文件超过 2MB，为保证流畅度请用外部编辑器修改" };
+  const encoding = String(doc.encoding || "utf-8");
+  if (encoding !== "utf-8" && encoding !== "utf-16le") return { ok: false, reason: `当前编码（${encoding}）不支持内嵌保存，以防乱码请用外部编辑器` };
+  return { ok: true, reason: "" };
+}
+
 // 单文件内容渲染
-function DocContent({ doc, loading, onRefresh, onSendToAgent, onInsertContext, onDirtyChange, onPreviewContext }) {
+function DocContent({ doc, loading, onRefresh, onSendToAgent, onInsertContext, onDirtyChange, onPreviewContext, draftApi, externalUpdate, onExternalRefresh, onDocSaved, getEditorState, saveEditorState }) {
   const [watchUrl, setWatchUrl] = useState(null);
   const [watchLoading, setWatchLoading] = useState(false);
   const [watchErr, setWatchErr] = useState("");
@@ -287,6 +305,7 @@ function DocContent({ doc, loading, onRefresh, onSendToAgent, onInsertContext, o
   const [codeRetry, setCodeRetry] = useState(0);
   const capability = previewCapability(doc?.ext, { code: doc?.kind === "code" });
 
+  // 保存相关引用定义在 identity 声明之后，避免 useCallback 闭包引用顺序混乱（identity 见上方 useMemo）
   // 文件身份：所有预览请求都显式带同一份 { cwd, relativePath, revision }。
   const identity = useMemo(
     () => doc?.identity || makeFileIdentity({ relativePath: doc?.name }),
@@ -294,6 +313,181 @@ function DocContent({ doc, loading, onRefresh, onSendToAgent, onInsertContext, o
   );
   const docKey = `${identity.workspaceId}::${identity.relativePath}`;
   useEffect(() => { setSourceMode(false); setCodeRetry(0); }, [docKey, doc?.kind]);
+
+  // 文本编辑草稿与保存状态（草稿本体经 draftApi 按 docKey 存在外层 ref，切标签不丢、连续打字不触发 App 全量渲染）
+  const editEligibility = textEditEligibility(doc);
+  const canEditText = editEligibility.ok;
+  const baseContent = doc?.content || "";
+  const currentDraft = draftApi ? draftApi.get(docKey) : undefined;
+  const isDraftDirty = currentDraft !== undefined && currentDraft !== baseContent;
+  const [dirtyUiState, setDirtyUiState] = useState(isDraftDirty);
+  useEffect(() => { setDirtyUiState(isDraftDirty); }, [isDraftDirty]);
+  const [saving, setSaving] = useState(false);
+  const savingRef = useRef(false);
+  const [conflictInfo, setConflictInfo] = useState(null);
+  const [refreshing, setRefreshing] = useState(false);
+  const [openMenuOpen, setOpenMenuOpen] = useState(false);
+  const [openers, setOpeners] = useState(null);
+  const openMenuRef = useRef(null);
+  const [pptToolbarEl, setPptToolbarEl] = useState(null);
+  const [wordToolbarEl, setWordToolbarEl] = useState(null);
+  const [wordReloadToken, setWordReloadToken] = useState(0);
+  const [, setChildDirty] = useState(false);
+  const childDirtyRef = useRef(false);
+  const docRefContent = useRef(baseContent);
+  docRefContent.current = baseContent;
+  const fetchCommentsRef = useRef(null);
+
+  // 供 CodeMirror 显示：草稿存在时显示草稿（保存后基线推进也不会覆盖期间新输入），否则显示基线
+  const editorDisplayContent = currentDraft !== undefined ? currentDraft : baseContent;
+
+  useEffect(() => {
+    setConflictInfo(null);
+    setSaving(false);
+    savingRef.current = false;
+    setOpenMenuOpen(false);
+    childDirtyRef.current = false;
+    setChildDirty(false);
+  }, [docKey]);
+
+  useEffect(() => {
+    if (!openMenuOpen) return undefined;
+    const onPointerDown = (event) => {
+      if (!openMenuRef.current?.contains(event.target)) setOpenMenuOpen(false);
+    };
+    const onKeyDown = (event) => {
+      if (event.key === "Escape") setOpenMenuOpen(false);
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [openMenuOpen]);
+
+  useEffect(() => {
+    if (!openMenuOpen || openers !== null) return undefined;
+    let cancelled = false;
+    读取可用应用().then((apps) => { if (!cancelled) setOpeners(apps || []); });
+    return () => { cancelled = true; };
+  }, [openMenuOpen, openers]);
+
+  const stableChildDirtyChange = useCallback((dirty) => {
+    childDirtyRef.current = Boolean(dirty);
+    setChildDirty(Boolean(dirty));
+    onDirtyChange?.(Boolean(dirty), docKey);
+  }, [onDirtyChange, docKey]);
+
+  useEffect(() => {
+    if (!canEditText) return;
+    onDirtyChange?.(isDraftDirty, docKey);
+  }, [canEditText, isDraftDirty, onDirtyChange, docKey]);
+
+  const handleDraftInput = useCallback((text) => {
+    draftApi?.set(docKey, text);
+    setConflictInfo(null);
+    const nextDirty = text !== docRefContent.current;
+    setDirtyUiState((prev) => (prev === nextDirty ? prev : nextDirty));
+  }, [draftApi, docKey]);
+
+  const handleSaveText = useCallback(async (force = false) => {
+    if (!canEditText || savingRef.current) return false;
+    const latestDraft = draftApi ? draftApi.get(docKey) : undefined;
+    const textToSave = latestDraft !== undefined ? latestDraft : baseContent;
+    const baseRevision = identity.revision || "";
+    if (!force && !baseRevision) { notifyError("缺少文件版本信息，请先点击刷新再保存"); return false; }
+    savingRef.current = true;
+    setSaving(true);
+    try {
+      const res = await saveTextDocument(doc.name, { content: textToSave, baseRevision, cwd: identity.cwd || "", force }, identity.workspaceId || "");
+      const stillSame = (draftApi ? draftApi.get(docKey) : undefined) === textToSave || (!draftApi && true);
+      if (stillSame) draftApi?.clear(docKey);
+      onDocSaved?.(docKey, res?.identity || null, textToSave);
+      setConflictInfo(null);
+      setDirtyUiState(!stillSame);
+      notifySuccess("已保存");
+      fetchCommentsRef.current?.();
+      return true;
+    } catch (e) {
+      if (e?.code === "FILE_VERSION_CONFLICT") {
+        setConflictInfo({ currentRevision: e.currentRevision || "" });
+      } else if (e?.code === "WRITE_CONFLICT") {
+        notifyError("文件正被写入任务占用，请稍后重试保存");
+      } else if (e?.code === "FILE_LOCKED_EXTERNAL") {
+        notifyError("文件正被外部程序占用，请关闭占用程序后重试");
+      } else {
+        notifyError(`保存失败：${e?.message || e}`);
+      }
+      return false;
+    } finally {
+      savingRef.current = false;
+      setSaving(false);
+    }
+  }, [canEditText, draftApi, docKey, baseContent, doc?.name, identity, onDocSaved]);
+
+  // 全局 Ctrl/Cmd+S：源码态与草稿预览态都能保存，并阻止浏览器「另存为网页」弹窗
+  useEffect(() => {
+    if (!canEditText) return undefined;
+    const onKeyDown = (event) => {
+      if ((event.ctrlKey || event.metaKey) && String(event.key || "").toLowerCase() === "s") {
+        event.preventDefault();
+        void handleSaveText(false);
+      }
+    };
+    document.addEventListener("keydown", onKeyDown, true);
+    return () => document.removeEventListener("keydown", onKeyDown, true);
+  }, [canEditText, handleSaveText]);
+
+  // 统一执行重读：App 的 refreshDocument 更新 tabs 基线后，revision 变化自动触发批注重拉
+  const runReload = useCallback(async () => {
+    setRefreshing(true);
+    try {
+      if (typeof onRefresh === "function") {
+        await onRefresh(doc);
+      } else if (typeof onExternalRefresh === "function") {
+        await onExternalRefresh(doc);
+      }
+      setConflictInfo(null);
+      setWordReloadToken((t) => t + 1);
+      fetchCommentsRef.current?.();
+    } finally {
+      setRefreshing(false);
+    }
+  }, [onRefresh, onExternalRefresh, doc]);
+
+  const handleRefreshClick = useCallback(async () => {
+    if (refreshing) return;
+    const textDirty = canEditText && isDraftDirty;
+    if (textDirty || childDirtyRef.current) {
+      const ok = await askConfirm("放弃未保存修改并重新加载磁盘上的最新内容吗？", "刷新文档");
+      if (!ok) return;
+      if (textDirty) {
+        draftApi?.clear(docKey);
+        setDirtyUiState(false);
+      }
+    }
+    await runReload();
+  }, [refreshing, canEditText, isDraftDirty, draftApi, runReload, docKey]);
+
+  const handleExternalPillClick = useCallback(async () => {
+    const textDirty = canEditText && isDraftDirty;
+    if (textDirty || childDirtyRef.current) {
+      const ok = await askConfirm("磁盘文件已更新。加载最新内容将放弃当前未保存的修改，是否继续？", "加载最新版本");
+      if (!ok) return;
+      if (textDirty) {
+        draftApi?.clear(docKey);
+        setDirtyUiState(false);
+      }
+    }
+    await runReload();
+  }, [canEditText, isDraftDirty, draftApi, runReload]);
+
+  const confirmForceSave = useCallback(async () => {
+    const ok = await askConfirm("确认用当前草稿覆盖磁盘上的最新内容吗？（覆盖前会在系统临时目录留存一份被覆盖内容的备份）", "覆盖保存");
+    if (!ok) return;
+    await handleSaveText(true);
+  }, [handleSaveText]);
   const urls = useMemo(() => buildDocUrls(identity), [identity.workspaceId, identity.relativePath, identity.revision]);
   // 渲染 generation：切文件时递增，旧请求（即使已完成）的结果直接丢弃。
   const generationRef = useRef(0);
@@ -396,6 +590,14 @@ function DocContent({ doc, loading, onRefresh, onSendToAgent, onInsertContext, o
       if (gen === generationRef.current && key === docKeyRef.current) setCommentsLoading(false);
     }
   }, [doc, urls, scopedFetch, identityOk]);
+  fetchCommentsRef.current = fetchComments;
+  // 同一文件 revision 变化（刷新/保存/外部更新重读）时自动重拉批注，原 [docKey] effect 覆盖切文件
+  const lastCommentRevRef = useRef(identity.revision);
+  useEffect(() => {
+    if (lastCommentRevRef.current === identity.revision) return;
+    lastCommentRevRef.current = identity.revision;
+    if (doc?.kind === "text" || (doc?.kind === "html" && !isOfficePreview)) fetchComments();
+  }, [identity.revision, doc?.kind, isOfficePreview, fetchComments]);
 
   // 切换/打开文件时重置标注状态 + 加载服务端 annotations
   useEffect(() => {
@@ -424,6 +626,7 @@ function DocContent({ doc, loading, onRefresh, onSendToAgent, onInsertContext, o
     saveTimerRef.current = null;
     // DOCX/PPTX 由专用查看器自己读取批注/原始文件；这里不要再触发一轮
     // OfficeCLI 查询，否则每次点击 Word 预览都会重复启动一次读取进程。
+    lastCommentRevRef.current = identity.revision;
     if ((doc?.kind === "html" && !isOfficePreview) || doc?.kind === "text") {
       fetchComments();
     }
@@ -855,127 +1058,247 @@ function DocContent({ doc, loading, onRefresh, onSendToAgent, onInsertContext, o
     );
   }
 
+  // 本机原生操作：用系统默认应用打开 / 在文件管理器中显示 / 指定应用打开 / 另存为
+  const handleNative = async (action) => {
+    if (!doc?.name) return;
+    try {
+      const cwd = identity.cwd || doc.identity?.cwd || "";
+      if (action === "reveal") {
+        await revealInSystem(doc.name, cwd);
+        notifySuccess("已在文件管理器中定位该文件");
+      } else {
+        await openInSystem(doc.name, cwd);
+        notifySuccess("已用系统应用打开该文件");
+      }
+    } catch (error) {
+      const label = action === "reveal" ? "在文件管理器中显示" : "用系统应用打开";
+      const hint = error?.code === "PATH_OUTSIDE_WORKSPACE" ? "（该文件不在当前已激活工作区，请先切换工作区后再打开）" : "";
+      notifyError(`${label}失败：${error.message}${hint}`);
+    }
+  };
+  const handleOpenWith = async (app) => {
+    if (!doc?.name || !app?.id) return;
+    const result = await 用指定应用打开(doc.name, app.id, identity.cwd || "");
+    if (result.ok) notifySuccess(`已用 ${app.label} 打开`);
+    else notifyError(`打开失败：${result.error || "未知错误"}`);
+  };
+  const handleSaveAs = async () => {
+    if (!doc?.name) return;
+    const result = await 另存为(doc.name, { suggestedName: doc.name, cwd: identity.cwd || "", rawUrl: urls.raw });
+    if (result.ok) notifySuccess(result.savedTo ? `已另存为：${result.savedTo}` : "已开始下载/另存文件");
+    else if (!result.canceled && result.error) notifyError(`另存为失败：${result.error}`);
+  };
+
   // 浮动工具条按钮样式辅助
   const agentDisabled = !onSendToAgent;
 
   return (
     <>
-      <div className="docview-head">
-        <span className="doc-title" title={doc.name}>{doc.name}</span>
-        {/* 状态只留一个圆点（标题行不再堆文字徽标）；失败等异常仍走下方警示行 */}
-        <span
-          className={`preview-state-dot preview-state-${previewState}`}
-          title={previewErr || (PREVIEW_STATE_LABEL[previewState] || previewState)}
-          aria-label={PREVIEW_STATE_LABEL[previewState] || previewState}
-          role="status"
-        />
-        {doc.kind === "html" && !isOfficePreview && (
-          <>
-            {!watchUrl && (
-              <button className="btn-sm" onClick={startLive} disabled={watchLoading}>
-                {watchLoading ? "启动中..." : "开启实时预览"}
-              </button>
-            )}
-            {watchUrl && (
-              <button className="btn-sm" onClick={stopLive}>转为静态预览</button>
-            )}
-          </>
-        )}
-        {(doc.kind === "text" || doc.kind === "htmlfile") && (
-          <div className="doc-viewmode" role="group" aria-label="预览方式">
-            <button type="button" className={`btn-sm ${sourceMode ? "" : "active"}`} onClick={() => setSourceMode(false)}>预览</button>
-            <button type="button" className={`btn-sm ${sourceMode ? "active" : ""}`} onClick={() => setSourceMode(true)}>源码</button>
-          </div>
-        )}
-        {doc.truncated && <span className="badge ws-hint" title="文件超过预览上限，仅显示前一部分；可用系统应用打开完整文件">已截断</span>}
-        {isHtmlKind && !isOfficePreview && (
-          <button
-            className={`btn-sm oa-anno-toggle ${annoMode ? "active" : ""}`}
-            onClick={toggleAnnoMode}
-            title="标注模式：划词高亮/批注"
-          >
-            <Icon name={annoMode ? "pin" : "comment"} size={12} />
-            {annoMode ? "退出标注" : "标注"}
-          </button>
-        )}
-        {isHtmlKind && !isOfficePreview && (
-          <button
-            type="button"
-            className={`btn-sm oa-anno-toggle ${pickMode ? "active" : ""}`}
-            onClick={togglePickMode}
-            disabled={!canPick}
-            aria-pressed={pickMode}
-            title={canPick
-              ? "拾取元素：悬停高亮，点击把该元素的定位信息加入对话（Esc 退出）"
-              : watchUrl
-                ? "实时预览跨源，暂不支持拾取；切回静态预览后可拾取"
-                : sourceMode
-                  ? "源码模式下没有预览页，切回预览后可拾取"
-                  : "当前预览不支持拾取"}
-          >
-            <Icon name="cursor" size={12} />
-            {pickMode ? "退出拾取" : "拾取元素"}
-          </button>
-        )}
-        {pickMode && canPick && <span className="badge ws-hint">悬停高亮 · 点击加入对话 · Esc 退出</span>}
-        {(doc.kind === "text" || (doc.kind === "html" && !isOfficePreview)) && (
-          <>
-            <button
-              className="btn-sm"
-              onClick={fetchComments}
-              disabled={commentsLoading}
-              title="刷新批注"
-            >
-              <Icon name={commentsLoading ? "loading" : "refresh"} size={12} />
-            </button>
-            <button
-              className={`btn-sm comment-btn ${showComments ? "active" : ""}`}
-              onClick={() => setShowComments(!showComments)}
-            >
-              <Icon name="comment" size={12} /> 批注 ({comments.length})
-            </button>
-          </>
-        )}
-        {watchErr && <span className="badge err-badge"><Icon name="warning" size={12} /> {watchErr}</span>}
-        {previewErr && <span className="badge err-badge"><Icon name="warning" size={12} /> {previewErr}</span>}
-        {watchUrl && <span className="badge ws-hint">实时预览（跨源）暂不支持拾取元素；切回静态预览后可拾取</span>}
-        {/* 文档信息：预览能力、编辑能力与排版说明收进 ⓘ，标题行不再堆文字徽标 */}
-        <div className="doc-info-wrap" ref={infoWrapRef}>
-          <button
-            type="button"
-            className={`doc-info-btn ${infoOpen ? "active" : ""}`}
-            onClick={() => setInfoOpen((value) => !value)}
-            aria-haspopup="dialog"
-            aria-expanded={infoOpen}
-            aria-label="文档信息"
-            title="文档信息：预览能力与排版说明"
-          >
-            <Icon name="info" size={13} />
-          </button>
-          {infoOpen && (
-            <div className="doc-info-pop" role="dialog" aria-label="文档信息">
-              <div className="doc-info-head">
-                <strong>{capability.label}</strong>
-                <span className={`preview-capability preview-capability-${capability.level}`}>{capability.level}</span>
-              </div>
-              <p>{capability.detail}</p>
-              <p className="doc-info-row">编辑能力：{capability.editable || "无"}</p>
-              <p className="doc-info-row">文件：{doc.name}</p>
-              {/* DESIGN §8：预览方式与类型说明收进 ⓘ，标题行不再常驻文字徽标 */}
-              <p className="doc-info-row">格式：{String(doc.ext || "").toUpperCase() || "-"}</p>
-              {doc.kind === "html" && !isOfficePreview && (
-                <p className="doc-info-row">预览方式：{watchUrl ? "实时预览（随文件变化刷新）" : "静态预览"}</p>
-              )}
-              {doc.kind === "code" && <p className="doc-info-row">语言：{doc.language || doc.ext || "text"}</p>}
-              {doc.truncated && <p className="doc-info-row">内容：超过预览上限，仅显示前一部分</p>}
+      {/* 统一单行预览工具行：画布页签已承担文件名，这里不再重复文件名，也不叠加独立原生操作条（DESIGN §8） */}
+      <div className="docview-head doc-native-actions" title={doc.name}>
+        <div className="doc-toolbar-left">
+          <span
+            className={`preview-state-dot preview-state-${previewState}`}
+            title={previewErr || (PREVIEW_STATE_LABEL[previewState] || previewState)}
+            aria-label={PREVIEW_STATE_LABEL[previewState] || previewState}
+            role="status"
+          />
+          {doc.ext === "docx" && <span ref={setWordToolbarEl} className="word-toolbar-mount" />}
+          {(doc.kind === "text" || doc.kind === "htmlfile") && (
+            <div className="doc-viewmode" role="group" aria-label="预览方式">
+              <button type="button" className={`btn-xs ${sourceMode ? "" : "active"}`} aria-pressed={!sourceMode} onClick={() => setSourceMode(false)}>预览</button>
+              <button type="button" className={`btn-xs ${sourceMode ? "active" : ""}`} aria-pressed={sourceMode} onClick={() => setSourceMode(true)} title={canEditText ? "源码模式可直接编辑，Ctrl+S 保存" : editEligibility.reason || "查看只读源码"}>源码{isDraftDirty ? " •" : ""}</button>
             </div>
           )}
+          {canEditText && (isDraftDirty || dirtyUiState) && (
+            <button type="button" className="btn-xs doc-save-btn" onClick={() => handleSaveText(false)} disabled={saving} title="保存到文件（Ctrl+S）">
+              {saving ? "保存中…" : "保存"}
+            </button>
+          )}
+          {doc.kind === "html" && !isOfficePreview && (
+            <>
+              {!watchUrl && (
+                <button type="button" className="btn-xs" onClick={startLive} disabled={watchLoading}>
+                  {watchLoading ? "启动中…" : "实时预览"}
+                </button>
+              )}
+              {watchUrl && (
+                <button type="button" className="btn-xs" onClick={stopLive}>静态预览</button>
+              )}
+            </>
+          )}
+          {isHtmlKind && !isOfficePreview && (
+            <>
+              <button
+                type="button"
+                className={`btn-xs oa-anno-toggle ${annoMode ? "active" : ""}`}
+                onClick={toggleAnnoMode}
+                title="标注模式：划词高亮/批注"
+              >
+                <Icon name={annoMode ? "pin" : "comment"} size={12} /> 标注
+              </button>
+              <button
+                type="button"
+                className={`btn-xs oa-anno-toggle ${pickMode ? "active" : ""}`}
+                onClick={togglePickMode}
+                disabled={!canPick}
+                aria-pressed={pickMode}
+                title={canPick
+                  ? "拾取元素：悬停高亮，点击把该元素的定位信息加入对话（Esc 退出）"
+                  : watchUrl
+                    ? "实时预览跨源，暂不支持拾取；切回静态预览后可拾取"
+                    : sourceMode
+                      ? "源码模式下没有预览页，切回预览后可拾取"
+                      : "当前预览不支持拾取"}
+              >
+                <Icon name="cursor" size={12} /> 拾取
+              </button>
+            </>
+          )}
+          {doc.ext === "pptx" && (
+            <span ref={setPptToolbarEl} className="ppt-toolbar-mount" />
+          )}
+        </div>
+        <div className="doc-toolbar-right">
+          {externalUpdate && (
+            <button type="button" className="doc-update-pill" onClick={handleExternalPillClick} title="磁盘上的文件已被外部修改，点击加载最新内容">
+              有更新 · 点击刷新
+            </button>
+          )}
+          {(doc.kind === "text" || (doc.kind === "html" && !isOfficePreview)) && (
+            <button
+              type="button"
+              className={`btn-xs comment-btn ${showComments ? "active" : ""}`}
+              onClick={() => setShowComments(!showComments)}
+              title="查看/标记文件相关批注"
+            >
+              <Icon name="comment" size={12} /> {comments.length ? `批注 ${comments.length}` : "批注"}
+            </button>
+          )}
+          <button
+            type="button"
+            className="btn-xs doc-refresh-btn"
+            onClick={handleRefreshClick}
+            disabled={refreshing}
+            title="重新读取磁盘上的最新文档内容"
+            aria-label="刷新文档内容"
+          >
+            <Icon name={refreshing ? "loading" : "refresh"} size={13} />
+          </button>
+          <div className="doc-open-wrap" ref={openMenuRef}>
+            <div className="doc-open-group">
+              <button
+                type="button"
+                className="btn-xs doc-open-main"
+                onClick={() => handleNative("open")}
+                title="用系统默认应用打开（可在外部修改，保存后点此预览刷新即可看最新）"
+              >
+                <Icon name="externalLink" size={12} /> <span className="doc-open-text">用系统应用打开</span>
+              </button>
+              <button
+                type="button"
+                className={`btn-xs doc-open-caret ${openMenuOpen ? "active" : ""}`}
+                onClick={() => setOpenMenuOpen((v) => !v)}
+                aria-haspopup="menu"
+                aria-expanded={openMenuOpen}
+                aria-label="更多打开方式"
+                title="选择其它应用打开、在文件管理器中显示或另存为"
+              >
+                <Icon name="chevronDown" size={12} />
+              </button>
+            </div>
+            {openMenuOpen && (
+              <div className="doc-open-menu" role="menu" aria-label="打开方式菜单">
+                <button type="button" role="menuitem" className="doc-open-item" onClick={() => { setOpenMenuOpen(false); handleNative("reveal"); }}>
+                  在文件管理器中显示
+                </button>
+                <button type="button" role="menuitem" className="doc-open-item" onClick={() => { setOpenMenuOpen(false); handleSaveAs(); }}>
+                  另存为…
+                </button>
+                {(() => {
+                  const ext = String(doc.ext || "").toLowerCase();
+                  const candidates = (openers || []).filter((app) => Array.isArray(app.extensions) && app.extensions.includes(ext));
+                  if (!candidates.length) return null;
+                  return (
+                    <>
+                      <div className="doc-open-sep" role="separator" />
+                      <div className="doc-open-group-label">用以下应用打开</div>
+                      {candidates.map((app) => (
+                        <button key={app.id} type="button" role="menuitem" className="doc-open-item" onClick={() => { setOpenMenuOpen(false); handleOpenWith(app); }}>
+                          {app.label}
+                        </button>
+                      ))}
+                    </>
+                  );
+                })()}
+              </div>
+            )}
+          </div>
+          <div className="doc-info-wrap" ref={infoWrapRef}>
+            <button
+              type="button"
+              className={`doc-info-btn ${infoOpen ? "active" : ""}`}
+              onClick={() => setInfoOpen((value) => !value)}
+              aria-haspopup="dialog"
+              aria-expanded={infoOpen}
+              aria-label="文档信息"
+              title="文档信息：预览能力与排版说明"
+            >
+              <Icon name="info" size={13} />
+            </button>
+            {infoOpen && (
+              <div className="doc-info-pop" role="dialog" aria-label="文档信息">
+                <div className="doc-info-head">
+                  <strong>{capability.label}</strong>
+                  <span className={`preview-capability preview-capability-${capability.level}`}>{capability.level}</span>
+                </div>
+                <p>{capability.detail}</p>
+                <p className="doc-info-row">编辑能力：{canEditText ? capability.editable : (editEligibility.reason || capability.editable || "无")}</p>
+                <p className="doc-info-row">文件：{doc.name}</p>
+                <p className="doc-info-row">格式：{String(doc.ext || "").toUpperCase() || "-"}</p>
+                {doc.ext === "docx" && <p className="doc-info-row">页码说明：预览页由浏览器按 A4 排版估算，与 Word 原始页码可能有差异</p>}
+                {doc.kind === "html" && !isOfficePreview && (
+                  <p className="doc-info-row">预览方式：{watchUrl ? "实时预览（随文件变化刷新）" : "静态预览"}</p>
+                )}
+                {doc.kind === "code" && <p className="doc-info-row">语言：{doc.language || doc.ext || "text"}</p>}
+                {doc.truncated && <p className="doc-info-row">内容：超过预览上限，仅显示前一部分</p>}
+              </div>
+            )}
+          </div>
         </div>
       </div>
-      {commentsOpen && comments.length > 0 && !showComments && (
+      {watchErr && (
+        <div className="doc-inline-banner is-error" role="alert"><span>{watchErr}</span><button type="button" className="btn-xs" onClick={() => setWatchErr("")}>关闭</button></div>
+      )}
+      {previewErr && (
+        <div className="doc-inline-banner is-error" role="alert"><span>{previewErr}</span><button type="button" className="btn-xs" onClick={() => setPreviewErr("")}>关闭</button></div>
+      )}
+      {conflictInfo && (
+        <div className="doc-inline-banner is-warn" role="alert">
+          <span>文件在外部已被修改。为保护他人更改，本次未写入磁盘；你的草稿仍保留在编辑器中。</span>
+          <span className="doc-banner-actions">
+            <button type="button" className="btn-xs" onClick={() => void handleExternalPillClick()}>加载最新（放弃草稿）</button>
+            <button type="button" className="btn-xs" onClick={() => void confirmForceSave()}>确认覆盖保存</button>
+          </span>
+        </div>
+      )}
+      {sourceMode && canEditText === false && editEligibility.reason && doc.kind === "text" && (
+        <div className="doc-inline-banner" role="status"><span>{editEligibility.reason}</span></div>
+      )}
+      {showComments && (doc.kind === "text" || (doc.kind === "html" && !isOfficePreview)) && (
         <div className="comments-panel">
-          <div className="comments-head">文档批注</div>
-          {comments.map((c, i) => (
+          <div className="comments-head">
+            <span>相关批注 / 修订记录</span>
+            <span className="doc-banner-actions">
+              <button type="button" className="btn-xs" onClick={fetchComments} disabled={commentsLoading} title="刷新批注">
+                <Icon name={commentsLoading ? "loading" : "refresh"} size={12} /> 刷新批注
+              </button>
+              <button type="button" className="btn-xs" onClick={() => setShowComments(false)}>收起</button>
+            </span>
+          </div>
+          {!comments.length ? (
+            <div className="comment-item">暂无相关批注记录</div>
+          ) : comments.map((c, i) => (
             <div className="comment-item" key={i}>
               <div className="comment-meta">
                 <span className="comment-author">{c.author || "匿名"}</span>
@@ -1008,19 +1331,25 @@ function DocContent({ doc, loading, onRefresh, onSendToAgent, onInsertContext, o
           <CodeViewerBoundary key={`${docKey}:source:${codeRetry}`} onRetry={() => setCodeRetry((value) => value + 1)}>
             <React.Suspense fallback={<div className="code-viewer-loading" role="status">正在加载源码…</div>}>
               <CodeViewer
-                content={doc.content}
+                content={editorDisplayContent}
                 language={doc.kind === "htmlfile" ? "html" : (doc.ext === "md" || doc.ext === "markdown" ? "markdown" : "text")}
                 fileName={doc.name}
                 truncated={doc.truncated}
+                truncatedLabel="文件超过预览大小上限，仅显示前一部分（不支持内嵌覆盖保存）"
+                editable={canEditText}
+                onChange={canEditText ? handleDraftInput : null}
+                onSave={canEditText ? () => handleSaveText(false) : null}
+                initialState={getEditorState ? getEditorState(docKey) : null}
+                onStateChange={(state) => saveEditorState?.(docKey, state)}
               />
             </React.Suspense>
           </CodeViewerBoundary>
         )}
         {doc.kind === "html" && doc.ext === "docx" && (
-          <DocxViewer name={doc.name} revision={doc.previewRevision} identity={identity} onPreviewState={setPreviewState} onPreviewError={setPreviewErr} onSendToAgent={onSendToAgent} onInsertContext={onInsertContext} onDirtyChange={onDirtyChange} />
+          <DocxViewer name={doc.name} revision={doc.previewRevision} identity={identity} onPreviewState={setPreviewState} onPreviewError={setPreviewErr} onSendToAgent={onSendToAgent} onInsertContext={onInsertContext} onDirtyChange={stableChildDirtyChange} toolbarContainer={wordToolbarEl} reloadToken={wordReloadToken} />
         )}
         {doc.kind === "html" && doc.ext === "pptx" && (
-          <PptxViewer name={doc.name} revision={doc.previewRevision} identity={identity} onPreviewState={setPreviewState} onPreviewError={setPreviewErr} />
+          <PptxViewer name={doc.name} revision={doc.previewRevision} identity={identity} onPreviewState={setPreviewState} onPreviewError={setPreviewErr} toolbarContainer={pptToolbarEl} />
         )}
         {doc.kind === "html" && doc.ext !== "docx" && doc.ext !== "pptx" && (
           <div className="docframe-container">
@@ -1141,7 +1470,7 @@ function DocContent({ doc, loading, onRefresh, onSendToAgent, onInsertContext, o
             />
           </div>
         )}
-        {doc.kind === "xlsx" && <ExcelGrid name={doc.name} sheets={doc.sheets} grids={doc.grids} officeHtmlUrl={urls.html} onDirtyChange={onDirtyChange} workspace={doc.identity?.workspaceId || doc.identity?.cwd || ""} />}
+        {doc.kind === "xlsx" && <ExcelGrid name={doc.name} sheets={doc.sheets} grids={doc.grids} officeHtmlUrl={urls.html} onDirtyChange={stableChildDirtyChange} workspace={doc.identity?.workspaceId || doc.identity?.cwd || ""} />}
         {doc.kind === "cad" && <CadViewer doc={doc} />}
         {doc.kind === "htmlfile" && !sourceMode && (
           <div className="docframe-container">
@@ -1248,10 +1577,10 @@ function DocContent({ doc, loading, onRefresh, onSendToAgent, onInsertContext, o
         )}
         {doc.kind === "text" && !sourceMode && (
           <div className="mdview-container">
-            <MarkdownToc content={doc.content} targetRef={mdContentRef} />
+            <MarkdownToc content={editorDisplayContent} targetRef={mdContentRef} />
             <div className="mdview" ref={mdContentRef}>
               <div className="markdown-body">
-                <MarkdownBody withToc>{doc.content || ""}</MarkdownBody>
+                <MarkdownBody withToc cwd={identity.cwd || ""}>{editorDisplayContent}</MarkdownBody>
               </div>
             </div>
             {showComments && comments.length > 0 && (
@@ -1269,10 +1598,21 @@ function DocContent({ doc, loading, onRefresh, onSendToAgent, onInsertContext, o
   );
 }
 
-export default function DocViewer({ tabs = [], activeTab, onSwitchTab, onCloseTab, onOpenFile, loading, onSendToAgent, onInsertContext, hideTabBar = false, onDirtyChange, onPreviewContext }) {
+export default function DocViewer({ tabs = [], activeTab, onSwitchTab, onCloseTab, onOpenFile, loading, onSendToAgent, onInsertContext, hideTabBar = false, onDirtyChange, onPreviewContext, draftApi, externalUpdates, onRefreshDoc, onDocSaved, editorStateMapRef }) {
   // activeTab 是标签 id（工作区 + 相对路径），兼容旧数据仍可能传文件名。
   const doc = tabs.find((t) => (t.id || t.name) === activeTab) || null;
-  useEffect(() => { onDirtyChange?.(false); }, [doc?.id, onDirtyChange]);
+  // 移除原先切文件无条件 onDirtyChange(false) 的 effect（会把别的 dirty 标签误清），由各查看器按 docKey 上报
+  const localEditorStatesRef = useRef(new Map());
+  const editorStatesMap = editorStateMapRef?.current || localEditorStatesRef.current;
+  const getEditorState = useCallback((key) => editorStatesMap.get(key) || null, [editorStatesMap]);
+  const saveEditorState = useCallback((key, state) => {
+    if (state) editorStatesMap.set(key, state);
+  }, [editorStatesMap]);
+  const activeIdentity = doc?.identity || (doc ? makeFileIdentity({ relativePath: doc.name }) : null);
+  const activeDocKey = activeIdentity ? `${activeIdentity.workspaceId}::${activeIdentity.relativePath}` : "";
+  const activeFileKey = activeDocKey ? fileIdentityKey(activeIdentity) : "";
+  const externalUpdate = Boolean((externalUpdates && (externalUpdates[activeDocKey] || externalUpdates[activeFileKey])));
+  const handleRefreshDoc = useCallback((targetDoc) => (onRefreshDoc ? onRefreshDoc(targetDoc) : undefined), [onRefreshDoc]);
   const tabId = (t) => t.id || t.name;
   // 标签副标题：不同工作区的同名文件用工作区末段提示，便于区分。
   const workspaceHint = (t) => {
@@ -1281,23 +1621,7 @@ export default function DocViewer({ tabs = [], activeTab, onSwitchTab, onCloseTa
     return parts.length ? parts[parts.length - 1] : "";
   };
 
-  // 本机原生操作：用系统默认应用打开 / 在文件管理器中显示（服务端做路径白名单校验）
-  const handleNative = async (action) => {
-    if (!doc?.name) return;
-    try {
-      // 历史文件的 cwd 可能与当前工作区不同，必须带上传给服务端解析。
-      const cwd = doc.identity?.cwd || "";
-      if (action === "reveal") {
-        await revealInSystem(doc.name, cwd);
-        notifySuccess("已在文件管理器中定位该文件");
-      } else {
-        await openInSystem(doc.name, cwd);
-        notifySuccess("已用系统应用打开该文件");
-      }
-    } catch (error) {
-      notifyError(`${action === "reveal" ? "在文件管理器中显示" : "用系统应用打开"}失败：${error.message}`);
-    }
-  };
+  // 本机原生操作统一在 DocContent 内渲染（合并到单行预览工具行），外层不再重复渲染原生操作条
 
   return (
     <div className="docview">
@@ -1331,19 +1655,6 @@ export default function DocViewer({ tabs = [], activeTab, onSwitchTab, onCloseTa
           ))}
         </div>
       )}
-      {/* 本机原生操作条：与预览器无关，任何格式都可用（图片/Excel/PDF 等用系统应用打开） */}
-      {doc && (
-        <div className="doc-native-actions">
-          <span className="doc-native-name" title={doc.name}><文件类型图标 file={{ name: doc.name }} size={14} /> {doc.name}</span>
-          <span className="doc-native-spacer" />
-          <button type="button" className="btn-xs" onClick={() => handleNative("open")} title="用系统默认应用打开（例如 WPS/Word/预览/浏览器）">
-            <Icon name="externalLink" size={12} /> 用系统应用打开
-          </button>
-          <button type="button" className="btn-xs" onClick={() => handleNative("reveal")} title="在文件管理器中显示该文件">
-            <Icon name="folderOpen" size={12} /> 在文件管理器中显示
-          </button>
-        </div>
-      )}
       {!doc ? (
         <div className="docview-body">
           <div className="empty-view">
@@ -1352,7 +1663,7 @@ export default function DocViewer({ tabs = [], activeTab, onSwitchTab, onCloseTa
           </div>
         </div>
       ) : (
-        <DocContent doc={doc} loading={loading} onSendToAgent={onSendToAgent} onInsertContext={onInsertContext} onDirtyChange={onDirtyChange} onPreviewContext={onPreviewContext} />
+        <DocContent doc={doc} loading={loading} onSendToAgent={onSendToAgent} onInsertContext={onInsertContext} onDirtyChange={onDirtyChange} onPreviewContext={onPreviewContext} draftApi={draftApi} externalUpdate={externalUpdate} onRefresh={handleRefreshDoc} onDocSaved={onDocSaved} getEditorState={getEditorState} saveEditorState={saveEditorState} />
       )}
     </div>
   );

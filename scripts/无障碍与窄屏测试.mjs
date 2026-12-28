@@ -302,6 +302,7 @@ console.log("\n▶ 对比度（按主题变量实际计算）");
   assert.match(DocxViewer, /const applyFitWidth = useCallback/, "应提供适应宽度");
   assert.match(DocxViewer, /applyFitWidth\(\{ silent: true \}\)/, "打开文档时应默认适应宽度");
   assert.match(DocxViewer, /docx-fit-width/, "工具栏应有适应宽度入口");
+  assert.match(DocxViewer, /aria-label="适应宽度"/, "适应宽度纯图标按钮应有 aria-label");
   // 缩放用 CSS zoom 保证编辑命中/光标精度，老浏览器才回退 transform
   assert.match(DocxViewer, /CSS\.supports\("zoom"/, "应优先使用 CSS zoom");
   assert.match(DocxViewer, /host\.style\.zoom = String\(next \/ 100\)/, "zoom 应作用在宿主容器上");

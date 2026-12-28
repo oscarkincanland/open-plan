@@ -16,13 +16,17 @@
 const DEFAULT_MAX_ENTRIES = 24;
 const DEFAULT_MAX_BYTES = 64 * 1024 * 1024; // 64 MB：约可容纳 3 份 18 MB 高保真 HTML
 
-function fingerprintOf(stat) {
-  return `${Math.round(stat.mtimeMs)}:${stat.size}`;
+function fingerprintOf(stat, options = {}) {
+  // 保留完整毫秒精度；scope 传入规范化文件路径，避免不同目录同尺寸同 mtime 文件串缓存
+  const scope = String(options?.scope || "");
+  return `${scope}::${Number(stat.mtimeMs)}:${stat.size}`;
 }
 
 export function createPreviewCache({ maxEntries = DEFAULT_MAX_ENTRIES, maxBytes = DEFAULT_MAX_BYTES } = {}) {
   /** key -> { value, bytes, at } */
   const store = new Map();
+  /** singleflight 进行中任务（实例内隔离，不进 store；失败不缓存） */
+  const inflight = new Map();
   let totalBytes = 0;
   let hits = 0;
   let misses = 0;
@@ -34,16 +38,30 @@ export function createPreviewCache({ maxEntries = DEFAULT_MAX_ENTRIES, maxBytes 
     store.delete(key);
   };
 
+  const storeValue = (fp, value, measure) => {
+    const bytes = Math.max(0, Number(measure(value)) || 0);
+    if (bytes <= maxBytes) {
+      drop(fp);
+      store.set(fp, { value, bytes, at: Date.now() });
+      totalBytes += bytes;
+      while (store.size > maxEntries || totalBytes > maxBytes) {
+        const oldest = store.keys().next().value;
+        if (oldest === undefined) break;
+        drop(oldest);
+      }
+    }
+  };
+
   return {
     /**
      * 读缓存。命中返回缓存值，未命中调用 producer 并把结果写入缓存。
-     * @param {string} key 逻辑键（如 "comments" / "html"）
+     * @param {string} key 逻辑键（如 "office-html" / "office-comments"）
      * @param {{mtimeMs:number,size:number}} stat 文件 stat（指纹来源）
      * @param {() => Promise<any>} producer 未命中时的生产者
-     * @param {{measure?: (value:any) => number}} [options] 体积测量（默认按字符串长度估算）
+     * @param {{measure?: (value:any) => number, scope?: string}} [options] 体积测量与缓存命名空间（scope 传文件路径防串缓存）
      */
     async resolve(key, stat, producer, options = {}) {
-      const fp = `${key}::${fingerprintOf(stat)}`;
+      const fp = `${key}::${fingerprintOf(stat, options)}`;
       const hit = store.get(fp);
       if (hit) {
         hits += 1;
@@ -52,25 +70,26 @@ export function createPreviewCache({ maxEntries = DEFAULT_MAX_ENTRIES, maxBytes 
         store.set(fp, hit);
         return hit.value;
       }
+      // singleflight：同一实例同一 fp 已有在途任务时复用结果，不并发重复启动 officecli
+      const running = inflight.get(fp);
+      if (running) return running;
       misses += 1;
-      const value = await producer();
       const measure = options.measure || ((v) => (typeof v === "string" ? v.length * 2 : 2048));
-      const bytes = Math.max(0, Number(measure(value)) || 0);
-      if (bytes <= maxBytes) {
-        drop(fp);
-        store.set(fp, { value, bytes, at: Date.now() });
-        totalBytes += bytes;
-        while (store.size > maxEntries || totalBytes > maxBytes) {
-          const oldest = store.keys().next().value;
-          if (oldest === undefined) break;
-          drop(oldest);
+      const task = (async () => {
+        try {
+          const value = await producer();
+          storeValue(fp, value, measure);
+          return value;
+        } finally {
+          if (inflight.get(fp) === task) inflight.delete(fp);
         }
-      }
-      return value;
+      })();
+      inflight.set(fp, task);
+      return task;
     },
     /** 只读探测（不触发生产），供诊断/测试使用。 */
-    peek(key, stat) {
-      return store.get(`${key}::${fingerprintOf(stat)}`)?.value;
+    peek(key, stat, options = {}) {
+      return store.get(`${key}::${fingerprintOf(stat, options)}`)?.value;
     },
     clear() {
       store.clear();

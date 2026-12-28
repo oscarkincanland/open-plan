@@ -351,6 +351,7 @@
     "test:file-type-icons": "node scripts/文件类型图标测试.mjs",
     "test:image-paste": "node scripts/图片粘贴测试.mjs",
     "test:code-preview": "node scripts/源码预览测试.mjs",
+    "test:text-edit": "node scripts/文本预览编辑与外部刷新测试.mjs",
     "test:chat-layout": "node scripts/会话流排版回归测试.mjs",
     "test:md-preview": "node scripts/Markdown预览增强测试.mjs",
     "test:md-structure": "node scripts/Markdown结构纠偏测试.mjs",

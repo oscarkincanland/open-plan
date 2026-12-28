@@ -7,7 +7,7 @@ import Icon from "./Icon.jsx";
  * 只负责标签、+ 菜单与右侧动作；标签内容由 App 渲染。
  * 关闭标签与收起画布是两种语义：
  * - ×：销毁该标签；
- * - ⌄：隐藏画布但保留标签。
+ * - 右侧门板图标：隐藏画布但保留标签。
  */
 export default function 画布标签栏({
   tabs = [],
@@ -20,8 +20,6 @@ export default function 画布标签栏({
   maximized = false,
   onPlusAction,
   onSearch,
-  onToggleFiles,
-  filesOpen = false,
   onNewChat,
   showObjects = false,
   showWorkflows = false,
@@ -34,12 +32,9 @@ export default function 画布标签栏({
   browserTabsSlot = null,
 }) {
   const [menuOpen, setMenuOpen] = useState(false);
-  const [overflowOpen, setOverflowOpen] = useState(false);
   const activeTab = tabs.find((tab) => tab.id === activeId) || null;
   const menuRef = useRef(null);
   const plusRef = useRef(null);
-  const overflowRef = useRef(null);
-  const overflowButtonRef = useRef(null);
 
   useEffect(() => {
     if (!menuOpen) return undefined;
@@ -55,19 +50,6 @@ export default function 画布标签栏({
     };
   }, [menuOpen]);
 
-  useEffect(() => {
-    if (!overflowOpen) return undefined;
-    const onPointerDown = (event) => {
-      if (!overflowRef.current?.contains(event.target) && !overflowButtonRef.current?.contains(event.target)) setOverflowOpen(false);
-    };
-    const onKeyDown = (event) => { if (event.key === "Escape") setOverflowOpen(false); };
-    document.addEventListener("pointerdown", onPointerDown);
-    window.addEventListener("keydown", onKeyDown);
-    return () => {
-      document.removeEventListener("pointerdown", onPointerDown);
-      window.removeEventListener("keydown", onKeyDown);
-    };
-  }, [overflowOpen]);
 
   const run = (action) => {
     setMenuOpen(false);
@@ -159,39 +141,6 @@ export default function 画布标签栏({
           slot 常驻、非激活时由 App 加 hidden class；放在滚动区外，保证激活时可见。 */}
       {browserTabsSlot}
       <div className="canvas-tabbar-actions">
-        {tabs.length > 0 && (
-          <button
-            ref={overflowButtonRef}
-            type="button"
-            className={`canvas-action ${overflowOpen ? "active" : ""}`}
-            onClick={() => setOverflowOpen((value) => !value)}
-            aria-label="已打开标签"
-            aria-expanded={overflowOpen}
-            aria-haspopup="menu"
-            title="已打开标签"
-          >
-            <Icon name="more" size={14} />
-          </button>
-        )}
-        {overflowOpen && (
-          <div className="canvas-plus-menu canvas-overflow-menu" role="menu" ref={overflowRef}>
-            <div className="canvas-overflow-head">已打开标签 · {tabs.length}</div>
-            {tabs.map((tab) => (
-              <button
-                key={tab.id}
-                type="button"
-                role="menuitem"
-                className={tab.id === activeId ? "active" : ""}
-                onClick={() => { setOverflowOpen(false); onActivate?.(tab.id); }}
-                title={tab.title}
-              >
-                <Icon name={tab.icon || "file"} size={13} />
-                <span className="canvas-overflow-title">{tab.title || "未命名"}</span>
-                {tab.dirty && <i className="canvas-tab-dirty" aria-label="有未保存修改" />}
-              </button>
-            ))}
-          </div>
-        )}
         <button
           ref={plusRef}
           type="button"
@@ -256,16 +205,6 @@ export default function 画布标签栏({
             同为 ⛶ 且语义相同，用户反馈重复）。这里只保留「最大化画布」。 */}
         <button
           type="button"
-          className={`canvas-action ${filesOpen ? "active" : ""}`}
-          onClick={onToggleFiles}
-          aria-pressed={filesOpen}
-          aria-label={filesOpen ? "收起文件树" : "展开文件树"}
-          title={filesOpen ? "收起文件树" : "展开文件树"}
-        >
-          <Icon name="folder" size={14} />
-        </button>
-        <button
-          type="button"
           className={`canvas-action ${maximized ? "active" : ""}`}
           data-ui-id="canvas-maximize"
           onClick={onToggleMaximize}
@@ -283,7 +222,7 @@ export default function 画布标签栏({
           aria-label="收起画布"
           title="收起画布（保留标签）"
         >
-          <Icon name="chevronRight" size={14} className="canvas-collapse-icon" />
+          <Icon name="panelRight" size={14} />
         </button>
       </div>
     </div>

@@ -14,6 +14,7 @@ export {
   previewStateFromError,
 } from "./文件地址.js";
 import { closeOptionalStreams } from "./长连接预算.js";
+import { buildDocUrls } from "./文件地址.js";
 
 export async function api(path, opts = {}) {
   const res = await fetch(path, {
@@ -26,12 +27,35 @@ export async function api(path, opts = {}) {
     // 保留服务端结构化错误信息（如 SESSION_BUSY 的占用详情），供界面区分处理
     if (data.code) error.code = data.code;
     if (data.detail) error.detail = data.detail;
+    if (data.currentRevision !== undefined) error.currentRevision = data.currentRevision;
     // 2026-11-23-001：保留 HTTP 状态码。审批/提问需要区分 404（已超时/已结算 → 收起卡片）
     // 与网络失败（保留卡片可重试），原先只能靠调用方各自 fetch 才拿得到状态码。
     error.status = res.status;
     throw error;
   }
   return data;
+}
+
+/** 保存 Markdown / TXT 原文（带 baseRevision CAS；冲突抛错带 error.code 与 error.currentRevision）。 */
+export function saveTextDocument(name, { content, baseRevision, cwd = "", force = false } = {}, workspace = "") {
+  const url = buildDocUrls({ cwd: cwd || workspace, relativePath: name }).textSave;
+  return api(url, {
+    method: "POST",
+    signal: AbortSignal.timeout(20000),
+    body: JSON.stringify({ content, baseRevision, force }),
+  });
+}
+
+/** 轻量探测文档磁盘版本（不下载全文；文件消失返回 { exists:false }）。 */
+export function fetchDocumentVersion(name, { cwd = "" } = {}, signal = null) {
+  const url = buildDocUrls({ cwd, relativePath: name }).version;
+  return api(url, { method: "GET", signal: signal || AbortSignal.timeout(3000) });
+}
+
+/** 重新读取文档预览内容（走 /api/doc open 接口；不更新全局会话当前文件，避免后台刷新串上下文）。 */
+export function fetchDocPreview(name, { cwd = "" } = {}, signal = null) {
+  const url = buildDocUrls({ cwd, relativePath: name }).open;
+  return api(url, { method: "GET", cache: "no-store", signal: signal || AbortSignal.timeout(30000) });
 }
 
 /** 控制面请求的超时时间：超过它说明同源连接槽位被长连接占满或服务端卡住。 */

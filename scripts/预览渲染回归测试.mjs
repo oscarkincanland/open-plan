@@ -76,7 +76,7 @@ check("renderSlide 兼容两种签名（库内公开类/内层渲染器不一致
 console.log("▶ 服务端高保真缓存");
 
 check("office-html 仍按文件指纹缓存（重复打开不再重付转换成本）", () => {
-  assert.match(server, /previewCache\.resolve\("office-html", stat, \(\) => renderHtml\(p\)/, "html 预览必须走预览缓存");
+  assert.match(server, /previewCache\.resolve\("office-html", stat, \(\) => renderHtml\(p[^)]*\)/, "html 预览必须走预览缓存");
 });
 
 if (!process.exitCode) {

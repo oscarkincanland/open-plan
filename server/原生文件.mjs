@@ -529,10 +529,8 @@ const OPENER_CANDIDATES = [
     label: "WPS",
     extensions: ["docx", "doc", "xlsx", "xls", "pptx", "ppt"],
     command: "wps.exe",
-    paths: (env) => [
-      env.PROGRAMFILES && path.join(env.PROGRAMFILES, "WPS Office", "office6", "wps.exe"),
-      env["PROGRAMFILES(X86)"] && path.join(env["PROGRAMFILES(X86)"], "WPS Office", "office6", "wps.exe"),
-    ],
+    paths: (env) => wpsOfficeDirs(env, fs).map((dir) => path.join(dir, "wps.exe")),
+    exeForExt: (ext) => (ext === ".ppt" || ext === ".pptx" ? "wpp.exe" : (ext === ".xls" || ext === ".xlsx" || ext === ".csv" ? "et.exe" : "wps.exe")),
   },
   {
     // 文本兜底：无默认关联时至少能打开，不再静默失败（2026-12-17）。
@@ -568,9 +566,44 @@ const PREFERRED_OPENER_IDS = Object.freeze({
 const OPENERS_TTL_MS = 60_000;
 let openersCache = { at: 0, apps: [] };
 
-function resolveCandidateExecutable(candidate, env = process.env) {
+/** 发现 WPS 的 office6 目录（ProgramFiles 默认目录 + 用户级 %LOCALAPPDATA%\Kingsoft\WPS Office\<版本>\office6）。 */
+function wpsOfficeDirs(env = process.env, fsLike = fs) {
+  const dirs = [];
+  const seen = new Set();
+  const pushDir = (dir) => {
+    if (!dir || seen.has(dir.toLowerCase())) return;
+    seen.add(dir.toLowerCase());
+    dirs.push(dir);
+  };
+  for (const base of [env.PROGRAMFILES && path.join(env.PROGRAMFILES, "WPS Office", "office6"), env["PROGRAMFILES(X86)"] && path.join(env["PROGRAMFILES(X86)"], "WPS Office", "office6")]) {
+    if (!base) continue;
+    try { if (fsLike.existsSync(base)) pushDir(base); } catch {}
+  }
+  if (env.LOCALAPPDATA) {
+    const userRoot = path.join(env.LOCALAPPDATA, "Kingsoft", "WPS Office");
+    try {
+      const entries = fsLike.readdirSync(userRoot, { withFileTypes: true })
+        .filter((entry) => entry.isDirectory())
+        .map((entry) => entry.name)
+        .sort((a, b) => b.localeCompare(a, undefined, { numeric: true }));
+      for (const name of entries) {
+        const candidateDir = path.join(userRoot, name, "office6");
+        try { if (fsLike.existsSync(candidateDir)) pushDir(candidateDir); } catch {}
+      }
+    } catch {}
+  }
+  // 没找到真实目录时也保留原固定路径供调用方自行判断（单测注入 fs 不存在目录的场景）
+  if (!dirs.length) {
+    for (const fallback of [env.PROGRAMFILES && path.join(env.PROGRAMFILES, "WPS Office", "office6"), env["PROGRAMFILES(X86)"] && path.join(env["PROGRAMFILES(X86)"], "WPS Office", "office6")]) {
+      if (fallback) pushDir(fallback);
+    }
+  }
+  return dirs;
+}
+
+function resolveCandidateExecutable(candidate, env = process.env, fsExists = fs.existsSync) {
   for (const candidatePath of candidate.paths(env).filter(Boolean)) {
-    try { if (fs.existsSync(candidatePath)) return candidatePath; } catch {}
+    try { if (fsExists(candidatePath)) return candidatePath; } catch {}
   }
   return "";
 }
@@ -589,6 +622,32 @@ async function findOnPath(command) {
 
 async function resolveOpener(candidate) {
   return resolveCandidateExecutable(candidate) || await findOnPath(candidate.command);
+}
+
+/**
+ * 按目标文件扩展名解析打开程序可执行文件。
+ * 对 WPS 这类「一套产品三个组件」套件，.pptx 必须用 wpp.exe 而非文字组件 wps.exe；
+ * 其它应用或扩展名未知时回退到通用候选解析。支持 deps 注入便于单测。
+ */
+export async function resolveOpenerForTarget(candidate, absPath, deps = {}) {
+  const env = deps.env || process.env;
+  const fsExists = deps.fsExists || fs.existsSync;
+  const fsLike = deps.fsLike || { ...fs, existsSync: fsExists };
+  const findPath = deps.findOnPath || findOnPath;
+  if (candidate?.exeForExt && candidate?.id === "wps") {
+    const ext = path.extname(String(absPath || "")).toLowerCase();
+    const targetExe = candidate.exeForExt(ext);
+    const wpsPaths = wpsOfficeDirs(env, fsLike);
+    for (const dir of wpsPaths) {
+      const p = path.join(dir, targetExe);
+      try { if (fsExists(p)) return p; } catch {}
+    }
+    const generic = resolveCandidateExecutable(candidate, env, fsExists);
+    if (generic) return generic;
+    const onPath = await findPath(targetExe);
+    if (onPath) return onPath;
+  }
+  return (await (deps.resolveOpener || resolveOpener)(candidate));
 }
 
 /**
@@ -613,7 +672,7 @@ export async function openWithApp(absPath, appId) {
   if (process.platform !== "win32") throw nativeError("当前平台不支持指定应用打开", "OPEN_WITH_UNSUPPORTED");
   const candidate = OPENER_CANDIDATES.find((item) => item.id === String(appId || "").trim());
   if (!candidate) throw nativeError(`未识别的应用：${appId || "（空）"}`, "OPEN_WITH_UNKNOWN_APP");
-  const executable = await resolveOpener(candidate);
+  const executable = await resolveOpenerForTarget(candidate, target);
   if (!executable) throw nativeError(`未检测到应用：${candidate.label}`, "OPEN_WITH_APP_MISSING");
   if (!fs.existsSync(target)) throw nativeError("文件不存在", "OPEN_WITH_FAILED");
   try {

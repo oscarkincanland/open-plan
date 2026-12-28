@@ -95,14 +95,27 @@ export function runOfficecli(args, { cwd = WORKSPACE_DIR, timeoutMs = 120000, ex
   // P1-A/P1-B/P2-C：原生文档引擎优先（create 全格式 / view text|outline|stats /
   // docx 全文查找替换），命中即免启动二进制、不占 officeLimiter；
   // 未命中或原生异常都回退 officecli，保证不因原生路径失败而中断（§5.5 降级策略）。
-  // abort 时 race 先落 OFFICECLI_ABORTED；随后的 viaCli 里 runOfficecliOnce
-  // 看到 signal 已 aborted 会立即拒绝，不会真的再启动子进程。
+  // 注意：abort 拒绝不能被吞成 null 后继续 viaCli()（否则已取消的请求仍会跑 CLI 转换）。
+  let onAbort = null;
+  const abortPromise = signal ? new Promise((_, reject) => {
+    onAbort = () => reject(officeCliAbortError(command));
+    signal.addEventListener("abort", onAbort, { once: true });
+  }) : null;
   return Promise.race([
     runNativeOfficeCommand(command, { cwd }),
-    signal ? new Promise((_, reject) => signal.addEventListener("abort", () => reject(officeCliAbortError(command)), { once: true })) : null,
+    abortPromise,
   ].filter(Boolean))
-    .catch(() => null)
-    .then((native) => native || viaCli());
+    .catch((error) => {
+      if (signal?.aborted || error?.code === "OFFICECLI_ABORTED") throw officeCliAbortError(command);
+      return null;
+    })
+    .then((native) => {
+      if (signal?.aborted) throw officeCliAbortError(command);
+      return native || viaCli();
+    })
+    .finally(() => {
+      if (signal && onAbort) signal.removeEventListener("abort", onAbort);
+    });
 }
 
 function runOfficecliOnce(command, { cwd = WORKSPACE_DIR, timeoutMs = 120000, executable = null, signal, env = null } = {}) {
@@ -359,10 +372,11 @@ async function withPreviewCopy(file, operation) {
  * 同时 OfficeCLI 非零退出必须明确失败，不能只把 stdout 当成功。
  * 相对资源引用会在临时副本删除后失效，发现即告警（实测 10-杨勇/6-贺向阳/7-刘业全 均为 0 引用）。
  */
-export async function renderHtml(file) {
+export async function renderHtml(file, options = {}) {
+  const timeoutMs = Number(options?.timeoutMs) > 0 ? Number(options.timeoutMs) : 120000;
   return withPreviewCopy(file, async (previewFile, cwd) => {
     const outFile = path.join(cwd, "preview.html");
-    const r = await runOfficecli(["view", previewFile, "html", "--out", outFile], { cwd });
+    const r = await runOfficecli(["view", previewFile, "html", "--out", outFile], { cwd, timeoutMs });
     if (Number(r.code) !== 0) {
       const detail = String(r.stderr || r.text || "").trim().slice(0, 300);
       const error = new Error(`OfficeCLI 渲染失败（退出码 ${r.code}）${detail ? `：${detail}` : ""}`);

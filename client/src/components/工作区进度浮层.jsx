@@ -1,4 +1,4 @@
-import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import React, { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import Icon from "./Icon.jsx";
 
@@ -15,14 +15,18 @@ function itemActive(item) {
 }
 
 /**
- * 工作区与进度浮层（2026-12-15-006 阶段 1）。
+ * 工作区单入口浮层（2026-12-27-003 精简修订）。
  *
- * MiniMax Code 风格紧凑浮层：createPortal 挂到 body，按 anchorRef 右对齐定位，
- * 包含「环境信息」与「编号进度清单」两个可折叠区块；全部使用语义主题令牌，自动适配浅/深色。
+ * 顶部「工作区 / 运行与进度」分段互斥切换，默认落在工作区分段：
+ * - 工作区分段：变更 / 本轮产物 / 工作区文件（统一开关右侧文件抽屉）+ 打开开始页；
+ * - 运行与进度分段：编号进度清单 + 全部运行记录（打开既有任务中心）+ 恢复连接（手动强制重连）。
+ * createPortal 挂到 body，按 anchorRef 右对齐定位；全部使用语义主题令牌。
  */
 export default function 工作区进度浮层({
   open = false,
   anchorRef = null,
+  activeSection = "workspace",
+  onSectionChange,
   workspaceName = "",
   mode = "chat",
   changedCount = 0,
@@ -30,14 +34,16 @@ export default function 工作区进度浮层({
   hasArtifactNotice = false,
   progressItems = [],
   running = false,
+  filesVisible = false,
+  unreadCount = 0,
   onOpenChanges,
   onOpenArtifacts,
   onOpenFiles,
   onOpenStartPage,
+  onOpenTaskCenter,
+  onReconnect,
   onClose,
 }) {
-  const [envOpen, setEnvOpen] = useState(true);
-  const [progressOpen, setProgressOpen] = useState(true);
   const [rect, setRect] = useState(null);
   const panelRef = useRef(null);
 
@@ -62,7 +68,7 @@ export default function 工作区进度浮层({
     };
   }, [open, anchorRef]);
 
-  // 审查 P2-7：Escape 监听统一收口到 App.jsx（含焦点归还），浮层自身不再重复注册。
+  // Escape 监听统一收口到 App.jsx（含焦点归还），浮层自身不重复注册。
   const items = Array.isArray(progressItems) ? progressItems : [];
   const doneCount = useMemo(() => items.filter(itemDone).length, [items]);
   const activeCount = items.filter(itemActive).length;
@@ -74,7 +80,7 @@ export default function 工作区进度浮层({
       ref={panelRef}
       className="workspace-progress-popover"
       role="dialog"
-      aria-label="工作区与进度"
+      aria-label="工作区"
       style={rect ? { left: rect.left, top: rect.top, width: rect.width, maxHeight: rect.maxHeight } : { visibility: "hidden" }}
     >
       <div className="wpp-head">
@@ -88,18 +94,30 @@ export default function 工作区进度浮层({
         </button>
       </div>
 
-      <section className={`wpp-section${envOpen ? " open" : ""}`}>
+      <div className="wpp-tabs" role="group" aria-label="浮层视图切换">
         <button
           type="button"
-          className="wpp-section-head"
-          aria-expanded={envOpen}
-          onClick={() => setEnvOpen((value) => !value)}
+          data-section="workspace"
+          className={`wpp-tab-btn${activeSection === "workspace" ? " active" : ""}`}
+          aria-pressed={activeSection === "workspace"}
+          onClick={() => onSectionChange?.("workspace")}
+        >工作区</button>
+        <button
+          type="button"
+          data-section="run"
+          className={`wpp-tab-btn${activeSection === "run" ? " active" : ""}`}
+          aria-pressed={activeSection === "run"}
+          onClick={() => onSectionChange?.("run")}
         >
-          <Icon name={envOpen ? "chevronDown" : "chevronRight"} size={12} />
-          <span>环境信息</span>
-          <small>{running ? "运行中" : "待命"}</small>
+          <span>运行与进度</span>
+          {(items.length > 0 || running) && (
+            <small className="wpp-tab-meta">{items.length > 0 ? `${doneCount}/${items.length}` : "运行中"}</small>
+          )}
         </button>
-        {envOpen && (
+      </div>
+
+      {activeSection === "workspace" && (
+        <div className="wpp-workspace-panel">
           <div className="wpp-env">
             <button type="button" className="wpp-env-row" onClick={() => onOpenChanges?.()}>
               <span className="wpp-env-mark" aria-hidden="true">±</span>
@@ -112,28 +130,20 @@ export default function 工作区进度浮层({
               <small>{artifactCount}</small>
               {hasArtifactNotice && <i className="wpp-dot" aria-label="有新产物" />}
             </button>
-            <button type="button" className="wpp-env-row" onClick={() => onOpenFiles?.()}>
+            <button type="button" className="wpp-env-row" aria-pressed={Boolean(filesVisible)} onClick={() => onOpenFiles?.()}>
               <Icon name="folder" size={12} />
               <span className="wpp-env-label">工作区文件</span>
-              <small />
+              <small className="wpp-file-state">{filesVisible ? "已展开" : ""}</small>
             </button>
+          </div>
+          <div className="wpp-start-row">
             <button type="button" className="wpp-start-link" onClick={() => onOpenStartPage?.()}>打开开始页</button>
           </div>
-        )}
-      </section>
+        </div>
+      )}
 
-      <section className={`wpp-section${progressOpen ? " open" : ""}`}>
-        <button
-          type="button"
-          className="wpp-section-head"
-          aria-expanded={progressOpen}
-          onClick={() => setProgressOpen((value) => !value)}
-        >
-          <Icon name={progressOpen ? "chevronDown" : "chevronRight"} size={12} />
-          <span>进度</span>
-          <small>{items.length ? `已完成 ${doneCount}/${items.length}` : "无计划步骤"}{activeCount ? ` · 进行中 ${activeCount}` : ""}</small>
-        </button>
-        {progressOpen && (
+      {activeSection === "run" && (
+        <div className="wpp-run-panel">
           <div className="wpp-progress">
             {items.length === 0 ? (
               <div className="wpp-empty">当前无进行中的计划步骤</div>
@@ -161,8 +171,24 @@ export default function 工作区进度浮层({
               </ol>
             )}
           </div>
-        )}
-      </section>
+          <div className="wpp-run-actions">
+            <button type="button" className="wpp-action-row" data-ui-id="task-center-entry" onClick={() => onOpenTaskCenter?.()}>
+              <Icon name="list" size={13} />
+              <span>{unreadCount > 0 ? `全部运行记录（${unreadCount} 未读）` : "全部运行记录（任务中心）"}</span>
+            </button>
+            <button
+              type="button"
+              className="wpp-action-row"
+              aria-label="恢复连接"
+              title="恢复连接（强制重连会话流，保留当前任务）"
+              onClick={() => onReconnect?.()}
+            >
+              <Icon name="refresh" size={14} />
+              <span>恢复连接</span>
+            </button>
+          </div>
+        </div>
+      )}
     </div>,
     document.body,
   );

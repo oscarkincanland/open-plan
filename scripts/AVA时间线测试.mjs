@@ -6,7 +6,7 @@
  *   1) TurnRail 显示门槛：右侧栏展开显式隐藏（hidden prop）；用户轮次 ≥2 且容器 ≥640px（ResizeObserver）兜极窄屏；
  *   2) 未读计数：离开底部期间新助手回复累计，回底 chip 显示"N 条未读"，回底/滚到底/切会话清零；
  *   3) 会话行运行态旋转图标（icon-loading），prefers-reduced-motion 由统一闸门关闭；
- *   4) 顶栏搜索按钮聚焦既有命令面板（不新建搜索后端）。
+ *   4) 命令面板搜索入口统一在品牌行（顶栏不再重复放搜索图标）。
  *   5) 导轨在对话区左侧、弹层向右展开（2026-12-15 用户拍板，替代 2026-11-11-007 的右侧方案）。
  *
  * 用法：node scripts/AVA时间线测试.mjs
@@ -72,11 +72,11 @@ test("运行图标旋转受动效闸门约束（reduced-motion 静止）", () =>
   assert.match(motionTest, /spin: \["\.loading-spinner", "\.icon-loading"\]/, "动效治理测试宿主清单同步");
 });
 
-test("顶栏搜索按钮聚焦既有命令面板", () => {
-  assert.match(app, /className="btn-sm topbar-search-btn"/);
-  assert.match(app, /onClick=\{\(\) => setPaletteOpen\(true\)\}/);
-  assert.match(app, /aria-label="搜索（打开命令面板）"/);
-  assert.match(app, /title="搜索（Ctrl\/Cmd\+K）"/);
+test("命令面板搜索入口统一收敛到品牌行（方案 2026-12-27-003）", () => {
+  const sidebar = read("client/src/components/SessionSidebar.jsx");
+  assert.match(app, /onOpenCommandPalette=\{\(\) => setPaletteOpen\(true\)\}/, "侧栏命令面板回调仍打开同一 paletteOpen");
+  assert.match(sidebar, /aria-label="打开命令面板"/, "品牌行保留搜索（命令面板）按钮");
+  assert.doesNotMatch(app, /aria-label="搜索（打开命令面板）"/, "对话顶栏不再重复渲染第二个命令面板放大镜");
 });
 
 console.log(failed ? "\nAVA 时间线与运行态测试：存在失败项" : "\nAVA 时间线与运行态测试：全部通过（5 例）");

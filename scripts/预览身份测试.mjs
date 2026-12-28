@@ -213,8 +213,8 @@ const Server = read("server/index.mjs");
 
 await test("服务端有文件身份与版本派生工具", () => {
   assert.match(Server, /function requestedPreviewWorkspace\(req\)/, "应有请求工作区解析");
-  assert.match(Server, /function previewFileRevision\(absPath\)/, "版本应由文件状态派生");
-  assert.match(Server, /crypto\.createHash\("sha1"\)\.update\(`\$\{st\.size\}:\$\{Math\.floor\(st\.mtimeMs\)\}`\)/, "版本应为 size+mtime 的 sha1");
+  assert.ok(Server.includes('import { revisionOf } from "./文件版本.mjs"'), "版本指纹应复用统一模块 revisionOf");
+  assert.match(Server, /revision: absPath \? \(revisionOf\(absPath\) \|\| ""\) : ""/, "identity.revision 应由 revisionOf 派生（与保存 CAS 同口径）");
   assert.match(Server, /function previewFileIdentity\(/, "应有身份构造函数");
   assert.match(Server, /function setPreviewIdentityHeader\(/, "raw 应能回传身份头");
   assert.ok(Server.includes('import { injectPreviewIdentityMessage } from "./预览身份注入.mjs"'), "HTML 预览应复用身份注入模块");
@@ -308,12 +308,15 @@ await test("预览头部收敛：状态圆点 + ⓘ，不再有「专用预览�
   assert.match(docViewer, /doc-info-pop/, "应提供文档信息浮层");
   // 窄画布竖排的真实布局缺陷：标题行不换行、标题省略、徽标不压缩
   assert.match(styles, /\.docview-head \{[^}]*flex-wrap: nowrap/, "标题行应不换行");
-  assert.match(styles, /\.doc-title \{[^}]*text-overflow: ellipsis/, "标题过长应省略而不是撑开");
+  assert.match(docViewer, /className="docview-head doc-native-actions" title=\{doc\.name\}/, "合并工具行应保留完整文件名提示且不重复铺标题");
   assert.match(styles, /\.docview-head \.badge \{[^}]*white-space: nowrap/, "徽标不应被压缩换行");
   assert.match(styles, /\.preview-state-dot\.preview-state-ready/, "状态圆点要有就绪配色");
-  // Word 工具栏单行：刷新与高保真收进「更多」
-  assert.match(docxViewer, /docx-more-menu/, "Word 工具栏应有更多菜单");
-  assert.doesNotMatch(docxViewer, /className="oaw-docx-hint"/, "常驻提示文案应移入更多菜单");
+  // Word 工具栏并入外层合并工具行（2026-12-28-001）：去掉会被裁切的「⋯」菜单，高保真改为明确开关
+  assert.doesNotMatch(docxViewer, /docx-more-menu|moreOpen/, "Word 工具栏不应再使用更多菜单");
+  assert.match(docxViewer, /docx-hifi-btn/, "Word 工具栏应有明确的高保真切换按钮");
+  assert.match(docxViewer, /createPortal\(<div className="docx-inline-tools">/, "Word 工具栏应经 Portal 并入外层合并工具行");
+  assert.match(docxViewer, /className="doc-viewmode oaw-docx-mode"/, "预览/编辑应为纯文字分段（doc-viewmode）");
+  assert.doesNotMatch(docxViewer, /className="oaw-docx-hint"/, "不应出现常驻提示文案");
 });
 
 await test("禁改文件未被本工作包改动（基线可读）", () => {

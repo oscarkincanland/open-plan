@@ -366,7 +366,7 @@ export async function withWriteLockAsync(options, callback) {
   }
 }
 
-export function writeWorkspaceFile({ workspace, targetPath, content, runId = null, threadId = null, kind = "ui_file", skipExternalOverlap = false } = {}) {
+export function writeWorkspaceFile({ workspace, targetPath, content, runId = null, threadId = null, kind = "ui_file", skipExternalOverlap = false, expectedRevision } = {}) {
   const { root, target, relative } = validateTarget(workspace, targetPath, { allowWorkspaceRoot: false });
   if (isProtectedMemoryTarget(root, target)) {
     const error = new Error("长期记忆必须通过 memory_update 建议并经用户审核，不能使用普通文件写入工具");
@@ -376,8 +376,35 @@ export function writeWorkspaceFile({ workspace, targetPath, content, runId = nul
 const owner = runId || `ui_${crypto.randomUUID()}`;
   const token = acquireWriteLock({ workspace: root, targetPath: target, runId: owner, threadId, kind, skipExternalOverlap });
   try {
-    const existed = fs.existsSync(target);
-    atomicWriteFile(target, content);
+    // 持锁后复核目标与保护规则，消除取锁前的路径漂移窗口
+    const locked = validateTarget(root, target, { allowWorkspaceRoot: false });
+    if (isProtectedMemoryTarget(locked.root, locked.target)) {
+      const error = new Error("受保护文件不支持内嵌直接覆写，请用系统应用打开");
+      error.code = "MEMORY_WRITE_REQUIRES_PROPOSAL";
+      throw error;
+    }
+    if (expectedRevision !== undefined) {
+      if (typeof expectedRevision !== "string" || !expectedRevision) {
+        const error = new Error("缺少有效的文件基线版本（baseRevision）");
+        error.code = "BASE_REVISION_REQUIRED";
+        throw error;
+      }
+      if (!fs.existsSync(locked.target)) {
+        const error = new Error("文件已被外部删除或移动");
+        error.code = "FILE_VERSION_CONFLICT";
+        error.currentRevision = "";
+        throw error;
+      }
+      const currentRevision = revisionOf(locked.target) || "";
+      if (!sameRevision(currentRevision, expectedRevision)) {
+        const error = new Error("文件在外部已被修改");
+        error.code = "FILE_VERSION_CONFLICT";
+        error.currentRevision = currentRevision;
+        throw error;
+      }
+    }
+    const existed = fs.existsSync(locked.target);
+    atomicWriteFile(locked.target, content);
     return {
       ok: true,
       workspace: root,

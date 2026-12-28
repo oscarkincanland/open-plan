@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState, useCallback, useMemo } from "react";
+import { createPortal } from "react-dom";
 import { renderAsync } from "docx-preview";
 import { Document, Packer, Paragraph, TextRun, AlignmentType, HeadingLevel } from "docx";
 import Icon from "./Icon.jsx";
@@ -7,7 +8,8 @@ import { repaginateDocx } from "./文档分页.js";
 import { scrollToElementInContainer } from "./文档定位.js";
 import { extractDocxOutline } from "./文档目录.js";
 import { motionScrollBehavior } from "../界面外观.js";
-import { askConfirm } from "./Feedback.jsx";
+import { askConfirm, notifyError, notifySuccess } from "./Feedback.jsx";
+import 提示气泡 from "./提示气泡.jsx";
 import { buildDocUrls, makeFileIdentity, identityMatches, readIdentityHeader, previewStateFromError, PREVIEW_STATE } from "../文件地址.js";
 
 /**
@@ -65,7 +67,9 @@ async function countVectorOnlyMedia(buffer) {
   }
 }
 
-export default function DocxViewer({ name, revision = 0, identity, onPreviewState, onPreviewError, onInsertContext, onSendToAgent, onDirtyChange }) {
+export default function DocxViewer({ name, revision = 0, identity, onPreviewState, onPreviewError, onInsertContext, onSendToAgent, onDirtyChange, toolbarContainer, reloadToken = 0 }) {
+  // toolbarContainer !== undefined 表示外层合并工具行已提供挂载点（null 首帧不渲染，避免先原位后 Portal 跳动）
+  const useExternalToolbar = toolbarContainer !== undefined;
   const hostRef = useRef(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -75,15 +79,15 @@ export default function DocxViewer({ name, revision = 0, identity, onPreviewStat
   const officeFrameRef = useRef(null);
   const [showComments, setShowComments] = useState(true);
   const [showChanges, setShowChanges] = useState(true); // 修订模式默认开启
-  const [renderKey, setRenderKey] = useState(0);
   const [mode, setMode] = useState("preview"); // "preview" | "edit"
   const [saving, setSaving] = useState(false);
-  const [saveMsg, setSaveMsg] = useState("");
+  const [colorMenu, setColorMenu] = useState(null); // "fore" | "hilite" | null
+  const [foreColor, setForeColor] = useState(COLORS[0].value);
+  const colorPopRef = useRef(null);
+  const [colorPopPos, setColorPopPos] = useState({ top: 0, left: 0 });
+  const savedRangeRef = useRef(null);
   const [outlineOpen, setOutlineOpen] = useState(true);
-  // 工具栏「更多」菜单（2026-11-03 预览收敛）：高保真切换、刷新渲染与说明收在这里，
-  // 主工具栏只留高频操作，保证单行不换行。
-  const [moreOpen, setMoreOpen] = useState(false);
-  const moreRef = useRef(null);
+  const exitConfirmingRef = useRef(false);
   const [outline, setOutline] = useState([]);
   const [outlineW, setOutlineW] = useState(220); // 目录宽度（可拖拽）
   const outlineDragRef = useRef(null);
@@ -104,6 +108,8 @@ export default function DocxViewer({ name, revision = 0, identity, onPreviewStat
     autoFitRef.current = true;
     outlineInitRef.current = false;
     outlineUserToggledRef.current = false;
+    setColorMenu(null);
+    savedRangeRef.current = null;
   }, [fileIdentity.workspaceId, fileIdentity.relativePath]);
   const renderSeqRef = useRef(0);
   const renderAbortRef = useRef(null);
@@ -140,20 +146,40 @@ export default function DocxViewer({ name, revision = 0, identity, onPreviewStat
   const [selectionNote, setSelectionNote] = useState("");
   const [imageNotice, setImageNotice] = useState("");
 
-  // 「更多」菜单：点击外部或按 Esc 关闭
+  // 字色/标注弹出小色板：Esc、点击外部（非色板与触发按钮区域）或窗口尺寸变化时关闭
   useEffect(() => {
-    if (!moreOpen) return undefined;
+    if (!colorMenu) return undefined;
     const onPointerDown = (event) => {
-      if (!moreRef.current?.contains(event.target)) setMoreOpen(false);
+      const target = event.target;
+      if (colorPopRef.current?.contains(target)) return;
+      if (target?.closest?.("[data-color-trigger]")) return;
+      setColorMenu(null);
     };
-    const onKeyDown = (event) => { if (event.key === "Escape") setMoreOpen(false); };
+    const onKeyDown = (event) => { if (event.key === "Escape") setColorMenu(null); };
+    const onResize = () => setColorMenu(null);
     document.addEventListener("pointerdown", onPointerDown);
     document.addEventListener("keydown", onKeyDown);
+    window.addEventListener("resize", onResize);
     return () => {
       document.removeEventListener("pointerdown", onPointerDown);
       document.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("resize", onResize);
     };
-  }, [moreOpen]);
+  }, [colorMenu]);
+
+  // 编辑态缓存文档正文内的选区 Range：点工具栏按钮/下拉不会把正文选区覆盖掉
+  useEffect(() => {
+    if (mode !== "edit") return undefined;
+    const onSelectionChange = () => {
+      const host = hostRef.current;
+      const sel = window.getSelection?.();
+      if (!host || !sel || sel.rangeCount === 0) return;
+      const range = sel.getRangeAt(0);
+      if (host.contains(range.commonAncestorContainer)) savedRangeRef.current = range.cloneRange();
+    };
+    document.addEventListener("selectionchange", onSelectionChange);
+    return () => document.removeEventListener("selectionchange", onSelectionChange);
+  }, [mode, reloadToken]);
 
   // 选中文档中的文字后显示 Codex 风格操作条：加入上下文、写批注或交给 Agent。
   useEffect(() => {
@@ -183,7 +209,7 @@ export default function DocxViewer({ name, revision = 0, identity, onPreviewStat
       host.removeEventListener("mouseup", handleMouseUp);
       document.removeEventListener("mousedown", clearOnDown);
     };
-  }, [renderKey, loading]);
+  }, [reloadToken, loading]);
 
   const closeSelectionMenu = () => {
     setSelectionMenu(null);
@@ -417,7 +443,7 @@ export default function DocxViewer({ name, revision = 0, identity, onPreviewStat
     renderAbortRef.current = controller;
     renderDoc({ signal: controller.signal, isCurrent: () => seq === renderSeqRef.current });
     return () => { try { controller.abort(); } catch {} };
-  }, [renderDoc, renderKey, renderMode]);
+  }, [renderDoc, reloadToken, renderMode]);
 
   // D6：批注/修订开关只切 CSS 显隐，不重新渲染整篇文档（渲染时两者都已产出）。
   useEffect(() => {
@@ -425,7 +451,7 @@ export default function DocxViewer({ name, revision = 0, identity, onPreviewStat
     if (!host) return;
     host.classList.toggle("oaw-hide-comments", !showComments);
     host.classList.toggle("oaw-hide-changes", !showChanges);
-  }, [showComments, showChanges, renderKey, renderMode, loading]);
+  }, [showComments, showChanges, reloadToken, renderMode, loading]);
 
   // 提取标题大纲：优先使用 docx 内部样式（heading N / 标题 N）解析出的真实层级；
   // 解析不到时才退回"编号开头的短段落"启发式，且不再把加粗正文全部列进来。
@@ -548,7 +574,6 @@ export default function DocxViewer({ name, revision = 0, identity, onPreviewStat
       const observer = new MutationObserver(() => setDirty(true));
       sections.forEach((s) => observer.observe(s, { childList: true, subtree: true, characterData: true }));
       mutationRef.current = observer;
-      setSaveMsg("编辑模式：直接点击文档修改，完成后保存");
     }, 300);
   };
 
@@ -558,37 +583,111 @@ export default function DocxViewer({ name, revision = 0, identity, onPreviewStat
     if (host) {
       host.querySelectorAll("section.oaw-docx").forEach((s) => { s.contentEditable = "false"; });
     }
+    setColorMenu(null);
+    savedRangeRef.current = null;
     setMode("preview");
+  };
+
+  // 带防重入锁的异步退出：dirty 先弹 askConfirm 确认放弃未保存修改，取消则原样留在编辑态
+  const requestExitEditMode = async () => {
+    if (mode !== "edit" || exitConfirmingRef.current) return;
+    exitConfirmingRef.current = true;
+    try {
+      if (dirty) {
+        const ok = await askConfirm("当前 Word 文档有未保存的修改，退出编辑将丢弃这些修改，确定退出吗？", "放弃未保存修改");
+        if (!ok) return;
+      }
+    } finally {
+      exitConfirmingRef.current = false;
+    }
+    setDirty(false);
+    exitEditMode();
+  };
+
+  const toggleRenderMode = async () => {
+    if (exitConfirmingRef.current) return;
+    if (renderMode === "native") {
+      exitConfirmingRef.current = true;
+      try {
+        if (mode === "edit" && dirty) {
+          const ok = await askConfirm("当前 Word 文档有未保存的修改，切换高保真预览将丢弃这些修改，确定继续吗？", "切换预览方式");
+          if (!ok) return;
+        }
+      } finally {
+        exitConfirmingRef.current = false;
+      }
+      if (mode === "edit") { setDirty(false); exitEditMode(); }
+      setError("");
+      setLoading(true);
+      onPreviewState?.(PREVIEW_STATE.LOADING);
+      setRenderMode("office");
+    } else {
+      setRenderMode("native");
+    }
+  };
+
+  // 执行格式命令前把焦点与选区恢复回正文 section（按钮 preventDefault + 键盘/下拉兜底）
+  const restoreSelection = () => {
+    const host = hostRef.current;
+    const saved = savedRangeRef.current;
+    const sel = window.getSelection?.();
+    if (!host || !sel || !saved) return;
+    try {
+      if (!host.contains(saved.commonAncestorContainer)) { savedRangeRef.current = null; return; }
+      const startNode = saved.startContainer;
+      const section = (startNode.nodeType === 1 ? startNode : startNode.parentElement)?.closest?.("section.oaw-docx");
+      (section || host.querySelector("section.oaw-docx"))?.focus?.({ preventScroll: true });
+      sel.removeAllRanges();
+      sel.addRange(saved);
+    } catch {
+      savedRangeRef.current = null;
+    }
+  };
+
+  const openColorMenu = (kind, event) => {
+    const btn = event?.currentTarget;
+    const wrapEl = btn?.closest(".oaw-docx-wrap");
+    const popW = 176;
+    const popH = 76;
+    if (btn) {
+      const rect = btn.getBoundingClientRect();
+      const wrapRect = wrapEl?.getBoundingClientRect();
+      const leftLimit = (wrapRect ? wrapRect.left : 0) + 4;
+      const rightLimit = Math.min(wrapRect ? wrapRect.right : window.innerWidth, window.innerWidth) - 4;
+      const left = Math.max(leftLimit, Math.min(rect.left, rightLimit - popW));
+      let top = rect.bottom + 4;
+      if (top + popH > window.innerHeight - 8) top = Math.max(8, rect.top - popH - 4);
+      setColorPopPos({ top, left });
+    }
+    setColorMenu((prev) => (prev === kind ? null : kind));
   };
 
   // 工具栏动作（execCommand 即时生效）
   const exec = (cmd, value = null) => {
+    restoreSelection();
     document.execCommand(cmd, false, value);
     setDirty(true);
-    hostRef.current?.focus();
   };
 
   const applyColor = (color) => {
+    restoreSelection();
     document.execCommand("foreColor", false, color);
     setDirty(true);
   };
 
   const applyHighlight = (color) => {
-    if (color === "transparent") {
-      document.execCommand("hiliteColor", false, "transparent");
-    } else {
-      document.execCommand("hiliteColor", false, color);
-    }
+    restoreSelection();
+    document.execCommand("hiliteColor", false, color);
     setDirty(true);
   };
 
   // 字号：execCommand 生成 font[size=7] 后替换为实际 pt 值（浏览器通用技巧）
   const execFontSize = (pt) => {
+    restoreSelection();
     document.execCommand("fontSize", false, "7");
     const sel = window.getSelection();
     if (!sel || sel.rangeCount === 0) return;
     const range = sel.getRangeAt(0);
-    // 找到 execCommand 生成的 font 元素并设置 style.fontSize
     const container = range.commonAncestorContainer;
     const root = container.nodeType === 3 ? container.parentElement : container;
     const fonts = root.querySelectorAll ? root.querySelectorAll('font[size="7"]') : [];
@@ -601,18 +700,14 @@ export default function DocxViewer({ name, revision = 0, identity, onPreviewStat
 
   // 标题格式
   const applyHeading = (tag) => {
-    if (tag === "p") {
-      document.execCommand("formatBlock", false, "p");
-    } else {
-      document.execCommand("formatBlock", false, tag);
-    }
+    restoreSelection();
+    document.execCommand("formatBlock", false, tag);
     setDirty(true);
-    hostRef.current?.focus();
   };
 
   // ===== 保存：docx 库重打包 =====
   const handleSave = async () => {
-    if (!dirty) { setSaveMsg("没有需要保存的修改"); setTimeout(() => setSaveMsg(""), 2000); return; }
+    if (!dirty) return;
     // 这里的“编辑”是把当前渲染结果重建为新的 docx，不是原包增量修改：
     // 页眉页脚、图片、表格和未识别的复杂样式都可能丢失，必须显式确认。
     const editingHost = hostRef.current;
@@ -622,7 +717,6 @@ export default function DocxViewer({ name, revision = 0, identity, onPreviewStat
       : "简化编辑保存会把当前预览重建为新的 docx，复杂样式可能丢失。仍要保存吗？";
     if (!(await askConfirm(warning))) return;
     setSaving(true);
-    setSaveMsg("保存中...");
     try {
       const host = hostRef.current;
       // 提取编辑后的正文 HTML（各 section）
@@ -715,194 +809,198 @@ export default function DocxViewer({ name, revision = 0, identity, onPreviewStat
       });
       const d = await res.json();
       if (!d.ok) throw new Error(d.error || "保存失败");
-      setSaveMsg("保存成功 ✓");
       setDirty(false);
-      setTimeout(() => setSaveMsg(""), 2500);
+      notifySuccess("已保存 Word 文档");
     } catch (e) {
-      setSaveMsg("保存失败: " + e.message);
+      notifyError("保存失败: " + (e?.message || e));
     } finally {
       setSaving(false);
     }
   };
 
-  return (
-    <div className="oaw-docx-wrap">
-      {/* 主工具栏（单行）：预览/编辑、批注、修订、目录、页码、缩放、适应宽度、更多 */}
-      <div className="oaw-docx-toolbar">
-        <div className="toolbar-seg oaw-docx-mode">
-          <button className={`toolbar-seg-btn ${mode === "preview" ? "active" : ""}`} onClick={exitEditMode}>
-            <Icon name="eye" size={12} /> 预览
-          </button>
-          <button className={`toolbar-seg-btn ${mode === "edit" ? "active" : ""}`} onClick={enterEditMode}>
-            <Icon name="edit" size={12} /> 编辑
-          </button>
-        </div>
-        <button className={`toolbar-btn ${showComments ? "active" : ""}`} onClick={() => setShowComments(!showComments)} title="显示批注">
-          <Icon name="comment" size={14} />
-        </button>
-        <button className={`toolbar-btn ${showChanges ? "active" : ""}`} onClick={() => setShowChanges(!showChanges)} title="显示修订">
-          <Icon name="history" size={14} />
-        </button>
-        {outline.length > 0 && (
-          <button
-            className={`toolbar-btn ${outlineOpen ? "active" : ""}`}
-            onClick={() => { outlineUserToggledRef.current = true; setOutlineOpen(!outlineOpen); }}
-            title="目录导航"
-          >
-            <Icon name="list" size={14} />
-          </button>
-        )}
-        <span className="toolbar-sep" />
-        {pageCount > 0 && (
-          <div className="oaw-docx-page-nav" aria-label="Word 分页导航">
-            <button className="toolbar-btn" onClick={() => jumpToPage(currentPage - 1)} disabled={currentPage <= 1} title="上一页" aria-label="上一页"><Icon name="chevronLeft" size={14} /></button>
-            <select className="edit-select page-select" value={currentPage} onChange={(e) => jumpToPage(e.target.value)} title="跳转到页码">
-              {Array.from({ length: pageCount }, (_, i) => <option key={i + 1} value={i + 1}>第 {i + 1} 页</option>)}
-            </select>
-            <button className="toolbar-btn" onClick={() => jumpToPage(currentPage + 1)} disabled={currentPage >= pageCount} title="下一页" aria-label="下一页"><Icon name="chevronRight" size={14} /></button>
-          </div>
-        )}
-        <span className="toolbar-sep" />
-        {/* 缩放 */}
-        <select
-          className="edit-select zoom-select"
-          value={zoom}
-          onChange={(e) => { autoFitRef.current = false; applyZoom(Number(e.target.value)); }}
-          title="缩放比例"
-        >
-          {/* 适应宽度可能算出 20%/40% 等非预设值：补一个动态项，避免下拉显示空白 */}
-          {!ZOOM_LEVELS.includes(zoom) && <option value={zoom}>{zoom}%</option>}
-          {ZOOM_LEVELS.map((z) => <option key={z} value={z}>{z}%</option>)}
-        </select>
+  const isNative = renderMode === "native";
+  const innerToolbar = (
+    <>
+      <div className="doc-viewmode oaw-docx-mode" role="group" aria-label="Word 预览编辑模式">
         <button
-          className="toolbar-btn docx-fit-width"
-          onClick={() => { autoFitRef.current = true; applyFitWidth(); }}
-          title="适应宽度：让页面宽度匹配当前面板，避免正文被裁切"
-        >适应宽度</button>
-        {mode === "edit" && (
-          <>
-            <span className="toolbar-sep" />
-            <button className="btn-sm primary" onClick={handleSave} disabled={saving || !dirty} title="保存修改到文档">
-              <Icon name="check" size={12} /> {saving ? "保存中..." : "保存"}
+          type="button"
+          className={`btn-xs ${mode === "preview" ? "active" : ""}`}
+          aria-pressed={mode === "preview"}
+          onClick={() => { void requestExitEditMode(); }}
+        >预览</button>
+        <button
+          type="button"
+          className={`btn-xs ${mode === "edit" ? "active" : ""}`}
+          aria-pressed={mode === "edit"}
+          aria-disabled={!isNative ? "true" : undefined}
+          onClick={() => {
+            if (!isNative) { notifyError("高保真为只读预览，请点「高保真」切回浏览器渲染后编辑"); return; }
+            if (mode !== "edit") enterEditMode();
+          }}
+        >编辑</button>
+      </div>
+      {isNative && (
+        <>
+          <提示气泡 label={showComments ? "隐藏批注" : "显示批注"} placement="bottom">
+            <button type="button" className={`btn-xs ${showComments ? "active" : ""}`} aria-pressed={showComments} aria-label={showComments ? "隐藏批注" : "显示批注"} onClick={() => setShowComments(!showComments)}>
+              <Icon name="comment" size={13} />
             </button>
-          </>
-        )}
-        {/* 更多：渲染方式、刷新与预览说明（主工具栏保持单行清爽） */}
-        <div className="docx-more-wrap" ref={moreRef}>
-          <button
-            className={`toolbar-btn ${moreOpen ? "active" : ""}`}
-            onClick={() => setMoreOpen((value) => !value)}
-            aria-haspopup="menu"
-            aria-expanded={moreOpen}
-            aria-label="更多预览选项"
-            title="更多：渲染方式、刷新与预览说明"
-          >
-            <Icon name="more" size={14} />
-          </button>
-          {moreOpen && (
-            <div className="docx-more-menu" role="menu" aria-label="更多预览选项">
+          </提示气泡>
+          <提示气泡 label={showChanges ? "隐藏修订" : "显示修订"} placement="bottom">
+            <button type="button" className={`btn-xs ${showChanges ? "active" : ""}`} aria-pressed={showChanges} aria-label={showChanges ? "隐藏修订" : "显示修订"} onClick={() => setShowChanges(!showChanges)}>
+              <Icon name="history" size={13} />
+            </button>
+          </提示气泡>
+          {outline.length > 0 && (
+            <提示气泡 label="目录导航" placement="bottom">
               <button
                 type="button"
-                role="menuitem"
-                onClick={() => {
-                  setMoreOpen(false);
-                  if (renderMode === "native" && mode === "edit") exitEditMode();
-                  setError("");
-                  if (renderMode === "native") { setLoading(true); onPreviewState?.(PREVIEW_STATE.LOADING); }
-                  setRenderMode(renderMode === "office" ? "native" : "office");
-                }}
-                title={renderMode === "office" ? "切回浏览器渲染（可编辑）" : "OfficeCLI 高保真只读渲染：适合复杂版式，渲染失败时自动提示"}
+                className={`btn-xs ${outlineOpen ? "active" : ""}`}
+                onClick={() => { outlineUserToggledRef.current = true; setOutlineOpen(!outlineOpen); }}
+                aria-label="目录导航"
+                aria-pressed={outlineOpen}
               >
-                <Icon name={renderMode === "office" ? "eye" : "globe"} size={13} />
-                <span>{renderMode === "office" ? "切回浏览器渲染（可编辑）" : "OfficeCLI 高保真预览"}</span>
-                {renderMode === "office" && <em className="docx-more-state">当前：高保真</em>}
+                <Icon name="list" size={13} />
               </button>
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => { setMoreOpen(false); setRenderKey((k) => k + 1); }}
-                title="重新渲染当前文档"
-              >
-                <Icon name="refresh" size={13} /><span>刷新渲染</span>
-              </button>
-              <p className="docx-more-note">
-                {mode === "edit" ? "编辑模式" : "预览模式"}
-                {pageCount ? ` · 共 ${pageCount} 个预览页` : ""}
-                {imageNotice ? ` · ${imageNotice}` : ""}
-                <br />
-                预览页由浏览器按 A4 排版计算，不保证与 Word 原始页码一致。
-              </p>
+            </提示气泡>
+          )}
+          {pageCount > 0 && (
+            <div className="oaw-docx-page-nav" aria-label="Word 分页导航">
+              <button type="button" className="btn-xs docx-page-step" onClick={() => jumpToPage(currentPage - 1)} disabled={currentPage <= 1} aria-label="上一页"><Icon name="chevronLeft" size={14} /></button>
+              <select className="edit-select page-select" value={currentPage} onChange={(e) => jumpToPage(e.target.value)} aria-label="跳转到页码" title={`跳转到页码（共 ${pageCount} 页；浏览器按 A4 估算，非 Word 原始页码）`}>
+                {Array.from({ length: pageCount }, (_, i) => <option key={i + 1} value={i + 1}>第 {i + 1} 页</option>)}
+              </select>
+              <button type="button" className="btn-xs docx-page-step" onClick={() => jumpToPage(currentPage + 1)} disabled={currentPage >= pageCount} aria-label="下一页"><Icon name="chevronRight" size={14} /></button>
             </div>
           )}
-        </div>
-      </div>
+          <select
+            className="edit-select zoom-select"
+            value={zoom}
+            onChange={(e) => { autoFitRef.current = false; applyZoom(Number(e.target.value)); }}
+            aria-label="缩放比例"
+            title="缩放比例"
+          >
+            {!ZOOM_LEVELS.includes(zoom) && <option value={zoom}>{zoom}%</option>}
+            {ZOOM_LEVELS.map((z) => <option key={z} value={z}>{z}%</option>)}
+          </select>
+          <提示气泡 label="适应宽度" placement="bottom">
+            <button
+              type="button"
+              className="btn-xs docx-fit-width"
+              onClick={() => { autoFitRef.current = true; applyFitWidth(); }}
+              aria-label="适应宽度"
+            >
+              <Icon name="fitWidth" size={13} />
+            </button>
+          </提示气泡>
+        </>
+      )}
+      <button
+        type="button"
+        className={`btn-xs docx-hifi-btn ${renderMode === "office" ? "active" : ""}`}
+        aria-pressed={renderMode === "office"}
+        onClick={() => { void toggleRenderMode(); }}
+        title={renderMode === "office" ? "当前为高保真只读预览；点击切回浏览器渲染（可编辑）" : "切换 OfficeCLI 高保真只读预览（复杂版式更准）"}
+      >高保真</button>
+      {mode === "edit" && isNative && (
+        <button type="button" className="btn-xs doc-save-btn docx-save-btn" onClick={handleSave} disabled={saving || !dirty} title="保存修改到文档">
+          {saving ? "保存中…" : "保存"}
+        </button>
+      )}
+    </>
+  );
 
-      {/* 第二行：编辑工具栏（仅编辑模式显示） */}
+  return (
+    <div className="oaw-docx-wrap">
+      {useExternalToolbar
+        ? (toolbarContainer ? createPortal(<div className="docx-inline-tools">{innerToolbar}</div>, toolbarContainer) : null)
+        : <div className="oaw-docx-toolbar">{innerToolbar}</div>}
+
+      {imageNotice && (
+        <div className="doc-inline-banner docx-image-notice" role="status">
+          <span>{imageNotice}</span>
+          <button type="button" className="btn-xs" onClick={() => setImageNotice("")} aria-label="关闭图片加载提示">关闭</button>
+        </div>
+      )}
+
+      {/* 第二行：编辑工具栏（仅编辑模式显示，单行紧凑 + 弹出式色板） */}
       {mode === "edit" && (
         <div className="oaw-docx-edittoolbar">
           <div className="edit-group">
-            <select className="edit-select heading-select" title="标题格式" onChange={(e) => applyHeading(e.target.value)} defaultValue="">
-              <option value="" disabled>标题格式</option>
-              {HEADING_OPTIONS.map((h) => <option key={h.value} value={h.value}>{h.label}</option>)}
+            <select className="edit-select heading-select" aria-label="标题格式" onChange={(e) => { const v = e.target.value; e.target.value = ""; if (v) applyHeading(v); }} defaultValue="">
+              <option value="" disabled>正文</option>
+              {HEADING_OPTIONS.filter((h) => h.value !== "p").map((h) => <option key={h.value} value={h.value}>{h.label}</option>)}
             </select>
-          </div>
-          <span className="edit-sep" />
-          <div className="edit-group">
-            <select className="edit-select" title="字号" onChange={(e) => execFontSize(e.target.value)} defaultValue="">
+            <select className="edit-select font-size-select" aria-label="字号" onChange={(e) => { const v = e.target.value; e.target.value = ""; if (v) execFontSize(v); }} defaultValue="">
               <option value="" disabled>字号</option>
               {FONT_SIZES.map((s) => <option key={s} value={s}>{s}pt</option>)}
             </select>
-            <select className="edit-select" title="字体" onChange={(e) => exec("fontName", e.target.value)} defaultValue="">
+            <select className="edit-select font-select" aria-label="字体" onChange={(e) => { const v = e.target.value; e.target.value = ""; if (v) exec("fontName", v); }} defaultValue="">
               <option value="" disabled>字体</option>
               {FONT_FAMILIES.map((f) => <option key={f} value={f}>{f}</option>)}
             </select>
           </div>
           <span className="edit-sep" />
           <div className="edit-group">
-            <button className="edit-btn" title="加粗 (Ctrl+B)" onClick={() => exec("bold")}><b>B</b></button>
-            <button className="edit-btn" title="斜体 (Ctrl+I)" onClick={() => exec("italic")}><i>I</i></button>
-            <button className="edit-btn" title="下划线 (Ctrl+U)" onClick={() => exec("underline")}><u>U</u></button>
-            <button className="edit-btn" title="删除线" onClick={() => exec("strikeThrough")}><s>S</s></button>
+            <提示气泡 label="加粗 (Ctrl+B)" placement="bottom">
+              <button type="button" className="edit-btn" aria-label="加粗" onMouseDown={(e) => e.preventDefault()} onClick={() => exec("bold")}><b>B</b></button>
+            </提示气泡>
+            <提示气泡 label="斜体 (Ctrl+I)" placement="bottom">
+              <button type="button" className="edit-btn" aria-label="斜体" onMouseDown={(e) => e.preventDefault()} onClick={() => exec("italic")}><i>I</i></button>
+            </提示气泡>
+            <提示气泡 label="下划线 (Ctrl+U)" placement="bottom">
+              <button type="button" className="edit-btn" aria-label="下划线" onMouseDown={(e) => e.preventDefault()} onClick={() => exec("underline")}><u>U</u></button>
+            </提示气泡>
+            <提示气泡 label="删除线" placement="bottom">
+              <button type="button" className="edit-btn" aria-label="删除线" onMouseDown={(e) => e.preventDefault()} onClick={() => exec("strikeThrough")}><s>S</s></button>
+            </提示气泡>
           </div>
           <span className="edit-sep" />
           <div className="edit-group">
-            <span className="edit-group-label">颜色</span>
-            <div className="edit-color-picker">
-              {COLORS.map((c) => (
-                <button
-                  key={c.value}
-                  className="edit-color-swatch"
-                  title={c.name}
-                  style={{ backgroundColor: c.value }}
-                  onClick={() => applyColor(c.value)}
-                />
-              ))}
-            </div>
+            <button type="button" className="edit-btn edit-color-trigger" data-color-trigger="fore" aria-label="文字颜色" title="文字颜色" aria-haspopup="menu" aria-expanded={colorMenu === "fore"} onMouseDown={(e) => e.preventDefault()} onClick={(e) => openColorMenu("fore", e)}>
+              <span className="edit-color-a">A</span><span className="edit-color-bar" style={{ backgroundColor: foreColor }} />
+            </button>
+            <button type="button" className="edit-btn edit-color-trigger" data-color-trigger="hilite" aria-label="标注颜色" title="标注颜色" aria-haspopup="menu" aria-expanded={colorMenu === "hilite"} onMouseDown={(e) => e.preventDefault()} onClick={(e) => openColorMenu("hilite", e)}>
+              <Icon name="highlight" size={14} />
+            </button>
           </div>
-          <span className="edit-sep" />
-          <div className="edit-group">
-            <span className="edit-group-label">标注</span>
-            <div className="edit-color-picker">
-              {HIGHLIGHT_COLORS.map((c) => (
-                <button
-                  key={c.value}
-                  className={`edit-color-swatch highlight ${c.value === "transparent" ? "transparent" : ""}`}
-                  title={c.name}
-                  style={{ backgroundColor: c.value === "transparent" ? "transparent" : c.value }}
-                  onClick={() => applyHighlight(c.value)}
-                />
-              ))}
-            </div>
+          <span className="edit-sep align-sep" />
+          <div className="edit-group align-group">
+            <提示气泡 label="左对齐" placement="bottom">
+              <button type="button" className="edit-btn" aria-label="左对齐" onMouseDown={(e) => e.preventDefault()} onClick={() => exec("justifyLeft")}><Icon name="alignLeft" size={14} /></button>
+            </提示气泡>
+            <提示气泡 label="居中" placement="bottom">
+              <button type="button" className="edit-btn" aria-label="居中" onMouseDown={(e) => e.preventDefault()} onClick={() => exec("justifyCenter")}><Icon name="alignCenter" size={14} /></button>
+            </提示气泡>
+            <提示气泡 label="右对齐" placement="bottom">
+              <button type="button" className="edit-btn" aria-label="右对齐" onMouseDown={(e) => e.preventDefault()} onClick={() => exec("justifyRight")}><Icon name="alignRight" size={14} /></button>
+            </提示气泡>
           </div>
-          <span className="edit-sep" />
-          <div className="edit-group">
-            <button className="edit-btn" title="左对齐" onClick={() => exec("justifyLeft")}>⇤</button>
-            <button className="edit-btn" title="居中" onClick={() => exec("justifyCenter")}>⇹</button>
-            <button className="edit-btn" title="右对齐" onClick={() => exec("justifyRight")}>⇥</button>
-          </div>
-          <span className="edit-sep" />
-          <span className={`edit-save-msg ${saveMsg.includes("失败") ? "err" : ""}`}>{saveMsg}</span>
         </div>
+      )}
+
+      {colorMenu && createPortal(
+        <div ref={colorPopRef} className="edit-color-pop" role="menu" aria-label={colorMenu === "fore" ? "文字颜色色板" : "标注颜色色板"} style={{ top: colorPopPos.top, left: colorPopPos.left }}>
+          <div className="edit-color-grid">
+            {(colorMenu === "fore" ? COLORS : HIGHLIGHT_COLORS).map((c) => (
+              <button
+                type="button"
+                key={c.value}
+                className={`edit-color-swatch ${colorMenu === "hilite" ? "highlight" : ""} ${c.value === "transparent" ? "transparent" : ""}`}
+                title={c.name}
+                aria-label={c.name}
+                style={{ backgroundColor: c.value }}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => {
+                  if (colorMenu === "fore") { applyColor(c.value); setForeColor(c.value); }
+                  else { applyHighlight(c.value); }
+                  setColorMenu(null);
+                }}
+              />
+            ))}
+          </div>
+        </div>,
+        document.body,
       )}
 
       {selectionMenu && (

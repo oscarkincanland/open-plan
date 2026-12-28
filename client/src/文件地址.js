@@ -156,6 +156,8 @@ export function buildDocUrls(identity) {
     watch: q("/watch"),
     watchStop: q("/watch/stop"),
     rawSave: q("/raw-save"),
+    version: q("/version"),
+    textSave: q("/text-save"),
   };
 }
 

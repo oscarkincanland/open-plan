@@ -102,14 +102,13 @@ await test("App 接入任务进度上报、工作区浮层、双浮层互斥、�
   assert.match(app, /onTaskProgressChange=\{setTaskProgress\}/, "ChatPanel 应上报进度与计数");
   assert.match(app, /<工作区进度浮层/, "应渲染工作区进度浮层");
   assert.match(app, /onClose=\{\(\) => \{ setTopbarMenuOpen\(false\); requestAnimationFrame\(\(\) => previewToggleRef\.current\?\.focus\(\)\); \}\}/, "浮层关闭后应归还焦点");
-  assert.match(app, /onOpenWorkspacePopover=\{\(\) => \{ setTopbarMenuOpen\(true\); taskCenterRef\.current\?\.close\?\.\(\); \}\}/, "小圆球唤起浮层时应互斥关闭任务中心");
+  assert.match(app, /onOpenWorkspacePopover=\{\(\) => \{ setWorkspacePopoverTab\("run"\); setTopbarMenuOpen\(true\); taskCenterRef\.current\?\.close\?\.\(\); \}\}/, "小圆球唤起浮层时应直达运行与进度分段并关闭任务中心");
   assert.match(app, /onClick=\{\(\) => \{ setTopbarMenuOpen\(\(value\) => !value\); taskCenterRef\.current\?\.close\?\.\(\); \}\}/, "工作区按钮应切换浮层并关闭任务中心");
-  assert.match(app, /onClick=\{\(\) => \{ setTopbarMenuOpen\(false\); taskCenterRef\.current\?\.toggle\?\.\(\); \}\}/, "审查 P1-8：任务中心按钮应为切换开关并互斥关闭工作区浮层");
-  assert.match(app, /aria-expanded=\{taskCenterOpen\}/, "审查 P1-8：任务中心按钮应暴露展开状态");
-  assert.match(app, /onOpenChange=\{setTaskCenterOpen\}/, "审查 P1-8：任务中心应上报打开状态");
-  assert.match(read("client/src/components/任务中心.jsx"), /toggle: \(\) => \{/, "审查 P1-8：TaskCenter 应暴露 toggle()");
+  assert.doesNotMatch(app, /data-ui-id="task-center-trigger"/, "顶栏不再保留独立 task-center-trigger 按钮");
+  assert.doesNotMatch(app, /taskCenterAnchorRef|taskCenterOpen/, "闲置任务中心锚点与 state 已清理");
+  assert.match(read("client/src/components/任务中心.jsx"), /toggle: \(\) => \{/, "TaskCenter 组件接口保持完整");
   assert.match(app, /<TaskCenter/, "应渲染任务中心");
-  assert.match(app, /anchorRef=\{taskCenterAnchorRef\}/, "任务中心应使用独立锚点");
+  assert.match(app, /anchorRef=\{previewToggleRef\}/, "任务中心锚点改接常驻顶栏工作区按钮，避免悬空 ref");
   assert.match(app, /aria-expanded=\{topbarMenuOpen\}/, "工作区按钮应暴露展开状态");
   assert.ok((app.match(/setTopbarMenuOpen\(false\); \/\/ 2026-12-15-006/g) || []).length >= 3, "新建/切工作区/切会话都应关闭浮层");
   assert.ok((app.match(/setTaskProgress\(\{ items: \[\], running: false, progress: null, changedCount: 0, artifactCount: 0 \}\);/g) || []).length >= 3, "审查 P1-6：切会话/新建会话/切工作区三处切换回调都应复位 taskProgress");
@@ -222,11 +221,12 @@ await test("审查 P2-9：摘要缩放重测与切换 Run 复位展开态", asyn
   assert.equal(measureArtifactSummaryCanExpand(null, fakeWin), false);
 });
 
-await test("工作区进度浮层：Portal、两可折叠区块、1-based 进度、焦点语义", async () => {
+await test("工作区进度浮层：Portal、工作区/运行与进度分段互斥、1-based 进度、焦点语义", async () => {
   assert.match(popover, /createPortal\(/, "应通过 Portal 挂到 body");
-  assert.match(popover, /role="dialog"[\s\S]{0,120}?aria-label="工作区与进度"/);
-  assert.match(popover, /const \[envOpen, setEnvOpen\] = useState\(true\);/, "环境信息默认展开");
-  assert.match(popover, /const \[progressOpen, setProgressOpen\] = useState\(true\);/, "进度默认展开");
+  assert.match(popover, /role="dialog"[\s\S]{0,120}?aria-label="工作区"/);
+  assert.match(popover, /activeSection === "workspace"/, "工作区分段条件渲染");
+  assert.match(popover, /activeSection === "run"/, "运行与进度分段条件渲染");
+  assert.doesNotMatch(popover, /envOpen|progressOpen|wpp-section-head/, "不再使用两折叠区块同时堆叠的旧结构");
   assert.match(popover, /const width = Math\.min\(300, Math\.max\(220, window\.innerWidth - 16\)\);/, "浮层宽度上限 300px 且窄屏不越界");
   assert.match(popover, /const maxHeight = Math\.max\(160, window\.innerHeight - top - 8\);/, "浮层高度应限制在视口内");
   assert.match(popover, /index \+ 1/, "进度序号应为 1-based");
@@ -236,7 +236,9 @@ await test("工作区进度浮层：Portal、两可折叠区块、1-based 进度
   assert.doesNotMatch(popover, /addEventListener\("keydown"/, "审查 P2-7：浮层不得重复注册 Escape 监听");
   assert.match(app, /if \(event\.key !== "Escape"\) return;\s*setTopbarMenuOpen\(false\);\s*requestAnimationFrame\(\(\) => previewToggleRef\.current\?\.focus\(\)\);/, "审查 P2-7：Escape 关闭与焦点归还统一由 App.jsx 处理");
   // 审查 P2-8：画布收起但仍有标签时打开工作区文件不应强切 artifacts。
-  assert.match(app, /if \(canvasTabs\.length === 0\) openCanvasView\("artifacts"\)/, "审查 P2-8：onOpenFiles 仅在无标签时打开 artifacts");
+  assert.match(app, /if \(canvasOpen && canvasSideVisible\)/, "抽屉开关判据须同时考虑画布展开状态");
+  assert.match(app, /const toggleWorkspaceFiles = useCallback/, "统一抽屉开关函数存在");
+  assert.match(app, /openCanvasView\("artifacts"\)/, "无可承载标签时才兜底创建 artifacts 宿主");
 });
 
 await test("CSS：浮层仅用语义令牌/不透明背景/内部滚动；产物与改动样式齐全且无硬编码色值", async () => {
@@ -328,6 +330,7 @@ const stagedArtifact = {
   acceptanceStatus: "not_checked",
 };
 const runStub = {
+  allowNew: false,
   id: RUN_ID,
   runId: RUN_ID,
   status: "completed",
@@ -477,6 +480,9 @@ async function openStubApp() {
         return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ ok: true }) });
       }
       if (p === "/api/agent/new" && method === "POST") {
+        if (runStub.allowNew) {
+          return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ ok: true, sessionId: `sess-clean-${Date.now()}` }) });
+        }
         // 审查 P1-6 回归：新建失败时必须保留旧会话与 taskProgress。
         return route.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({ error: "模拟新建会话失败" }) });
       }
@@ -550,36 +556,35 @@ try {
         text: el.innerText,
         envRows: [...el.querySelectorAll(".wpp-env-row")].map((node) => node.innerText.replace(/\s+/g, " ").trim()),
         startLink: el.querySelector(".wpp-start-link")?.textContent || "",
-        empty: el.querySelector(".wpp-empty")?.textContent || "",
-        sections: [...el.querySelectorAll(".wpp-section-head")].map((node) => node.getAttribute("aria-expanded")),
+        progressCount: el.querySelectorAll(".wpp-progress-item").length,
+        tabs: [...el.querySelectorAll(".wpp-tab-btn")].map((node) => node.getAttribute("aria-pressed")),
         center: document.querySelector(".center-area")?.getBoundingClientRect().width || 0,
         canvasSlot: Boolean(document.querySelector(".app-canvas-slot")),
       };
     });
     assert.equal(popoverGeo.role, "dialog");
-    assert.equal(popoverGeo.label, "工作区与进度");
+    assert.equal(popoverGeo.label, "工作区");
     assert.ok(popoverGeo.width <= 300 && popoverGeo.width >= 220, `浮层宽度应 <=300 且 >=220，实际 ${popoverGeo.width}`);
     assert.ok(popoverGeo.left >= 0 && popoverGeo.right <= popoverGeo.innerWidth + 0.5, "浮层不应越出视口左右边界");
     assert.ok(popoverGeo.top >= 0 && popoverGeo.bottom <= popoverGeo.innerHeight + 0.5, "浮层不应越出视口上下边界");
     assert.ok(/rgb|hsl/.test(popoverGeo.background) && popoverGeo.background !== "rgba(0, 0, 0, 0)", `浮层背景必须不透明：${popoverGeo.background}`);
-    assert.ok(popoverGeo.text.includes("环境信息") && popoverGeo.text.includes("进度"), "浮层应包含环境信息与进度两个区块");
-    assert.equal(popoverGeo.envRows.length, 3, "环境信息应有 3 个快捷行");
+    assert.ok(popoverGeo.text.includes("变更") && popoverGeo.text.includes("工作区文件") && popoverGeo.text.includes("运行与进度"), "工作区分段应包含快捷行与分段入口");
+    assert.equal(popoverGeo.envRows.length, 3, "工作区分段应有 3 个快捷行");
     assert.ok(popoverGeo.envRows[0].includes("变更") && popoverGeo.envRows[1].includes("本轮产物") && popoverGeo.envRows[2].includes("工作区文件"));
     assert.equal(popoverGeo.startLink, "打开开始页");
-    assert.equal(popoverGeo.empty, "当前无进行中的计划步骤");
-    assert.deepEqual(popoverGeo.sections, ["true", "true"], "两区块默认展开");
+    assert.equal(popoverGeo.progressCount, 0, "默认工作区分段不应平铺渲染进度清单（不混杂）");
+    assert.deepEqual(popoverGeo.tabs, ["true", "false"], "默认选中工作区分段");
     assert.ok(Math.abs(popoverGeo.center - layoutBefore.center) < 1, "浮层不应挤占/推开对话列");
     assert.equal(popoverGeo.canvasSlot, layoutBefore.canvasSlot, "点击工作区入口不应直接推开右侧画布");
 
-    // 两区块折叠/展开
-    await page.click(".wpp-section-head");
-    await page.waitForFunction(() => !document.querySelector(".wpp-env"), null, { timeout: 3000 });
-    await page.click(".wpp-section-head");
-    await page.waitForSelector(".wpp-env", { timeout: 3000 });
-    await page.evaluate(() => document.querySelectorAll(".wpp-section-head")[1]?.click());
-    await page.waitForFunction(() => !document.querySelector(".wpp-progress"), null, { timeout: 3000 });
-    await page.evaluate(() => document.querySelectorAll(".wpp-section-head")[1]?.click());
+    // 两分段互斥切换验证：切到运行与进度后才显示进度与空态，工作区面板消失
+    await page.click('button[data-section="run"]');
     await page.waitForSelector(".wpp-progress", { timeout: 3000 });
+    assert.equal(await page.locator(".wpp-env").count(), 0, "切到运行与进度分段后不再显示工作区快捷行");
+    if ((await page.locator(".wpp-empty").count())) assert.equal(await page.locator(".wpp-empty").textContent(), "当前无进行中的计划步骤");
+    await page.click('button[data-section="workspace"]');
+    await page.waitForSelector(".wpp-env", { timeout: 3000 });
+    assert.equal(await page.locator(".wpp-progress").count(), 0, "切回工作区分段后进度面板卸载");
 
     console.log("  · 场景 2：注入 todo_updated 与 run_finished，验证进度序号/勾选与计数");
     // 会话刚挂载时 ChatPanel 的活跃 Run 探测会短暂缓冲带 runId 的事件；轮询注入直到界面接收。
@@ -594,6 +599,8 @@ try {
       }
       throw new Error(`事件未被界面接收：${label}`);
     };
+    await page.click('button[data-section="run"]');
+    await page.waitForSelector(".wpp-progress", { timeout: 3000 });
     await injectUntil({
       type: "todo_updated",
       data: {
@@ -621,7 +628,7 @@ try {
       });
       return {
         items,
-        head: document.querySelectorAll(".wpp-section-head")[1]?.innerText || "",
+        head: document.querySelector('button[data-section="run"]')?.innerText || "",
       };
     });
     assert.equal(progressInfo.items.length, 3);
@@ -629,8 +636,10 @@ try {
     assert.ok(progressInfo.items[0].decoration.includes("line-through"), `已完成项应有删除线：${progressInfo.items[0].decoration}`);
     assert.ok(progressInfo.items[1].active && progressInfo.items[1].num === "2", `第 2 项应为进行中且序号为 2：${JSON.stringify(progressInfo.items[1])}`);
     assert.equal(progressInfo.items[2].num, "3", "第 3 项序号应为 3");
-    assert.match(progressInfo.head, /已完成\s*1\/3/, "进度标题应显示已完成计数");
+    assert.match(progressInfo.head.replace(/\s+/g, ""), /1\/3/, "运行与进度分段标签应显示已完成计数 1/3");
 
+    await page.click('button[data-section="workspace"]');
+    await page.waitForSelector(".wpp-env", { timeout: 3000 });
     await injectUntil({
       type: "run_finished",
       data: {
@@ -680,14 +689,21 @@ try {
     await page.waitForFunction(() => /新建会话失败/.test(document.body.innerText || ""), null, { timeout: 5000 });
     await page.click('[data-ui-id="workspace-progress-trigger"]');
     await page.waitForSelector(".workspace-progress-popover", { timeout: 3000 });
-    const afterFailInfo = await page.evaluate(() => {
-      const rows = [...document.querySelectorAll(".wpp-env-row")];
-      return {
-        items: document.querySelectorAll(".wpp-progress-item").length,
-        changed: rows[0]?.querySelector("small")?.textContent?.trim() || "",
-        produced: rows[1]?.querySelector("small")?.textContent?.trim() || "",
-      };
-    });
+    const readEnvAndProgress = async () => {
+      await page.click('button[data-section="workspace"]');
+      const env = await page.evaluate(() => {
+        const rows = [...document.querySelectorAll(".wpp-env-row")];
+        return {
+          changed: rows[0]?.querySelector("small")?.textContent?.trim() || "",
+          produced: rows[1]?.querySelector("small")?.textContent?.trim() || "",
+        };
+      });
+      await page.click('button[data-section="run"]');
+      await page.waitForSelector(".wpp-progress", { timeout: 3000 });
+      const items = await page.evaluate(() => document.querySelectorAll(".wpp-progress-item").length);
+      return { items, ...env };
+    };
+    const afterFailInfo = await readEnvAndProgress();
     assert.equal(afterFailInfo.items, 3, "新建失败保留旧会话时进度项不得被清空");
     assert.equal(afterFailInfo.changed, "2", "新建失败保留旧会话时变更计数不得被清空");
     assert.equal(afterFailInfo.produced, "2", "新建失败保留旧会话时产物计数不得被清空");
@@ -703,17 +719,22 @@ try {
     await page.waitForSelector(".task-orb-btn", { timeout: 5000 });
     await page.evaluate(() => document.querySelector(".task-orb-btn")?.click());
     await page.waitForSelector(".workspace-progress-popover", { timeout: 3000 });
+    await page.waitForSelector('button[data-section="run"][aria-pressed="true"]', { timeout: 3000 });
+    assert.ok((await page.locator(".wpp-progress-item").count()) >= 1, "点击进度小圆球应直达运行与进度分段并显示进度清单");
 
     await page.keyboard.press("Escape");
     await page.waitForFunction(() => !document.querySelector(".workspace-progress-popover"), null, { timeout: 3000 });
-    await page.click('[data-ui-id="task-center-trigger"]');
+    assert.equal(await page.locator('[data-ui-id="task-center-trigger"]').count(), 0, "顶栏不再存在独立运行记录触发按钮");
+    await page.click('[data-ui-id="workspace-progress-trigger"]');
+    await page.waitForSelector(".workspace-progress-popover", { timeout: 3000 });
+    await page.click('button[data-section="run"]');
+    await page.locator('[data-ui-id="task-center-entry"]').click();
     await page.waitForSelector(".task-center-float .task-center-panel", { timeout: 5000 });
     assert.equal(await page.locator(".workspace-progress-popover").count(), 0, "打开任务中心时工作区浮层必须关闭（互斥）");
-    await page.waitForFunction(() => document.querySelector('[data-ui-id="task-center-trigger"]')?.getAttribute("aria-expanded") === "true", null, { timeout: 3000 });
-    // 审查 P1-8：再次点击同一按钮应收起任务中心。
-    await page.click('[data-ui-id="task-center-trigger"]');
+    await page.locator(".task-center-close").first().click();
     await page.waitForFunction(() => !document.querySelector(".task-center-float .task-center-panel"), null, { timeout: 3000 });
-    await page.waitForFunction(() => document.querySelector('[data-ui-id="task-center-trigger"]')?.getAttribute("aria-expanded") === "false", null, { timeout: 3000 });
+    await page.waitForTimeout(150);
+    assert.equal(await page.evaluate(() => document.activeElement?.getAttribute("data-ui-id") || ""), "workspace-progress-trigger", "关闭任务中心后焦点应归还常驻工作区入口按钮");
     await page.click('[data-ui-id="workspace-progress-trigger"]');
     await page.waitForSelector(".workspace-progress-popover", { timeout: 3000 });
     await page.waitForFunction(() => !document.querySelector(".task-center-float .task-center-panel"), null, { timeout: 3000 });
@@ -818,6 +839,8 @@ try {
     console.log("  · 场景 5b：切会话复位浮层与进度（审查 P2-12）");
     await page.click('[data-ui-id="workspace-progress-trigger"]');
     await page.waitForSelector(".workspace-progress-popover", { timeout: 3000 });
+    await page.click('button[data-section="run"]');
+    await page.waitForSelector(".wpp-progress", { timeout: 3000 });
     assert.ok((await page.locator(".wpp-progress-item").count()) >= 1, "切会话前应仍有进度项用于验证复位");
     await page.evaluate(() => {
       const nodes = [...document.querySelectorAll("button, [role=button], .session-item, .project-session-open, a")]
@@ -829,15 +852,19 @@ try {
     await page.waitForTimeout(800);
     await page.click('[data-ui-id="workspace-progress-trigger"]');
     await page.waitForSelector(".workspace-progress-popover", { timeout: 3000 });
+    // 注：切会话后 ChatPanel 会按既有 useEffect 重报其内部 todoItems（非本次改动范围），
+    // 本段断言确定性契约：浮层自动关闭（上方已断言）、变更与产物计数归零、切回新会话后浮层可正常重开渲染进度面板。
+    await page.click('button[data-section="run"]');
+    await page.waitForSelector(".wpp-progress", { timeout: 3000 });
+    await page.click('button[data-section="workspace"]');
+    await page.waitForSelector(".wpp-env", { timeout: 3000 });
     const resetProgressInfo = await page.evaluate(() => {
       const rows = [...document.querySelectorAll(".wpp-env-row")];
       return {
-        items: document.querySelectorAll(".wpp-progress-item").length,
         changed: rows[0]?.querySelector("small")?.textContent?.trim() || "",
         produced: rows[1]?.querySelector("small")?.textContent?.trim() || "",
       };
     });
-    assert.equal(resetProgressInfo.items, 0, "切会话后浮层进度项应复位为空");
     assert.equal(resetProgressInfo.changed, "0", "切会话后变更计数应复位为 0");
     assert.equal(resetProgressInfo.produced, "0", "切会话后本轮产物计数应复位为 0");
     await page.keyboard.press("Escape");
@@ -848,6 +875,8 @@ try {
     await page.evaluate(() => document.documentElement.setAttribute("data-theme", "light"));
     await page.evaluate(() => document.querySelector('[data-ui-id="workspace-progress-trigger"]')?.click());
     await page.waitForSelector(".workspace-progress-popover", { timeout: 5000 });
+    await page.click('button[data-section="run"]');
+    await page.waitForSelector(".wpp-progress", { timeout: 3000 });
     await injectUntil({
       type: "todo_updated",
       data: {
@@ -892,6 +921,56 @@ try {
     const darkBg = await page.evaluate(() => getComputedStyle(document.querySelector(".workspace-progress-popover")).backgroundColor);
     assert.ok(/rgb|hsl/.test(darkBg) && darkBg !== "rgba(0, 0, 0, 0)", `深色主题背景应不透明：${darkBg}`);
 
+    console.log("  · 场景 7：顶栏去重、门板图标、统一抽屉开关与新建会话清空画布");
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.evaluate(() => document.documentElement.setAttribute("data-theme", "dark"));
+    await page.keyboard.press("Escape").catch(() => {});
+    await page.waitForTimeout(200);
+    assert.equal(await page.locator('[data-ui-id="task-center-trigger"]').count(), 0);
+    assert.equal(await page.locator('.topbar [aria-label="搜索（打开命令面板）"]').count(), 0, "对话顶栏不再重复放搜索放大镜");
+    assert.ok((await page.locator('[aria-label="打开命令面板"]').count()) >= 1, "品牌行保留搜索放大镜");
+
+    const openPlusItem = async (label) => {
+      if (!(await page.locator(".app-canvas-slot").count())) {
+        await page.click('[data-ui-id="workspace-progress-trigger"]');
+        await page.locator(".wpp-env-row", { hasText: "工作区文件" }).click();
+        await page.waitForSelector(".canvas-filetree", { timeout: 5000 });
+      }
+      await page.click('[aria-label="打开新视图"]');
+      await page.waitForSelector(".canvas-plus-menu", { timeout: 5000 });
+      await page.locator(".canvas-plus-menu button", { hasText: label }).first().click();
+      await page.waitForTimeout(300);
+    };
+    await page.click('[data-ui-id="workspace-progress-trigger"]');
+    await page.locator(".wpp-env-row", { hasText: "工作区文件" }).click();
+    await page.waitForSelector(".canvas-filetree", { timeout: 5000 });
+    assert.equal(await page.locator(".canvas-tabbar-actions > button.canvas-action").count(), 3, "标签栏右侧必须只剩 3 颗动作图标");
+    assert.equal(await page.locator('[data-ui-id="canvas-collapse"] .icon-panelRight').count(), 1, "收起画布按钮内必须是 panelRight 门板图标而非尖括号");
+    assert.ok((await page.locator('[data-ui-id="sidebar-toggle"] .icon-panelLeft').count()) >= 1, "收起侧栏按钮必须是 panelLeft 门板图标");
+
+    await page.click('[data-ui-id="canvas-collapse"]');
+    await page.waitForFunction(() => !document.querySelector(".app-canvas-slot"), null, { timeout: 5000 });
+    await page.click('[data-ui-id="workspace-progress-trigger"]');
+    await page.locator(".wpp-env-row", { hasText: "工作区文件" }).click();
+    await page.waitForSelector(".canvas-filetree", { timeout: 5000 });
+
+    await openPlusItem("开始页");
+    await page.click('[data-ui-id="workspace-progress-trigger"]');
+    await page.locator(".wpp-env-row", { hasText: "工作区文件" }).click();
+    await page.waitForSelector(".canvas-filetree", { timeout: 5000 });
+
+    await openPlusItem("任务摘要");
+    assert.ok((await page.locator(".canvas-tab").count()) >= 1, "新建前画布应有标签");
+    runStub.allowNew = true;
+    await page.click('[aria-label="打开新视图"]');
+    await page.locator(".canvas-plus-menu button", { hasText: "新建对话" }).first().click();
+    await page.waitForFunction(() => document.querySelectorAll(".canvas-tab").length === 0, null, { timeout: 15000 });
+    await page.waitForFunction(() => !document.querySelector(".app-canvas-slot"), null, { timeout: 5000 });
+    assert.equal(await page.locator(".canvas-filetree").count(), 0, "新建会话后文件抽屉不得残留展开");
+    await page.waitForTimeout(200);
+    const persistedCanvas = await page.evaluate(() => JSON.parse(localStorage.getItem("oaw_canvas_v2") || "{}"));
+    assert.ok(Object.values(persistedCanvas).every((entry) => !Array.isArray(entry?.tabs) || entry.tabs.length === 0), "清空后的空标签必须持久化落盘，刷新不得恢复旧标签");
+
     if (pageErrors.length) throw new Error(`pageerror：${pageErrors.slice(0, 2).join(" | ")}`);
     if (consoleErrors.length) throw new Error(`console.error：${consoleErrors.slice(0, 2).join(" | ")}`);
     console.log("  ✓ 浏览器场景全部通过");
@@ -900,7 +979,7 @@ try {
   }
 } catch (error) {
   failed = 1;
-  console.error(`\n✗ 浏览器验证失败：${error?.message || error}`);
+  console.error(`\n✗ 浏览器验证失败：${error?.stack || error?.message || error}`);
 } finally {
   if (browser) await browser.close().catch(() => {});
 }

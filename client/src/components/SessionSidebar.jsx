@@ -923,7 +923,7 @@ export default function SessionSidebar({ files, currentName, onOpenFile, onRefre
           </提示气泡>
           {onCollapseSidebar && (
             <提示气泡 label="收起侧栏">
-              <button className="sidebar-brand-action sidebar-collapse" data-ui-id="sidebar-toggle" onClick={onCollapseSidebar} aria-label="收起侧栏"><Icon name="chevronLeft" size={14} /></button>
+              <button className="sidebar-brand-action sidebar-collapse" data-ui-id="sidebar-toggle" onClick={onCollapseSidebar} aria-label="收起侧栏"><Icon name="panelLeft" size={14} /></button>
             </提示气泡>
           )}
         </div>

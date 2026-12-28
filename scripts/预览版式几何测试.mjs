@@ -228,7 +228,7 @@ try {
       const host = document.querySelector(".oaw-docx-host");
       const wrapper = host?.querySelector(".oaw-docx-wrapper");
       return {
-        outlineButton: Boolean(document.querySelector('button[title="目录导航"]')),
+        outlineButton: Boolean(document.querySelector('button[aria-label="目录导航"]')),
         outlineOpen: Boolean(document.querySelector(".oaw-docx-outline")),
         overflow: host ? host.scrollWidth - host.clientWidth : null,
         wrapperWidth: wrapper ? wrapper.getBoundingClientRect().width : null,
