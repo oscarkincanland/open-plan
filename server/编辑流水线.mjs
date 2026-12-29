@@ -713,7 +713,8 @@ function publishCandidate({ candidatePath, deliverablePath, runStageDir, pipelin
   const candidateHash = sha256Hex(candidateBuf);
   const oldHash = null; // 入口时目标不存在
   const nonce = crypto.randomUUID();
-  const tempFile = path.join(path.dirname(deliverablePath), `.${path.basename(deliverablePath)}.${nonce}.tmp`);
+  // 临时名与正式目标名解耦，避免合法长中文文件名拼接 UUID 后超过单路径分量限制。
+  const tempFile = path.join(path.dirname(deliverablePath), `.oaw-publish-${nonce}.tmp`);
   const journalPath = path.join(runStageDir, "journal.json");
   const writeJournal = (phase) => {
     fs.writeFileSync(journalPath, JSON.stringify({

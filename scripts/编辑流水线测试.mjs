@@ -756,46 +756,65 @@ await test("固定时钟同名 报告.docx 与 报告.pptx 并发，运行目录
 });
 await test("长同前缀目标名并发，中间目录隔离、零串写", async () => {
   const ws = mkWorkspace();
-  const longPrefix = "这是一个非常非常非常长的目标名称前缀用于验证同前缀隔离".repeat(3);
+  const longPrefix = "这是一个非常非常非常长的目标名称前缀用于验证同前缀隔离".repeat(3).slice(0, -1);
   const a = `${longPrefix}甲报告`;
   const b = `${longPrefix}乙报告`;
+  assert.equal(Buffer.byteLength(`${a}.docx`), 254, "目标名本身必须合法且接近 Linux 255 字节上限");
+  assert.equal(Buffer.byteLength(`${b}.docx`), 254);
   const mkModel = (tag) => async (prompt, { stage } = {}) => {
     if (stage === "planner") return `{"title":"报告","sections":[{"title":"章节${tag}"}]}`;
     if (stage === "writer") return `{"sections":[{"title":"章节${tag}","blocks":[{"type":"paragraph","text":"专属内容${tag}"}]}]}`;
     return "判定：pass";
   };
-  const [ra, rb] = await Promise.all([
-    runEditorialPipeline({ format: "docx", goal: "甲报告", workspace: ws, outputPath: `${a}.docx`, emit, runModelTask: mkModel("甲"), modelReview: false }),
-    runEditorialPipeline({ format: "docx", goal: "乙报告", workspace: ws, outputPath: `${b}.docx`, emit, runModelTask: mkModel("乙"), modelReview: false }),
+  // 即使某一路失败，也等待另一条执行完全收尾，避免异步事件污染下一用例。
+  const settled = await Promise.allSettled([
+    runEditorialPipeline({ format: "docx", goal: "甲报告", workspace: ws, outputPath: `${a}.docx`, emit: () => {}, runModelTask: mkModel("甲"), modelReview: false }),
+    runEditorialPipeline({ format: "docx", goal: "乙报告", workspace: ws, outputPath: `${b}.docx`, emit: () => {}, runModelTask: mkModel("乙"), modelReview: false }),
   ]);
+  for (const result of settled) {
+    if (result.status === "rejected") throw result.reason;
+  }
+  const [ra, rb] = settled.map((result) => result.value);
   assert.notEqual(ra.runDir, rb.runDir, "长同前缀目标运行目录必须不同");
   assert.ok(fs.existsSync(path.join(ws, `${a}.docx`)) && fs.existsSync(path.join(ws, `${b}.docx`)), "两个不同完整目标都应成功发布");
   const fa = fs.readFileSync(path.join(ws, ra.runDir, "candidate.docx"));
   const fb = fs.readFileSync(path.join(ws, rb.runDir, "candidate.docx"));
   assert.notDeepEqual(fa, fb, "长同前缀不得串写");
+  assert.equal(fs.readdirSync(ws).filter((name) => name.endsWith(".tmp")).length, 0, "正式发布后不应残留临时文件");
+  for (const result of [ra, rb]) {
+    const journal = JSON.parse(fs.readFileSync(path.join(ws, result.runDir, "journal.json"), "utf8"));
+    assert.ok(Buffer.byteLength(journal.tempFile) <= 64, "临时名长度固定且独立于正式目标");
+  }
 });
 
 console.log("\n▶ P0-3：事件配对 1:1");
 await test("按 (pipelineId, stage) 断言 started===finished 严格 1:1，保留 skipped", async () => {
-  events.length = 0;
   const ws = mkWorkspace();
-  const pipelineIdOf = (e) => e.pipelineId;
-  await runEditorialPipeline({ format: "docx", goal: "事件配对报告", workspace: ws, emit, runModelTask: goodDocxModel, modelReview: false });
-  const stages = [...new Set(events.filter((e) => e.stage).map((e) => e.stage))];
+  const caseEvents = [];
+  const caseEmit = (type, data) => caseEvents.push({ type, ...data });
+  await runEditorialPipeline({ format: "docx", goal: "事件配对报告", workspace: ws, emit: caseEmit, runModelTask: goodDocxModel, modelReview: false });
+  const starts = caseEvents.filter((e) => e.type === "pipeline_started");
+  assert.equal(starts.length, 1);
+  const pipelineId = starts[0].pipelineId;
+  assert.ok(pipelineId);
+  const stageEvents = caseEvents.filter((e) => e.stage);
+  assert.ok(stageEvents.length > 0, "不得空验收");
+  assert.ok(stageEvents.every((e) => e.pipelineId === pipelineId), "阶段事件必须归属本轮流水线");
+  const stages = [...new Set(stageEvents.map((e) => e.stage))];
   for (const stage of stages) {
-    const started = events.filter((e) => e.type === "pipeline_stage_started" && e.stage === stage).length;
-    const finished = events.filter((e) => e.type === "pipeline_stage_finished" && e.stage === stage).length;
+    const started = stageEvents.filter((e) => e.type === "pipeline_stage_started" && e.stage === stage).length;
+    const finished = stageEvents.filter((e) => e.type === "pipeline_stage_finished" && e.stage === stage).length;
     // runStage 的真实配对：started 与 finished 必须相等；仅 skipped/revise/revise_failed 可无 started
     assert.ok(started <= finished, `stage ${stage} started(${started}) 不得超过 finished(${finished})`);
     assert.equal(started, finished, `stage ${stage} 必须严格 1:1（started=${started}, finished=${finished}）`);
   }
   // sourceMarkdown 直通路径：planner/writer 只有 skipped finished，无 started
-  events.length = 0;
-  await runEditorialPipeline({ format: "docx", goal: "直通配对", workspace: ws, emit, sourceMarkdown: "# 标题\n\n正文内容。", runModelTask: async () => "判定：pass", modelReview: false });
-  const skippedFinished = events.filter((e) => e.type === "pipeline_stage_finished" && (e.stage === "planner" || e.stage === "writer"));
+  const directEvents = [];
+  await runEditorialPipeline({ format: "docx", goal: "直通配对", workspace: ws, emit: (type, data) => directEvents.push({ type, ...data }), sourceMarkdown: "# 标题\n\n正文内容。", runModelTask: async () => "判定：pass", modelReview: false });
+  const skippedFinished = directEvents.filter((e) => e.type === "pipeline_stage_finished" && (e.stage === "planner" || e.stage === "writer"));
   assert.equal(skippedFinished.length, 2, "直通路径应保留 planner/writer skipped");
   assert.ok(skippedFinished.every((e) => e.status === "skipped"));
-  const startedPlanner = events.filter((e) => e.type === "pipeline_stage_started" && e.stage === "planner").length;
+  const startedPlanner = directEvents.filter((e) => e.type === "pipeline_stage_started" && e.stage === "planner").length;
   assert.equal(startedPlanner, 0, "直通路径 planner 不应有 started");
 });
 
